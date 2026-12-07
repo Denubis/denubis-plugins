@@ -43,20 +43,21 @@ const notice = (text: string, origin: PromptSubmitInput['origin']): PromptSubmit
 
 const typed = (text: string): PromptSubmitInput => ({ text, wait: false, origin: { kind: 'composer' } })
 
-// A background task's notice is never muted as a repeat (ruled 2026-12-07, ADR
-// 2026-12-07-bbs-repeated-task-notices-pass): a monitor that reports the same
-// line twenty minutes apart reports two events.
-test('two identical background-task notices both pass, each with the context', async ($, on) => {
+// A background task's notice is left alone (ADR
+// 2026-12-07-bbs-task-notices-left-alone): never framed, and never muted as a
+// repeat, so a monitor that reports the same line twenty minutes apart
+// reports two events.
+test('two identical background-task notices both pass as they came, with no context added', async ($, on) => {
   const entered = engineTakesPrompts(on)
 
   const first = await $.prompt.submit(notice(NOTICE, { kind: 'task-notification' }))
-  const again = await $.prompt.submit(notice(NOTICE, { kind: 'task-notification' }))
+  const again = await $.prompt.submit({ ...notice(NOTICE, { kind: 'task-notification' }), context: ['earlier'] })
 
   expect(first.drop).toBeUndefined()
   expect(again.drop).toBeUndefined()
   expect(entered).toEqual([
-    { text: NOTICE, context: [NAMES_TASKSTOP] },
-    { text: NOTICE, context: [NAMES_TASKSTOP] },
+    { text: NOTICE, context: undefined },
+    { text: NOTICE, context: ['earlier'] },
   ])
 })
 

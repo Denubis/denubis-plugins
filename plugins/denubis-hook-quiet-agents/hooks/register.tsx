@@ -57,13 +57,15 @@ const NOTICE_PREFIX = `${NOTICE_HEAD}${NOTICE_STOP}\n`
 // agent is the assistant's).
 const MUTED_NOTICE_PREFIX = `${NOTICE_HEAD}\n`
 
-// Beside an agent notice that arrives as a prompt. PromptSubmitInput names no
-// agent (its notice origins carry no name or id), so neither a mute nor the
-// agent's listed status can reach this. Its prompt to stop the agent holds
-// for one still running or idle and excepts one that has ended, as a
-// background agent has when its notification arrives (live, 2026-12-07: its
-// notice read `<status>completed</status>`, and TaskStop on it answered "is
-// not running (status: completed)").
+// Beside another session's message, or a notice queued isMeta with no stamp,
+// that arrives as a prompt (isAgentNotice). PromptSubmitInput names no agent
+// (its notice origins carry no name or id), so neither a mute nor the agent's
+// listed status can reach this. Its prompt to stop the agent holds for one
+// still running or idle and excepts one that has ended. The form before 0.1.5
+// had no such exception, and on 2026-12-07 a background agent's notice that
+// read `<status>completed</status>` arrived beside it, and TaskStop on that
+// agent answered "is not running (status: completed)". This form has not been
+// seen live.
 const NOTICE_CONTEXT =
   "This turn was started by an agent notification, not by the human. If the notification adds nothing the human has not already been told, it gets no reply. Do not restate decisions already pending with the human, do not write 'waiting on you', and do not summarise the agent's work again. If the agent reports its task complete and you have no further work for it, stop it with TaskStop in this turn, unless it has already ended: an agent whose notification reports it completed, failed or killed has nothing left to stop, and TaskStop on it fails."
 
@@ -76,17 +78,19 @@ const TIDY_SECTION = {
   scope: 'session',
 } as const
 
-// Matcher: derived from type docs. The `task-notification` branch is seen
-// live: a monitor's event (2026-12-06, framed; its repeats were dropped under
-// the key `task-notification:54808168`, ADR
-// 2026-12-07-bbs-repeated-task-notices-pass) and a background agent's
-// completion (2026-12-07, framed) arrived here with that origin. The
-// `peer-send-message` and `unclassified` branches are
-// UNVERIFIED, and the secondary path for an agent's message: in
-// agent-notice-log.jsonl (2026-10-24, lines 1-2) a teammate's report and its
-// idle notice both arrived at session.receive as `peer`, and neither raised
-// prompt.submit. The primary path is the session.receive hook below.
-//   task-notification  PromptOrigin: "A background task's notification".
+// Matcher: derived from type docs. A background task's notification
+// (`task-notification`, PromptOrigin: "A background task's notification") is
+// not matched, so it is neither framed nor muted as a repeat (ADR
+// 2026-12-07-bbs-task-notices-left-alone). It carries a monitor's event, a
+// shell task's end or a background agent's completion, and PromptSubmitInput
+// has no documented field that tells them apart. 0.1.0 to 0.1.5 framed every
+// one as an agent's; before 0.1.5 that was seen live with a monitor's event on
+// 2026-12-06 and a background agent's completion on 2026-12-07. The two
+// branches below are UNVERIFIED, and the secondary path for an agent's
+// message: in agent-notice-log.jsonl (2026-10-24, lines 1-2) a teammate's
+// report and its idle notice both arrived at session.receive as `peer`, and
+// neither raised prompt.submit. The primary path is the session.receive hook
+// below.
 //   peer-send-message  PromptOrigin: "Another session's SendMessage delivery,
 //                      model-authored and framed as a notification".
 //   unclassified       PromptOrigin: "An idle notice or a delivery receipt the
@@ -98,7 +102,6 @@ const TIDY_SECTION = {
 // comes after prompt.submit settled the text"), so every submission counts.
 const isAgentNotice = (e: Frozen<PromptSubmitInput>): boolean => {
   switch (e.origin.kind) {
-    case 'task-notification':
     case 'peer-send-message':
       return true
     case 'unclassified':
@@ -755,21 +758,15 @@ const judgeDelivery = async ($: EngineInterface, e: Frozen<SessionReceiveInput>)
 
 export const register: Register = on => {
   // One hook: the engine refuses a second prompt.submit hook without a
-  // matcher. Part 1, secondary path: frame an agent notice, and mute a
-  // repeated one unless it is a background task's. And name, once, the
-  // teammates whose idle notices were consumed since the last prompt.submit,
-  // and carry the waiting reminder (Part 3), beside the next prompt of any
-  // origin that enters.
+  // matcher. Part 1, secondary path: frame another session's message or an
+  // unstamped meta notice, and mute a repeated one; a background task's notice
+  // is not one (isAgentNotice). And name, once, the teammates whose idle
+  // notices were consumed since the last prompt.submit, and carry the waiting
+  // reminder (Part 3), beside the next prompt of any origin that enters, a
+  // background task's notice included.
   on('prompt.submit', async ($, e, next) => {
     const isNotice = isAgentNotice(e)
-    // A background task's notice is never muted as a repeat (ruled 2026-12-07,
-    // "yes for now", ADR 2026-12-07-bbs-repeated-task-notices-pass): task
-    // notices open `<task-notification>`, so all go by one key, and a monitor's
-    // event repeated twenty minutes later was dropped.
-    const notice =
-      isNotice && e.origin.kind !== 'task-notification'
-        ? { key: agentKeyOf(e.origin.kind, e.text), body: hash(normalise(e.text)) }
-        : undefined
+    const notice = isNotice ? { key: agentKeyOf(e.origin.kind, e.text), body: hash(normalise(e.text)) } : undefined
     if (notice !== undefined && (await read($, lastNotice))[notice.key] === notice.body) {
       return { drop: `quiet-agents: repeat notice from ${notice.key}, muted` }
     }

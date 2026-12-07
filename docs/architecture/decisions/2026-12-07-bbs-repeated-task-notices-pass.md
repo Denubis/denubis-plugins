@@ -3,7 +3,10 @@
 **Status:** Accepted (2026-12-07). Records a human ruling, "yes for now". The words "for
 now" mark it as provisional; the answer does not say what would end it. Applied in
 `denubis-hook-quiet-agents` 0.1.5. The repeat rule for the other agent notices that arrive
-as prompts is unchanged; this ruling does not cover them.
+as prompts is unchanged; this ruling does not cover them. Amended 2026-12-07 by ADR
+[2026-12-07-bbs-task-notices-left-alone](2026-12-07-bbs-task-notices-left-alone.md),
+applied in 0.1.6: a task notice also gets no framing context, and its exemption from the
+repeat rule is now a special case of that record.
 
 ## Authority evidence
 

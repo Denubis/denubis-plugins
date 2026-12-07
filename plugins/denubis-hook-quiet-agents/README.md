@@ -66,19 +66,28 @@ Once Claude Code lists it as idle, it is treated like any other idle agent. Any 
 other than `waiting` leaves a taken-out idle notice standing, because the roster can
 still say `running` when the notice arrives.
 
-**Repeated notices are muted, except a background task's.** An agent notice that arrives
-as a prompt passes with context telling the model that an agent, not the person, started
-the turn, that it gets no reply when it adds nothing new, and to stop an agent whose task
-is complete with TaskStop unless its notification reports it completed, failed or killed,
-when it has already ended. Another session's message,
-or a notice Claude Code queued as meta with no stamp, is dropped instead when its text
-matches the last such notice under the same key (its kind and first line), ignoring
-whitespace. A background task's notice, such as a monitor's event, is never dropped as a
-repeat, for now
-([ruled 2026-12-07](../../docs/architecture/decisions/2026-12-07-bbs-repeated-task-notices-pass.md)).
-Task notices open with the same line, so all of them shared one key, and on
-2026-12-07 a monitor's event that came again twenty minutes after the same text was let
-through was dropped, twice.
+**Agent messages that arrive as prompts are framed, and their repeats muted.** Another
+session's message, or a notice Claude Code queued as meta with no stamp, that arrives as a
+prompt passes with context telling the model that an agent, not the person, started the
+turn, that it gets no reply when it adds nothing new, and to stop an agent whose task is
+complete with TaskStop unless its notification reports it completed, failed or killed,
+when it has already ended. Such a notice is dropped instead when its text matches the last
+such notice under the same key (its kind and first line), ignoring whitespace.
+
+**A background task's notice gets no framing.** A monitor's event or a shell command's
+end that arrives as a prompt passes as it came: the plugin adds no framing context beside
+it and never drops it
+([ruled 2026-12-07](../../docs/architecture/decisions/2026-12-07-bbs-task-notices-left-alone.md)).
+A background agent's completion notice arrives with the same origin, and nothing
+documented tells it apart, so the plugin treats it the same way. That part is the
+assistant's decision, not the ruling, and the person has not approved it. 0.1.0 to 0.1.5
+gave every background task's notice the framing context above, though such a notice can
+arrive inside a turn the person started. Before 0.1.5 that context told the model to stop
+the agent with TaskStop and had no exception for an agent that has already ended, and
+TaskStop on such an agent fails. 0.1.5 added the exception, and has not been seen live.
+The line of agents that went idle and the end-of-turn reminder (below) still ride beside
+the next prompt that enters, whatever its origin, so either can still appear beside a
+background task's notice.
 
 **A hygiene section in the system prompt.** Each system prompt the plugin sees composed
 ends with one section on agents and their notices: stop a finished agent with TaskStop in
@@ -162,7 +171,7 @@ out: the agent's messages and idle notices are handled as an unmuted agent's are
 idle notice with no report before it, which carries the answer of an agent that replied by
 ending its turn, still reaches the model with the prefix, less its last sentence: for a
 muted agent the plugin gives the model no prompt to stop it. That reading of the ruling is
-the assistant's. An agent notice that arrives as a prompt names no agent the plugin can
+the assistant's. A notice framed as it arrives as a prompt names no agent the plugin can
 match, so its context keeps its prompt to stop the agent, in the form above, even for a
 muted agent. `/quiet-agents mute`
 alone lists the muted agents. The mute goes by
@@ -233,7 +242,8 @@ named once more.
   mutes.** In the observations this plugin was built from, teammate reports and idle
   notices arrived as deliveries, not as prompts. A background task's notice was seen
   arriving as a prompt on 2026-12-07, when the rule, which then covered it, dropped a
-  monitor's event twice; 0.1.5 lets such a notice through, which has not been seen live.
+  monitor's event twice; 0.1.5 lets such a notice through, and 0.1.6 also adds no framing
+  context beside it. Neither has been seen live.
   Another session's message and a notice queued as meta with no stamp have not been seen
   on this path, and their matching is derived from the type documentation.
 - **Leaving ended agents out of the reminder has not been seen live.** It ships in
