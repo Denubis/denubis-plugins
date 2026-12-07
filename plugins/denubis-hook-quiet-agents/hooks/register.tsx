@@ -58,25 +58,34 @@ const NOTICE_PREFIX = `${NOTICE_HEAD}${NOTICE_STOP}\n`
 const MUTED_NOTICE_PREFIX = `${NOTICE_HEAD}\n`
 
 // Beside an agent notice that arrives as a prompt. PromptSubmitInput names no
-// agent (its notice origins carry no name or id), so a mute cannot reach
-// this, and it keeps its prompt to stop the agent.
+// agent (its notice origins carry no name or id), so neither a mute nor the
+// agent's listed status can reach this. Its prompt to stop the agent holds
+// for one still running or idle and excepts one that has ended, as a
+// background agent has when its notification arrives (live, 2026-12-07: its
+// notice read `<status>completed</status>`, and TaskStop on it answered "is
+// not running (status: completed)").
 const NOTICE_CONTEXT =
-  "This turn was started by an agent notification, not by the human. If the notification adds nothing the human has not already been told, it gets no reply. Do not restate decisions already pending with the human, do not write 'waiting on you', and do not summarise the agent's work again. If the agent reports its task complete and you have no further work for it, stop it with TaskStop in this turn."
+  "This turn was started by an agent notification, not by the human. If the notification adds nothing the human has not already been told, it gets no reply. Do not restate decisions already pending with the human, do not write 'waiting on you', and do not summarise the agent's work again. If the agent reports its task complete and you have no further work for it, stop it with TaskStop in this turn, unless it has already ended: an agent whose notification reports it completed, failed or killed has nothing left to stop, and TaskStop on it fails."
 
 const idleContext = (names: readonly string[]): string =>
   `quiet-agents: these agents went idle since your last turn, their reports already received: ${names.join(', ')}.`
 
 const TIDY_SECTION = {
   id: 'quiet-agents:tidy',
-  text: 'Agent hygiene: when a subagent or teammate reports its task complete and you have no further work for it, stop it with TaskStop in the same turn you acknowledge it. Do not leave a finished agent idle across a turn boundary. A turn started by an agent notification that carries nothing new gets no reply. Treat notifications as inputs to work, not requests for a conversational reply: reconcile reports and tickets, evaluate deliverables, and continue authorized work. Review new findings or questions even inside a completion report or a closed task. An idle worker with outstanding corrections needs follow-up, not a completion assumption; return verified defects to it under the three-failure stop. Once completion is verified and owed corrections are resolved, close owned workers and stop their unneeded monitors through supported controls. Preserve human peer sessions. An interrupt is not proof of closure; report a missing closure capability once if material. Handle duplicate reports silently, cleaning up the owned worker if its work is already verified complete, and continue work in progress without summarizing it; neither calls for an acknowledgment, count, recap, or one-line status update. Answer explicit human status requests directly. Communicate changed results, consequential corrections, or a necessary human decision. Unchanged open questions and already-processed reports are not news: omit reminders, pointer replies, unrelated old tasks, dispatch recaps, and repeated waiting notices. Ask a human-only question once, stop monitors over idle dependent work, and await the answer. When the human asks for orientation or resumes after a substantial break, state the unresolved decisions and their consequences in full without referring to earlier messages, then ask the first question that needs their answer.',
+  text: 'Agent hygiene: when a subagent or teammate reports its task complete and you have no further work for it, stop it with TaskStop in the same turn you acknowledge it, unless it has already ended: TaskStop cannot act on an agent that completed, failed or was killed. Do not leave a finished agent idle across a turn boundary. A turn started by an agent notification that carries nothing new gets no reply. Treat notifications as inputs to work, not requests for a conversational reply: reconcile reports and tickets, evaluate deliverables, and continue authorized work. Review new findings or questions even inside a completion report or a closed task. An idle worker with outstanding corrections needs follow-up, not a completion assumption; return verified defects to it under the three-failure stop. Once completion is verified and owed corrections are resolved, close owned workers and stop their unneeded monitors through supported controls. Preserve human peer sessions. An interrupt is not proof of closure; report a missing closure capability once if material. Handle duplicate reports silently, cleaning up the owned worker if its work is already verified complete, and continue work in progress without summarizing it; neither calls for an acknowledgment, count, recap, or one-line status update. Answer explicit human status requests directly. Communicate changed results, consequential corrections, or a necessary human decision. Unchanged open questions and already-processed reports are not news: omit reminders, pointer replies, unrelated old tasks, dispatch recaps, and repeated waiting notices. Ask a human-only question once, stop monitors over idle dependent work, and await the answer. When the human asks for orientation or resumes after a substantial break, state the unresolved decisions and their consequences in full without referring to earlier messages, then ask the first question that needs their answer.',
   scope: 'session',
 } as const
 
-// Matcher: derived from type docs; verify against agent-notice-log.jsonl.
-// UNVERIFIED, and the secondary path: in agent-notice-log.jsonl (2026-10-24,
-// lines 1-2) a teammate's report and its idle notice both arrived at
-// session.receive as `peer`, and neither raised prompt.submit. The primary
-// path is the session.receive hook below.
+// Matcher: derived from type docs. The `task-notification` branch is seen
+// live: a monitor's event (2026-12-06, framed; its repeats were dropped under
+// the key `task-notification:54808168`, ADR
+// 2026-12-07-bbs-repeated-task-notices-pass) and a background agent's
+// completion (2026-12-07, framed) arrived here with that origin. The
+// `peer-send-message` and `unclassified` branches are
+// UNVERIFIED, and the secondary path for an agent's message: in
+// agent-notice-log.jsonl (2026-10-24, lines 1-2) a teammate's report and its
+// idle notice both arrived at session.receive as `peer`, and neither raised
+// prompt.submit. The primary path is the session.receive hook below.
 //   task-notification  PromptOrigin: "A background task's notification".
 //   peer-send-message  PromptOrigin: "Another session's SendMessage delivery,
 //                      model-authored and framed as a notification".
@@ -192,6 +201,16 @@ const isLeftover = (agent: AgentInfo): boolean =>
 
 const leftovers = (agents: readonly AgentInfo[]): AgentInfo[] => agents.filter(isLeftover)
 
+// Ended, by AgentStatus: "Ended is `completed`, `failed` or `killed`
+// (stopped)". TaskStop cannot act on such an agent: it answers "Task <id> is
+// not running (status: completed)" (live, 2026-11-08 and 2026-12-07). So the
+// reminder names none for a stop (ruled 2026-12-07). `/tidy` still calls
+// TaskStop on a completed or failed agent; an error answer puts it under
+// "failed" (not seen live).
+const ENDED: readonly AgentStatus[] = ['completed', 'failed', 'killed']
+
+const hasEnded = (agent: AgentInfo): boolean => ENDED.includes(agent.status)
+
 // The name both sources share. The mailbox stamps `origin.teammate`, the
 // member's name in its team; a listed teammate's `name` is "its name in the
 // team" and its `teammateId` is `<name>@<team>`. An agent with no name goes
@@ -209,15 +228,16 @@ const nameOf = (agent: AgentInfo): string =>
 const waitingNames = (agents: readonly AgentInfo[]): Set<string> =>
   new Set(agents.filter(agent => agent.status === 'waiting').map(nameOf))
 
-// An agent the reminder names: idle, done or failed by its roster word, or
-// idle by its consumed notice (one of `idle`) and not `waiting`. A turn end
-// goes by it, and so does the reminder as it rides. So at ride time an agent
-// now `waiting`, or no longer idle, done or failed by its roster word, waits
-// for its next stop, unless its consumed notice stands: one woken on its own
-// after that notice and listed `running` is still named, as at a turn end,
-// since the roster can lag the notice.
+// An agent the reminder names: one not ended, idle by its roster word or by
+// its consumed notice (one of `idle`) and not `waiting`. An ended agent is
+// never named, whatever its notice: TaskStop cannot act on it (ruled
+// 2026-12-07). A turn end goes by it, and so does the reminder as it rides.
+// So at ride time an agent now `waiting` or ended, or no longer idle by its
+// roster word, waits for its next stop, unless its consumed notice stands:
+// one woken on its own after that notice and listed `running` is still named,
+// as at a turn end, since the roster can lag the notice.
 const isToName = (agent: AgentInfo, idle: readonly string[]): boolean =>
-  isLeftover(agent) || (agent.status !== 'waiting' && idle.includes(nameOf(agent)))
+  !hasEnded(agent) && (isLeftover(agent) || (agent.status !== 'waiting' && idle.includes(nameOf(agent))))
 
 // The names of the listed agents the person muted.
 const mutedNames = (agents: readonly AgentInfo[], ids: MutedAgents): Set<string> =>
@@ -512,7 +532,7 @@ const quietAgentsCommand = async ($: EngineInterface, args: string): Promise<str
 // for the person to the question zone (denubis-hook-question-zone) in place
 // of the open-questions file. One line, so it can lead a delivery.
 const reminderText = (entries: ReminderNote): string =>
-  `quiet-agents: idle or finished agents: ${[...new Set(entries.map(entry => entry.name))].sort().join(', ')}. Stop each with TaskStop, unless its work is unfinished: then continue it instead. Ask the person any question through the question zone's mcp__denubis-hook-question-zone__ask tool, never in chat.`
+  `quiet-agents: idle agents: ${[...new Set(entries.map(entry => entry.name))].sort().join(', ')}. Stop each with TaskStop, unless its work is unfinished: then continue it instead. Ask the person any question through the question zone's mcp__denubis-hook-question-zone__ask tool, never in chat.`
 
 const sameNames = (a: readonly string[], b: readonly string[]): boolean =>
   a.length === b.length && a.every((name, i) => name === b[i])
@@ -735,14 +755,21 @@ const judgeDelivery = async ($: EngineInterface, e: Frozen<SessionReceiveInput>)
 
 export const register: Register = on => {
   // One hook: the engine refuses a second prompt.submit hook without a
-  // matcher. Part 1, secondary path: mute a repeated notice, frame a new one.
-  // And name, once, the teammates whose idle notices were consumed since the
-  // last prompt.submit, and carry the waiting reminder (Part 3), beside the
-  // next prompt of any origin that enters.
+  // matcher. Part 1, secondary path: frame an agent notice, and mute a
+  // repeated one unless it is a background task's. And name, once, the
+  // teammates whose idle notices were consumed since the last prompt.submit,
+  // and carry the waiting reminder (Part 3), beside the next prompt of any
+  // origin that enters.
   on('prompt.submit', async ($, e, next) => {
-    const notice = isAgentNotice(e)
-      ? { key: agentKeyOf(e.origin.kind, e.text), body: hash(normalise(e.text)) }
-      : undefined
+    const isNotice = isAgentNotice(e)
+    // A background task's notice is never muted as a repeat (ruled 2026-12-07,
+    // "yes for now", ADR 2026-12-07-bbs-repeated-task-notices-pass): task
+    // notices open `<task-notification>`, so all go by one key, and a monitor's
+    // event repeated twenty minutes later was dropped.
+    const notice =
+      isNotice && e.origin.kind !== 'task-notification'
+        ? { key: agentKeyOf(e.origin.kind, e.text), body: hash(normalise(e.text)) }
+        : undefined
     if (notice !== undefined && (await read($, lastNotice))[notice.key] === notice.body) {
       return { drop: `quiet-agents: repeat notice from ${notice.key}, muted` }
     }
@@ -755,7 +782,7 @@ export const register: Register = on => {
     const skipped = new Set([...waitingNames(agents), ...mutedNames(agents, await read($, muted))])
     const idle = taken.filter(name => !skipped.has(name))
     const added = [
-      ...(notice === undefined ? [] : [NOTICE_CONTEXT]),
+      ...(isNotice ? [NOTICE_CONTEXT] : []),
       ...(idle.length === 0 ? [] : [idleContext(idle)]),
       ...(riding.entries.length === 0 ? [] : [reminderText(riding.entries)]),
     ]
@@ -848,7 +875,7 @@ export const register: Register = on => {
     }
   })
 
-  // Part 3: the reminder about idle or finished agents, and visibility.
+  // Part 3: the reminder about idle agents, and visibility.
   // Nothing here stops an agent unasked, or starts a turn: the agents a turn
   // end names wait for the next message (ruled 2026-11-15).
   on('turn.complete', async ($, e, next) => {

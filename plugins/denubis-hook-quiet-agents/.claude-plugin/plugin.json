@@ -1,7 +1,7 @@
 {
   "name": "denubis-hook-quiet-agents",
-  "version": "0.1.4",
-  "description": "Takes a teammate's idle notice once its report arrived, mutes repeated agent notices, frames agent-started turns, shows idle agents, reminds the model on the next message, once per agent, to stop idle or finished agents, adds /tidy to stop them, and /quiet-agents mute to silence an agent you keep",
+  "version": "0.1.5",
+  "description": "Takes a teammate's idle notice once its report arrived, mutes repeated agent notices other than background-task notices, frames agent-started turns, shows idle agents, reminds the model on the next message, once per agent, to stop idle agents (never one that has already ended), adds /tidy to stop them, and /quiet-agents mute to silence an agent you keep",
   "author": {
     "name": "Brian Ballsun-Stanton",
     "github": "denubis"

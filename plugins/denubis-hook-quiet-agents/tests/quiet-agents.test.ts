@@ -17,9 +17,10 @@ const NAMES_TASKSTOP = expect.stringContaining('TaskStop')
 const NOTICE =
   '<task-notification>\n<task-id>a1</task-id>\n<status>completed</status>\n</task-notification>'
 
-// FNV-1a (32 bits, over UTF-16 code units) of the first line,
-// "<task-notification>", computed outside this module with Python.
-const NOTICE_KEY = 'task-notification:54808168'
+// The key NOTICE goes by under an origin kind: the kind and the FNV-1a hash
+// (32 bits, over UTF-16 code units) of its first line, "<task-notification>",
+// computed outside this module with Python.
+const noticeKey = (kind: string): string => `${kind}:54808168`
 
 type Entered = { text: string; context: readonly string[] | undefined }
 
@@ -42,26 +43,45 @@ const notice = (text: string, origin: PromptSubmitInput['origin']): PromptSubmit
 
 const typed = (text: string): PromptSubmitInput => ({ text, wait: false, origin: { kind: 'composer' } })
 
-test('two identical notices: the first passes with the context, the repeat is muted', async ($, on) => {
+// A background task's notice is never muted as a repeat (ruled 2026-12-07, ADR
+// 2026-12-07-bbs-repeated-task-notices-pass): a monitor that reports the same
+// line twenty minutes apart reports two events.
+test('two identical background-task notices both pass, each with the context', async ($, on) => {
   const entered = engineTakesPrompts(on)
 
   const first = await $.prompt.submit(notice(NOTICE, { kind: 'task-notification' }))
-  // The same body with its whitespace changed is the same notice.
-  const repeat = await $.prompt.submit(
-    notice(`  ${NOTICE.replaceAll('\n', '\n   ')}\n`, { kind: 'task-notification' }),
-  )
+  const again = await $.prompt.submit(notice(NOTICE, { kind: 'task-notification' }))
 
   expect(first.drop).toBeUndefined()
-  expect(entered).toEqual([{ text: NOTICE, context: [NAMES_TASKSTOP] }])
-  expect(repeat.drop).toBe(`quiet-agents: repeat notice from ${NOTICE_KEY}, muted`)
+  expect(again.drop).toBeUndefined()
+  expect(entered).toEqual([
+    { text: NOTICE, context: [NAMES_TASKSTOP] },
+    { text: NOTICE, context: [NAMES_TASKSTOP] },
+  ])
 })
+
+// The ruling leaves another session's message, and an unstamped meta notice,
+// muted on repeat.
+for (const kind of ['peer-send-message', 'unclassified'] as const) {
+  test(`two ${kind} notices alike but for whitespace: the first passes with the context, the repeat is muted`, async ($, on) => {
+    const entered = engineTakesPrompts(on)
+
+    const first = await $.prompt.submit(notice(NOTICE, { kind }))
+    // The same body with its whitespace changed is the same notice.
+    const repeat = await $.prompt.submit(notice(`  ${NOTICE.replaceAll('\n', '\n   ')}\n`, { kind }))
+
+    expect(first.drop).toBeUndefined()
+    expect(entered).toEqual([{ text: NOTICE, context: [NAMES_TASKSTOP] }])
+    expect(repeat.drop).toBe(`quiet-agents: repeat notice from ${noticeKey(kind)}, muted`)
+  })
+}
 
 test('a changed notice under the same key passes again with the context', async ($, on) => {
   const entered = engineTakesPrompts(on)
   const changed = NOTICE.replace('completed', 'failed')
 
-  await $.prompt.submit(notice(NOTICE, { kind: 'task-notification' }))
-  const second = await $.prompt.submit(notice(changed, { kind: 'task-notification' }))
+  await $.prompt.submit(notice(NOTICE, { kind: 'peer-send-message' }))
+  const second = await $.prompt.submit(notice(changed, { kind: 'peer-send-message' }))
 
   expect(second.drop).toBeUndefined()
   expect(entered).toEqual([
@@ -113,9 +133,9 @@ test('a notice the engine dropped is not remembered, so its repeat passes', asyn
     return { text: e.text, context: e.context, origin: e.origin }
   })
 
-  const first = await $.prompt.submit(notice(NOTICE, { kind: 'task-notification' }))
+  const first = await $.prompt.submit(notice(NOTICE, { kind: 'peer-send-message' }))
   isEngineDropping = false
-  const repeat = await $.prompt.submit(notice(NOTICE, { kind: 'task-notification' }))
+  const repeat = await $.prompt.submit(notice(NOTICE, { kind: 'peer-send-message' }))
 
   expect(first.drop).toBe('a Stop stands')
   expect(repeat.drop).toBeUndefined()
@@ -511,13 +531,13 @@ test('a muted repeat notice leaves the names for the next prompt', async ($, on)
   engine(on)
   const entered = engineTakesPrompts(on)
 
-  await $.prompt.submit(notice(NOTICE, { kind: 'task-notification' }))
+  await $.prompt.submit(notice(NOTICE, { kind: 'peer-send-message' }))
   await $.session.receive(fromTeammate('researcher', REPORT))
   await $.session.receive(fromTeammate('researcher', IDLE))
-  const muted = await $.prompt.submit(notice(NOTICE, { kind: 'task-notification' }))
+  const muted = await $.prompt.submit(notice(NOTICE, { kind: 'peer-send-message' }))
   await $.prompt.submit(typed('carry on'))
 
-  expect(muted.drop).toBe(`quiet-agents: repeat notice from ${NOTICE_KEY}, muted`)
+  expect(muted.drop).toBe(`quiet-agents: repeat notice from ${noticeKey('peer-send-message')}, muted`)
   expect(entered).toEqual([
     { text: NOTICE, context: [NAMES_TASKSTOP] },
     { text: 'carry on', context: [idleContext('researcher')] },
@@ -733,7 +753,7 @@ test('the main loop’s turn end shows the idle names with the done and failed c
   ])
 })
 
-test('the main loop’s turn end names each idle or finished agent once, in a reminder on the next prompt', async ($, on) => {
+test('the main loop’s turn end names each idle agent once, in a reminder on the next prompt', async ($, on) => {
   const { prompts, reminders, endTurn } = turnEngine(on, [
     { ...agent('a1', 'researcher', 'idle'), teammateId: 'researcher@quiet' },
     agent('a3', 'scout', 'completed'),
@@ -742,6 +762,7 @@ test('the main loop’s turn end names each idle or finished agent once, in a re
     agent('a6', 'drafter', 'killed'),
   ])
   // researcher is idle on both sources; builder by its consumed notice alone.
+  // scout, tester and drafter have ended, so none is named (ruled 2026-12-07).
   await $.session.receive(fromTeammate('researcher', REPORT))
   await $.session.receive(fromTeammate('researcher', IDLE))
   await $.session.receive(fromTeammate('builder', REPORT))
@@ -750,14 +771,33 @@ test('the main loop’s turn end names each idle or finished agent once, in a re
   await endTurn($, 't1')
 
   expect(reminders.map(r => ({ names: named(r.text), rodeOn: r.rodeOn }))).toEqual([
-    { names: ['builder', 'researcher', 'scout', 'tester'], rodeOn: NEXT },
+    { names: ['builder', 'researcher'], rodeOn: NEXT },
   ])
   // The person's prompt alone entered, as typed.
   expect(prompts).toEqual([{ text: NEXT, origin: { kind: 'composer' } }])
 })
 
+// Ruled 2026-12-07 (ADR 2026-12-07-bbs-no-stop-prompt-for-ended-agents): an
+// agent that has ended cannot be stopped (TaskStop answers "Task … is not
+// running (status: completed)"), so the reminder does not name one for a stop.
+// drafter is idle by its consumed notice alone, and listed as stopped.
+test('the reminder names no agent listed as completed, failed or killed; an idle one is still named', async ($, on) => {
+  const { reminders, endTurn } = turnEngine(on, [
+    agent('a1', 'researcher', 'idle'),
+    agent('a3', 'scout', 'completed'),
+    agent('a4', 'tester', 'failed'),
+    agent('a6', 'drafter', 'killed'),
+  ])
+  await $.session.receive(fromTeammate('drafter', REPORT))
+  await $.session.receive(fromTeammate('drafter', idleNotice('drafter', 'done')))
+
+  await endTurn($, 't1')
+
+  expect(reminders.map(r => named(r.text))).toEqual([['researcher']])
+})
+
 test('a turn end submits no prompt; the reminder rides once, on the next prompt', async ($, on) => {
-  const { prompts, reminders } = turnEngine(on, [agent('a3', 'scout', 'completed')])
+  const { prompts, reminders } = turnEngine(on, [agent('a3', 'scout', 'idle')])
 
   await $.turn.complete(TURN_END)
   await $.prompt.submit(typed('carry on'))
@@ -816,7 +856,7 @@ test('an agent the reminder named on a delivery is left out of the next prompt�
 
 test('the reminder rides once, as a leading line, on the next delivery to the main conversation', async ($, on) => {
   const { queued, reminders } = turnEngine(on, [
-    agent('a3', 'scout', 'completed'),
+    agent('a3', 'scout', 'idle'),
     agent('a1', 'researcher', 'running'),
   ])
 
@@ -839,7 +879,7 @@ test('the reminder rides once, as a leading line, on the next delivery to the ma
 test('an idle notice that prompts a stop of its agent carries no reminder naming that agent; the others ride on it', async ($, on) => {
   const { queued, reminders } = turnEngine(on, [
     agent('a1', 'researcher', 'idle'),
-    agent('a3', 'scout', 'completed'),
+    agent('a3', 'scout', 'idle'),
   ])
   const firstAnswer = idleNotice('researcher', 'pong')
   const secondAnswer = idleNotice('researcher', 'pong again')
@@ -863,7 +903,7 @@ test('an idle notice that prompts a stop of its agent carries no reminder naming
 })
 
 test('a delivery not from an agent is queued as it came; the waiting reminder rides on the next prompt', async ($, on) => {
-  const { queued, reminders } = turnEngine(on, [agent('a3', 'scout', 'completed')])
+  const { queued, reminders } = turnEngine(on, [agent('a3', 'scout', 'idle')])
 
   await $.turn.complete(TURN_END)
   // The person's own words, from a Remote Control client and from Slack.
@@ -879,7 +919,7 @@ test('a delivery not from an agent is queued as it came; the waiting reminder ri
 
 test('a delivery taken out carries no reminder; the next message does', async ($, on) => {
   const { queued, reminders } = turnEngine(on, [
-    agent('a3', 'scout', 'completed'),
+    agent('a3', 'scout', 'idle'),
     agent('a1', 'researcher', 'running'),
   ])
   await $.session.receive(fromTeammate('researcher', REPORT))
@@ -898,7 +938,7 @@ test('a delivery taken out carries no reminder; the next message does', async ($
 
 test('a delivery taken out beneath the plugin leaves the reminder for the next message', async ($, on) => {
   // The engine's stand-ins written out: turnEngine's queues every delivery.
-  on('agent.list', () => ({ value: [agent('a3', 'scout', 'completed'), agent('a1', 'researcher', 'running')] }))
+  on('agent.list', () => ({ value: [agent('a3', 'scout', 'idle'), agent('a1', 'researcher', 'running')] }))
   on('session.receive', () => ({ consumed: 'taken out beneath' }))
   on('ui.status', () => ({ value: undefined }))
   on('turn.complete', (_, e) => ({ text: e.answer }))
@@ -919,7 +959,7 @@ test('a delivery taken out beneath the plugin leaves the reminder for the next m
 })
 
 test('an agent the main conversation messages before the reminder rides is left out of it', async ($, on) => {
-  const { reminders } = turnEngine(on, [agent('a1', 'researcher', 'idle'), agent('a3', 'scout', 'completed')])
+  const { reminders } = turnEngine(on, [agent('a1', 'researcher', 'idle'), agent('a3', 'scout', 'idle')])
 
   await $.turn.complete(TURN_END)
   await $.session.send(mainSends('researcher', 'Now fix the tests.'))
@@ -945,8 +985,20 @@ test('an agent working again when the next message comes waits in the reminder u
   ])
 })
 
+test('an agent named while idle that has ended when the next message comes is not named for a stop', async ($, on) => {
+  const agents = [agent('a1', 'researcher', 'idle'), agent('a2', 'helper', 'idle')]
+  const { reminders } = turnEngine(on, agents)
+
+  await $.turn.complete(TURN_END)
+  // researcher's task ended before the person typed.
+  agents.splice(0, 1, agent('a1', 'researcher', 'completed'))
+  await $.prompt.submit(typed('carry on'))
+
+  expect(reminders.map(r => named(r.text))).toEqual([['helper']])
+})
+
 test('an agent already named is not named again; a newcomer is named alone', async ($, on) => {
-  const agents = [agent('a1', 'researcher', 'idle'), agent('a3', 'scout', 'completed')]
+  const agents = [agent('a1', 'researcher', 'idle'), agent('a3', 'scout', 'idle')]
   const { reminders, endTurn } = turnEngine(on, agents)
 
   await endTurn($, 't1')
@@ -959,7 +1011,7 @@ test('an agent already named is not named again; a newcomer is named alone', asy
 })
 
 test('an agent leaving those already named raises no reminder', async ($, on) => {
-  const agents = [agent('a1', 'researcher', 'idle'), agent('a3', 'scout', 'completed')]
+  const agents = [agent('a1', 'researcher', 'idle'), agent('a3', 'scout', 'idle')]
   const { reminders, endTurn } = turnEngine(on, agents)
 
   await endTurn($, 't1')
@@ -986,7 +1038,7 @@ test('an agent that works and goes idle again on its own is not named again', as
 })
 
 test('a message from the main conversation lets an agent be named once more when it next stops', async ($, on) => {
-  const agents = [agent('a1', 'researcher', 'idle'), agent('a3', 'scout', 'completed')]
+  const agents = [agent('a1', 'researcher', 'idle'), agent('a3', 'scout', 'idle')]
   const { reminders, endTurn } = turnEngine(on, agents)
 
   await endTurn($, 't1')
@@ -995,7 +1047,7 @@ test('a message from the main conversation lets an agent be named once more when
   await $.session.send(mainSends('a3', 'Check the fix.'))
   agents.splice(0, agents.length, agent('a1', 'researcher', 'running'), agent('a3', 'scout', 'running'))
   await endTurn($, 't2')
-  agents.splice(0, agents.length, agent('a1', 'researcher', 'idle'), agent('a3', 'scout', 'completed'))
+  agents.splice(0, agents.length, agent('a1', 'researcher', 'idle'), agent('a3', 'scout', 'idle'))
   await endTurn($, 't3')
   await endTurn($, 't4')
 
@@ -1006,7 +1058,7 @@ test('a message from the main conversation lets an agent be named once more when
 })
 
 test('a message to one named agent leaves the others kept', async ($, on) => {
-  const agents = [agent('a1', 'researcher', 'idle'), agent('a3', 'scout', 'completed')]
+  const agents = [agent('a1', 'researcher', 'idle'), agent('a3', 'scout', 'idle')]
   const { reminders, endTurn } = turnEngine(on, agents)
 
   await endTurn($, 't1')
@@ -1065,7 +1117,7 @@ test('a reminder still waiting outlasts the next turn end, and rides once', asyn
 })
 
 test('a new agent under the name of one already named is named', async ($, on) => {
-  const agents = [agent('a1', 'researcher', 'completed')]
+  const agents = [agent('a1', 'researcher', 'idle')]
   const { reminders, endTurn } = turnEngine(on, agents)
 
   await endTurn($, 't1')
@@ -1085,14 +1137,16 @@ const pluginAgent = (id: string, status: AgentInfo['status']): AgentInfo => ({
   spawnedBy: 'denubis-hook-question-zone',
 })
 
-test('a finished agent a plugin started is not named in the reminder', async ($, on) => {
-  const agents = [pluginAgent('a-check-1', 'completed')]
+// Idle, not finished: a finished one has ended, and is not named for that
+// alone (ruled 2026-12-07).
+test('an idle agent a plugin started is not named in the reminder', async ($, on) => {
+  const agents = [pluginAgent('a-check-1', 'idle')]
   const { reminders, endTurn } = turnEngine(on, agents)
 
   await endTurn($, 't1')
   expect(reminders).toEqual([])
 
-  agents.push(agent('a3', 'scout', 'completed'))
+  agents.push(agent('a3', 'scout', 'idle'))
   await endTurn($, 't2')
   expect(reminders.map(r => r.text.includes('a-check-1'))).toEqual([false])
   expect(reminders.map(r => named(r.text))).toEqual([['scout']])
@@ -1131,12 +1185,12 @@ test('an idle teammate no longer listed leaves the status line and the next remi
   await $.session.receive(fromTeammate('researcher', IDLE))
 
   await endTurn($, 't1')
-  // Stopped, and dropped from the list; a finished subagent is listed.
-  agents.splice(0, agents.length, agent('a3', 'scout', 'completed'))
+  // Stopped, and dropped from the list; another idle agent is listed.
+  agents.splice(0, agents.length, agent('a3', 'scout', 'idle'))
   await endTurn($, 't2')
 
   expect(reminders.map(r => named(r.text))).toEqual([['researcher'], ['scout']])
-  expect(statuses.at(-1)).toBe('agents: 1 done')
+  expect(statuses.at(-1)).toBe('agents idle: scout')
 })
 
 test('a subagent’s turn end names no one and writes no state', async ($, on) => {
@@ -1351,24 +1405,24 @@ test('the next prompt’s idle line leaves out a muted agent', async ($, on) => 
 })
 
 test('a muted agent is left out of the reminder, and is named once after it is unmuted', async ($, on) => {
-  const agents = [agent('a1', 'shepherd', 'idle'), agent('a3', 'scout', 'completed')]
+  const agents = [agent('a1', 'shepherd', 'idle'), agent('a3', 'scout', 'idle')]
   const { statuses, reminders, endTurn } = turnEngine(on, agents)
   quietAgentsCommand(on)
 
   await quietAgents($, 'mute shepherd')
   await endTurn($, 't1')
   expect(reminders.map(r => named(r.text))).toEqual([['scout']])
-  expect(statuses.at(-1)).toBe('agents muted: shepherd; 1 done')
+  expect(statuses.at(-1)).toBe('agents idle: scout; muted: shepherd')
 
   await quietAgents($, 'unmute shepherd')
   await endTurn($, 't2')
   await endTurn($, 't3')
   expect(reminders.map(r => named(r.text))).toEqual([['scout'], ['shepherd']])
-  expect(statuses.at(-1)).toBe('agents idle: shepherd; 1 done')
+  expect(statuses.at(-1)).toBe('agents idle: scout, shepherd')
 })
 
 test('an agent muted while its reminder waits is left out of it until it is unmuted', async ($, on) => {
-  const { reminders } = turnEngine(on, [agent('a1', 'shepherd', 'idle'), agent('a3', 'scout', 'completed')])
+  const { reminders } = turnEngine(on, [agent('a1', 'shepherd', 'idle'), agent('a3', 'scout', 'idle')])
   quietAgentsCommand(on)
 
   await $.turn.complete(TURN_END)
@@ -1405,7 +1459,7 @@ test('a mute is tied to the agent, not its name, and ends once the agent leaves 
 })
 
 test('a mute ends when the agent is stopped, so the agent resumed under its id is named and not shown muted', async ($, on) => {
-  const agents = [agent('a1', 'shepherd', 'idle'), agent('a3', 'scout', 'completed')]
+  const agents = [agent('a1', 'shepherd', 'idle'), agent('a3', 'scout', 'idle')]
   const { statuses, reminders, endTurn } = turnEngine(on, agents)
   quietAgentsCommand(on)
 
@@ -1419,7 +1473,7 @@ test('a mute ends when the agent is stopped, so the agent resumed under its id i
   await endTurn($, 't3')
 
   expect(reminders.map(r => named(r.text))).toEqual([['scout'], ['shepherd']])
-  expect(statuses.at(-1)).toBe('agents idle: shepherd; 1 done')
+  expect(statuses.at(-1)).toBe('agents idle: scout, shepherd')
 })
 
 test('muting a name no agent has mutes nothing; mute alone lists the muted agents', async ($, on) => {
@@ -1467,7 +1521,7 @@ test('/tidy leaves a muted agent alone', async ($, on) => {
 })
 
 test('a turn the person interrupted or an error ended names no one; the next answered turn does', async ($, on) => {
-  const { reminders, endTurn } = turnEngine(on, [agent('a3', 'scout', 'completed')])
+  const { reminders, endTurn } = turnEngine(on, [agent('a3', 'scout', 'idle')])
 
   await $.turn.complete({ ...TURN_END, turnId: 't1', reason: 'aborted', isAborted: true })
   await $.turn.complete({ ...TURN_END, turnId: 't2', reason: 'error' })
@@ -1481,7 +1535,11 @@ test('a turn the person interrupted or an error ended names no one; the next ans
 })
 
 test('a refused turn names no one either; each unanswered end still sets the status line', async ($, on) => {
-  const { statuses, reminders, endTurn } = turnEngine(on, [agent('a3', 'scout', 'completed')])
+  // scout, ended, is counted; researcher, idle, is the agent to name.
+  const { statuses, reminders, endTurn } = turnEngine(on, [
+    agent('a3', 'scout', 'completed'),
+    agent('a1', 'researcher', 'idle'),
+  ])
 
   await $.turn.complete({
     ...TURN_END,
@@ -1497,7 +1555,7 @@ test('a refused turn names no one either; each unanswered end still sets the sta
 
   await endTurn($, 't4')
   expect(reminders.map(r => ({ names: named(r.text), rodeOn: r.rodeOn }))).toEqual([
-    { names: ['scout'], rodeOn: NEXT },
+    { names: ['researcher'], rodeOn: NEXT },
   ])
 })
 
@@ -1506,15 +1564,17 @@ test('an unanswered turn end still drops a stopped teammate from the status line
   const { statuses, reminders, endTurn } = turnEngine(on, agents)
   await $.session.receive(fromTeammate('researcher', REPORT))
   await $.session.receive(fromTeammate('researcher', IDLE))
-  // Stopped, and dropped from the list; a finished subagent is listed.
-  agents.splice(0, agents.length, agent('a3', 'scout', 'completed'))
+  // Stopped, and dropped from the list; a finished subagent and an idle
+  // agent are listed.
+  agents.splice(0, agents.length, agent('a3', 'scout', 'completed'), agent('a2', 'helper', 'idle'))
 
   await $.turn.complete({ ...TURN_END, turnId: 't1', reason: 'aborted', isAborted: true })
   expect(statuses.at(-1)).toBe('agents: 1 done')
   await $.prompt.submit(typed(NEXT))
   expect(reminders).toEqual([])
 
-  // The unanswered end recorded no names: the next answered end names it.
+  // The unanswered end recorded no names: the next answered end names the
+  // idle one.
   await endTurn($, 't2')
-  expect(reminders.map(r => named(r.text))).toEqual([['scout']])
+  expect(reminders.map(r => named(r.text))).toEqual([['helper']])
 })

@@ -103,6 +103,10 @@ and consequences section. One ADR per decision.
   (amends, for Codex, item 5 of 2026-11-23-bbs-question-search-runs-after-queueing and item 6 of 2026-11-08-bbs-questions-go-in-question-zone)
 - [2026-11-24-bbs-compact-nag-compaction-is-not-a-pause — A session compact-nag compacts says in its handover reply that it will carry on by itself, and no resume prompt is sent once another turn has begun](2026-11-24-bbs-compact-nag-compaction-is-not-a-pause.md)
   (proposed; amends 2026-11-16-bbs-compact-nag-resumes-after-its-compaction)
+- [2026-12-07-bbs-repeated-task-notices-pass — quiet-agents never drops a background task's notice as a repeat; another session's message and an unstamped meta notice are still muted on repeat](2026-12-07-bbs-repeated-task-notices-pass.md)
+  (provisional: ruled "yes for now")
+- [2026-12-07-bbs-no-stop-prompt-for-ended-agents — quiet-agents' reminder names no agent Claude Code lists as completed, failed or killed, and the notice context and system-prompt section except an ended agent](2026-12-07-bbs-no-stop-prompt-for-ended-agents.md)
+  (ruled "I don't know? but yes, …"; narrows which agents 2026-11-15-bbs-quiet-agents-names-agents-once's reminder names)
 
 ## Status lifecycle
 

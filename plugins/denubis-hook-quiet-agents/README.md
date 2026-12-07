@@ -66,15 +66,24 @@ Once Claude Code lists it as idle, it is treated like any other idle agent. Any 
 other than `waiting` leaves a taken-out idle notice standing, because the roster can
 still say `running` when the notice arrives.
 
-**Repeated notices are muted.** An agent notice that arrives as a prompt, such as a
-background task's notification, is dropped when its text matches the last notice under
-the same key, ignoring whitespace. A new or changed notice passes with context telling the
-model that an agent, not the person, started the turn, and that it gets no reply when it
-adds nothing new.
+**Repeated notices are muted, except a background task's.** An agent notice that arrives
+as a prompt passes with context telling the model that an agent, not the person, started
+the turn, that it gets no reply when it adds nothing new, and to stop an agent whose task
+is complete with TaskStop unless its notification reports it completed, failed or killed,
+when it has already ended. Another session's message,
+or a notice Claude Code queued as meta with no stamp, is dropped instead when its text
+matches the last such notice under the same key (its kind and first line), ignoring
+whitespace. A background task's notice, such as a monitor's event, is never dropped as a
+repeat, for now
+([ruled 2026-12-07](../../docs/architecture/decisions/2026-12-07-bbs-repeated-task-notices-pass.md)).
+Task notices open with the same line, so all of them shared one key, and on
+2026-12-07 a monitor's event that came again twenty minutes after the same text was let
+through was dropped, twice.
 
 **A hygiene section in the system prompt.** Each system prompt the plugin sees composed
 ends with one section on agents and their notices: stop a finished agent with TaskStop in
-the same turn you acknowledge it, give an agent notice that carries nothing new no reply,
+the same turn you acknowledge it, unless it has already ended (completed, failed or
+killed), give an agent notice that carries nothing new no reply,
 treat notices as inputs to work rather than requests for a reply, follow up and close
 workers once their work is verified, and tell the person only changed results,
 consequential corrections or a decision they must make. An in-process
@@ -90,8 +99,10 @@ takes an agent off the list, and at the end of each turn of the main conversatio
 because it was stopped, drops off at the next turn end.
 
 **The end-of-turn reminder.** At the end of a main-conversation turn, the plugin
-gathers the idle teammates and every listed agent that is idle, completed or failed,
-leaving out any agent a plugin started (such as question-zone's checkers), which is the
+gathers the idle teammates and every listed agent that is idle. It leaves out any agent
+listed as completed, failed or killed, which has already ended and which TaskStop cannot
+act on ([ruled 2026-12-07](../../docs/architecture/decisions/2026-12-07-bbs-no-stop-prompt-for-ended-agents.md)),
+any agent a plugin started (such as question-zone's checkers), which is the
 plugin's to manage, any agent listed as `waiting`, and any muted agent. The agents in that
 set that no turn end has named yet wait for the next message to the main conversation; the
 plugin starts no turn of its own
@@ -103,7 +114,7 @@ Slack, is queued as it came, so no plugin text is written into your words, and t
 reminder waits:
 
 ```text
-quiet-agents: idle or finished agents: <names>. Stop each with TaskStop, unless its work is unfinished: then continue it instead. Ask the person any question through the question zone's mcp__denubis-hook-question-zone__ask tool, never in chat.
+quiet-agents: idle agents: <names>. Stop each with TaskStop, unless its work is unfinished: then continue it instead. Ask the person any question through the question zone's mcp__denubis-hook-question-zone__ask tool, never in chat.
 ```
 
 A message that does not go in, a prompt that is dropped or a delivery that is taken out,
@@ -111,12 +122,12 @@ leaves the reminder for the one after. An agent it names is not named again on t
 of agents that went idle (above). An idle notice queued with its own prompt to stop that
 agent carries no reminder naming that agent: the reminder leading it names only the
 others due, and that agent waits in it for the next message. As it rides, it names only the agents still listed,
-still idle or finished by the rule a turn end uses, not muted, and not messaged by the
-main conversation since. So an agent listed as `waiting` by then, a muted one, and one no
-longer listed as idle, completed or failed wait in the reminder until they stop again or
+still idle by the rule a turn end uses, not muted, and not messaged by the
+main conversation since. So an agent listed as `waiting` or as ended by then, a muted one,
+and one no longer listed as idle wait in the reminder until they stop again or
 are unmuted. The rule has one limit: an agent whose idle notice the plugin took out still
 counts as idle while it is listed as `running`, because the roster can lag the notice, so
-one that woke on its own after that notice is still named. A finished agent is not
+one that woke on its own after that notice is still named. An idle agent is not
 prompted for a stop until something else wakes the session.
 
 A teammate in a terminal pane of its own is listed as `running` or `idle` by what it last
@@ -127,7 +138,7 @@ or monitors still run.
 treated as kept, and later reminders leave it out. Its waking and going idle again on its
 own does not bring it back, and neither do other agents joining or leaving the set; an
 agent leaving adds nothing to the reminder. When the main conversation next sends that agent a
-message, it has new work, so its next idle or finished state is named once more. If Claude
+message, it has new work, so its next idle state is named once more. If Claude
 Code cannot list its agents at that moment, the message is not matched to the agent, and
 its next stop is not named. The record holds
 agent ids, not names, so a new agent that takes a named agent's name is named. A kept
@@ -152,7 +163,8 @@ idle notice with no report before it, which carries the answer of an agent that 
 ending its turn, still reaches the model with the prefix, less its last sentence: for a
 muted agent the plugin gives the model no prompt to stop it. That reading of the ruling is
 the assistant's. An agent notice that arrives as a prompt names no agent the plugin can
-match, so its context keeps that sentence even for a muted agent. `/quiet-agents mute`
+match, so its context keeps its prompt to stop the agent, in the form above, even for a
+muted agent. `/quiet-agents mute`
 alone lists the muted agents. The mute goes by
 the agent's id, so a new agent under the same name is not muted, and neither is a stopped
 agent later resumed under its id. Only you can mute: the
@@ -160,9 +172,11 @@ model has no tool for it
 ([ruled 2026-11-15](../../docs/architecture/decisions/2026-11-15-bbs-person-mutes-kept-agents.md)).
 The command runs at once, even while a turn is in flight.
 
-**`/tidy`.** Typing `/tidy` stops every idle, completed or failed agent, one at a time,
-through TaskStop and the usual permission check. It then says which it stopped, which the
-permission check refused, and which failed. Running agents, muted agents, and agents a
+**`/tidy`.** Typing `/tidy` calls TaskStop on every idle, completed or failed agent, one
+at a time, through the usual permission check. It then says which it stopped, which the
+permission check refused, and which failed. A completed or failed agent has already
+ended, so its stop is expected to fail with TaskStop's answer that it is not running; that
+has not been seen through `/tidy`. Running agents, muted agents, and agents a
 plugin started are left alone.
 
 **Nothing is stopped automatically.** The plugin never calls TaskStop on its own. Agents
@@ -215,10 +229,19 @@ named once more.
   clear. The `session.send` documentation describes a plain-text message, while
   SendMessage also carries plan approvals and shutdown requests, which only `tool.call` is
   known to see. A live session has not shown which of the two fires.
-- **The muting of repeated notices runs on a path not yet seen carrying a notice.** In
-  the observations this plugin was built from, teammate reports and idle notices arrived
-  as deliveries, not as prompts. The prompt-side matching is derived from the type
-  documentation.
+- **The muting of repeated notices has not been seen live on the notices it still
+  mutes.** In the observations this plugin was built from, teammate reports and idle
+  notices arrived as deliveries, not as prompts. A background task's notice was seen
+  arriving as a prompt on 2026-12-07, when the rule, which then covered it, dropped a
+  monitor's event twice; 0.1.5 lets such a notice through, which has not been seen live.
+  Another session's message and a notice queued as meta with no stamp have not been seen
+  on this path, and their matching is derived from the type documentation.
+- **Leaving ended agents out of the reminder has not been seen live.** It ships in
+  0.1.5. TaskStop on a completed agent has been seen failing with "is not
+  running (status: completed)" (the word is TaskStop's own; what the agent list said at
+  that moment is not recorded); for an agent listed as failed or killed the failure is
+  documented (Claude Code lists them as ended) but has been seen only for shell tasks.
+  The plugin's tests establish the rest.
 
 ## Install
 
