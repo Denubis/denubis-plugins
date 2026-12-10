@@ -1,5 +1,42 @@
 # Changelog
 
+## [denubis-external-agents] 0.25.0
+
+Adds a shared tmux supervision library and adapters for Claude Code, Codex and
+Antigravity.
+
+**Added:**
+- `denubis-supervision` provides a Unix-socket daemon, a PostgreSQL-backed service,
+  a CLI and MCP tools for binding sessions, dispatching work and collecting returns.
+- Provider hooks report lifecycle events, and the approval coordinator handles
+  supported requests under scoped, expiring cross-harness mandates.
+- `review-pass` stages review inputs, requires a different reviewer harness,
+  checks quoted lines against the staged sources and tears down the review session.
+
+**Changed:**
+- `supervising-codex` documents the shared supervision workflow. `codex-peer-review`
+  documents the independent review pass.
+
+**Tests:** The marketplace and skill tests passed (476 tests). The supervision
+selection passed 259 tests, with 20 skipped and 2,471 deselected. Claude validated
+the marketplace. Antigravity validated the plugin and warned that its validator
+ignores Claude's `.mcp.json` and that Antigravity metadata has no version.
+
+**Not verified:** The opt-in live PostgreSQL, tmux and provider matrix was skipped.
+The release checks did not exercise a live supervised session.
+
+## [denubis-academic] 0.21.1
+
+**Changed:**
+- `paper-review` documents how to request an independent cross-model review pass
+  through `supervision_review_pass` or `supervision-ctl review-pass`, including
+  read-only staging, quote provenance checks and teardown.
+
+**Tests:** The marketplace and skill tests passed (476 tests), and Claude validated
+the marketplace.
+
+**Not verified:** No live manuscript review was run with the revised guidance.
+
 ## [denubis-hook-quiet-agents] 0.1.6
 
 A background task's notice that arrives as a prompt now passes as it came: the plugin adds no framing context beside it and never drops it. For a monitor's event and a shell task's end this is the person's ruling of 2026-12-07 ("... yes, I don't think I ever authorised monitor and shell-task?"; ADR 2026-12-07-bbs-task-notices-left-alone). A background agent's completion notice arrives with the same origin, and nothing documented in the prompt tells it apart, so leaving it alone too is the assistant's interim decision, not the ruling, and the person has not approved it: the question they answered offered that the plugin "act only on notices about agents and teammates". Another session's message and a notice Claude Code queued as meta with no stamp are still framed and still dropped as repeats.

@@ -1,6 +1,6 @@
 [project]
 name = "denubis-supervision"
-version = "0.24.5"
+version = "0.25.0"
 description = "Any-to-any tmux supervision loop core library, schema, service, and CLI"
 requires-python = ">=3.14"
 dependencies = []
