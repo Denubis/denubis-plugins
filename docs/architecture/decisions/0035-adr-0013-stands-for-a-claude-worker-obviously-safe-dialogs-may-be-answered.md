@@ -39,7 +39,7 @@ The questions they answered, asked by the supervising session immediately before
 ## Context
 
 Astra's specification for the Codex-supervises-Claude mode
-(`docs/design-plans/2026-10-24-claude-supervision-spec.md`, adopted by Brian on
+([ADR 2026-12-06](2026-12-06-bbs-any-to-any-supervision-core.md), superseding the October 2026 draft adopted by Brian on
 2026-10-24; Astra is a Codex session on `gpt-6-astra`) says "Neither agent may approve
 permission dialogs on the human's behalf or treat silence as approval." ADR 0013 rules
 that a supervisor told it may drive answers a supervisee's dialog only when the request

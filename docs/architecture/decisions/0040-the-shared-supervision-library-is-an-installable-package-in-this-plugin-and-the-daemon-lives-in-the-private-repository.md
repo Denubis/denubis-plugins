@@ -30,15 +30,28 @@ The first answer was indifferent on the address and firm on the principle; the s
 accepted the concrete direction derived from that principle, which is what this ADR
 records.
 
+Brian approved this amendment in Antigravity transcript line 2264
+(`USER_EXPLICIT`, `step_index` 2263, 2026-12-10T01:52:19Z):
+“ok, hooks updated, you've bene restarted, please go get sol to do the work. those ADRs seem fine”
+
+```sh
+sed -n "2264p" /home/brian/.gemini/antigravity-cli/brain/72fff05e-8764-479c-9c7b-8914ecefcdaa/.system_generated/logs/transcript.jsonl
+```
+
+The shared socket follows the earlier ruling at line 800: “Sure sockets are fine.
+Proper liunx sockets seem much more traditional than whatever nonsense we're trying
+here? Is this multi-client friendly?”
+
+```sh
+sed -n '796p;800p' /home/brian/.gemini/antigravity-cli/brain/72fff05e-8764-479c-9c7b-8914ecefcdaa/.system_generated/logs/transcript.jsonl
+```
+
 ## Context
 
 ADR 0039 rules that supervision events and mail go through one local Postgres-backed
 service, with hooks making one call each. ADR 0034 moved the permission-queue
 experiment, which reads Claude's session registry, to Brian's private repository
-because it is deployment-specific; that repository still path-loads
-`codex_supervisor.py` from this checkout as a single standard-library script (open
-ticket raised during the move). A colleague runs this plugin on a Mac and must get a
-working plugin without any private repository. The plugin's skills already depend on uv.
+because it is deployment-specific. The plugin must work independently on macOS.
 
 ## Decision
 
@@ -48,12 +61,18 @@ working plugin without any private repository. The plugin's skills already depen
    pane inspection; Claude and Codex session-registry reading and screen classification;
    the hook client; and the driver verbs behind `codex_supervisor.py` and
    `claude_supervisor.py`.
-2. The daemon lives in the private repository and depends on that package. It adds only
-   what is deployment-specific: Postgres credentials, the systemd user unit, the
-   configured socket path, and the permission-queue viewer already there.
-3. The dependency runs one way. The private repository depends on this plugin's package,
-   pinned by path or git reference. Nothing in this plugin imports from the private
-   repository.
+2. The private repository owns deployment of the daemon, including the Postgres
+   credentials, opt-in user unit and permission-queue viewer. Hooks, command-line
+   clients and the viewer share a multi-client Unix socket at
+   `/tmp/denubis-supervision-<uid>/hub.sock` by default, with directory mode `0700`
+   and socket mode `0600`. `DENUBIS_SUPERVISION_SOCKET` overrides the path.
+   Production startup requires a reachable Postgres store and fails closed when
+   it is unavailable. Volatile storage requires explicit test-mode selection.
+   The multi-session viewer uses `AgySupervisionBridge` to surface escalated
+   approvals from the watched tmux server and return decisions to the daemon.
+3. The deployment dependency runs from the private repository to this plugin.
+   Pin permission-queue to the merged revision that contains the installable
+   `denubis-supervision` package.
 4. The private repository's path-load of `codex_supervisor.py` is replaced by that
    dependency. The Codex screen classifier (`BUSY_SPINNERS`, `classify_snapshot`,
    `ObservationKind`, `held_sessions`, `_main_rollout`) has one owner, the package, and

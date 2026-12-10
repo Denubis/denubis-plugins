@@ -38,7 +38,7 @@ sed -n '773p;781p;813p;859p' /home/brian/.claude/projects/-home-brian-people-Bri
 
 The question they answered, asked by the supervising session: layout decision D1 of the
 stage-1 Codex-supervises-Claude design (Sol's draft against
-`docs/design-plans/2026-10-24-claude-supervision-spec.md`), with the recommendation
+[ADR 2026-12-06](2026-12-06-bbs-any-to-any-supervision-core.md)), with the recommendation
 "a new Claude package beside a thin sibling entry point, leaving `codex_supervisor.py`
 untouched. Do you want that, or the single sibling script that mirrors the Codex
 driver's shape?"

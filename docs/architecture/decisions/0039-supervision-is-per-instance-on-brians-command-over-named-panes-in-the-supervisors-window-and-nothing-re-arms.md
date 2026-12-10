@@ -2,7 +2,7 @@
 
 **Status:** Accepted (2026-10-24). Withdraws design decision D3 ("Operational persistence
 and the Record boundary") of the stage-1 Codex-supervises-Claude design, Sol's draft
-against `docs/design-plans/2026-10-24-claude-supervision-spec.md`. Applies ADR 0014's own-window rule
+against the October 2026 Claude supervision draft (now superseded by [ADR 2026-12-06](2026-12-06-bbs-any-to-any-supervision-core.md)). Applies ADR 0014's own-window rule
 and ADR 0009's "idle pane gets no monitor". Sets the direction that ADR 0018's
 ping-and-pull is realised by one local service; ADR 0040 rules where that service lives.
 

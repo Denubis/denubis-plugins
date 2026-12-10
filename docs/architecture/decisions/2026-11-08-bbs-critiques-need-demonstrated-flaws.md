@@ -70,7 +70,7 @@ plugin skill or agent carried them on 2026-11-08:
   ever increasing epicycles"
 - Recorded in project documents: the approver's ADR-0073
   (`/home/brian/people/Brian/approver/docs/decisions/adr-register.md:4309`), and in this
-  repository `docs/design-plans/2026-10-09-cross-provider-messaging/critical-review.md:11` and
+  repository (retired October 2026 cross-provider review, superseded by [ADR 2026-12-06](2026-12-06-bbs-any-to-any-supervision-core.md)) and
   `docs/design-plans/2026-10-12-bibliography-0.19-scan-detection-and-zotero-crud.md:43`.
 
 ## Context

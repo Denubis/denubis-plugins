@@ -2,7 +2,7 @@
 
 **Status:** Accepted (2026-10-24). Resolves design decisions D2, D4 and D5 of the stage-1
 Codex-supervises-Claude design (Sol's draft against
-`docs/design-plans/2026-10-24-claude-supervision-spec.md`). Applies ADR 0008 (the
+[ADR 2026-12-06](2026-12-06-bbs-any-to-any-supervision-core.md)). Applies ADR 0008 (the
 open-questions file holds open questions only) and ADR 0039 (one Postgres-backed service).
 Amends the `supervising-codex` skill's contract for the untracked prompt-exchange directory.
 
