@@ -68,10 +68,13 @@ concision work after substantive conclusions are stable. Other facets may be rea
 independently and synthesized when their evidence overlaps.
 
 The main session may review directly. Delegate a bounded facet only when the user or task
-permits it and independent context adds signal. Give every reviewer the same content
-boundary, only its facet question, and a required exact-evidence return. Do not require a
-worker count or reveal sibling findings before independence matters. The main session
-verifies each returned lead.
+permits it and independent context adds signal. For an independent cross-model review
+pass, invoke `supervision_review_pass` (or `supervision-ctl review-pass`), which enforces
+a different reviewer harness, gitignore-filtered read-only staging, deterministic
+`grep -nF` quote-provenance checks, and automatic teardown. Give every reviewer the same
+content boundary, only its facet question, and a required exact-evidence return. Do not
+require a worker count or reveal sibling findings before independence matters. The main
+session verifies each returned lead.
 
 For source fidelity, use
 [source-fidelity.md](references/source-fidelity.md) and the bibliography workflow. An inaccessible

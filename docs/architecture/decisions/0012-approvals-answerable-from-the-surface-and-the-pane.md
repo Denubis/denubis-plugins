@@ -24,6 +24,24 @@ sed -n '680p' /home/brian/.claude/projects/-home-brian-people-Brian-brian-ed3d-p
 Earlier in the same session, the goal: "I don't care about picking, I care about seeing
 the 'approve' requests in a new byobu terminal or app or... whatever I need."
 
+Brian approved this amendment in Antigravity transcript line 2264
+(`USER_EXPLICIT`, `step_index` 2263, 2026-12-10T01:52:19Z):
+“ok, hooks updated, you've bene restarted, please go get sol to do the work. those ADRs seem fine”
+
+```sh
+sed -n "2264p" /home/brian/.gemini/antigravity-cli/brain/72fff05e-8764-479c-9c7b-8914ecefcdaa/.system_generated/logs/transcript.jsonl
+```
+
+The earlier rulings select server-side input (“via the server, not the AI”,
+line 1043), a single exchange (“and that trivial ask loop is *one* exchange,
+not multiple, right?”, line 1060), and the immediate dialog check
+(“1 ... a? 2 fine, because the keypress checks for the dialogue before sending,
+no?”, line 1106).
+
+```sh
+sed -n '1008p;1041p;1043p;1047p;1054p;1060p;1062p;1106p' /home/brian/.gemini/antigravity-cli/brain/72fff05e-8764-479c-9c7b-8914ecefcdaa/.system_generated/logs/transcript.jsonl
+```
+
 ## Context
 
 The 2026-10-09 design fanout's function 7 (human surface) proposed a side-monitor view
@@ -36,9 +54,9 @@ PermissionRequest hooks in `~/.codex/hooks.json`. agy has no PermissionRequest e
 
 ## Decision
 
-- A pending approval from any vendor is shown on the surface with its full request and
-  can be answered there. The answer is returned through the vendor's held hook as its
-  typed allow or deny. The surface never types into a pane.
+- A pending approval escalated to the human is shown on the surface with its full
+  request and can be answered there. The surface forwards the decision through the
+  vendor's held approval mechanism or the server's guarded Antigravity bridge.
 - The same approval remains answerable at the pane. Whichever answer arrives first
   settles it; the other place must then retire its copy. The mechanism is function 6's
   to build and test. The dispatcher's first wording named PermissionDenied as a Claude
@@ -49,8 +67,19 @@ PermissionRequest hooks in `~/.codex/hooks.json`. agy has no PermissionRequest e
   an earlier signal. The ruling is unaffected.
 - An intake hook may wrap the approver's existing Codex and agy entries and add a Claude
   PermissionRequest registration (proposal 06 Q4, answered by this ruling's "one place").
-- agy approvals are shown only; they cannot be answered from the surface until agy
-  exposes an approval hook.
+- Antigravity uses the thin `agy_approver_intake.py` pass-through wrapper around
+  `agy_approver.py`. The wrapper preserves the approver's output and exit status,
+  reports the effective `PreToolUse` decision, and reports `PostToolUse` to clear
+  the open tool-call ID. An explicit `auto_approve` takes zero AI turns. An
+  `ask` covered by an active cross-family approval mandate wakes the supervisor
+  once to inspect and answer. An out-of-scope, expired or unmandated ask goes to
+  permission-queue through `AgySupervisionBridge`. The daemon's
+  [input guard](../../../plugins/denubis-external-agents/src/denubis_supervision/adapters/agy_input_guard.py)
+  alone sends the single-action response, guarded by the
+  exact tmux session, window, pane, pane PID, current command and synchronisation
+  state. The accepted residual pre-send race is approximately 50 ms. The guard
+  re-checks the dialog immediately before sending and uses `PostToolUse` to
+  confirm settlement of an allow.
 
 ## Consequences
 

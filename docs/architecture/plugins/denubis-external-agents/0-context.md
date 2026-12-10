@@ -1,82 +1,76 @@
 # denubis-external-agents — Context (Level 0)
 
-> System boundary: procedures and launch/supervision scripts that obtain work from a
-> model outside the current Claude session and return it as a source-labelled claim.
+> System boundary: any-to-any tmux supervision hub (`denubis_supervision`), capability-negotiated
+> harness adapters (Codex, Claude Code, Antigravity `agy`), and cross-model peer-review
+> procedures that obtain work from a separate session and return it as a source-labelled claim.
 
 ## Context
 
 ```mermaid
 flowchart LR
     H[Human]
-    C[Claude session]
-    P[Plugin skills and scripts]
-    X[Codex CLI]
-    F[Fable advisor]
-    W[Git worktree and staged evidence]
-    T[tmux pane]
+    S[Supervisor harness: Claude / Codex / agy]
+    D[supervision-daemon + MCP / supervision-ctl]
+    DB[(agent_record PostgreSQL)]
+    W[Supervised worker: Claude / Codex / agy]
+    G[Git worktree and /tmp staging]
+    T[tmux window]
 
-    H -->|authorises consultation or supervision| C
-    C -->|loads procedure| P
-    P -->|stage review surface| W
-    P -->|launch or supervise| X
-    P -->|launch restricted pane or dispatch| F
-    X -->|review or implementation claim| C
-    F -->|advice| C
-    T <-->|observable control channel| P
+    H -->|authorises supervision or approval mandate| S
+    S -->|MCP or CLI| D
+    D -->|durable state and audit| DB
+    D -->|adapter transport, zero scraping| W
+    W -->|fail-open hooks or RPC events| D
+    D -->|stage gitignore-filtered review tree| G
+    T <-->|same-window pane lifecycle| D
 ```
 
 ## External entities
 
 | Entity | Role at the boundary |
 |---|---|
-| Human | Authorises cost-gated advice, judges results, and owns commits. |
-| Claude session | Stages the task, invokes a procedure, and checks the returned claim. |
-| Codex CLI | Supplies a heterogeneous reviewer or supervised worker. Its self-report is not evidence. |
-| Fable advisor | Supplies judgement from another model. The pane variant denies known mutation and orchestration tools and requires an observed tool-surface check; ordinary agent dispatch has no per-dispatch tool restriction. |
-| Git worktree and staged evidence | Bounds the working or disclosure surface for launchers and review. |
-| tmux | Makes an external session observable and gives the supervisor a separate control channel. |
+| Human | Authorises supervision, grants time-boxed cross-family approval mandates, judges results, and owns commits. |
+| Supervisor harness (`claude`, `codex`, `agy`) | Stages tasks, dispatches under explicit mandates, verifies returns, and records review dispositions. |
+| Supervised worker (`claude`, `codex`, `agy`) | Executes bounded prompts in a joined tmux pane; self-report is never evidence. |
+| `agent_record` PostgreSQL | Durable authority for presences, supervisor instances, edges, approval mandates/audit, dispatches, returns, and deduplicated events. |
+| Fable advisor | Supplies judgement from another model on explicit human request naming both model and effort. |
+| Git worktree and `/tmp` staging | Bounds the working and disclosure surface for launchers and cross-model review passes. |
+| tmux | Hosts same-window pane lifecycle (`split-window`, `respawn-pane`, `kill-pane`, non-scraping `Escape`) with zero screen scraping. |
 
 ## What the plugin ships
 
 | Component | Current responsibility |
 |---|---|
-| `codex-peer-review` | Stages a review target, asks Codex for falsification-first review, and requires provenance checks before presentation (`plugins/denubis-external-agents/skills/codex-peer-review/SKILL.md`, `d17c338`). |
-| `consulting-a-fable-advisor` | Handles a human-triggered Fable consultation and distinguishes the unrestricted Agent path from the explicitly checked pane path (`plugins/denubis-external-agents/skills/consulting-a-fable-advisor/SKILL.md`, working-tree source candidate). |
-| `supervising-codex` | Defines the prompt-file, monitoring, verification, and handover loop for a joined Codex pane (`plugins/denubis-external-agents/skills/supervising-codex/SKILL.md`, `2f11745`). |
-| `codex_supervisor.py` | Reads pane state, submits prompt files, monitors events, and writes supervised outputs (`plugins/denubis-external-agents/scripts/codex_supervisor.py`, `c6882d2`). |
-| `claude-ponytail`, `codex-ponytail` | Complete all local branches after launcher options, reuse the caller checkout when it already carries the selected branch, otherwise create or reuse an isolated worktree, and launch the selected CLI with remaining arguments passed through. The Codex launcher installs and verifies an audited checkout through a stable local marketplace before retiring its legacy remote plugin (`plugins/denubis-external-agents/README.md`, source candidate). |
-| `tmux-send-guard` | Guards pane-targeted sends used by external-session control (`plugins/denubis-external-agents/scripts/tmux-send-guard`, `e98528a`). |
+| `denubis_supervision` (`supervision-daemon`, `supervision-ctl`, `mcp_server`) | Unix-socket NDJSON hub, `agent_record` PostgreSQL service, epicycle review gate, and MCP tool surface (`plugins/denubis-external-agents/src/denubis_supervision/`). |
+| Harness adapters (`adapters/codex.py`, `adapters/claude.py`, `adapters/agy.py`) | Capability-negotiated transports: Codex WebSocket JSON-RPC, Claude `$CLAUDE_CODE_MESSAGING_SOCKET` + held `PermissionRequest` coordinator, and Antigravity multi-LS `agy agentapi` with RAM-only CSRF tokens and scrubbed `ANTIGRAVITY_*` spawn env. |
+| `review_pass.py` | Ephemeral cross-model proposer/verifier split (`mandate = "review"`): refuses same-harness passes, stages a gitignore-filtered `/tmp` tree (gating gitignored `--include` behind `--include-confirmed`), enforces mechanical read-only spawn flags per harness, verifies quotes with `grep -nF`, and tears down edge/pane/staging in `finally`. |
+| Provider hooks (`hooks/claude-hooks.json`, `hooks/supervision-claude.py`, `hooks/codex-hooks.json`, `hooks/supervision-codex.py`, `hooks.json`, `scripts/agy_hook.py`) | Stdlib-only PEP 723 fail-open (`<500 ms` connect) hooks correlating strictly by stdin `session_id`, suppressing Claude `compact-nag` during compaction handover, and forwarding `PermissionRequest` decisions. |
+| `supervising-codex` | Any-to-any supervision procedure covering `supervision-ctl`, MCP tools, mandate boundaries, epicycle gate, `review-pass`, and verification (`plugins/denubis-external-agents/skills/supervising-codex/SKILL.md`). |
+| `codex-peer-review` | Falsification-first external peer review with mandatory `grep -nF` quote provenance (`plugins/denubis-external-agents/skills/codex-peer-review/SKILL.md`). |
+| `consulting-a-fable-advisor` | Handles human-triggered Fable consultation (`plugins/denubis-external-agents/skills/consulting-a-fable-advisor/SKILL.md`). |
+| `codex_supervisor.py` / `tmux-send-guard` | Legacy single-harness Codex wrapper and send guard retained for backwards compatibility (`plugins/denubis-external-agents/scripts/`). |
 
 ## Boundary and failure modes
 
-- Peer review defaults to Sol/xhigh independently of host config. The Fable launcher
-  requires model and effort operands; it supplies neither automatically. These argument
-  checks cannot authenticate the human request, which the calling skill must preserve.
-- `--spawn` defaults to `gpt-6-sol` with `xhigh` reasoning and accepts explicit model
-  and effort overrides. Those options are rejected on other verbs. Command arguments
-  are shell-quoted; the spawned Codex owns model availability validation. The operator
-  checks the resulting session settings after spawn and clear.
-- Same-model supervision provides process separation. A review requiring a different
-  model must explicitly select one; the session boundary alone does not establish it.
-- The plugin supplies mechanisms for heterogeneous review and supervision. It does not
-  make a model report authoritative.
-- A staged repository can omit gitignored or external evidence. The review procedure
-  marks references outside the staged boundary unverified unless the human explicitly
-  authorises inclusion.
-- A pane monitor proves an observed pane transition. It does not prove the task was
-  correctly understood or completed.
-- Astra and Fable require an explicit human request naming both model and effort for
-  the particular task. No other skill, hook, or agent may silently cross that
-  cost boundary. The source pointer and resolver are in the consultation skill.
-- The pane launcher's deny list can fail open when the upstream tool namespace changes.
-  Its per-consultation surface probe is evidence about that invocation, not a permanent
-  isolation guarantee.
-- Worktree isolation protects files only to the extent that the launched process and its
-  permissions respect that boundary.
+- **Zero terminal scraping:** no production module scrapes panes; unsupported capabilities
+  return explicit `refused (unsupported_capability)` (for example, `compact` on Claude
+  directing a handover prompt with `context = "unknown"`, and `approve` on `agy`).
+- **Bypass and standing-grant refusal:** `--dangerously-skip-permissions`,
+  `--dangerously-bypass-approvals-and-sandbox`, `-a never`, `-s danger-full-access`,
+  unauthorised `agy --mode auto`, and standing approval grants (`allow_always`,
+  `accept_for_session`) are mechanically refused.
+- **Same-family approval prohibition:** remote approval requires an active, unexpired,
+  cross-family `approval_mandate` bounded to `cwd_root`; on Claude, native terminal
+  answers (`claude_state != "blocked"`) retire the held request immediately while leaving
+  concurrent/subsequent requests answerable.
+- **Cross-model review boundary:** `review-pass` refuses same-harness runs and rejects
+  fabricated quotes via `grep -nF`.
+- **Future Mail Milestone split:** asynchronous cross-session local mail and offline
+  queues are deferred outside v1 (see ADR 2026-12-06).
 
 ## Cross-references
 
-- **Plugin manifest:** `plugins/denubis-external-agents/.claude-plugin/plugin.json`,
-  source-candidate version 0.16.2.
+- **Superseding ADR:** [`../../decisions/2026-12-06-bbs-any-to-any-supervision-core.md`](../../decisions/2026-12-06-bbs-any-to-any-supervision-core.md).
+- **Plugin manifest:** `plugins/denubis-external-agents/.claude-plugin/plugin.json` and `plugins/denubis-external-agents/.codex-plugin/plugin.json`.
 - **Cross-cutting instruction control:** [`../../instruction-control/0-context.md`](../../instruction-control/0-context.md).
 - **Shared constraints:** [`../../constraints.md`](../../constraints.md).

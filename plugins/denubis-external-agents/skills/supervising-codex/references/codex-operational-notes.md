@@ -1,0 +1,51 @@
+# Harness Operational Notes (Codex, Claude, Antigravity)
+
+Detailed transport, quota, context-hygiene, and approval notes backing the
+`supervising-codex` skill.
+
+## Capability matrix across harnesses
+
+| Capability | Codex (`codex`) | Claude Code (`claude`) | Antigravity (`agy`) |
+|---|---|---|---|
+| `presence`, `send`, `wake`, `status`, `tail`, `new` | Yes (WebSocket JSON-RPC over private Unix socket) | Yes (`$CLAUDE_CODE_MESSAGING_SOCKET` NDJSON) | Yes (multi-LS `agy agentapi` with RAM-only CSRF token) |
+| `steer` | Yes (`turn/steer`) | Yes (default priority, no `"priority": "later"`) | Yes (`agentapi send-message`) |
+| `interrupt` | Yes (`turn/interrupt`) | Yes (non-scraping `Escape`) | Yes (non-scraping `Escape`) |
+| `compact` | Yes (`thread/compact/start`, confirmed on `contextCompaction` + `turn/completed`) | **Refused** (`unsupported_capability`; `context = "unknown"` — send handover prompt) | Yes (`agy conversations compact <id> --yes`) |
+| `approve` | Yes (single-action `accept`/`decline` over JSON-RPC, cross-family mandate) | Yes (single-action `allow`/`deny` via held `PermissionRequest` hook, retired on `claude_state != "blocked"`) | **Refused** (`unsupported_capability`, ADR 0012; human answers natively) |
+| `quota` / `context` | Yes (session metadata / RPC) | No (`context = "unknown"`, ADR 0041) | No |
+
+## Approval boundaries
+
+- **Never use bypass flags.** `--dangerously-skip-permissions`,
+  `--dangerously-bypass-approvals-and-sandbox`, `-a never`, `-s danger-full-access`, and
+  unauthorised `agy --mode auto` are mechanically refused on spawn.
+- **Single-action only.** Standing grants (`allow_always`, `accept_for_session`, etc.) are
+  refused. Every remote approval requires an active, unexpired, cross-family
+  `approval_mandate` (`supervisor_harness != supervisee_harness`) bounded to `cwd_root`.
+- **Native-answer retirement (Claude).** When a human answers a Claude permission prompt
+  natively in the terminal, `claude_state` leaves `"blocked"` and the held request is
+  retired immediately while leaving any second concurrent or subsequent pending request
+  answerable.
+- **Question widgets.** Codex spawns with `request_user_input_async` /
+  `send_user_message_async` stripped from its model catalogue; Claude spawns with
+  `--disallowed-tools AskUserQuestion`. Questions go to `.notes/project_open-questions.md`
+  for the human to answer.
+
+## Context hygiene and quota
+
+- **Codex context floor (30%).** Reset (`supervision_new`) between independent prompts or
+  compact (`compact`) when continuing the same thread. Below 30% remaining context, compact
+  or respawn unless the human rules to proceed.
+- **Claude compaction handover.** Direct `compact` is unsupported; send a handover prompt
+  to capture state and respawn with `supervision_new`. During ~80 s compaction, the Claude
+  `Stop` hook suppresses `compact-nag` wake nudges.
+- **Antigravity isolation.** `spawn` and `new` always bind the workspace via tmux `-c <cwd>`
+  (never `agy -c`, which resumes a conversation) and unconditionally unset all
+  `ANTIGRAVITY_*` environment variables so each worker boots its own Language Server.
+
+## Legacy `codex_supervisor.py` compatibility
+
+Existing single-harness scripts under `scripts/codex_supervisor.py` remain available for
+legacy workflows (`--spawn`, `--send`, `--clear`, `--compact`, `--quota`, `--tail`,
+`--status`), but new any-to-any supervision uses `supervision-ctl` and the MCP server
+backed by `supervision-daemon` and `agent_record` PostgreSQL.

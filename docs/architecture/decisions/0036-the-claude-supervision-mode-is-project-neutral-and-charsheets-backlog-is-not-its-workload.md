@@ -69,7 +69,7 @@ project, charsheet, and reframes the sentence as integration context.
    workload to be supervised after the plugin capability exists, not work for the plugin
    development itself.
 3. The specification's "For this project" paragraph is replaced by Astra's replacement
-   text, as carried in `docs/design-plans/2026-10-24-claude-supervision-spec.md`.
+   text, now governed by [ADR 2026-12-06](2026-12-06-bbs-any-to-any-supervision-core.md).
    The eight-skills and no-commit clauses of the original sentence are retained because
    the replacement did not withdraw them.
 

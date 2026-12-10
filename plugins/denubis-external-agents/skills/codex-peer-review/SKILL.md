@@ -81,7 +81,8 @@ A codex review enters the conversation only after its quotes are confirmed to ex
 
 | Step | Command / action |
 |------|------------------|
-| Run | `bash "$plugin_root/skills/codex-peer-review/codex-peer-review.sh" <target> "<one-line focus note>"` |
+| Run (any-to-any supervision loop) | `supervision_review_pass` MCP tool or `supervision-ctl review-pass` (enforces cross-harness split, gitignore staging, read-only spawn flags, `grep -nF` quote provenance, and auto-teardown) |
+| Run (standalone script) | `bash "$plugin_root/skills/codex-peer-review/codex-peer-review.sh" <target> "<one-line focus note>"` |
 | Find review | `./.review/<target>.<ts>.REVIEW.md` (path printed as `review: …`) |
 | Verify (mandatory) | `grep -nF '<quote>' '<cited file>'` (target or context) for several findings |
 | On quote mismatch | discard the review, report confabulation |

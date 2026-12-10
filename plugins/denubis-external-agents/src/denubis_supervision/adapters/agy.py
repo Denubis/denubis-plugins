@@ -1,0 +1,798 @@
+"""Antigravity (agy 1.5.25) harness adapter using multi-LS agentapi isolation."""
+
+from __future__ import annotations
+
+import json
+import os
+import shlex
+import subprocess
+import threading
+import time
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+from denubis_supervision.adapters.agy_input_guard import (
+    InputGuardError,
+    check_agy_dialog_open,
+    check_agy_sign_in_required,
+    send_guarded_agy_decision,
+)
+from denubis_supervision.adapters.base import (
+    UNIVERSAL_CAPABILITIES,
+    AdapterResult,
+    Capability,
+)
+from denubis_supervision.adapters.claude import _validate_approval_mandate
+from denubis_supervision.client import default_socket_path
+from denubis_supervision.protocol import ErrorCode
+from denubis_supervision.tmux import (
+    CommandRunner,
+    SpawnPolicyError,
+    TmuxController,
+    TmuxError,
+    scrub_antigravity_env,
+    validate_spawn_args,
+)
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Mapping, Sequence
+
+    from denubis_supervision.daemon import EphemeralSecretStore
+
+type AgyRunner = Callable[[tuple[str, ...], Mapping[str, str]], str]
+
+AGY_CAPABILITIES: frozenset[Capability] = UNIVERSAL_CAPABILITIES | frozenset(
+    {
+        Capability.STEER,
+        Capability.INTERRUPT,
+        Capability.COMPACT,
+        Capability.APPROVE,
+    }
+)
+
+
+class AgyCommandError(RuntimeError):
+    """Operational error invoking the agy CLI."""
+
+
+@dataclass
+class AgyPendingToolCall:
+    """In-flight PreToolUse call for a bound agy supervisee."""
+
+    tool_call_id: str
+    presence_id: str
+    edge_id: str
+    pane_id: str
+    tool_name: str
+    tool_args: dict[str, Any]
+    effective_decision: str
+    rewritten_args: dict[str, Any] | None = None
+    target_path: str | None = None
+    state: str = "open"
+    escalated_to_human: bool = False
+    cleared: threading.Event = field(default_factory=threading.Event)
+
+    def to_summary(self) -> dict[str, Any]:
+        return {
+            "request_id": self.tool_call_id,
+            "tool_call_id": self.tool_call_id,
+            "presence_id": self.presence_id,
+            "edge_id": self.edge_id,
+            "pane_id": self.pane_id,
+            "tool_name": self.tool_name,
+            "tool_args": dict(self.tool_args),
+            "effective_decision": self.effective_decision,
+            "rewritten_args": (
+                dict(self.rewritten_args) if self.rewritten_args is not None else None
+            ),
+            "target_path": self.target_path,
+            "state": self.state,
+            "escalated_to_human": self.escalated_to_human,
+        }
+
+
+class AgyApprovalCoordinator:
+    """Thread-safe tracker for open PreToolUse calls on bound agy supervisees."""
+
+    def __init__(self) -> None:
+        self._lock = threading.RLock()
+        self._calls: dict[str, AgyPendingToolCall] = {}
+
+    def open_call(
+        self,
+        *,
+        tool_call_id: str,
+        presence_id: str,
+        edge_id: str,
+        pane_id: str,
+        tool_name: str,
+        tool_args: Mapping[str, Any],
+        effective_decision: str,
+        rewritten_args: Mapping[str, Any] | None = None,
+        target_path: str | None = None,
+    ) -> AgyPendingToolCall:
+        entry = AgyPendingToolCall(
+            tool_call_id=tool_call_id,
+            presence_id=presence_id,
+            edge_id=edge_id,
+            pane_id=pane_id,
+            tool_name=tool_name,
+            tool_args=dict(tool_args),
+            effective_decision=effective_decision,
+            rewritten_args=dict(rewritten_args) if rewritten_args else None,
+            target_path=target_path,
+        )
+        with self._lock:
+            self._calls[tool_call_id] = entry
+        return entry
+
+    def get(self, tool_call_id: str) -> AgyPendingToolCall | None:
+        with self._lock:
+            return self._calls.get(tool_call_id)
+
+    def clear_call(
+        self,
+        tool_call_id: str | None = None,
+        *,
+        presence_id: str | None = None,
+    ) -> list[str]:
+        cleared_ids: list[str] = []
+        with self._lock:
+            if tool_call_id is not None:
+                entry = self._calls.get(tool_call_id)
+                if entry is not None and entry.state == "open":
+                    entry.state = "cleared"
+                    entry.cleared.set()
+                    cleared_ids.append(entry.tool_call_id)
+                return cleared_ids
+            for entry in self._calls.values():
+                if entry.state != "open":
+                    continue
+                if presence_id is not None and entry.presence_id != presence_id:
+                    continue
+                entry.state = "cleared"
+                entry.cleared.set()
+                cleared_ids.append(entry.tool_call_id)
+        return cleared_ids
+
+    def apply_to_current(
+        self, call: AgyPendingToolCall, operation: Callable[[], None]
+    ) -> bool:
+        with self._lock:
+            if self._calls.get(call.tool_call_id) is not call or call.state != "open":
+                return False
+            operation()
+            return True
+
+    def mark_settled(
+        self, tool_call_id: str, expected: AgyPendingToolCall | None = None
+    ) -> None:
+        with self._lock:
+            entry = self._calls.get(tool_call_id)
+            if entry is not None and (expected is None or entry is expected):
+                entry.state = "settled"
+                entry.cleared.set()
+
+    def mark_escalated(self, tool_call_id: str) -> bool:
+        with self._lock:
+            entry = self._calls.get(tool_call_id)
+            if entry is None or entry.state != "open":
+                return False
+            entry.escalated_to_human = True
+            return True
+
+    def list_open(
+        self,
+        *,
+        edge_id: str | None = None,
+        presence_id: str | None = None,
+        escalated_only: bool = False,
+    ) -> list[dict[str, Any]]:
+        with self._lock:
+            items = [
+                entry.to_summary()
+                for entry in self._calls.values()
+                if entry.state == "open"
+                and (edge_id is None or entry.edge_id == edge_id)
+                and (presence_id is None or entry.presence_id == presence_id)
+                and (not escalated_only or entry.escalated_to_human)
+            ]
+        return items
+
+
+def _default_agy_runner(cmd: tuple[str, ...], env: Mapping[str, str]) -> str:
+    completed = subprocess.run(
+        cmd,
+        env=dict(env),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if completed.returncode != 0:
+        msg = completed.stderr.strip() or f"agy exited {completed.returncode}"
+        raise AgyCommandError(msg)
+    return completed.stdout
+
+
+def _default_tmux_runner(cmd: tuple[str, ...]) -> str:
+    completed = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    if completed.returncode != 0:
+        msg = completed.stderr.strip() or f"tmux exited {completed.returncode}"
+        raise TmuxError(msg)
+    return completed.stdout
+
+
+_MANDATORY_SCRUB_KEYS: tuple[str, ...] = (
+    "ANTIGRAVITY_CONVERSATION_ID",
+    "ANTIGRAVITY_LS_ADDRESS",
+    "ANTIGRAVITY_CSRF_TOKEN",
+    "ANTIGRAVITY_PROJECT_ID",
+    "ANTIGRAVITY_AGENTAPI_EXE",
+)
+
+
+def _default_plugin_root() -> Path:
+    return Path(__file__).resolve().parents[3]
+
+
+def _build_bootstrap_register_prompt(
+    *, plugin_root: Path, socket_path: Path | None = None
+) -> str:
+    cmd = [
+        "uv",
+        "run",
+        "--project",
+        str(plugin_root),
+        "--no-sync",
+        "--offline",
+        "supervision-ctl",
+    ]
+    if socket_path is not None:
+        cmd.extend(["--socket", str(socket_path)])
+    cmd.append("register")
+    joined = " ".join(shlex.quote(part) for part in cmd)
+    return f"Run exactly once via run_command and then reply READY: {joined}"
+
+
+def _has_flag(args: Sequence[str], flag: str) -> bool:
+    return any(arg == flag or arg.startswith(f"{flag}=") for arg in args)
+
+
+def _build_agy_launch_argv(
+    *,
+    cwd: str | None = None,
+    model: str | None = None,
+    extra_args: Sequence[str] = (),
+    bootstrap_register: bool = True,
+    plugin_root: Path | None = None,
+    socket_path: Path | None = None,
+) -> tuple[str, ...]:
+    argv: list[str] = ["env"]
+    for key in _MANDATORY_SCRUB_KEYS:
+        argv.extend(["-u", key])
+    argv.append("agy")
+    if model:
+        argv.extend(["--model", model])
+    if cwd and not _has_flag(extra_args, "--add-dir"):
+        argv.extend(["--add-dir", cwd])
+    argv.extend(extra_args)
+    if bootstrap_register and not _has_flag(extra_args, "--prompt-interactive"):
+        prompt = _build_bootstrap_register_prompt(
+            plugin_root=plugin_root or _default_plugin_root(),
+            socket_path=socket_path,
+        )
+        argv.extend(["--prompt-interactive", prompt])
+    return tuple(argv)
+
+
+def _parse_json_output(raw: str) -> dict[str, Any]:
+    text = raw.strip()
+    if not text:
+        return {}
+    try:
+        parsed = json.loads(text)
+    except json.JSONDecodeError:
+        return {"raw": text}
+    return parsed if isinstance(parsed, dict) else {"value": parsed}
+
+
+class AgyAdapter:
+    """Harness adapter for Antigravity CLI (agy 1.5.25).
+
+    Enforces:
+    - Workspace-bound side-by-side (-h) tmux spawn/new via tmux ``-c <cwd>``
+      and ``agy --add-dir <cwd> --prompt-interactive`` bootstrap registration.
+    - Scrubbed ``ANTIGRAVITY_*`` environment on spawn/new so each worker boots
+      its own Language Server.
+    - Multi-LS ``agentapi`` targeting using RAM-only ``ANTIGRAVITY_CSRF_TOKEN``
+      and ``ANTIGRAVITY_PROJECT_ID``.
+    - Server-only 6-field ``input_guard`` approval bridge gated on open
+      ``PreToolUse`` ``tool_call_id``, dialog presence, and ``PostToolUse``
+      settlement confirmation.
+    """
+
+    harness: str = "agy"
+    capabilities: frozenset[Capability] = AGY_CAPABILITIES
+
+    def __init__(
+        self,
+        *,
+        secret_store: EphemeralSecretStore,
+        tmux: TmuxController | None = None,
+        tmux_runner: CommandRunner | None = None,
+        agy_runner: AgyRunner | None = None,
+        approval_coordinator: AgyApprovalCoordinator | None = None,
+        plugin_root: Path | None = None,
+        socket_path: Path | None = None,
+        settlement_timeout: float = 2.0,
+    ) -> None:
+        self._secret_store = secret_store
+        self._tmux_runner = tmux_runner or _default_tmux_runner
+        self._tmux = tmux or TmuxController(runner=self._tmux_runner)
+        self._agy_runner = agy_runner or _default_agy_runner
+        self._approvals = approval_coordinator or AgyApprovalCoordinator()
+        self._plugin_root = plugin_root or _default_plugin_root()
+        self._socket_path = socket_path
+        self._settlement_timeout = settlement_timeout
+
+    @property
+    def approval_coordinator(self) -> AgyApprovalCoordinator:
+        return self._approvals
+
+    def _target_ls_env(
+        self, presence: dict[str, Any]
+    ) -> tuple[dict[str, str], str] | AdapterResult:
+        presence_id = str(presence.get("presence_id", ""))
+        ls_addr = presence.get("endpoint_addr")
+        conv_id = presence.get("vendor_session_id")
+        csrf_token = self._secret_store.get(presence_id, "antigravity_csrf_token")
+        if not ls_addr or not conv_id or not csrf_token:
+            return AdapterResult(
+                ok=False,
+                status="refused",
+                error_code=ErrorCode.SERVICE_UNAVAILABLE.value,
+                message=(
+                    "missing target Antigravity LS metadata or RAM-only CSRF token"
+                ),
+            )
+        env = scrub_antigravity_env(os.environ)
+        env["ANTIGRAVITY_LS_ADDRESS"] = str(ls_addr)
+        env["ANTIGRAVITY_CSRF_TOKEN"] = csrf_token
+        env["ANTIGRAVITY_CONVERSATION_ID"] = str(conv_id)
+        project_id = self._secret_store.get(presence_id, "antigravity_project_id")
+        if project_id:
+            env["ANTIGRAVITY_PROJECT_ID"] = project_id
+        return env, str(conv_id)
+
+    def _run_agy(
+        self, cmd: tuple[str, ...], env: Mapping[str, str]
+    ) -> str | AdapterResult:
+        try:
+            return self._agy_runner(cmd, env)
+        except AgyCommandError as exc:
+            return AdapterResult(
+                ok=False,
+                status="error",
+                error_code=ErrorCode.SERVICE_UNAVAILABLE.value,
+                message=str(exc),
+            )
+
+    def _send_agentapi_message(
+        self,
+        presence: dict[str, Any],
+        *,
+        title: str,
+        content: str,
+    ) -> AdapterResult:
+        resolved = self._target_ls_env(presence)
+        if isinstance(resolved, AdapterResult):
+            return resolved
+        env, conv_id = resolved
+        cmd = (
+            "agy",
+            "agentapi",
+            "send-message",
+            "--title",
+            title,
+            conv_id,
+            content,
+        )
+        raw = self._run_agy(cmd, env)
+        if isinstance(raw, AdapterResult):
+            return raw
+        return AdapterResult(
+            ok=True,
+            status="confirmed",
+            payload={"conversation_id": conv_id, "response": _parse_json_output(raw)},
+        )
+
+    def spawn(
+        self,
+        target_window: str,
+        *,
+        cwd: str,
+        model: str | None = None,
+        effort: str | None = None,
+        extra_args: Sequence[str] = (),
+        env: Mapping[str, str] | None = None,
+        allow_agy_auto: bool = False,
+        bootstrap_register: bool = True,
+    ) -> AdapterResult:
+        """Launch a new agy worker pane in target_window bound to cwd."""
+        _ = effort
+        argv = _build_agy_launch_argv(
+            cwd=cwd,
+            model=model,
+            extra_args=extra_args,
+            bootstrap_register=bootstrap_register,
+            plugin_root=self._plugin_root,
+            socket_path=self._socket_path or default_socket_path(),
+        )
+        try:
+            validate_spawn_args("agy", argv, allow_agy_auto=allow_agy_auto)
+        except SpawnPolicyError as exc:
+            return AdapterResult(
+                ok=False,
+                status="refused",
+                error_code=ErrorCode.REFUSED.value,
+                message=str(exc),
+            )
+        scrubbed_env = scrub_antigravity_env(env) if env is not None else None
+        try:
+            pane_id = self._tmux.split_window(
+                target_window,
+                cwd,
+                argv,
+                harness="agy",
+                env=scrubbed_env,
+                allow_agy_auto=allow_agy_auto,
+            )
+        except (SpawnPolicyError, TmuxError) as exc:
+            return AdapterResult(
+                ok=False,
+                status="refused",
+                error_code=ErrorCode.REFUSED.value,
+                message=str(exc),
+            )
+        return AdapterResult(
+            ok=True,
+            status="spawned",
+            payload={"pane_id": pane_id, "cwd": cwd, "harness": self.harness},
+        )
+
+    def check_presence(self, presence: dict[str, Any]) -> AdapterResult:
+        """Read conversation metadata or identify the native startup sign-in menu."""
+        resolved = self._target_ls_env(presence)
+        if isinstance(resolved, AdapterResult):
+            pane_id = presence.get("tmux_pane")
+            if isinstance(pane_id, str) and check_agy_sign_in_required(
+                pane_id, runner=self._tmux_runner
+            ):
+                return AdapterResult(
+                    ok=False,
+                    status="auth_required",
+                    error_code=ErrorCode.SERVICE_UNAVAILABLE.value,
+                    message="auth_required: sign in to Antigravity in the worker pane.",
+                    payload={
+                        "startup_blocker": "auth_required",
+                        "sign_in_required": True,
+                    },
+                )
+            return resolved
+        env, conv_id = resolved
+        cmd = ("agy", "agentapi", "get-conversation-metadata", conv_id)
+        raw = self._run_agy(cmd, env)
+        if isinstance(raw, AdapterResult):
+            return raw
+        return AdapterResult(
+            ok=True,
+            status="ok",
+            payload={"conversation_id": conv_id, "metadata": _parse_json_output(raw)},
+        )
+
+    def pending_approvals(self, presence: dict[str, Any]) -> AdapterResult:
+        """Return currently open PreToolUse approval calls for this agy presence."""
+        presence_id = str(presence.get("presence_id") or "")
+        return AdapterResult(
+            ok=True,
+            status="ok",
+            payload={"pending": self._approvals.list_open(presence_id=presence_id)},
+        )
+
+    def send(
+        self,
+        presence: dict[str, Any],
+        *,
+        dispatch_id: str,
+        prompt_text: str,
+        mandate: str,
+    ) -> AdapterResult:
+        """Deliver a bounded dispatch via multi-LS agentapi send-message."""
+        title = f"supervision:{mandate}:{dispatch_id}"
+        return self._send_agentapi_message(presence, title=title, content=prompt_text)
+
+    def wake(self, presence: dict[str, Any], *, pointer: str) -> AdapterResult:
+        """Deliver a fixed wake pointer via multi-LS agentapi send-message."""
+        return self._send_agentapi_message(
+            presence, title="supervision:wake", content=pointer
+        )
+
+    def tail(self, presence: dict[str, Any], *, limit: int = 20) -> AdapterResult:
+        """Return structured conversation metadata without terminal scraping."""
+        res = self.check_presence(presence)
+        if not res.ok:
+            return res
+        payload = dict(res.payload)
+        payload["limit"] = limit
+        return AdapterResult(ok=True, status="ok", payload=payload)
+
+    def new(
+        self,
+        presence: dict[str, Any],
+        *,
+        cwd: str,
+        model: str | None = None,
+        effort: str | None = None,
+        bootstrap_register: bool = True,
+    ) -> AdapterResult:
+        """Respawn an existing worker pane with a clean agy session in cwd."""
+        _ = effort
+        pane_id = presence.get("tmux_pane")
+        if not pane_id:
+            return AdapterResult(
+                ok=False,
+                status="refused",
+                error_code=ErrorCode.INVALID_REQUEST.value,
+                message="presence missing tmux_pane",
+            )
+        argv = _build_agy_launch_argv(
+            cwd=cwd,
+            model=model,
+            bootstrap_register=bootstrap_register,
+            plugin_root=self._plugin_root,
+            socket_path=self._socket_path or default_socket_path(),
+        )
+        try:
+            self._tmux.respawn_pane(str(pane_id), cwd, argv, harness="agy")
+        except (SpawnPolicyError, TmuxError) as exc:
+            return AdapterResult(
+                ok=False,
+                status="refused",
+                error_code=ErrorCode.REFUSED.value,
+                message=str(exc),
+            )
+        return AdapterResult(
+            ok=True,
+            status="respawned",
+            payload={"pane_id": str(pane_id), "cwd": cwd, "harness": self.harness},
+        )
+
+    def steer(self, presence: dict[str, Any], *, message: str) -> AdapterResult:
+        """Send an in-flight steering message via multi-LS agentapi."""
+        return self._send_agentapi_message(
+            presence, title="supervision:steer", content=message
+        )
+
+    def interrupt(self, presence: dict[str, Any]) -> AdapterResult:
+        """Send a non-scraping Escape keystroke to interrupt the target pane."""
+        pane_id = presence.get("tmux_pane")
+        if not pane_id:
+            return AdapterResult(
+                ok=False,
+                status="refused",
+                error_code=ErrorCode.INVALID_REQUEST.value,
+                message="presence missing tmux_pane",
+            )
+        try:
+            self._tmux_runner(("tmux", "send-keys", "-t", str(pane_id), "Escape"))
+        except TmuxError as exc:
+            return AdapterResult(
+                ok=False,
+                status="error",
+                error_code=ErrorCode.SERVICE_UNAVAILABLE.value,
+                message=str(exc),
+            )
+        return AdapterResult(
+            ok=True,
+            status="interrupted",
+            payload={"pane_id": str(pane_id)},
+        )
+
+    def compact(self, presence: dict[str, Any]) -> AdapterResult:
+        """Compact an idle Antigravity conversation via agy CLI."""
+        resolved = self._target_ls_env(presence)
+        if isinstance(resolved, AdapterResult):
+            return resolved
+        env, conv_id = resolved
+        cmd = ("agy", "conversations", "compact", conv_id, "--yes")
+        raw = self._run_agy(cmd, env)
+        if isinstance(raw, AdapterResult):
+            return raw
+        return AdapterResult(
+            ok=True,
+            status="compacted",
+            payload={"conversation_id": conv_id, "output": _parse_json_output(raw)},
+        )
+
+    def is_dialog_open(self, pane_id: str) -> bool:
+        """Check whether agy's native permission dialog is currently open."""
+        return check_agy_dialog_open(pane_id, runner=self._tmux_runner)
+
+    def _confirm_settlement(self, call: AgyPendingToolCall, *, decision: str) -> bool:
+        if decision == "accept" and call.cleared.wait(timeout=self._settlement_timeout):
+            return True
+        deadline = time.monotonic() + min(self._settlement_timeout, 1.0)
+        while time.monotonic() < deadline:
+            if call.cleared.is_set() or not check_agy_dialog_open(
+                call.pane_id, runner=self._tmux_runner
+            ):
+                return True
+            time.sleep(0.05)
+        return not check_agy_dialog_open(call.pane_id, runner=self._tmux_runner)
+
+    def auto_settle_allowed_call(
+        self,
+        call: AgyPendingToolCall,
+        *,
+        poll_timeout: float = 3.0,
+        poll_interval: float = 0.1,
+    ) -> bool:
+        """Settle a native popup in Python when agy_approver already returned allow."""
+        deadline = time.monotonic() + poll_timeout
+        while time.monotonic() < deadline:
+            if call.cleared.is_set() or call.state != "open":
+                return True
+            if check_agy_dialog_open(call.pane_id, runner=self._tmux_runner):
+                try:
+                    applied = self._approvals.apply_to_current(
+                        call,
+                        lambda: send_guarded_agy_decision(
+                            call.pane_id, "accept", runner=self._tmux_runner
+                        ),
+                    )
+                except InputGuardError:
+                    return False
+                if not applied:
+                    return False
+                settled = self._confirm_settlement(call, decision="accept")
+                if settled:
+                    self._approvals.mark_settled(call.tool_call_id, call)
+                return settled
+            call.cleared.wait(timeout=poll_interval)
+        return call.cleared.is_set()
+
+    def _validate_open_call(
+        self,
+        presence: dict[str, Any],
+        *,
+        request_id: str,
+        decision: str,
+        vendor_request_id: str | None,
+        approval_mandate: Mapping[str, Any] | None,
+        human_override: bool,
+    ) -> tuple[AgyPendingToolCall, str] | AdapterResult:
+        if decision not in {"accept", "decline"}:
+            return AdapterResult(
+                ok=False,
+                status="refused",
+                error_code=ErrorCode.REFUSED.value,
+                message=f"standing or unsupported agy decision refused: {decision!r}",
+            )
+        lookup_id = vendor_request_id or request_id
+        call = self._approvals.get(lookup_id) or self._approvals.get(request_id)
+        if call is None or call.state != "open":
+            return AdapterResult(
+                ok=False,
+                status="refused",
+                error_code=ErrorCode.REFUSED.value,
+                message=f"no open agy PreToolUse tool_call_id: {lookup_id}",
+            )
+        if call.presence_id != presence.get("presence_id") or (
+            human_override and not call.escalated_to_human
+        ):
+            return AdapterResult(
+                ok=False,
+                status="refused",
+                error_code=ErrorCode.REFUSED.value,
+                message="agy approval no longer matches its active presence",
+            )
+        if not human_override:
+            mandate_err = _validate_approval_mandate(
+                approval_mandate,
+                target_path=call.target_path,
+                now=datetime.now(UTC),
+            )
+            if mandate_err is not None:
+                return mandate_err
+        pane_id = call.pane_id or str(presence.get("tmux_pane") or "")
+        if not pane_id:
+            return AdapterResult(
+                ok=False,
+                status="refused",
+                error_code=ErrorCode.INVALID_REQUEST.value,
+                message="agy approval missing tmux_pane",
+            )
+        return call, pane_id
+
+    def approve(
+        self,
+        presence: dict[str, Any],
+        *,
+        request_id: str,
+        decision: str,
+        vendor_request_id: str | None = None,
+        approval_mandate: Mapping[str, Any] | None = None,
+        human_override: bool = False,
+        expected_call: AgyPendingToolCall | None = None,
+    ) -> AdapterResult:
+        """Execute single-action agy decision via atomic 6-field input_guard."""
+        validated = self._validate_open_call(
+            presence,
+            request_id=request_id,
+            decision=decision,
+            vendor_request_id=vendor_request_id,
+            approval_mandate=approval_mandate,
+            human_override=human_override,
+        )
+        if isinstance(validated, AdapterResult):
+            return validated
+        call, pane_id = validated
+        try:
+            if expected_call is not None and call is not expected_call:
+                raise InputGuardError("agy approval occurrence was replaced")
+            if not self._approvals.apply_to_current(
+                call,
+                lambda: send_guarded_agy_decision(
+                    pane_id, decision, runner=self._tmux_runner
+                ),
+            ):
+                raise InputGuardError("agy approval occurrence was replaced or cleared")
+        except InputGuardError as exc:
+            return AdapterResult(
+                ok=False,
+                status="refused",
+                error_code=ErrorCode.REFUSED.value,
+                message=str(exc),
+            )
+        if not self._confirm_settlement(call, decision=decision):
+            return AdapterResult(
+                ok=False,
+                status="uncertain",
+                error_code=ErrorCode.SERVICE_UNAVAILABLE.value,
+                message=(
+                    f"agy dialog did not confirm settlement for {call.tool_call_id}"
+                ),
+            )
+        self._approvals.mark_settled(call.tool_call_id, call)
+        return AdapterResult(
+            ok=True,
+            status="confirmed",
+            payload={
+                "request_id": request_id,
+                "tool_call_id": call.tool_call_id,
+                "decision": decision,
+                "pane_id": pane_id,
+            },
+        )
+
+    def retire(
+        self, presence: dict[str, Any], *, kill_pane: bool = True
+    ) -> AdapterResult:
+        """Clear pending tool calls and optionally close the worker pane."""
+        presence_id = str(presence.get("presence_id") or "")
+        if presence_id:
+            self._approvals.clear_call(presence_id=presence_id)
+        pane_id = presence.get("tmux_pane")
+        if kill_pane and isinstance(pane_id, str) and pane_id:
+            try:
+                self._tmux.kill_pane(pane_id)
+            except TmuxError as exc:
+                return AdapterResult(
+                    ok=False,
+                    status="error",
+                    error_code=ErrorCode.SERVICE_UNAVAILABLE.value,
+                    message=str(exc),
+                )
+        return AdapterResult(ok=True, status="retired", payload={"pane_id": pane_id})

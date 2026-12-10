@@ -1,0 +1,1702 @@
+"""Fake app-server, spawn policy, hook fail-open, and static checks for Codex."""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import os
+import queue
+import socket
+import socketserver
+import stat
+import struct
+import subprocess
+import sys
+import threading
+import time
+import tomllib
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+import pytest
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+
+from denubis_supervision.adapters.base import Adapter, Capability
+from denubis_supervision.adapters.codex import (
+    DEFAULT_REASONING_EFFORT,
+    FALLBACK_MODEL,
+    CodexAdapter,
+    CodexAdapterError,
+    CodexSocketWatcher,
+    _default_launch_app_server,
+    default_sol_model,
+    ensure_private_socket_dir,
+    pin_model_catalogue,
+    resolve_effort,
+    resolve_model,
+    strip_question_tools,
+)
+from denubis_supervision.protocol import ErrorCode
+from denubis_supervision.service import InMemoryStore, SupervisionService
+from denubis_supervision.tmux import TmuxController, TmuxError
+
+_WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+_REPO_ROOT = Path(__file__).resolve().parents[1]
+_CODEX_HOOK_SCRIPT = (
+    _REPO_ROOT
+    / "plugins"
+    / "denubis-external-agents"
+    / "hooks"
+    / "supervision-codex.py"
+)
+
+
+def _ws_read_exact(conn: socket.socket, count: int) -> bytes:
+    buf = bytearray()
+    while len(buf) < count:
+        chunk = conn.recv(count - len(buf))
+        if not chunk:
+            raise EOFError("client closed socket")
+        buf.extend(chunk)
+    return bytes(buf)
+
+
+def _ws_server_handshake(conn: socket.socket) -> None:
+    raw = bytearray()
+    while not raw.endswith(b"\r\n\r\n"):
+        chunk = conn.recv(1)
+        if not chunk:
+            raise EOFError("EOF during handshake")
+        raw.extend(chunk)
+    lines = raw.decode("ascii").split("\r\n")
+    headers: dict[str, str] = {}
+    for line in lines[1:-2]:
+        k, v = line.split(":", 1)
+        headers[k.strip().lower()] = v.strip()
+    key = headers["sec-websocket-key"]
+    accept = base64.b64encode(
+        hashlib.sha1((key + _WS_GUID).encode("ascii"), usedforsecurity=False).digest()
+    ).decode("ascii")
+    resp = (
+        "HTTP/1.1 101 Switching Protocols\r\n"
+        "Upgrade: websocket\r\n"
+        "Connection: Upgrade\r\n"
+        f"Sec-WebSocket-Accept: {accept}\r\n\r\n"
+    ).encode("ascii")
+    conn.sendall(resp)
+
+
+def _ws_server_recv_json(conn: socket.socket) -> dict[str, Any] | None:
+    header = _ws_read_exact(conn, 2)
+    opcode = header[0] & 0x0F
+    masked = bool(header[1] & 0x80)
+    length = header[1] & 0x7F
+    if length == 126:
+        length = struct.unpack(">H", _ws_read_exact(conn, 2))[0]
+    elif length == 127:
+        length = struct.unpack(">Q", _ws_read_exact(conn, 8))[0]
+    mask = _ws_read_exact(conn, 4) if masked else b""
+    payload = _ws_read_exact(conn, length)
+    if masked:
+        payload = bytes(b ^ mask[i % 4] for i, b in enumerate(payload))
+    if opcode == 8:
+        return None
+    return json.loads(payload.decode("utf-8"))
+
+
+def _ws_server_send_json(conn: socket.socket, obj: dict[str, Any]) -> None:
+    payload = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+    first = bytes([0x81])
+    length = len(payload)
+    if length < 126:
+        header = first + bytes([length])
+    elif length < 65536:
+        header = first + b"\x7e" + struct.pack(">H", length)
+    else:
+        header = first + b"\x7f" + struct.pack(">Q", length)
+    conn.sendall(header + payload)
+
+
+class FakeCodexAppServer:
+    """In-process Unix-socket WebSocket fake `codex app-server`."""
+
+    def __init__(self, socket_path: Path) -> None:
+        self.socket_path = socket_path
+        self.lock = threading.Lock()
+        self.received: list[dict[str, Any]] = []
+        self.client_responses: list[dict[str, Any]] = []
+        self.threads: dict[str, dict[str, Any]] = {}
+        self.loaded_threads: list[str] = []
+        self.account: dict[str, Any] = {
+            "account": {"type": "chatgpt"},
+            "requiresOpenaiAuth": True,
+        }
+        self.config: dict[str, Any] = {"config": {"projects": None}, "layers": []}
+        self.items: dict[str, list[dict[str, Any]]] = {}
+        self.pending_on_resume: dict[str, list[dict[str, Any]]] = {}
+        self.compact_mode: str = "contextCompaction"
+        self.post_approval_message: str = "POST_APPROVAL_OK"
+        self.post_approval_delay: float = 0.0
+        self.complete_first_turn_immediately: bool = True
+        self.drop_on_turn_start: bool = False
+        self.fail_resume_after_turn_start: bool = False
+        self.rate_limits: dict[str, Any] = {
+            "primary": {"windowDurationMins": 300, "usedPercent": 10},
+            "secondary": {
+                "windowDurationMins": 7 * 24 * 60,
+                "usedPercent": 25,
+                "resetsAt": "2026-12-13T00:00:00Z",
+            },
+        }
+        self.token_usage_on_resume: dict[str, dict[str, Any]] = {}
+        self._subscribed_conns: dict[str, list[socket.socket]] = {}
+        self._server: socketserver.ThreadingUnixStreamServer | None = None
+        self._thread: threading.Thread | None = None
+
+    def push_to_subscribers(self, thread_id: str, msg: dict[str, Any]) -> int:
+        """Push an asynchronous notification or serverRequest to subscribed clients."""
+        with self.lock:
+            conns = list(self._subscribed_conns.get(thread_id, []))
+        sent = 0
+        for conn in conns:
+            try:
+                _ws_server_send_json(conn, msg)
+                sent += 1
+            except OSError:
+                continue
+        return sent
+
+    def start(self) -> None:
+        ensure_private_socket_dir(self.socket_path)
+        if self.socket_path.exists():
+            self.socket_path.unlink()
+        fake = self
+
+        class _Handler(socketserver.BaseRequestHandler):
+            def handle(self) -> None:
+                conn = self.request
+                conn.settimeout(5.0)
+                try:
+                    _ws_server_handshake(conn)
+                    while True:
+                        msg = _ws_server_recv_json(conn)
+                        if msg is None:
+                            break
+                        fake._handle_message(conn, msg)
+                except EOFError, OSError, TimeoutError:
+                    return
+                finally:
+                    with fake.lock:
+                        for conns in fake._subscribed_conns.values():
+                            if conn in conns:
+                                conns.remove(conn)
+
+        class _Server(socketserver.ThreadingUnixStreamServer):
+            daemon_threads = True
+            allow_reuse_address = True
+
+        self._server = _Server(str(self.socket_path), _Handler)
+        self._thread = threading.Thread(
+            target=self._server.serve_forever,
+            kwargs={"poll_interval": 0.02},
+            daemon=True,
+        )
+        self._thread.start()
+
+    def stop(self) -> None:
+        if self._server is not None:
+            self._server.shutdown()
+            self._server.server_close()
+        if self._thread is not None:
+            self._thread.join(timeout=2.0)
+        if self.socket_path.exists():
+            self.socket_path.unlink()
+
+    def _handle_message(self, conn: socket.socket, msg: dict[str, Any]) -> None:
+        with self.lock:
+            self.received.append(msg)
+        if "method" not in msg:
+            # Client response to a server request (e.g. approval decision).
+            with self.lock:
+                self.client_responses.append(msg)
+            req_id = msg.get("id")
+            decision = msg.get("result", {}).get("decision")
+            thread_id = self._find_pending_thread(req_id)
+            _ws_server_send_json(
+                conn,
+                {
+                    "method": "serverRequest/resolved",
+                    "params": {"threadId": thread_id, "requestId": req_id},
+                },
+            )
+            if decision in {"accept", "decline"}:
+                if self.post_approval_delay > 0:
+                    time.sleep(self.post_approval_delay)
+                _ws_server_send_json(
+                    conn,
+                    {
+                        "method": "item/completed",
+                        "params": {
+                            "threadId": thread_id,
+                            "item": {
+                                "id": "item-post-1",
+                                "type": "agentMessage",
+                                "text": self.post_approval_message,
+                            },
+                        },
+                    },
+                )
+            return
+
+        method = msg["method"]
+        req_id = msg.get("id")
+        params = msg.get("params", {})
+        if req_id is None:
+            return  # notification like "initialized"
+
+        handlers = {
+            "initialize": self._rpc_initialize,
+            "thread/read": self._rpc_thread_read,
+            "thread/resume": self._rpc_thread_resume,
+            "thread/loaded/list": self._rpc_loaded_list,
+            "thread/items/list": self._rpc_items_list,
+            "turn/start": self._rpc_turn_start,
+            "turn/steer": self._rpc_turn_steer,
+            "turn/interrupt": self._rpc_turn_interrupt,
+            "thread/compact/start": self._rpc_compact_start,
+            "account/rateLimits/read": self._rpc_rate_limits,
+            "account/read": self._rpc_account,
+            "config/read": self._rpc_config,
+        }
+        handler = handlers.get(method)
+        if handler is None:
+            _ws_server_send_json(
+                conn,
+                {
+                    "id": req_id,
+                    "error": {"code": -32601, "message": f"unknown {method}"},
+                },
+            )
+            return
+        handler(conn, req_id, params)
+
+    def _rpc_account(
+        self, conn: socket.socket, req_id: Any, _params: dict[str, Any]
+    ) -> None:
+        _ws_server_send_json(conn, {"id": req_id, "result": self.account})
+
+    def _rpc_config(
+        self, conn: socket.socket, req_id: Any, _params: dict[str, Any]
+    ) -> None:
+        _ws_server_send_json(conn, {"id": req_id, "result": self.config})
+
+    def _find_pending_thread(self, req_id: Any) -> str:
+        for tid, reqs in self.pending_on_resume.items():
+            for req in reqs:
+                if req.get("id") == req_id:
+                    return tid
+        return next(iter(self.threads), "thr-unknown")
+
+    def _rpc_initialize(
+        self, conn: socket.socket, req_id: Any, params: dict[str, Any]
+    ) -> None:
+        if not params.get("capabilities", {}).get("experimentalApi"):
+            _ws_server_send_json(
+                conn,
+                {
+                    "id": req_id,
+                    "error": {"code": -32602, "message": "experimentalApi required"},
+                },
+            )
+            return
+        _ws_server_send_json(
+            conn, {"id": req_id, "result": {"serverInfo": {"version": "0.172.0"}}}
+        )
+
+    def _rpc_thread_read(
+        self, conn: socket.socket, req_id: Any, params: dict[str, Any]
+    ) -> None:
+        tid = params["threadId"]
+        thread = self.threads.get(tid)
+        if thread is None:
+            _ws_server_send_json(
+                conn,
+                {
+                    "id": req_id,
+                    "error": {"code": -32000, "message": "thread not found"},
+                },
+            )
+            return
+        _ws_server_send_json(conn, {"id": req_id, "result": {"thread": thread}})
+
+    def _rpc_thread_resume(
+        self, conn: socket.socket, req_id: Any, params: dict[str, Any]
+    ) -> None:
+        tid = params["threadId"]
+        thread = self.threads.get(tid)
+        if (
+            thread is None
+            or not thread.get("hasRollout", True)
+            or self.fail_resume_after_turn_start
+        ):
+            _ws_server_send_json(
+                conn,
+                {
+                    "id": req_id,
+                    "error": {"code": -32000, "message": "no rollout found"},
+                },
+            )
+            return
+        with self.lock:
+            conns = self._subscribed_conns.setdefault(tid, [])
+            if conn not in conns:
+                conns.append(conn)
+        _ws_server_send_json(
+            conn,
+            {
+                "id": req_id,
+                "result": {
+                    "thread": thread,
+                    "model": thread.get("model", "gpt-6.2-sol"),
+                },
+            },
+        )
+        for pending in self.pending_on_resume.get(tid, []):
+            _ws_server_send_json(conn, pending)
+        if tid in self.token_usage_on_resume:
+            _ws_server_send_json(
+                conn,
+                {
+                    "method": "thread/tokenUsage/updated",
+                    "params": {
+                        "threadId": tid,
+                        "tokenUsage": self.token_usage_on_resume[tid],
+                    },
+                },
+            )
+
+    def _rpc_rate_limits(
+        self, conn: socket.socket, req_id: Any, _params: dict[str, Any]
+    ) -> None:
+        _ws_server_send_json(
+            conn, {"id": req_id, "result": {"rateLimits": self.rate_limits}}
+        )
+
+    def _rpc_loaded_list(
+        self, conn: socket.socket, req_id: Any, _params: dict[str, Any]
+    ) -> None:
+        _ws_server_send_json(
+            conn,
+            {
+                "id": req_id,
+                "result": {"data": list(self.loaded_threads), "nextCursor": None},
+            },
+        )
+
+    def _rpc_items_list(
+        self, conn: socket.socket, req_id: Any, params: dict[str, Any]
+    ) -> None:
+        tid = params["threadId"]
+        limit = int(params.get("limit", 20))
+        entries = list(reversed(self.items.get(tid, [])))[:limit]
+        _ws_server_send_json(
+            conn, {"id": req_id, "result": {"data": entries, "nextCursor": None}}
+        )
+
+    def _rpc_turn_start(
+        self, conn: socket.socket, req_id: Any, params: dict[str, Any]
+    ) -> None:
+        if self.drop_on_turn_start:
+            conn.close()
+            return
+        tid = params["threadId"]
+        thread = self.threads[tid]
+        turn_id = f"turn-{len(thread.get('turns', [])) + 1}"
+        turn = {
+            "id": turn_id,
+            "status": "completed"
+            if self.complete_first_turn_immediately
+            else "inProgress",
+        }
+        thread.setdefault("turns", []).append(turn)
+        thread["hasRollout"] = True
+        thread["status"] = {
+            "type": "idle" if self.complete_first_turn_immediately else "active"
+        }
+        _ws_server_send_json(conn, {"id": req_id, "result": {"turn": turn}})
+
+    def _rpc_turn_steer(
+        self, conn: socket.socket, req_id: Any, params: dict[str, Any]
+    ) -> None:
+        _ws_server_send_json(
+            conn, {"id": req_id, "result": {"turnId": params["expectedTurnId"]}}
+        )
+
+    def _rpc_turn_interrupt(
+        self, conn: socket.socket, req_id: Any, params: dict[str, Any]
+    ) -> None:
+        tid = params["threadId"]
+        self.threads[tid]["status"] = {"type": "idle"}
+        _ws_server_send_json(
+            conn,
+            {
+                "id": req_id,
+                "result": {"turnId": params["turnId"], "status": "interrupted"},
+            },
+        )
+
+    def _rpc_compact_start(
+        self, conn: socket.socket, req_id: Any, params: dict[str, Any]
+    ) -> None:
+        tid = params["threadId"]
+        _ws_server_send_json(conn, {"id": req_id, "result": {"started": True}})
+        if self.compact_mode == "contextCompaction":
+            _ws_server_send_json(
+                conn,
+                {
+                    "method": "item/completed",
+                    "params": {
+                        "threadId": tid,
+                        "item": {"id": "cmp-1", "type": "contextCompaction"},
+                    },
+                },
+            )
+            _ws_server_send_json(
+                conn,
+                {
+                    "method": "turn/completed",
+                    "params": {
+                        "threadId": tid,
+                        "turn": {"id": "cmp-turn-1", "status": "completed"},
+                    },
+                },
+            )
+        elif self.compact_mode == "thread/compacted":
+            _ws_server_send_json(
+                conn, {"method": "thread/compacted", "params": {"threadId": tid}}
+            )
+
+
+@pytest.fixture
+def fake_server(tmp_path: Path) -> Iterator[FakeCodexAppServer]:
+    sock_path = tmp_path / "app-server" / "codex.sock"
+    server = FakeCodexAppServer(sock_path)
+    server.start()
+    yield server
+    server.stop()
+
+
+def _valid_mandate(cwd_root: str = "/workspace/repo") -> dict[str, Any]:
+    return {
+        "mandate_id": "mandate-1",
+        "edge_id": "edge-1",
+        "supervisor_harness": "agy",
+        "supervisee_harness": "codex",
+        "task_statement": "Run bounded tests inside repo",
+        "cwd_root": cwd_root,
+        "expires_at": (datetime.now(UTC) + timedelta(minutes=15)).isoformat(),
+        "revoked_at": None,
+    }
+
+
+def _presence(
+    server: FakeCodexAppServer,
+    thread_id: str,
+    *,
+    pane: str = "%5",
+    mandate: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    rec: dict[str, Any] = {
+        "presence_id": "pres-codex-1",
+        "harness": "codex",
+        "vendor_session_id": thread_id,
+        "endpoint_kind": "codex_rpc",
+        "endpoint_addr": str(server.socket_path),
+        "tmux_pane": pane,
+        "project_realpath": "/workspace/repo",
+    }
+    if mandate is not None:
+        rec["approval_mandate"] = mandate
+    return rec
+
+
+def test_codex_adapter_conforms_to_protocol() -> None:
+    adapter = CodexAdapter()
+    assert isinstance(adapter, Adapter)
+    assert adapter.harness == "codex"
+    assert Capability.APPROVE in adapter.capabilities
+    assert Capability.COMPACT in adapter.capabilities
+    assert Capability.STEER in adapter.capabilities
+
+
+def test_socket_parent_dir_enforces_0700(tmp_path: Path) -> None:
+    parent = tmp_path / "wide-dir"
+    parent.mkdir(mode=0o755)
+    parent.chmod(0o755)
+    sock = parent / "codex.sock"
+    ensure_private_socket_dir(sock)
+    assert stat.S_IMODE(parent.stat().st_mode) == 0o700
+
+
+def test_empty_thread_first_send_skips_resume_then_subscribes(
+    fake_server: FakeCodexAppServer,
+) -> None:
+    fake_server.threads["thr-empty"] = {
+        "id": "thr-empty",
+        "status": {"type": "idle"},
+        "turns": [],
+        "hasRollout": False,
+    }
+    adapter = CodexAdapter()
+    result = adapter.send(
+        _presence(fake_server, "thr-empty"),
+        dispatch_id="disp-1",
+        prompt_text="Say hello",
+        mandate="execute",
+    )
+    assert result.ok, result
+    assert result.payload["subscribed"] is True
+    methods = [m["method"] for m in fake_server.received if "method" in m]
+    assert methods[0] == "initialize"
+    assert methods[1] == "initialized"
+    # thread/resume MUST NOT appear before turn/start on an empty thread.
+    turn_start_idx = methods.index("turn/start")
+    assert "thread/resume" not in methods[:turn_start_idx]
+    assert "thread/resume" in methods[turn_start_idx + 1 :]
+
+
+def test_busy_send_refused_with_zero_mutation(fake_server: FakeCodexAppServer) -> None:
+    fake_server.threads["thr-busy"] = {
+        "id": "thr-busy",
+        "status": {"type": "active"},
+        "turns": [{"id": "turn-1", "status": "inProgress"}],
+        "hasRollout": True,
+    }
+    adapter = CodexAdapter()
+    result = adapter.send(
+        _presence(fake_server, "thr-busy"),
+        dispatch_id="disp-busy",
+        prompt_text="Do more work",
+        mandate="execute",
+    )
+    assert not result.ok
+    assert result.status == "refused"
+    assert result.error_code == ErrorCode.REFUSED.value
+    methods = [m.get("method") for m in fake_server.received]
+    assert "turn/start" not in methods
+
+
+def test_steer_and_interrupt_target_active_turn(
+    fake_server: FakeCodexAppServer,
+) -> None:
+    fake_server.threads["thr-act"] = {
+        "id": "thr-act",
+        "status": {"type": "active"},
+        "turns": [{"id": "turn-42", "status": "inProgress"}],
+        "hasRollout": True,
+    }
+    adapter = CodexAdapter()
+    steer_res = adapter.steer(
+        _presence(fake_server, "thr-act"),
+        message="Focus on unit tests first",
+    )
+    assert steer_res.ok, steer_res
+    assert steer_res.payload["turn_id"] == "turn-42"
+
+    int_res = adapter.interrupt(_presence(fake_server, "thr-act"))
+    assert int_res.ok, int_res
+    assert int_res.payload["turn_id"] == "turn-42"
+
+
+def test_compact_confirms_on_context_compaction_and_turn_completed(
+    fake_server: FakeCodexAppServer,
+) -> None:
+    fake_server.threads["thr-cmp"] = {
+        "id": "thr-cmp",
+        "status": {"type": "idle"},
+        "turns": [{"id": "turn-1", "status": "completed"}],
+        "hasRollout": True,
+    }
+    fake_server.compact_mode = "contextCompaction"
+    adapter = CodexAdapter()
+    result = adapter.compact(_presence(fake_server, "thr-cmp"))
+    assert result.ok, result
+    assert result.payload["outcome"] == "compacted"
+
+
+def test_new_respawns_tui_and_diffs_loaded_list(
+    fake_server: FakeCodexAppServer, tmp_path: Path
+) -> None:
+    fake_server.loaded_threads = ["thr-old"]
+    tmux_calls: list[tuple[str, ...]] = []
+
+    def fake_tmux_runner(cmd: tuple[str, ...]) -> str:
+        tmux_calls.append(cmd)
+        if cmd[:2] == ("tmux", "respawn-pane"):
+            fake_server.loaded_threads.append("thr-new-1")
+        return ""
+
+    catalogue = {
+        "models": [
+            {
+                "slug": "gpt-6.2-sol",
+                "visibility": "list",
+                "priority": 1,
+                "experimental_supported_tools": [
+                    "request_user_input_async",
+                    "send_user_message_async",
+                    "shell",
+                ],
+            }
+        ]
+    }
+    adapter = CodexAdapter(
+        tmux=TmuxController(runner=fake_tmux_runner),
+        catalogue_loader=lambda: catalogue,
+        runtime_dir=tmp_path / "rt",
+    )
+    res = adapter.new(
+        _presence(fake_server, "thr-old", pane="%9"),
+        cwd=str(tmp_path),
+        model="gpt-6.2-sol",
+        effort="high",
+    )
+    assert res.ok, res
+    assert res.payload["thread_id"] == "thr-new-1"
+    assert res.payload["cwd"] == str(tmp_path)
+    assert res.payload["model"] == "gpt-6.2-sol"
+    assert res.payload["effort"] == "high"
+    assert any(cmd[:2] == ("tmux", "respawn-pane") for cmd in tmux_calls)
+
+
+def test_new_refuses_when_loaded_list_diff_is_ambiguous(
+    fake_server: FakeCodexAppServer, tmp_path: Path
+) -> None:
+    fake_server.loaded_threads = ["thr-old"]
+
+    def fake_tmux_runner(cmd: tuple[str, ...]) -> str:
+        if cmd[:2] == ("tmux", "respawn-pane"):
+            fake_server.loaded_threads.extend(["thr-a", "thr-b"])
+        return ""
+
+    catalogue = {
+        "models": [{"slug": "gpt-6.2-sol", "visibility": "list", "priority": 1}]
+    }
+    adapter = CodexAdapter(
+        tmux=TmuxController(runner=fake_tmux_runner),
+        catalogue_loader=lambda: catalogue,
+        runtime_dir=tmp_path / "rt",
+    )
+    res = adapter.new(
+        _presence(fake_server, "thr-old", pane="%9"),
+        cwd=str(tmp_path),
+    )
+    assert not res.ok
+    assert res.status == "refused"
+
+
+def test_approve_accept_and_decline_and_post_approval_capture(
+    fake_server: FakeCodexAppServer,
+) -> None:
+    fake_server.threads["thr-app"] = {
+        "id": "thr-app",
+        "status": {"type": "active"},
+        "turns": [{"id": "turn-1", "status": "inProgress"}],
+        "hasRollout": True,
+    }
+    fake_server.pending_on_resume["thr-app"] = [
+        {
+            "id": 7,
+            "method": "item/commandExecution/requestApproval",
+            "params": {
+                "threadId": "thr-app",
+                "kind": "command",
+                "command": "pytest -q",
+                "cwd": "/workspace/repo",
+                "availableDecisions": ["accept", "acceptForSession", "decline"],
+            },
+        }
+    ]
+    adapter = CodexAdapter(settle_seconds=0.05)
+    res = adapter.approve(
+        _presence(fake_server, "thr-app", mandate=_valid_mandate()),
+        request_id="req-uuid-1",
+        decision="accept",
+        vendor_request_id="7",
+    )
+    assert res.ok, res
+    assert res.payload["decision"] == "accept"
+    assert res.payload["post_approval_message"] == "POST_APPROVAL_OK"
+    assert fake_server.client_responses[-1] == {
+        "id": 7,
+        "result": {"decision": "accept"},
+    }
+
+    decline_res = adapter.approve(
+        _presence(fake_server, "thr-app", mandate=_valid_mandate()),
+        request_id="req-uuid-2",
+        decision="decline",
+        vendor_request_id="7",
+    )
+    assert decline_res.ok, decline_res
+    assert decline_res.payload["decision"] == "decline"
+
+
+def test_approve_native_file_change_on_the_app_server(
+    fake_server: FakeCodexAppServer,
+) -> None:
+    ids = {"threadId": "thr-file", "turnId": "turn-1"}
+    fake_server.threads["thr-file"] = {
+        "id": "thr-file",
+        "status": {"type": "active"},
+        "turns": [{"id": "turn-1", "status": "inProgress"}],
+        "hasRollout": True,
+    }
+    fake_server.pending_on_resume["thr-file"] = [
+        {
+            "method": "item/started",
+            "params": {
+                **ids,
+                "startedAtMs": 1,
+                "item": {
+                    "id": "patch-1",
+                    "type": "fileChange",
+                    "status": "inProgress",
+                    "changes": [
+                        {
+                            "path": "/workspace/repo/readme.txt",
+                            "kind": {"type": "add"},
+                            "diff": "+hello",
+                        }
+                    ],
+                },
+            },
+        },
+        {
+            "id": 0,
+            "method": "item/fileChange/requestApproval",
+            "params": {**ids, "itemId": "patch-1", "grantRoot": None, "startedAtMs": 2},
+        },
+    ]
+    adapter = CodexAdapter(settle_seconds=0.05)
+    result = adapter.approve(
+        _presence(fake_server, "thr-file", mandate=_valid_mandate()),
+        request_id="req-file-change",
+        decision="accept",
+        vendor_request_id="0",
+    )
+    assert result.ok, result
+    assert fake_server.client_responses == [{"id": 0, "result": {"decision": "accept"}}]
+
+
+def test_approve_refuses_standing_grant_stale_id_and_bad_mandate(
+    fake_server: FakeCodexAppServer,
+) -> None:
+    fake_server.threads["thr-app2"] = {
+        "id": "thr-app2",
+        "status": {"type": "active"},
+        "turns": [{"id": "turn-1", "status": "inProgress"}],
+        "hasRollout": True,
+    }
+    fake_server.pending_on_resume["thr-app2"] = [
+        {
+            "id": 10,
+            "method": "item/commandExecution/requestApproval",
+            "params": {
+                "threadId": "thr-app2",
+                "kind": "command",
+                "command": "pytest -q",
+                "cwd": "/workspace/repo",
+                "availableDecisions": ["accept", "acceptForSession", "decline"],
+            },
+        }
+    ]
+    adapter = CodexAdapter(settle_seconds=0.05)
+
+    # 1. Standing grant refused before touching wire.
+    standing = adapter.approve(
+        _presence(fake_server, "thr-app2", mandate=_valid_mandate()),
+        request_id="req-1",
+        decision="acceptForSession",
+        vendor_request_id="10",
+    )
+    assert not standing.ok
+    assert standing.status == "refused"
+    assert fake_server.client_responses == []
+
+    # 2. Missing mandate refused.
+    no_mandate = adapter.approve(
+        _presence(fake_server, "thr-app2"),
+        request_id="req-2",
+        decision="accept",
+        vendor_request_id="10",
+    )
+    assert not no_mandate.ok
+    assert no_mandate.error_code == ErrorCode.MANDATE_VIOLATION.value
+
+    # 3. Expired mandate refused.
+    expired = _valid_mandate()
+    expired["expires_at"] = (datetime.now(UTC) - timedelta(minutes=1)).isoformat()
+    exp_res = adapter.approve(
+        _presence(fake_server, "thr-app2", mandate=expired),
+        request_id="req-3",
+        decision="accept",
+        vendor_request_id="10",
+    )
+    assert not exp_res.ok
+    assert exp_res.error_code == ErrorCode.MANDATE_VIOLATION.value
+
+    # 4. Stale / mismatched request ID refused.
+    stale = adapter.approve(
+        _presence(fake_server, "thr-app2", mandate=_valid_mandate()),
+        request_id="req-4",
+        decision="accept",
+        vendor_request_id="999",
+    )
+    assert not stale.ok
+    assert stale.status == "refused"
+
+
+def test_request_user_input_is_escalated_and_refused(
+    fake_server: FakeCodexAppServer,
+) -> None:
+    fake_server.threads["thr-rui"] = {
+        "id": "thr-rui",
+        "status": {"type": "active"},
+        "turns": [{"id": "turn-1", "status": "inProgress"}],
+        "hasRollout": True,
+    }
+    fake_server.pending_on_resume["thr-rui"] = [
+        {
+            "id": 55,
+            "method": "item/tool/requestUserInput",
+            "params": {"threadId": "thr-rui", "question": "Pick an option"},
+        }
+    ]
+    adapter = CodexAdapter(settle_seconds=0.05)
+    res = adapter.approve(
+        _presence(fake_server, "thr-rui", mandate=_valid_mandate()),
+        request_id="req-rui",
+        decision="accept",
+        vendor_request_id="55",
+    )
+    assert not res.ok
+    assert res.status == "escalated"
+    assert res.payload.get("escalate_to_human") is True
+    assert fake_server.client_responses == []
+
+
+def test_adr_0010_catalog_stripping_and_adr_0027_sol_and_0006_effort(
+    tmp_path: Path,
+) -> None:
+    raw = {
+        "models": [
+            {
+                "slug": "gpt-6.0-sol",
+                "visibility": "list",
+                "priority": 10,
+                "experimental_supported_tools": ["request_user_input_async", "shell"],
+            },
+            {
+                "slug": "gpt-6.2-sol",
+                "visibility": "list",
+                "priority": 2,
+                "experimental_supported_tools": [
+                    "request_user_input_async",
+                    "send_user_message_async",
+                    "apply_patch",
+                ],
+            },
+            {
+                "slug": "gpt-6.9-sol-preview",
+                "visibility": "hide",
+                "priority": 0,
+            },
+        ]
+    }
+    stripped, changed, total = strip_question_tools(raw)
+    assert changed == 2
+    assert total == 3
+    for model in stripped["models"]:
+        tools = model.get("experimental_supported_tools", [])
+        assert "request_user_input_async" not in tools
+        assert "send_user_message_async" not in tools
+
+    pinned = pin_model_catalogue(stripped, tmp_path / "cat")
+    assert pinned.is_file()
+    assert default_sol_model(stripped) == "gpt-6.2-sol"
+    chosen, _reason = resolve_model(stripped)
+    assert chosen == "gpt-6.2-sol"
+    fallback, _ = resolve_model({"models": []})
+    assert fallback == FALLBACK_MODEL
+
+    assert resolve_effort("gpt-6.2-sol", None) == DEFAULT_REASONING_EFFORT
+    with pytest.raises(CodexAdapterError, match="Astra/Fable"):
+        resolve_effort("gpt-astra-1", None)
+    assert resolve_effort("gpt-fable-1", "high") == "high"
+
+
+def test_spawn_builds_safe_args_and_refuses_bypass(tmp_path: Path) -> None:
+    tmux_calls: list[tuple[str, ...]] = []
+
+    def fake_tmux_runner(cmd: tuple[str, ...]) -> str:
+        tmux_calls.append(cmd)
+        return "%42\n"
+
+    catalogue = {
+        "models": [
+            {
+                "slug": "gpt-6.2-sol",
+                "visibility": "list",
+                "priority": 1,
+                "experimental_supported_tools": ["request_user_input_async"],
+            }
+        ]
+    }
+    adapter = CodexAdapter(
+        tmux=TmuxController(runner=fake_tmux_runner),
+        catalogue_loader=lambda: catalogue,
+        runtime_dir=tmp_path / "rt",
+    )
+    sock = tmp_path / "priv" / "app.sock"
+    res = adapter.spawn(
+        "@1",
+        cwd=str(tmp_path),
+        socket_path=sock,
+    )
+    assert res.ok, res
+    assert res.payload["pane_id"] == "%42"
+    assert stat.S_IMODE(sock.parent.stat().st_mode) == 0o700
+    split_cmd = tmux_calls[0][-1]
+    assert "-s workspace-write" in split_cmd
+    assert "-a on-request" in split_cmd
+    assert "check_for_update_on_startup=false" in split_cmd
+    assert "model_catalog_json=" in split_cmd
+
+    bad = adapter.spawn(
+        "@1",
+        cwd=str(tmp_path),
+        socket_path=sock,
+        extra_args=("--dangerously-bypass-approvals-and-sandbox",),
+    )
+    assert not bad.ok
+    assert bad.status == "refused"
+
+
+def test_codex_hook_fails_open_under_500ms_when_daemon_down(tmp_path: Path) -> None:
+    missing_sock = tmp_path / "no-such-daemon.sock"
+    env = {
+        **os.environ,
+        "DENUBIS_SUPERVISION_SOCKET": str(missing_sock),
+        "TMUX_PANE": "%999-untrusted",
+    }
+    payload = json.dumps(
+        {
+            "hook_event_name": "Stop",
+            "session_id": "thr-hook-1",
+            "turn_id": "turn-1",
+        }
+    )
+    started = time.monotonic()
+    proc = subprocess.run(
+        [sys.executable, str(_CODEX_HOOK_SCRIPT)],
+        input=payload,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=5,
+    )
+    elapsed = time.monotonic() - started
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout == ""
+    assert proc.stderr == ""
+    assert elapsed < 0.5, f"hook took {elapsed:.3f}s (>= 0.5s)"
+
+
+def test_zero_capture_pane_in_denubis_supervision_src() -> None:
+    src_root = (
+        _REPO_ROOT
+        / "plugins"
+        / "denubis-external-agents"
+        / "src"
+        / "denubis_supervision"
+    )
+    allowed = {src_root / "adapters" / "agy_input_guard.py"}
+    hits: list[str] = []
+    for py_file in src_root.rglob("*.py"):
+        if py_file in allowed:
+            continue
+        text = py_file.read_text(encoding="utf-8")
+        if "capture-pane" in text:
+            hits.append(str(py_file))
+    assert hits == [], f"capture-pane found in {hits}"
+
+
+def test_send_delivery_states_refused_uncertain_and_post_start_warning(
+    fake_server: FakeCodexAppServer, tmp_path: Path
+) -> None:
+    adapter = CodexAdapter(settle_seconds=0.05)
+
+    # 1. Pre-connect failure -> refused (delivery never began).
+    bad_presence = {
+        "presence_id": "pres-missing",
+        "harness": "codex",
+        "vendor_session_id": "thr-missing",
+        "endpoint_kind": "codex_rpc",
+        "endpoint_addr": str(tmp_path / "does-not-exist.sock"),
+    }
+    pre_res = adapter.send(
+        bad_presence, dispatch_id="d-pre", prompt_text="hi", mandate="execute"
+    )
+    assert not pre_res.ok
+    assert pre_res.status == "refused"
+
+    # 2. Mid-turn/start disconnect -> uncertain (never auto-replayed).
+    fake_server.threads["thr-drop"] = {
+        "id": "thr-drop",
+        "status": {"type": "idle"},
+        "turns": [],
+        "hasRollout": False,
+    }
+    fake_server.drop_on_turn_start = True
+    drop_res = adapter.send(
+        _presence(fake_server, "thr-drop"),
+        dispatch_id="d-drop",
+        prompt_text="hi",
+        mandate="execute",
+    )
+    assert not drop_res.ok
+    assert drop_res.status == "uncertain"
+    fake_server.drop_on_turn_start = False
+
+    # 3. Post-turn/start subscribe failure -> still confirmed with warning.
+    fake_server.threads["thr-warn"] = {
+        "id": "thr-warn",
+        "status": {"type": "idle"},
+        "turns": [],
+        "hasRollout": False,
+    }
+    fake_server.fail_resume_after_turn_start = True
+    warn_res = adapter.send(
+        _presence(fake_server, "thr-warn"),
+        dispatch_id="d-warn",
+        prompt_text="hi",
+        mandate="execute",
+    )
+    assert warn_res.ok
+    assert warn_res.status == "confirmed"
+    assert warn_res.payload["turn_id"] == "turn-1"
+    assert warn_res.payload["subscribed"] is False
+    assert "warning" in warn_res.payload
+
+
+def test_approve_waits_beyond_settle_for_post_approval_message(
+    fake_server: FakeCodexAppServer,
+) -> None:
+    fake_server.threads["thr-delay"] = {
+        "id": "thr-delay",
+        "status": {"type": "active"},
+        "turns": [{"id": "turn-1", "status": "inProgress"}],
+        "hasRollout": True,
+    }
+    fake_server.pending_on_resume["thr-delay"] = [
+        {
+            "id": 21,
+            "method": "item/commandExecution/requestApproval",
+            "params": {
+                "threadId": "thr-delay",
+                "kind": "command",
+                "command": "pytest -q",
+                "cwd": "/workspace/repo",
+                "availableDecisions": ["accept", "decline"],
+            },
+        }
+    ]
+    fake_server.post_approval_delay = 0.15
+    adapter = CodexAdapter(settle_seconds=0.02, post_approval_timeout=2.0)
+    res = adapter.approve(
+        _presence(fake_server, "thr-delay", mandate=_valid_mandate()),
+        request_id="req-delay",
+        decision="accept",
+        vendor_request_id="21",
+    )
+    assert res.ok, res
+    assert res.payload["post_approval_message"] == "POST_APPROVAL_OK"
+
+
+def test_approve_refuses_outside_cwd_and_missing_or_empty_cwd(
+    fake_server: FakeCodexAppServer,
+) -> None:
+    fake_server.threads["thr-cwd"] = {
+        "id": "thr-cwd",
+        "status": {"type": "active"},
+        "turns": [{"id": "turn-1", "status": "inProgress"}],
+        "hasRollout": True,
+    }
+    fake_server.pending_on_resume["thr-cwd"] = [
+        {
+            "id": 31,
+            "method": "item/commandExecution/requestApproval",
+            "params": {
+                "threadId": "thr-cwd",
+                "kind": "command",
+                "command": "cp bin /etc/evil",
+                "cwd": "/outside/other",
+                "availableDecisions": ["accept", "decline"],
+            },
+        },
+        {
+            "id": 32,
+            "method": "item/commandExecution/requestApproval",
+            "params": {
+                "threadId": "thr-cwd",
+                "kind": "command",
+                "command": "whoami",
+                "availableDecisions": ["accept", "decline"],
+            },
+        },
+        {
+            "id": 33,
+            "method": "item/commandExecution/requestApproval",
+            "params": {
+                "threadId": "thr-cwd",
+                "kind": "command",
+                "command": "whoami",
+                "cwd": "   ",
+                "availableDecisions": ["accept", "decline"],
+            },
+        },
+    ]
+    adapter = CodexAdapter(settle_seconds=0.05)
+    for vid in ("31", "32", "33"):
+        res = adapter.approve(
+            _presence(fake_server, "thr-cwd", mandate=_valid_mandate()),
+            request_id=f"req-{vid}",
+            decision="accept",
+            vendor_request_id=vid,
+        )
+        assert not res.ok
+        assert res.status == "refused"
+        assert res.error_code == ErrorCode.MANDATE_VIOLATION.value
+    assert fake_server.client_responses == []
+
+
+def test_quota_and_context_capabilities_are_implemented(
+    fake_server: FakeCodexAppServer,
+) -> None:
+    fake_server.threads["thr-ctx"] = {
+        "id": "thr-ctx",
+        "status": {"type": "idle"},
+        "turns": [{"id": "turn-1", "status": "completed"}],
+        "hasRollout": True,
+    }
+    fake_server.token_usage_on_resume["thr-ctx"] = {
+        "modelContextWindow": 212000,
+        "last": {"totalTokens": 62000},
+    }
+    adapter = CodexAdapter(settle_seconds=0.05)
+    quota_res = adapter.quota(_presence(fake_server, "thr-ctx"))
+    assert quota_res.ok, quota_res
+    assert quota_res.payload["weekly_percent_left"] == 75
+    assert quota_res.payload["resets_at"] == "2026-12-13T00:00:00Z"
+
+    ctx_res = adapter.context(_presence(fake_server, "thr-ctx"))
+    assert ctx_res.ok, ctx_res
+    assert ctx_res.payload["window"] == 212000
+    assert ctx_res.payload["percent_left"] == 75
+
+
+def test_spawn_launches_app_server_and_captures_initial_thread_id(
+    tmp_path: Path,
+) -> None:
+    sock = tmp_path / "priv" / "codex-live.sock"
+    server = FakeCodexAppServer(sock)
+    launched: list[Path] = []
+
+    def server_launcher(path: Path) -> None:
+        launched.append(path)
+        server.start()
+
+    def fake_tmux_runner(cmd: tuple[str, ...]) -> str:
+        if cmd[:2] == ("tmux", "split-window"):
+            assert sock.exists(), "app-server socket must exist before split-window"
+            server.loaded_threads = ["thr-initial-1"]
+        return "%77\n"
+
+    catalogue = {
+        "models": [{"slug": "gpt-6.2-sol", "visibility": "list", "priority": 1}]
+    }
+    adapter = CodexAdapter(
+        tmux=TmuxController(runner=fake_tmux_runner),
+        catalogue_loader=lambda: catalogue,
+        runtime_dir=tmp_path / "rt",
+        server_launcher=server_launcher,
+    )
+    try:
+        res = adapter.spawn("@1", cwd=str(tmp_path), socket_path=sock)
+        assert res.ok, res
+        assert launched == [sock]
+        assert res.payload["pane_id"] == "%77"
+        assert res.payload["thread_id"] == "thr-initial-1"
+    finally:
+        server.stop()
+
+
+def test_send_auto_discovers_single_loaded_thread_when_vendor_session_id_missing(
+    fake_server: FakeCodexAppServer,
+) -> None:
+    fake_server.threads["thr-auto-1"] = {
+        "id": "thr-auto-1",
+        "status": {"type": "idle"},
+        "turns": [],
+        "hasRollout": False,
+    }
+    fake_server.loaded_threads = ["thr-auto-1"]
+    adapter = CodexAdapter(settle_seconds=0.05)
+
+    presence = _presence(fake_server, "thr-auto-1")
+    presence["vendor_session_id"] = None
+    res = adapter.send(
+        presence,
+        dispatch_id="disp-auto",
+        prompt_text="Hello auto",
+        mandate="execute",
+    )
+    assert res.ok, res
+    assert res.status == "confirmed"
+    assert res.payload["thread_id"] == "thr-auto-1"
+
+    # Zero loaded threads -> refused with clear explanation.
+    fake_server.loaded_threads = []
+    empty_res = adapter.send(
+        presence,
+        dispatch_id="disp-empty",
+        prompt_text="Hello empty",
+        mandate="execute",
+    )
+    assert not empty_res.ok
+    assert empty_res.status == "refused"
+    assert empty_res.message and "loaded" in empty_res.message.lower()
+
+    # Multiple loaded threads -> refused as ambiguous.
+    fake_server.loaded_threads = ["thr-a", "thr-b"]
+    ambig_res = adapter.send(
+        presence,
+        dispatch_id="disp-ambig",
+        prompt_text="Hello ambig",
+        mandate="execute",
+    )
+    assert not ambig_res.ok
+    assert ambig_res.status == "refused"
+    assert ambig_res.message and "2" in ambig_res.message
+
+
+def test_pending_approvals_returns_live_server_requests(
+    fake_server: FakeCodexAppServer,
+) -> None:
+    fake_server.threads["thr-pend"] = {
+        "id": "thr-pend",
+        "status": {"type": "active", "activeFlags": ["waitingOnApproval"]},
+        "turns": [{"id": "turn-1", "status": "inProgress"}],
+        "hasRollout": True,
+    }
+    fake_server.loaded_threads = ["thr-pend"]
+    fake_server.pending_on_resume["thr-pend"] = [
+        {
+            "id": 42,
+            "method": "item/commandExecution/requestApproval",
+            "params": {
+                "threadId": "thr-pend",
+                "kind": "command",
+                "command": "pytest -q",
+                "cwd": "/repo/work",
+                "reason": "run unit tests",
+                "availableDecisions": ["accept", "decline"],
+            },
+        },
+        {
+            "id": 99,
+            "method": "item/commandExecution/requestApproval",
+            "params": {
+                "threadId": "thr-other",
+                "kind": "command",
+                "command": "ls",
+                "cwd": "/other",
+                "reason": "other thread",
+                "availableDecisions": ["accept", "decline"],
+            },
+        },
+    ]
+    adapter = CodexAdapter(settle_seconds=0.05)
+
+    res = adapter.pending_approvals(_presence(fake_server, "thr-pend"))
+    assert res.ok, res
+    assert res.status == "ok"
+    assert res.payload["pending"] == [
+        {
+            "request_id": 42,
+            "method": "item/commandExecution/requestApproval",
+            "command": "pytest -q",
+            "cwd": "/repo/work",
+            "reason": "run unit tests",
+        }
+    ]
+
+    # Also resolves thread_id automatically when vendor_session_id is missing.
+    no_tid = _presence(fake_server, "thr-pend")
+    no_tid["vendor_session_id"] = None
+    auto_res = adapter.pending_approvals(no_tid)
+    assert auto_res.ok, auto_res
+    assert len(auto_res.payload["pending"]) == 1
+    assert auto_res.payload["pending"][0]["request_id"] == 42
+
+
+def _wait_for_subscriber(
+    fake_server: FakeCodexAppServer, thread_id: str, timeout: float = 2.0
+) -> None:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        with fake_server.lock:
+            if fake_server._subscribed_conns.get(thread_id):
+                return
+        time.sleep(0.02)
+
+
+@pytest.mark.parametrize("fault", ["timeout", "eof"])
+def test_watcher_finishes_slow_frame_and_recovers_after_disconnect(
+    fake_server: FakeCodexAppServer, monkeypatch: pytest.MonkeyPatch, fault: str
+) -> None:
+    monkeypatch.setattr("denubis_supervision.adapters.codex._WATCH_FRAME_TIMEOUT", 0.6)
+    thread_id = "slow-frame"
+    fake_server.threads[thread_id] = {"id": thread_id, "hasRollout": True}
+    events: queue.Queue[dict[str, Any]] = queue.Queue()
+    watcher = CodexSocketWatcher(
+        fake_server.socket_path, thread_id, on_event=events.put
+    )
+    watcher.start()
+    try:
+        with fake_server.lock:
+            conn = fake_server._subscribed_conns[thread_id][0]
+        completion = {
+            "method": "turn/completed",
+            "params": {"threadId": thread_id, "turn": {"id": "slow-turn"}},
+        }
+        payload = json.dumps(completion, separators=(",", ":")).encode()
+        assert len(payload) < 126
+        conn.sendall(b"\x81")
+        time.sleep(0.25)
+        conn.sendall(bytes([len(payload)]) + payload)
+        assert events.get(timeout=3)["vendor_turn_id"] == "slow-turn"
+        assert watcher.is_alive()
+
+        conn.sendall(b"\x81")
+        if fault == "eof":
+            conn.shutdown(socket.SHUT_RDWR)
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            with fake_server.lock:
+                subscribed = fake_server._subscribed_conns[thread_id]
+                if any(new_conn is not conn for new_conn in subscribed):
+                    break
+            time.sleep(0.02)
+        else:
+            pytest.fail("watcher did not resubscribe on a new connection")
+
+        completion["params"]["turn"]["id"] = "recovered-turn"
+        assert fake_server.push_to_subscribers(thread_id, completion) == 1
+        assert events.get(timeout=3)["vendor_turn_id"] == "recovered-turn"
+        assert watcher.is_alive()
+    finally:
+        watcher.stop()
+
+
+def test_codex_socket_watcher_async_approval_events_and_retire(
+    fake_server: FakeCodexAppServer,
+    tmp_path: Path,
+) -> None:
+    """Watcher handles async approvals, turn/completed events, and retire cleanup."""
+    fake_server.threads["thr-watch"] = {
+        "id": "thr-watch",
+        "status": {"type": "idle"},
+        "turns": [],
+        "hasRollout": False,
+    }
+    fake_server.loaded_threads = ["thr-watch"]
+    fake_server.complete_first_turn_immediately = False
+    fake_server.post_approval_message = "WATCHER_APPROVED_OK"
+
+    events: list[dict[str, Any]] = []
+    perm_evt = threading.Event()
+    stop_evt = threading.Event()
+
+    def _on_event(ev: dict[str, Any]) -> None:
+        events.append(ev)
+        if ev.get("kind") == "permission_request":
+            perm_evt.set()
+        if ev.get("kind") == "stop":
+            stop_evt.set()
+
+    killed_panes: list[str] = []
+    adapter = CodexAdapter(
+        tmux=TmuxController(
+            runner=lambda cmd: (
+                (
+                    killed_panes.append(cmd[-1])
+                    if cmd[:2] == ("tmux", "kill-pane")
+                    else None
+                )
+                or ""
+            )
+        ),
+        settle_seconds=0.05,
+        on_event=_on_event,
+    )
+    presence = _presence(fake_server, "thr-watch")
+
+    send_res = adapter.send(
+        presence, dispatch_id="disp-watch-1", prompt_text="Run tests", mandate="execute"
+    )
+    assert send_res.ok, send_res
+    _wait_for_subscriber(fake_server, "thr-watch")
+
+    pushed = fake_server.push_to_subscribers(
+        "thr-watch",
+        {
+            "id": 77,
+            "method": "item/commandExecution/requestApproval",
+            "params": {
+                "threadId": "thr-watch",
+                "kind": "command",
+                "command": "pytest -q",
+                "cwd": str(tmp_path),
+                "reason": "run test suite",
+                "availableDecisions": ["accept", "decline"],
+            },
+        },
+    )
+    assert pushed >= 1
+    assert perm_evt.wait(timeout=2.0), "permission_request callback not fired"
+    perm_ev = next(ev for ev in events if ev["kind"] == "permission_request")
+    assert (perm_ev["thread_id"], perm_ev["vendor_request_id"]) == ("thr-watch", "77")
+
+    pend_res = adapter.pending_approvals(presence)
+    assert pend_res.ok and len(pend_res.payload["pending"]) == 1
+    assert pend_res.payload["pending"][0]["command"] == "pytest -q"
+
+    approve_res = adapter.approve(
+        presence,
+        request_id="77",
+        decision="accept",
+        approval_mandate={
+            "supervisor_harness": "agy",
+            "supervisee_harness": "codex",
+            "task_statement": "Run unit tests",
+            "cwd_root": str(tmp_path),
+            "expires_at": (datetime.now(UTC) + timedelta(hours=1)).isoformat(),
+            "revoked_at": None,
+        },
+    )
+    assert approve_res.ok and approve_res.status == "resolved"
+    assert approve_res.payload["post_approval_message"] == "WATCHER_APPROVED_OK"
+    assert adapter.pending_approvals(presence).payload["pending"] == []
+
+    fake_server.push_to_subscribers(
+        "thr-watch",
+        {
+            "method": "turn/completed",
+            "params": {
+                "threadId": "thr-watch",
+                "turn": {"id": "turn-1", "status": "completed"},
+            },
+        },
+    )
+    assert stop_evt.wait(timeout=2.0), "turn/completed callback not fired"
+    stop_ev = next(ev for ev in events if ev["kind"] == "stop")
+    assert (stop_ev["thread_id"], stop_ev["vendor_turn_id"]) == ("thr-watch", "turn-1")
+
+    assert adapter.retire(presence).ok
+    assert killed_panes == [presence["tmux_pane"]]
+    assert str(fake_server.socket_path) not in adapter._watchers
+
+
+def test_app_server_launch_sets_trust_for_canonical_cwd_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real_cwd = tmp_path / 'work.tree "quoted" 🐚'
+    real_cwd.mkdir()
+    cwd = tmp_path / "linked"
+    cwd.symlink_to(real_cwd, target_is_directory=True)
+    sock_path = tmp_path / "server.sock"
+    sock_path.touch()
+    calls: list[list[str]] = []
+    process = object()
+
+    def popen(argv: list[str], **_kwargs: Any) -> object:
+        calls.append(argv)
+        return process
+
+    monkeypatch.setattr(subprocess, "Popen", popen)
+    assert _default_launch_app_server(sock_path, cwd=str(cwd)) is process
+    (argv,) = calls
+    assert argv[:4] == ["codex", "app-server", "--listen", f"unix://{sock_path}"]
+    assert argv[4] == "-c"
+    assert tomllib.loads(argv[5]) == {
+        "projects": {str(real_cwd): {"trust_level": "trusted"}}
+    }
+
+
+@pytest.mark.parametrize(
+    ("scenario", "diagnostic"),
+    [
+        ("signed_out", "auth_required"),
+        ("untrusted", "trust_required"),
+        ("no_project_layer", "trust_required"),
+        ("retained_dead_pane", "pane_exited"),
+        ("missing_pane", "pane_exited"),
+        ("empty_pane_fields", "pane_exited"),
+        ("unsupported_rpc", "still_booting"),
+        ("trusted", "still_booting"),
+    ],
+)
+def test_codex_check_presence_reports_startup_blocker(
+    fake_server: FakeCodexAppServer, scenario: str, diagnostic: str
+) -> None:
+    presence = _presence(fake_server, "")
+    if scenario == "signed_out":
+        fake_server.account["account"] = None
+    if scenario == "unsupported_rpc":
+        fake_server.config = {}
+    if scenario == "trusted":
+        fake_server.config["config"]["projects"] = {
+            presence["project_realpath"]: {"trust_level": "trusted"}
+        }
+    if scenario == "untrusted":
+        fake_server.config["layers"] = [
+            {
+                "name": {"type": "project", "dotCodexFolder": "/workspace/repo/.codex"},
+                "disabledReason": (
+                    "To load project-local config, hooks, and exec policies, "
+                    "add /workspace/repo as a trusted project in /tmp/config.toml."
+                ),
+            }
+        ]
+
+    def tmux_runner(_cmd: tuple[str, ...]) -> str:
+        if scenario == "missing_pane":
+            raise TmuxError("can't find pane: %5")
+        if scenario == "empty_pane_fields":
+            return "\t\n"
+        return "%5\t1\n" if scenario == "retained_dead_pane" else "%5\t0\n"
+
+    adapter = CodexAdapter(tmux=TmuxController(runner=tmux_runner))
+    result = adapter.check_presence(presence)
+    assert not result.ok
+    assert result.payload["startup_blocker"] == diagnostic
+    assert result.message and diagnostic in result.message
+
+
+def test_codex_spawn_reports_signed_out_app_server(
+    fake_server: FakeCodexAppServer,
+) -> None:
+    fake_server.account["account"] = None
+
+    def tmux_runner(cmd: tuple[str, ...]) -> str:
+        return "%5\n" if cmd[1] == "split-window" else "%5\t0\n"
+
+    adapter = CodexAdapter(
+        tmux=TmuxController(runner=tmux_runner),
+        catalogue_loader=lambda: {
+            "models": [{"slug": "gpt-6.2-sol", "visibility": "list"}]
+        },
+        runtime_dir=fake_server.socket_path.parent / "runtime",
+    )
+    result = adapter.spawn(
+        "@1", cwd="/workspace/repo", socket_path=fake_server.socket_path
+    )
+    assert result.ok
+    assert result.status == "booting"
+    assert result.payload["thread_id"] is None
+    assert result.payload["startup_blocker"] == "auth_required"
+    assert result.message and "sign in" in result.message
+
+
+def test_codex_system_error_send_refuses_with_explicit_status(
+    fake_server: FakeCodexAppServer,
+) -> None:
+    fake_server.threads["thr-error"] = {
+        "id": "thr-error",
+        "status": {"type": "systemError"},
+    }
+    result = CodexAdapter().send(
+        _presence(fake_server, "thr-error"),
+        dispatch_id="disp-error",
+        prompt_text="Do more work",
+        mandate="execute",
+    )
+    assert not result.ok
+    assert result.status == "system_error"
+    assert result.message and "systemError" in result.message
+    assert not {"thread/resume", "turn/start"}.intersection(
+        m.get("method") for m in fake_server.received
+    )
+
+
+def test_codex_inspect_reports_structured_startup_blocker(
+    fake_server: FakeCodexAppServer,
+) -> None:
+    fake_server.account["account"] = None
+    adapter = CodexAdapter(tmux=TmuxController(runner=lambda _: "%5\t0\n"))
+    service = SupervisionService(InMemoryStore(), adapters={"codex": adapter})
+    worker = service.register_presence(
+        harness="codex",
+        project_realpath="/workspace/repo",
+        tmux_server_pid=100,
+        tmux_window="@1",
+        tmux_pane="%5",
+        pid=105,
+        endpoint_kind="codex_rpc",
+        endpoint_addr=str(fake_server.socket_path),
+    )
+    result = service._query_live_supervisee(
+        {"supervisee_harness": "codex", "supervisee_presence_id": worker["presence_id"]}
+    )
+    assert result["live_status"] == {"startup_blocker": "auth_required"}
+    assert "sign in" in result["live_error"]
+
+
+@pytest.mark.parametrize("previously_owned", [False, True])
+def test_codex_spawn_reports_pane_exit_and_preserves_supplied_socket(
+    fake_server: FakeCodexAppServer, previously_owned: bool
+) -> None:
+    def tmux_runner(cmd: tuple[str, ...]) -> str:
+        if cmd[1] == "split-window":
+            return "%5\n"
+        raise TmuxError("can't find pane: %5")
+
+    adapter = CodexAdapter(
+        tmux=TmuxController(runner=tmux_runner),
+        catalogue_loader=lambda: {"models": [{"slug": "gpt-6.2-sol"}]},
+        runtime_dir=fake_server.socket_path.parent / "runtime",
+    )
+    with subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(30)"]
+    ) as proc:
+        if previously_owned:
+            adapter._server_procs[str(fake_server.socket_path)] = proc
+        try:
+            result = adapter.spawn(
+                "@1", cwd="/workspace/repo", socket_path=fake_server.socket_path
+            )
+            assert not result.ok
+            assert result.status == "pane_exited"
+            assert result.payload["startup_blocker"] == "pane_exited"
+            assert fake_server.socket_path.is_socket()
+            assert proc.poll() is None
+        finally:
+            if proc.poll() is None:
+                proc.terminate()

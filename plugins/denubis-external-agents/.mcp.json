@@ -1,0 +1,17 @@
+{
+  "mcpServers": {
+    "denubis-supervision": {
+      "command": "uv",
+      "args": [
+        "run",
+        "--project",
+        "${CLAUDE_PLUGIN_ROOT}",
+        "--python",
+        ">=3.14",
+        "supervision-mcp",
+        "--harness",
+        "claude"
+      ]
+    }
+  }
+}
