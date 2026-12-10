@@ -1,0 +1,420 @@
+"""Authoritative agent_record DDL, migrations, roles, and value sets."""
+
+from __future__ import annotations
+
+import importlib
+import re
+from dataclasses import dataclass
+from typing import Any
+
+DB_NAME = "agent_record"
+ROLE_OWNER = "agent_record_owner"
+ROLE_APP = "agent_record_app"
+ROLE_READER = "agent_record_reader"
+
+HARNESSES: tuple[str, ...] = ("claude", "codex", "agy")
+MANDATES: tuple[str, ...] = ("investigate", "plan", "review", "execute", "verify")
+ENDPOINT_KINDS: tuple[str, ...] = ("codex_rpc", "agy_agentapi", "claude_inbox", "none")
+APPROVAL_DECISIONS: tuple[str, ...] = ("accept", "decline", "escalate")
+DELIVERY_STATES: tuple[str, ...] = ("intended", "confirmed", "refused", "uncertain")
+REVIEW_DISPOSITIONS: tuple[str, ...] = (
+    "pending",
+    "accepted",
+    "changes_requested",
+    "halted",
+)
+EVENT_KINDS: tuple[str, ...] = (
+    "session_start",
+    "stop",
+    "permission_request",
+    "completion",
+    "error",
+    "crash",
+)
+
+TABLES: tuple[str, ...] = (
+    "schema_migrations",
+    "participants",
+    "participant_presence",
+    "supervisor_instances",
+    "supervision_edges",
+    "approval_mandates",
+    "approval_audit",
+    "dispatches",
+    "returns",
+    "events",
+)
+
+_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+
+def _validate_identifier(name: str) -> str:
+    if not _IDENT_RE.fullmatch(name):
+        raise ValueError(f"invalid SQL identifier: {name!r}")
+    return name
+
+
+def _sql_in(values: tuple[str, ...]) -> str:
+    return ", ".join(f"'{value}'" for value in values)
+
+
+@dataclass(frozen=True)
+class Migration:
+    """One versioned DDL migration for agent_record."""
+
+    version: int
+    name: str
+
+
+_ROLE_CHECK_TEMPLATE = (
+    "  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '__ROLE__') THEN\n"
+    "    CREATE ROLE __ROLE__ LOGIN;\n"
+    "  END IF;"
+)
+
+
+def build_roles_ddl(
+    *,
+    owner_role: str = ROLE_OWNER,
+    app_role: str = ROLE_APP,
+    reader_role: str = ROLE_READER,
+) -> str:
+    """Return idempotent role creation DDL per ADR 0026."""
+    validated = [
+        _validate_identifier(role) for role in (owner_role, app_role, reader_role)
+    ]
+    blocks = [_ROLE_CHECK_TEMPLATE.replace("__ROLE__", role) for role in validated]
+    return "\n".join(["DO $$", "BEGIN", *blocks, "END", "$$;"])
+
+
+def build_schema_ddl(schema: str = "public") -> str:
+    """Build declarative DDL for agent_record tables, FKs, and CHECK constraints."""
+    s = _validate_identifier(schema)
+    harnesses = _sql_in(HARNESSES)
+    mandates = _sql_in(MANDATES)
+    endpoint_kinds = _sql_in(ENDPOINT_KINDS)
+    approval_decisions = _sql_in(APPROVAL_DECISIONS)
+    delivery_states = _sql_in(DELIVERY_STATES)
+    review_dispositions = _sql_in(REVIEW_DISPOSITIONS)
+    event_kinds = _sql_in(EVENT_KINDS)
+
+    return f"""\
+CREATE TABLE IF NOT EXISTS {s}.schema_migrations (
+    version INTEGER PRIMARY KEY,
+    name TEXT NOT NULL,
+    applied_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS {s}.participants (
+    address TEXT PRIMARY KEY CHECK (address ~ '^ag-[a-z2-7]{{10}}$'),
+    harness TEXT NOT NULL CHECK (harness IN ({harnesses})),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    ended_at TIMESTAMPTZ,
+    UNIQUE (address, harness)
+);
+
+CREATE TABLE IF NOT EXISTS {s}.participant_presence (
+    presence_id UUID PRIMARY KEY,
+    address TEXT NOT NULL,
+    harness TEXT NOT NULL CHECK (harness IN ({harnesses})),
+    vendor_session_id TEXT,
+    project_realpath TEXT NOT NULL,
+    tmux_server_pid INTEGER NOT NULL CHECK (tmux_server_pid > 0),
+    tmux_window TEXT NOT NULL CHECK (btrim(tmux_window) <> ''),
+    tmux_pane TEXT NOT NULL CHECK (btrim(tmux_pane) <> ''),
+    pid INTEGER NOT NULL CHECK (pid > 0),
+    proc_start BIGINT NOT NULL DEFAULT 0,
+    endpoint_kind TEXT NOT NULL CHECK (endpoint_kind IN ({endpoint_kinds})),
+    endpoint_addr TEXT,
+    capabilities JSONB NOT NULL DEFAULT '[]'::jsonb,
+    seen_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    ended_at TIMESTAMPTZ,
+    FOREIGN KEY (address, harness)
+        REFERENCES {s}.participants (address, harness),
+    UNIQUE (presence_id, harness, tmux_server_pid, tmux_window)
+);
+
+CREATE TABLE IF NOT EXISTS {s}.supervisor_instances (
+    instance_id UUID PRIMARY KEY,
+    supervisor_presence_id UUID NOT NULL,
+    supervisor_harness TEXT NOT NULL CHECK (supervisor_harness IN ({harnesses})),
+    tmux_server_pid INTEGER NOT NULL,
+    tmux_window TEXT NOT NULL,
+    daemon_epoch INTEGER NOT NULL CHECK (daemon_epoch >= 1),
+    granted_by TEXT NOT NULL CHECK (btrim(granted_by) <> ''),
+    started_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    ended_at TIMESTAMPTZ,
+    FOREIGN KEY (
+        supervisor_presence_id,
+        supervisor_harness,
+        tmux_server_pid,
+        tmux_window
+    ) REFERENCES {s}.participant_presence (
+        presence_id,
+        harness,
+        tmux_server_pid,
+        tmux_window
+    ),
+    UNIQUE (
+        instance_id,
+        supervisor_presence_id,
+        supervisor_harness,
+        tmux_server_pid,
+        tmux_window
+    )
+);
+
+CREATE TABLE IF NOT EXISTS {s}.supervision_edges (
+    edge_id UUID PRIMARY KEY,
+    instance_id UUID NOT NULL,
+    supervisor_presence_id UUID NOT NULL,
+    supervisor_harness TEXT NOT NULL CHECK (supervisor_harness IN ({harnesses})),
+    supervisee_presence_id UUID NOT NULL,
+    supervisee_harness TEXT NOT NULL CHECK (supervisee_harness IN ({harnesses})),
+    tmux_server_pid INTEGER NOT NULL,
+    tmux_window TEXT NOT NULL,
+    mandate TEXT NOT NULL CHECK (mandate IN ({mandates})),
+    allowed_scope TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    retired_at TIMESTAMPTZ,
+    retire_reason TEXT,
+    CHECK (supervisor_presence_id <> supervisee_presence_id),
+    FOREIGN KEY (
+        instance_id,
+        supervisor_presence_id,
+        supervisor_harness,
+        tmux_server_pid,
+        tmux_window
+    ) REFERENCES {s}.supervisor_instances (
+        instance_id,
+        supervisor_presence_id,
+        supervisor_harness,
+        tmux_server_pid,
+        tmux_window
+    ),
+    FOREIGN KEY (
+        supervisee_presence_id,
+        supervisee_harness,
+        tmux_server_pid,
+        tmux_window
+    ) REFERENCES {s}.participant_presence (
+        presence_id,
+        harness,
+        tmux_server_pid,
+        tmux_window
+    ),
+    UNIQUE (edge_id, supervisor_harness, supervisee_harness)
+);
+
+CREATE TABLE IF NOT EXISTS {s}.approval_mandates (
+    mandate_id UUID PRIMARY KEY,
+    edge_id UUID NOT NULL,
+    supervisor_harness TEXT NOT NULL CHECK (supervisor_harness IN ({harnesses})),
+    supervisee_harness TEXT NOT NULL CHECK (supervisee_harness IN ({harnesses})),
+    task_statement TEXT NOT NULL CHECK (btrim(task_statement) <> ''),
+    cwd_root TEXT NOT NULL CHECK (btrim(cwd_root) <> ''),
+    expires_at TIMESTAMPTZ NOT NULL,
+    granted_by TEXT NOT NULL CHECK (btrim(granted_by) <> ''),
+    revoked_at TIMESTAMPTZ,
+    CHECK (supervisor_harness <> supervisee_harness),
+    FOREIGN KEY (edge_id, supervisor_harness, supervisee_harness)
+        REFERENCES {s}.supervision_edges (
+            edge_id,
+            supervisor_harness,
+            supervisee_harness
+        ),
+    UNIQUE (mandate_id, edge_id)
+);
+
+CREATE TABLE IF NOT EXISTS {s}.approval_audit (
+    audit_id UUID PRIMARY KEY,
+    mandate_id UUID NOT NULL,
+    edge_id UUID NOT NULL,
+    request_id UUID NOT NULL,
+    vendor_request_id TEXT,
+    tool_name TEXT NOT NULL CHECK (btrim(tool_name) <> ''),
+    request_summary TEXT NOT NULL,
+    task_statement TEXT NOT NULL CHECK (btrim(task_statement) <> ''),
+    decision TEXT NOT NULL CHECK (decision IN ({approval_decisions})),
+    one_line_reason TEXT NOT NULL CHECK (btrim(one_line_reason) <> ''),
+    post_approval_message TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    FOREIGN KEY (mandate_id, edge_id)
+        REFERENCES {s}.approval_mandates (mandate_id, edge_id)
+);
+
+CREATE TABLE IF NOT EXISTS {s}.dispatches (
+    dispatch_id UUID PRIMARY KEY,
+    edge_id UUID NOT NULL REFERENCES {s}.supervision_edges (edge_id),
+    mandate TEXT NOT NULL CHECK (mandate IN ({mandates})),
+    subject TEXT NOT NULL,
+    prompt_text TEXT NOT NULL,
+    prompt_sha256 TEXT NOT NULL,
+    predecessor_dispatch_id UUID REFERENCES {s}.dispatches (dispatch_id),
+    vendor_turn_id TEXT,
+    delivery_state TEXT NOT NULL CHECK (delivery_state IN ({delivery_states})),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    settled_at TIMESTAMPTZ
+);
+
+CREATE TABLE IF NOT EXISTS {s}.returns (
+    return_id UUID PRIMARY KEY,
+    dispatch_id UUID NOT NULL REFERENCES {s}.dispatches (dispatch_id),
+    vendor_turn_id TEXT,
+    review_round INTEGER NOT NULL DEFAULT 1 CHECK (review_round >= 1),
+    summary TEXT NOT NULL,
+    artifact_refs JSONB NOT NULL DEFAULT '[]'::jsonb,
+    artifact_manifest_sha256 TEXT NOT NULL
+        CHECK (btrim(artifact_manifest_sha256) <> ''),
+    review_disposition TEXT NOT NULL DEFAULT 'pending'
+        CHECK (review_disposition IN ({review_dispositions})),
+    demonstrated_gap TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (dispatch_id, review_round),
+    CHECK (
+        review_disposition <> 'changes_requested'
+        OR (demonstrated_gap IS NOT NULL AND btrim(demonstrated_gap) <> '')
+    )
+);
+
+CREATE TABLE IF NOT EXISTS {s}.events (
+    event_id UUID PRIMARY KEY,
+    producer_key TEXT NOT NULL UNIQUE,
+    presence_id UUID NOT NULL REFERENCES {s}.participant_presence (presence_id),
+    edge_id UUID REFERENCES {s}.supervision_edges (edge_id),
+    kind TEXT NOT NULL CHECK (kind IN ({event_kinds})),
+    vendor_turn_id TEXT,
+    payload_json JSONB NOT NULL DEFAULT '{{}}'::jsonb,
+    observed_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    received_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    delivered_to_supervisor_at TIMESTAMPTZ
+);
+
+CREATE INDEX IF NOT EXISTS idx_supervision_edges_active_supervisee
+    ON {s}.supervision_edges (supervisee_presence_id)
+    WHERE retired_at IS NULL;
+
+CREATE INDEX IF NOT EXISTS idx_supervision_edges_active_supervisor
+    ON {s}.supervision_edges (supervisor_presence_id)
+    WHERE retired_at IS NULL;
+
+CREATE INDEX IF NOT EXISTS idx_supervisor_instances_active_supervisor
+    ON {s}.supervisor_instances (supervisor_presence_id)
+    WHERE ended_at IS NULL;
+
+CREATE INDEX IF NOT EXISTS idx_events_edge_received
+    ON {s}.events (edge_id, received_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_returns_dispatch
+    ON {s}.returns (dispatch_id);
+"""
+
+
+def build_grants_ddl(
+    schema: str = "public",
+    *,
+    app_role: str = ROLE_APP,
+    reader_role: str = ROLE_READER,
+) -> str:
+    """Return role grant DDL separating app and reader roles per ADR 0026."""
+    s = _validate_identifier(schema)
+    app = _validate_identifier(app_role)
+    reader = _validate_identifier(reader_role)
+    mutable_tables = (
+        "participants",
+        "participant_presence",
+        "supervisor_instances",
+        "supervision_edges",
+        "approval_mandates",
+        "returns",
+    )
+    lines = [
+        f"GRANT USAGE ON SCHEMA {s} TO {app}, {reader};",
+        f"GRANT SELECT ON {s}.schema_migrations TO {app}, {reader};",
+        *[
+            f"GRANT SELECT, INSERT, UPDATE ON {s}.{table} TO {app};"
+            for table in mutable_tables
+        ],
+        f"GRANT SELECT, INSERT ON {s}.approval_audit TO {app};",
+        (
+            f"GRANT SELECT, INSERT, "
+            f"UPDATE (delivery_state, settled_at, vendor_turn_id) "
+            f"ON {s}.dispatches TO {app};"
+        ),
+        (
+            f"GRANT SELECT, INSERT, "
+            f"UPDATE (delivered_to_supervisor_at) "
+            f"ON {s}.events TO {app};"
+        ),
+        f"GRANT SELECT ON ALL TABLES IN SCHEMA {s} TO {reader};",
+    ]
+    return "\n".join(lines)
+
+
+MIGRATIONS: tuple[Migration, ...] = (
+    Migration(version=1, name="initial_agent_record_supervision_core"),
+)
+
+
+def apply_migrations(
+    conn_or_dsn: Any,
+    *,
+    schema: str = "public",
+    apply_grants: bool = False,
+) -> list[int]:
+    """Apply pending agent_record migrations to a Postgres connection or DSN.
+
+    Lazy-imports `psycopg` only when given a DSN string so `schema.py` remains
+    100% importable in stdlib-only environments.
+    """
+    s = _validate_identifier(schema)
+    owns_conn = isinstance(conn_or_dsn, str)
+    if owns_conn:
+        psycopg = importlib.import_module("psycopg")
+        conn = psycopg.connect(conn_or_dsn, autocommit=False)
+    else:
+        conn = conn_or_dsn
+
+    applied: list[int] = []
+    pg_sql = importlib.import_module("psycopg.sql")
+    schema_id = pg_sql.Identifier(s)
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                pg_sql.SQL(
+                    "CREATE TABLE IF NOT EXISTS {s}.schema_migrations ("
+                    "version INTEGER PRIMARY KEY, "
+                    "name TEXT NOT NULL, "
+                    "applied_at TIMESTAMPTZ NOT NULL DEFAULT now())"
+                ).format(s=schema_id)
+            )
+            cur.execute(
+                pg_sql.SQL("SELECT version FROM {s}.schema_migrations").format(
+                    s=schema_id
+                )
+            )
+            existing = {row[0] for row in cur.fetchall()}
+
+            for migration in MIGRATIONS:
+                if migration.version in existing:
+                    continue
+                if migration.version == 1:
+                    cur.execute(build_schema_ddl(s))
+                cur.execute(
+                    pg_sql.SQL(
+                        "INSERT INTO {s}.schema_migrations (version, name) "
+                        "VALUES (%s, %s)"
+                    ).format(s=schema_id),
+                    (migration.version, migration.name),
+                )
+                applied.append(migration.version)
+            if apply_grants:
+                cur.execute(build_grants_ddl(s))
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        if owns_conn:
+            conn.close()
+    return applied

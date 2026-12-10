@@ -1,0 +1,37 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "command -v uv >/dev/null 2>&1 || { echo \"supervision-codex: uv is required to run this hook; install it from https://docs.astral.sh/uv/getting-started/installation/\" >&2; exit 1; }; uv run --project \"${PLUGIN_ROOT}\" --script --python '>=3.14' --no-project \"${PLUGIN_ROOT}/hooks/supervision-codex.py\"",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "command -v uv >/dev/null 2>&1 || { echo \"supervision-codex: uv is required to run this hook; install it from https://docs.astral.sh/uv/getting-started/installation/\" >&2; exit 1; }; uv run --project \"${PLUGIN_ROOT}\" --script --python '>=3.14' --no-project \"${PLUGIN_ROOT}/hooks/supervision-codex.py\"",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PermissionRequest": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "command -v uv >/dev/null 2>&1 || { echo \"supervision-codex: uv is required to run this hook; install it from https://docs.astral.sh/uv/getting-started/installation/\" >&2; exit 1; }; uv run --project \"${PLUGIN_ROOT}\" --script --python '>=3.14' --no-project \"${PLUGIN_ROOT}/hooks/supervision-codex.py\"",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}

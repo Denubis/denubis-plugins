@@ -43,7 +43,7 @@ def _fake_agy(tmp_path: Path) -> tuple[Path, Path]:
     call_log = tmp_path / "agy-calls"
     executable = bin_dir / "agy"
     executable.write_text(
-        '#!/usr/bin/env bash\n'
+        "#!/usr/bin/env bash\n"
         'test -f "$3/plugin.json" || exit 19\n'
         'printf \'%s\\n\' "$*" >> "$DENUBIS_AGY_CALL_LOG"\n'
         'if [[ "${DENUBIS_AGY_FAIL_NAME:-}" == "${3##*/}" ]]; then exit 23; fi\n',
@@ -52,11 +52,11 @@ def _fake_agy(tmp_path: Path) -> tuple[Path, Path]:
     executable.chmod(0o755)
     uv = bin_dir / "uv"
     uv.write_text(
-        '#!/usr/bin/env bash\n'
+        "#!/usr/bin/env bash\n"
         '[[ "$1" == run && "$2" == --no-sync && "$3" == --project ]] || exit 29\n'
-        'shift 4\n'
+        "shift 4\n"
         '[[ "$1" == python ]] || exit 29\n'
-        'shift\n'
+        "shift\n"
         'exec "$DENUBIS_TEST_PYTHON" "$@"\n',
         encoding="utf-8",
     )
@@ -167,7 +167,9 @@ def test_agent_only_plugin_with_manifest_is_selected(tmp_path: Path) -> None:
     marketplace = repository / ".claude-plugin" / "marketplace.json"
     marketplace.parent.mkdir()
     marketplace.write_text(
-        json.dumps({"plugins": [{"name": "agent-only", "source": "./plugins/agent-only"}]}),
+        json.dumps(
+            {"plugins": [{"name": "agent-only", "source": "./plugins/agent-only"}]}
+        ),
         encoding="utf-8",
     )
     plugin = repository / "plugins" / "agent-only"
@@ -178,7 +180,9 @@ def test_agent_only_plugin_with_manifest_is_selected(tmp_path: Path) -> None:
         encoding="utf-8",
     )
 
-    result, calls = _run_installer(tmp_path, installer_path=scripts / INSTALLER_PATH.name)
+    result, calls = _run_installer(
+        tmp_path, installer_path=scripts / INSTALLER_PATH.name
+    )
 
     assert result.returncode == 0, result.stderr
     assert [call.split()[1] for call in calls] == ["validate", "install"]
@@ -191,3 +195,63 @@ def test_help_is_side_effect_free(tmp_path: Path, argument: str) -> None:
 
     assert result.returncode == 0, result.stderr
     assert calls == []
+
+
+def test_external_agents_plugin_root_hooks_json_schema() -> None:
+    plugin_root = REPO_ROOT / "plugins" / "denubis-external-agents"
+    hooks_path = plugin_root / "hooks.json"
+    assert hooks_path.is_file()
+
+    hooks_doc = json.loads(hooks_path.read_text(encoding="utf-8"))
+    assert isinstance(hooks_doc, dict)
+    assert "denubis-supervision" in hooks_doc
+    spec = hooks_doc["denubis-supervision"]
+    assert isinstance(spec, dict)
+
+    for event_name in ("SessionStart", "Stop"):
+        handlers = spec[event_name]
+        assert isinstance(handlers, list) and handlers
+        for handler in handlers:
+            assert isinstance(handler, dict)
+            # Flat handler list (no matcher/hooks wrapper) per agy hooks.md
+            assert "matcher" not in handler
+            assert handler.get("type", "command") == "command"
+            command = handler["command"]
+            assert isinstance(command, str)
+            assert 'ROOT="${PLUGIN_ROOT:-$PWD}"' in command
+            assert '"$ROOT/scripts/agy_hook.py"' in command
+            assert "./scripts/agy_hook.py" not in command
+            assert '--project "$ROOT"' in command
+            timeout = handler.get("timeout", 30)
+            assert isinstance(timeout, int) and timeout > 0
+
+    post_entries = spec["PostToolUse"]
+    assert isinstance(post_entries, list) and post_entries
+    for entry in post_entries:
+        assert isinstance(entry, dict)
+        assert isinstance(entry.get("hooks"), list) and entry["hooks"]
+        for handler in entry["hooks"]:
+            assert handler.get("type", "command") == "command"
+            command = handler["command"]
+            assert 'ROOT="${PLUGIN_ROOT:-$PWD}"' in command
+            assert '"$ROOT/scripts/agy_hook.py"' in command
+            assert "--event PostToolUse" in command
+
+    assert (plugin_root / "scripts" / "agy_hook.py").is_file()
+
+
+def test_external_agents_mcp_configs_schema() -> None:
+    plugin_root = REPO_ROOT / "plugins" / "denubis-external-agents"
+
+    # agy uses direct supervision-ctl over the /tmp Unix socket (post-cutover)
+    # and MUST NOT ship mcp_config.json (which triggers agy MCP approval loops).
+    assert not (plugin_root / "mcp_config.json").exists()
+
+    claude_mcp_path = plugin_root / ".mcp.json"
+    assert claude_mcp_path.is_file()
+    claude_mcp = json.loads(claude_mcp_path.read_text(encoding="utf-8"))
+    assert "mcpServers" in claude_mcp
+    c_server = claude_mcp["mcpServers"]["denubis-supervision"]
+    assert c_server["command"] == "uv"
+    assert "${CLAUDE_PLUGIN_ROOT}" in c_server["args"]
+    assert "supervision-mcp" in c_server["args"]

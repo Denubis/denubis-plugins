@@ -1,0 +1,30 @@
+[project]
+name = "denubis-supervision"
+version = "0.24.5"
+description = "Any-to-any tmux supervision loop core library, schema, service, and CLI"
+requires-python = ">=3.14"
+dependencies = []
+
+[project.optional-dependencies]
+daemon = [
+    "psycopg[binary]>=3.2",
+]
+
+[project.scripts]
+supervision-ctl = "denubis_supervision.cli:main"
+supervision-daemon = "denubis_supervision.daemon:main"
+supervision-mcp = "denubis_supervision.mcp_server:main"
+codexw = "denubis_supervision.codexw:main"
+
+[dependency-groups]
+dev = ["pytest>=8.0"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/denubis_supervision"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

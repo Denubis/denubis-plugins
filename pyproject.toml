@@ -30,9 +30,13 @@ members = [
     "plugins/denubis-plan-and-execute/scripts/workflow_statusline",
     "plugins/denubis-crash-recovery/scripts/crash_recovery",
     "plugins/denubis-token-estimator/scripts/agent_logs",
+    "plugins/denubis-external-agents",
 ]
 
 [tool.pytest.ini_options]
+markers = [
+    "live: Opt-in live Postgres / tmux / harness integration tests (set DENUBIS_LIVE_TESTS=1)",
+]
 testpaths = [
     "tests",
     "plugins/denubis-plan-and-execute/scripts/workflow_statusline/tests",
