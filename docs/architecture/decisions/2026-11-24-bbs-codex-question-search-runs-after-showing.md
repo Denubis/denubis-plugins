@@ -161,7 +161,7 @@ Brian's words:
   commands. Rows without the marker include teammate messages. In Codex, only the
   answers in a reply from its question box: typed Codex messages are recorded exactly
   like the briefs a Claude supervisor types into a Codex pane through tmux (170 rows
-  beginning "Read codex-prompts/" in ordinary Codex sessions), and older `user_message`
+  beginning with a prompt-exchange "Read ..." instruction in ordinary Codex sessions), and older `user_message`
   events hold such briefs too, so neither can be cited.
 - A failed, incomplete or unreadable lookup, a quote not shown to be words Brian typed, a permission request from the search, and a cleanup failure each become a
   short `systemMessage`. Codex 0.169.0 shows it only as a count of warnings on the status

@@ -145,7 +145,7 @@ Scrubbed empirical summary preserved from the 2026-11-02 and 2026-11-03 live pro
    - `agy`: `send`, `wake`, `steer`, `interrupt`, `compact` and server-only
      `approve` through the guarded bridge in ADR 0012.
    - AC-13 halts on the third consecutive valid rejection. It writes a ticket in
-     `.notes/project_open-questions.md`, resolved via `git rev-parse --git-common-dir`
+     the project open-questions file, resolved via `git rev-parse --git-common-dir`
      for a linked worktree, and posts a pane notice. [ADR 0005](0005-questions-are-durable-tickets-in-notes.md)
      governs the ticket.
 4. **Asynchronous cross-model `review-pass`.** Bind a different-harness reviewer
