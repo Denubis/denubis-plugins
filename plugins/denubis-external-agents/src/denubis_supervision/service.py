@@ -490,12 +490,17 @@ class InMemoryStore:
         self, supervisee_presence_id: str
     ) -> list[dict[str, Any]]:
         with self._lock:
-            return [
+            active = [
                 dict(edge)
                 for edge in self.edges.values()
                 if edge["supervisee_presence_id"] == supervisee_presence_id
                 and edge["retired_at"] is None
             ]
+        active.sort(
+            key=lambda edge: (str(edge.get("created_at") or ""), str(edge["edge_id"])),
+            reverse=True,
+        )
+        return active
 
     def create_approval_mandate(self, record: dict[str, Any]) -> dict[str, Any]:
         with self._lock:
@@ -1045,7 +1050,8 @@ class PostgresStore:
             cur.execute(
                 self._q(
                     "SELECT * FROM {s}.supervision_edges "
-                    "WHERE supervisee_presence_id = %s AND retired_at IS NULL"
+                    "WHERE supervisee_presence_id = %s AND retired_at IS NULL "
+                    "ORDER BY created_at DESC, edge_id DESC"
                 ),
                 (supervisee_presence_id,),
             )
@@ -1533,6 +1539,33 @@ def _extract_approval_mandate_spec(
     return None
 
 
+def _validate_approval_mandate_fields(
+    *,
+    supervisor_harness: str,
+    supervisee_harness: str,
+    task_statement: str,
+    cwd_root: str,
+    expires_at: datetime | str | None,
+) -> datetime:
+    if supervisor_harness == supervisee_harness:
+        raise ProtocolError(
+            ErrorCode.MANDATE_VIOLATION,
+            "same-family approval mandates are prohibited (ADR 0011)",
+        )
+    if not task_statement.strip():
+        raise ProtocolError(ErrorCode.MANDATE_VIOLATION, "task_statement is required")
+    if not cwd_root.strip():
+        raise ProtocolError(ErrorCode.MANDATE_VIOLATION, "cwd_root is required")
+    if expires_at is None:
+        raise ProtocolError(ErrorCode.MANDATE_VIOLATION, "expires_at is required")
+    exp_dt = _parse_dt(expires_at)
+    if exp_dt <= datetime.now(UTC):
+        raise ProtocolError(
+            ErrorCode.MANDATE_VIOLATION, "expires_at must be in the future"
+        )
+    return exp_dt
+
+
 class SupervisionService:
     """Domain service governing presence, edges, mandates, dispatches, and reviews."""
 
@@ -1987,22 +2020,13 @@ class SupervisionService:
     ) -> dict[str, Any]:
         """Grant a cross-family, narrow-scope approval mandate (ADR 0011/0013/0022)."""
         edge = self._require_active_edge(edge_id)
-        if edge["supervisor_harness"] == edge["supervisee_harness"]:
-            raise ProtocolError(
-                ErrorCode.MANDATE_VIOLATION,
-                "same-family approval mandates are prohibited (ADR 0011)",
-            )
-        if not task_statement.strip():
-            raise ProtocolError(
-                ErrorCode.MANDATE_VIOLATION, "task_statement is required"
-            )
-        if not cwd_root.strip():
-            raise ProtocolError(ErrorCode.MANDATE_VIOLATION, "cwd_root is required")
-        exp_dt = _parse_dt(expires_at)
-        if exp_dt <= datetime.now(UTC):
-            raise ProtocolError(
-                ErrorCode.MANDATE_VIOLATION, "expires_at must be in the future"
-            )
+        exp_dt = _validate_approval_mandate_fields(
+            supervisor_harness=str(edge["supervisor_harness"]),
+            supervisee_harness=str(edge["supervisee_harness"]),
+            task_statement=task_statement,
+            cwd_root=cwd_root,
+            expires_at=expires_at,
+        )
         record = {
             "mandate_id": str(uuid.uuid7()),
             "edge_id": edge_id,
@@ -2509,11 +2533,9 @@ class SupervisionService:
             )
         resolved_edge_in = edge_id
         if resolved_edge_in is None:
-            active_edges = self.store.list_active_edges_for_supervisee(
+            resolved_edge_in = self._resolve_active_edge_for_supervisee(
                 resolved_presence
             )
-            if len(active_edges) == 1:
-                resolved_edge_in = str(active_edges[0]["edge_id"])
         event_id = str(uuid.uuid7())
         record = {
             "event_id": event_id,
@@ -2923,6 +2945,32 @@ class SupervisionService:
         if instance is not None:
             result_dict["instance_id"] = str(instance["instance_id"])
 
+    def _resolve_active_edge_for_supervisee(self, presence_id: str) -> str | None:
+        active_edges = self.store.list_active_edges_for_supervisee(presence_id)
+        if not active_edges:
+            return None
+        return str(active_edges[0]["edge_id"])
+
+    def _prevalidate_bind_approval_mandate(
+        self,
+        instance_id: str,
+        supervisee_id: str,
+        mandate_spec: Mapping[str, Any],
+    ) -> None:
+        inst = self._require_active_instance(instance_id)
+        worker = self.store.get_presence(supervisee_id)
+        if worker is None:
+            raise ProtocolError(
+                ErrorCode.NOT_FOUND, f"supervisee not found: {supervisee_id}"
+            )
+        _validate_approval_mandate_fields(
+            supervisor_harness=str(inst["supervisor_harness"]),
+            supervisee_harness=str(worker["harness"]),
+            task_statement=str(mandate_spec["task_statement"]),
+            cwd_root=str(mandate_spec["cwd_root"]),
+            expires_at=mandate_spec["expires_at"],
+        )
+
     def _handle_bind_edge(
         self,
         params: dict[str, Any],
@@ -2956,25 +3004,31 @@ class SupervisionService:
                 )
             inst = self._ensure_supervisor_instance(str(caller["presence_id"]))
             instance_id = str(inst["instance_id"])
+        mandate_spec = _extract_approval_mandate_spec(params)
+        if mandate_spec is not None:
+            self._prevalidate_bind_approval_mandate(
+                str(instance_id), str(supervisee_id), mandate_spec
+            )
         edge = self.bind_edge(
             str(instance_id),
             str(supervisee_id),
             mandate=str(params["mandate"]),
             allowed_scope=params.get("allowed_scope"),
         )
-        mandate_spec = _extract_approval_mandate_spec(params)
         if mandate_spec is not None:
-            if mandate_spec["expires_at"] is None:
-                raise ProtocolError(
-                    ErrorCode.MANDATE_VIOLATION, "expires_at is required"
+            try:
+                mandate_row = self.grant_approval_mandate(
+                    str(edge["edge_id"]),
+                    task_statement=mandate_spec["task_statement"],
+                    cwd_root=mandate_spec["cwd_root"],
+                    expires_at=mandate_spec["expires_at"],
+                    granted_by=mandate_spec["granted_by"],
                 )
-            mandate_row = self.grant_approval_mandate(
-                str(edge["edge_id"]),
-                task_statement=mandate_spec["task_statement"],
-                cwd_root=mandate_spec["cwd_root"],
-                expires_at=mandate_spec["expires_at"],
-                granted_by=mandate_spec["granted_by"],
-            )
+            except Exception:
+                self.store.retire_edge(
+                    str(edge["edge_id"]), _now_iso(), "bind_mandate_failed"
+                )
+                raise
             edge["approval_mandate"] = mandate_row
         return edge
 
@@ -3081,6 +3135,17 @@ class SupervisionService:
             if presence is not None and presence.get("tmux_pane")
             else None
         )
+        remaining = self.store.list_active_edges_for_supervisee(
+            str(edge["supervisee_presence_id"])
+        )
+        if remaining:
+            return {
+                "ok": True,
+                "edge_id": edge_id,
+                "retired": True,
+                "pane_id": pane_id,
+                "runtime_retained": True,
+            }
         cleanup_errors = self._retire_supervisee_runtime(presence, kill_pane=kill_pane)
         result: dict[str, Any] = {
             "ok": len(cleanup_errors) == 0,
@@ -3159,9 +3224,8 @@ class SupervisionService:
         )
         if resolved_presence is None or self.permission_coordinator is None:
             return {"held": False, "decision": None}
-        active_edges = self.store.list_active_edges_for_supervisee(resolved_presence)
-        resolved_edge = edge_id or (
-            str(active_edges[0]["edge_id"]) if len(active_edges) == 1 else None
+        resolved_edge = edge_id or self._resolve_active_edge_for_supervisee(
+            resolved_presence
         )
         if resolved_edge is None:
             return {"held": False, "decision": None}
@@ -3267,12 +3331,11 @@ class SupervisionService:
         coordinator = getattr(agy_adapter, "approval_coordinator", None)
         if resolved_presence is None or agy_adapter is None or coordinator is None:
             return {"bound": False, "action": "noop"}
-        active_edges = self.store.list_active_edges_for_supervisee(resolved_presence)
-        if len(active_edges) != 1:
+        edge_id = self._resolve_active_edge_for_supervisee(resolved_presence)
+        if edge_id is None:
             return {"bound": False, "action": "noop"}
         if effective_decision == "deny":
             return {"bound": True, "action": "denied_by_approver"}
-        edge_id = str(active_edges[0]["edge_id"])
         presence = self.store.get_presence(resolved_presence) or {}
         pane_id = str(tmux_pane or presence.get("tmux_pane") or "")
         args_map = dict(tool_args or {})

@@ -54,8 +54,9 @@ Before starting a supervision loop in a target repository:
   supervision-ctl <verb> [args...]
   ```
   If `supervision-ctl` is not on `PATH` yet (for example on a fresh plugin install before
-  `uv tool install --editable <plugin-root>`), invoke the bundled stdlib-only script
-  directly so `uv` does not try to create a `.venv` inside a read-only plugin directory:
+  a non-editable `uv tool install <plugin-root>` — avoid `--editable`, whose `.pth` points
+  outside other repos' sandboxes), invoke the bundled stdlib-only script directly so `uv`
+  does not try to create a `.venv` inside a read-only plugin directory:
   ```bash
   uv run --script --python ">=3.14" --no-project <plugin-root>/scripts/supervision_ctl.py <verb> [args...]
   ```

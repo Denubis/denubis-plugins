@@ -448,3 +448,190 @@ def test_approval_mandate_cross_family_and_single_action() -> None:
     )
     assert audit["decision"] == "accept"
     assert audit["vendor_request_id"] is None
+
+
+def test_handle_bind_edge_invalid_mandate_leaves_no_orphaned_edge() -> None:
+    from denubis_supervision.protocol import Request
+
+    store = InMemoryStore()
+    svc = SupervisionService(store)
+    sup = svc.register_presence(
+        harness="agy",
+        project_realpath="/repo",
+        tmux_server_pid=900,
+        tmux_window="@10",
+        tmux_pane="%1",
+        pid=2000,
+        endpoint_kind="agy_agentapi",
+    )
+    wrk = svc.register_presence(
+        harness="codex",
+        project_realpath="/repo",
+        tmux_server_pid=900,
+        tmux_window="@10",
+        tmux_pane="%2",
+        pid=2001,
+        endpoint_kind="codex_rpc",
+    )
+    inst = svc.start_supervisor_instance(sup["presence_id"], granted_by="brian")
+
+    # Missing expires_at must fail without committing an orphaned active edge
+    resp_missing = svc.handle_request(
+        Request(
+            method="bind_edge",
+            params={
+                "instance_id": inst["instance_id"],
+                "supervisee_presence_id": wrk["presence_id"],
+                "mandate": "execute",
+                "approval_task_statement": "run tests",
+                "approval_cwd_root": "/repo",
+            },
+        )
+    )
+    assert resp_missing.ok is False
+    assert resp_missing.error is not None
+    assert resp_missing.error.code == ErrorCode.MANDATE_VIOLATION.value
+    assert store.list_active_edges_for_supervisee(wrk["presence_id"]) == []
+
+    # Past expires_at must also leave zero active edges
+    past = (datetime.now(UTC) - timedelta(minutes=5)).isoformat()
+    resp_past = svc.handle_request(
+        Request(
+            method="bind_edge",
+            params={
+                "instance_id": inst["instance_id"],
+                "supervisee_presence_id": wrk["presence_id"],
+                "mandate": "execute",
+                "approval_task_statement": "run tests",
+                "approval_cwd_root": "/repo",
+                "approval_expires_at": past,
+            },
+        )
+    )
+    assert resp_past.ok is False
+    assert store.list_active_edges_for_supervisee(wrk["presence_id"]) == []
+
+    # Subsequent valid bind produces exactly one active edge
+    future = (datetime.now(UTC) + timedelta(minutes=30)).isoformat()
+    resp_ok = svc.handle_request(
+        Request(
+            method="bind_edge",
+            params={
+                "instance_id": inst["instance_id"],
+                "supervisee_presence_id": wrk["presence_id"],
+                "mandate": "execute",
+                "approval_task_statement": "run tests",
+                "approval_cwd_root": "/repo",
+                "approval_expires_at": future,
+            },
+        )
+    )
+    assert resp_ok.ok is True and resp_ok.result is not None
+    active = store.list_active_edges_for_supervisee(wrk["presence_id"])
+    assert len(active) == 1
+    assert active[0]["edge_id"] == resp_ok.result["edge_id"]
+
+
+def test_multiple_active_edges_still_route_events_and_approvals() -> None:
+    from denubis_supervision.adapters.agy import AgyApprovalCoordinator
+    from denubis_supervision.adapters.claude import HeldPermissionCoordinator
+
+    class StubAgyAdapter:
+        def __init__(self) -> None:
+            self.approval_coordinator = AgyApprovalCoordinator()
+
+    store = InMemoryStore()
+    perm_coord = HeldPermissionCoordinator()
+    agy_adapter = StubAgyAdapter()
+    svc = SupervisionService(
+        store,
+        adapters={"agy": agy_adapter},
+        permission_coordinator=perm_coord,
+    )
+    sup, wrk, inst, edge_orphan = _setup_pair(
+        svc, sup_harness="claude", worker_harness="agy", window="@11"
+    )
+    _ = sup
+    edge_live = svc.bind_edge(
+        inst["instance_id"], wrk["presence_id"], mandate="execute"
+    )
+    disp = svc.create_dispatch(
+        edge_live["edge_id"],
+        mandate="execute",
+        subject="live-task",
+        prompt_text="run task",
+    )
+    store.update_dispatch_state(
+        disp["dispatch_id"],
+        "confirmed",
+        datetime.now(UTC).isoformat(),
+        vendor_turn_id="turn-live-99",
+    )
+    assert len(store.list_active_edges_for_supervisee(wrk["presence_id"])) == 2
+    assert edge_orphan["edge_id"] != edge_live["edge_id"]
+
+    # record_event must resolve edge_live (matching vendor_turn_id / active dispatch)
+    ev = svc.record_event(
+        producer_key="multi-edge:perm-1",
+        kind="permission_request",
+        presence_id=wrk["presence_id"],
+        vendor_turn_id="turn-live-99",
+        schedule_wake=False,
+    )
+    assert ev["edge_id"] == edge_live["edge_id"]
+    assert "wake_pointer" in ev
+
+    # report_agy_pre_tool_use must stay bound and route to edge_live
+    pre = svc.report_agy_pre_tool_use(
+        tool_call_id="call-1",
+        tool_name="write_file",
+        effective_decision="deny",
+        presence_id=wrk["presence_id"],
+        wait_for_dialog=False,
+    )
+    assert pre["bound"] is True
+    assert pre["action"] == "denied_by_approver"
+
+    # hold_permission_request must resolve edge_live instead of returning held=False
+    held = svc.hold_permission_request(
+        producer_key="multi-edge:claude-hold-1",
+        tool_name="Bash",
+        presence_id=wrk["presence_id"],
+        hold_timeout=0.05,
+    )
+    assert held["held"] is True
+    assert held["edge_id"] == edge_live["edge_id"]
+
+
+def test_retire_edge_retains_supervisee_runtime_while_another_edge_is_active() -> None:
+    from denubis_supervision.adapters.base import AdapterResult
+
+    retire_calls: list[tuple[str, bool]] = []
+
+    class TrackingAdapter:
+        def retire(self, presence: dict, *, kill_pane: bool = True) -> AdapterResult:
+            retire_calls.append((str(presence["presence_id"]), kill_pane))
+            return AdapterResult(ok=True, status="retired")
+
+    store = InMemoryStore()
+    svc = SupervisionService(store, adapters={"codex": TrackingAdapter()})
+    _, wrk, inst, edge_orphan = _setup_pair(
+        svc, sup_harness="agy", worker_harness="codex", window="@12"
+    )
+    edge_live = svc.bind_edge(
+        inst["instance_id"], wrk["presence_id"], mandate="execute"
+    )
+
+    # Retiring the orphan while edge_live is still active must NOT tear down runtime
+    first = svc.retire_edge(edge_orphan["edge_id"], kill_pane=False)
+    assert first["ok"] is True
+    assert first["retired"] is True
+    assert first.get("runtime_retained") is True
+    assert retire_calls == []
+
+    # Retiring the final active edge tears down the supervisee runtime normally
+    second = svc.retire_edge(edge_live["edge_id"], kill_pane=True)
+    assert second["ok"] is True
+    assert second["retired"] is True
+    assert second.get("runtime_retained") is not True
+    assert retire_calls == [(wrk["presence_id"], True)]

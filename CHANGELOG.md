@@ -1,5 +1,36 @@
 # Changelog
 
+## [denubis-external-agents] 0.25.2
+
+Fixes orphaned active edges on failed `bind_edge` calls, silent event/approval routing drops
+when multiple active edges exist for one supervisee, premature supervisee runtime teardown
+on partial edge retirement, and the editable `uv tool` instruction in `SKILL.md`.
+
+**Fixed:**
+- `service.py` (`_handle_bind_edge`) validates `approval_mandate` fields (including
+  required future `expires_at` and cross-family check) before creating an edge, and
+  retires the new edge if mandate creation fails, so a rejected `bind` never leaves an
+  orphaned active edge.
+- `service.py` orders `list_active_edges_for_supervisee` deterministically by
+  `created_at DESC, edge_id DESC` in both `InMemoryStore` and `PostgresStore`, and routes
+  `record_event`, `hold_permission_request`, and `report_agy_pre_tool_use` through one
+  shared `_resolve_active_edge_for_supervisee` helper instead of dropping events when
+  `len(active_edges) != 1`.
+- `service.py` (`retire_edge`) checks for remaining active edges on the supervisee before
+  calling `_retire_supervisee_runtime`, retaining the live watcher/server/pane
+  (`runtime_retained: true`) until the final active edge is retired.
+- `skills/supervising-codex/SKILL.md` recommends a non-editable `uv tool install` so
+  `denubis_supervision` lives inside `~/.local/share/uv/tools/` rather than an editable
+  `.pth` hidden by other repositories' sandboxes.
+
+**Tests:** Offline supervision suite passed (200 passed, 20 skipped `@pytest.mark.live`,
+0 failed), including three new regression tests for failed-bind orphan prevention,
+multi-edge event/approval routing, and runtime retention on partial retirement. `ruff`,
+`ty`, `complexipy <= 15`, `agy plugin validate`, and pre-commit `claude plugin validate
+--strict` + full `pytest` passed.
+
+**Not verified:** The 20 opt-in `@pytest.mark.live` integration tests were skipped.
+
 ## [denubis-external-agents] 0.25.1
 
 Removes the requirement for a writable `.venv` inside installed plugin directories when
