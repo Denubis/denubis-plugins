@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import shutil
 import socket
 import subprocess
 import sys
@@ -14,7 +15,10 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import pytest
-from denubis_supervision.adapters.agy import AgyAdapter
+from denubis_supervision.adapters.agy import (
+    AgyAdapter,
+    _build_bootstrap_register_prompt,
+)
 from denubis_supervision.adapters.base import (
     UNIVERSAL_CAPABILITIES,
     Adapter,
@@ -29,9 +33,9 @@ if TYPE_CHECKING:
     from collections.abc import Mapping
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-AGY_HOOK_SCRIPT = (
-    REPO_ROOT / "plugins" / "denubis-external-agents" / "scripts" / "agy_hook.py"
-)
+PLUGIN_ROOT = REPO_ROOT / "plugins" / "denubis-external-agents"
+AGY_HOOK_SCRIPT = PLUGIN_ROOT / "scripts" / "agy_hook.py"
+SUPERVISION_CTL_SCRIPT = PLUGIN_ROOT / "scripts" / "supervision_ctl.py"
 
 
 def _make_presence(
@@ -168,10 +172,12 @@ def test_agy_spawn_and_new_use_tmux_cwd_and_scrub_antigravity_env(
     c_idx = spawn_cmd.index("-c")
     assert spawn_cmd[c_idx + 1] == "/tmp/worker-repo"
     shell_cmd = spawn_cmd[-1]
-    plugin_root = AGY_HOOK_SCRIPT.parent.parent
-    assert f"uv run --project {plugin_root} --no-sync --offline supervision-ctl" in (
-        shell_cmd
+    assert "uv run --project" not in shell_cmd
+    assert (
+        "supervision-ctl --socket" in shell_cmd
+        or f"{SUPERVISION_CTL_SCRIPT} --socket" in shell_cmd
     )
+    assert " register" in shell_cmd
     assert "agy -c" not in shell_cmd
     assert "--continue" not in shell_cmd
     assert "leaked-csrf" not in shell_cmd
@@ -693,3 +699,63 @@ def test_agy_inspect_can_report_sign_in_before_language_server_registration() ->
         "startup_blocker": "auth_required",
     }
     assert "sign in" in result["live_error"]
+
+
+def test_agy_bootstrap_prompt_prefers_path_and_falls_back_to_no_project_script(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    socket_path = Path("/tmp/denubis-test/hub.sock")
+
+    monkeypatch.setattr(
+        shutil, "which", lambda name: "/home/user/.local/bin/supervision-ctl"
+    )
+    with_path = _build_bootstrap_register_prompt(
+        plugin_root=PLUGIN_ROOT, socket_path=socket_path
+    )
+    assert "supervision-ctl --socket /tmp/denubis-test/hub.sock register" in with_path
+    assert "uv run --project" not in with_path
+
+    monkeypatch.setattr(shutil, "which", lambda _name: None)
+    without_path = _build_bootstrap_register_prompt(
+        plugin_root=PLUGIN_ROOT, socket_path=socket_path
+    )
+    assert "uv run --script --python '>=3.14' --no-project" in without_path
+    assert str(SUPERVISION_CTL_SCRIPT) in without_path
+    assert "--socket /tmp/denubis-test/hub.sock register" in without_path
+    assert "uv run --project" not in without_path
+
+
+def test_supervision_ctl_script_runs_from_readonly_plugin_dir_without_venv(
+    tmp_path: Path,
+) -> None:
+    ro_plugin = tmp_path / "denubis-external-agents"
+    shutil.copytree(PLUGIN_ROOT / "src", ro_plugin / "src")
+    (ro_plugin / "scripts").mkdir()
+    script_copy = ro_plugin / "scripts" / "supervision_ctl.py"
+    shutil.copy2(SUPERVISION_CTL_SCRIPT, script_copy)
+    shutil.copy2(PLUGIN_ROOT / "pyproject.toml", ro_plugin / "pyproject.toml")
+
+    ro_plugin.chmod(0o555)
+    try:
+        proc = subprocess.run(
+            [
+                "uv",
+                "run",
+                "--script",
+                "--python",
+                ">=3.14",
+                "--no-project",
+                str(script_copy),
+                "--help",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=30,
+        )
+    finally:
+        ro_plugin.chmod(0o755)
+
+    assert proc.returncode == 0, proc.stderr
+    assert "supervision-ctl" in proc.stdout
+    assert not (ro_plugin / ".venv").exists()

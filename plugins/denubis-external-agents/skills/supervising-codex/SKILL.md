@@ -51,7 +51,13 @@ Before starting a supervision loop in a target repository:
   and daemon RAM-only CSRF on every call so idle wakes arrive automatically without
   remembering any wait command):
   ```bash
-  uv run --project /home/brian/.gemini/config/plugins/denubis-external-agents --no-sync --offline supervision-ctl <verb> [args...]
+  supervision-ctl <verb> [args...]
+  ```
+  If `supervision-ctl` is not on `PATH` yet (for example on a fresh plugin install before
+  `uv tool install --editable <plugin-root>`), invoke the bundled stdlib-only script
+  directly so `uv` does not try to create a `.venv` inside a read-only plugin directory:
+  ```bash
+  uv run --script --python ">=3.14" --no-project <plugin-root>/scripts/supervision_ctl.py <verb> [args...]
   ```
 - **Codex (`codexw` / Codex):** Hand-opened Codex supervisors launch via `codexw`
   (attaching a private `0700` `app-server` for automatic idle wakes) and may use either

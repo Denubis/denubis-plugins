@@ -1,5 +1,33 @@
 # Changelog
 
+## [denubis-external-agents] 0.25.1
+
+Removes the requirement for a writable `.venv` inside installed plugin directories when
+invoking `supervision-ctl` from Antigravity sandboxes.
+
+**Added:**
+- Stdlib-only PEP 723 wrapper script `scripts/supervision_ctl.py` so `supervision-ctl` can
+  run from a read-only plugin install via `uv run --script --python '>=3.14' --no-project`
+  without creating a `.venv`.
+
+**Changed:**
+- `adapters/agy.py` (`_build_bootstrap_register_prompt`) now prefers `supervision-ctl` on
+  `PATH` and falls back to `uv run --script --python '>=3.14' --no-project <plugin>/scripts/supervision_ctl.py`
+  instead of `uv run --project <plugin> --no-sync --offline supervision-ctl`.
+- `skills/supervising-codex/SKILL.md` documents direct `supervision-ctl` invocation on
+  `PATH` with the `--script --no-project` fallback and removes the hardcoded local plugin path.
+
+**Tests:** Offline supervision, Antigravity, Codex, and marketplace sync suites passed
+(248 passed, 20 skipped `@pytest.mark.live`, 0 failed), including a read-only plugin
+directory regression test (`chmod 0555`, no `.venv`). Live `supervision-ctl ping` and
+`uv run --script --python '>=3.14' --no-project plugins/denubis-external-agents/scripts/supervision_ctl.py ping`
+returned `daemon_epoch: 3` inside Antigravity Standard Sandbox Mode. `ruff`, `ty`,
+`complexipy <= 15`, and `agy plugin validate` passed.
+
+**Not verified:** The 20 opt-in `@pytest.mark.live` integration tests were skipped, and
+`claude plugin validate` was unavailable inside the sandbox (`claude` not found on sandbox
+`PATH`).
+
 ## [denubis-external-agents] 0.25.0
 
 Adds a shared tmux supervision library and adapters for Claude Code, Codex and

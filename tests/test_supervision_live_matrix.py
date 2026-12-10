@@ -990,7 +990,8 @@ def _exercise_native_agy_decisions(
     assert audits() == []
 
     cli = (
-        f"uv run --project {PLUGIN} --no-sync --offline supervision-ctl --socket "
+        f"uv run --script --python '>=3.14' --no-project "
+        f"{PLUGIN / 'scripts' / 'supervision_ctl.py'} --socket "
         f"{hub.socket} --caller-presence-id {supervisor.presence} --no-auto-caller"
     )
     hub.submit(

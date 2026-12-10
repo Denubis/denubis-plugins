@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import shlex
+import shutil
 import subprocess
 import threading
 import time
@@ -240,15 +241,18 @@ def _default_plugin_root() -> Path:
 def _build_bootstrap_register_prompt(
     *, plugin_root: Path, socket_path: Path | None = None
 ) -> str:
-    cmd = [
-        "uv",
-        "run",
-        "--project",
-        str(plugin_root),
-        "--no-sync",
-        "--offline",
-        "supervision-ctl",
-    ]
+    if shutil.which("supervision-ctl"):
+        cmd = ["supervision-ctl"]
+    else:
+        cmd = [
+            "uv",
+            "run",
+            "--script",
+            "--python",
+            ">=3.14",
+            "--no-project",
+            str(plugin_root / "scripts" / "supervision_ctl.py"),
+        ]
     if socket_path is not None:
         cmd.extend(["--socket", str(socket_path)])
     cmd.append("register")
