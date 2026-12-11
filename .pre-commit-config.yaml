@@ -1,16 +1,17 @@
-# Pre-commit hooks, added 2026-10-21. Install with `uv run pre-commit install`.
+# Pre-commit hooks. Install with `uv run pre-commit install`.
 #
-# The lint, type and complexity tools run through scripts/lint.sh in warn-only
-# mode: the hook prints every tool's result and never blocks a commit until
-# LINT_STRICT=1 is set there. The hooks that do block are the two gates the
-# former scripts/pre-commit ran (plugin validation, pytest) and the ones that
-# catch a secret, a broken file or a conflict marker, which are not lint noise.
+# The lint, type and complexity tools run through scripts/lint.sh --staged: the
+# hook prints one line per tool and the path of the full report, blocks the
+# commit on findings in the staged files, and only warns about findings
+# elsewhere unless LINT_STRICT=1 is set. The other blocking hooks are plugin
+# validation, pytest, and the checks for a secret, a broken file or a conflict
+# marker.
 repos:
   - repo: local
     hooks:
       - id: lint-report
-        name: lint report (ruff, ty, complexipy, vulture; warn-only)
-        entry: scripts/lint.sh
+        name: lint (ruff, ty, complexipy, vulture; blocks on staged files)
+        entry: scripts/lint.sh --staged
         language: system
         always_run: true
         pass_filenames: false
