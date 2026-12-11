@@ -17,6 +17,10 @@ const NO_QUESTIONS: QuestionZoneQueue = { checking: [], waiting: [], taken: [] }
 const queue = atom({ plugin: 'denubis-hook-question-zone', key: 'queue' } as const, NO_QUESTIONS, {
   shape: 'question-queue-2',
 })
+const NO_PHONE_NOTES: readonly string[] = []
+const phoneNoted = atom({ plugin: 'denubis-hook-question-zone', key: 'phoneNoted' } as const, NO_PHONE_NOTES, {
+  shape: 'question-phone-noted-1',
+})
 
 const ASK = 'mcp__denubis-hook-question-zone__ask'
 const WITHDRAW = 'mcp__denubis-hook-question-zone__withdraw'
@@ -83,12 +87,17 @@ const SEARCHER_PROMPT = [
   '- NOT_ANSWERED alone, when every search completed in its stated coverage and found no answer.',
 ].join('\n')
 
+const PHONE_EXCEPTION =
+  "When a note from this plugin says a phone is attached and names a question that is still listed in the question zone section of your system prompt, state that question's open decision in chat once. Use plain words and say what its answer will change. The question stays in the queue."
+
 const RULE = [
   'Questions for the person go through the question zone, a queue shown above their prompt.',
   `Every question for the person goes through the ${ASK} tool. Never write a question to the person in chat.`,
   'Never say you are waiting for an answer.',
-  'Never mention, list or remind the person of questions waiting in the queue, except when they ask where things stand or return after a long absence.',
+  'When the person asks where things stand or returns after a long absence, you may mention questions waiting in the queue.',
   `Then describe, in plain words and without referring to earlier messages, each decision still open and what its answer will change. The questions themselves stay in the queue, where the person takes the first one next; one not yet in it goes through ${ASK}.`,
+  PHONE_EXCEPTION,
+  'In all other cases, never mention, list or remind the person of waiting questions.',
   'An answer arrives as the person\'s message, quoting the question it answers.',
   'A note from this plugin tells you when a question comes back from its clarity check, or leaves the queue because a search found an answer the person already gave. If a reader could not follow it, rewrite it and ask again; if the person has already answered it, use that answer. Say nothing in chat about either.',
   'A failed or incomplete search appears as a warning on the queued question. If the clarity check itself could not run, tell the person once what stopped it and how to resolve it; keep that question held until clarity can be checked.',
@@ -401,7 +410,7 @@ const answeredText = (entry: QuestionZoneEntry, found: string): string =>
 // an answer sends one prompt when the last ends, not one each.
 const WAKE_WAIT_CAP_MS = 5 * 60_000
 const WAKE_TEXT =
-  "question-zone: questions you asked came back from their checks or left the queue; the reasons are in this plugin's notes."
+  "question-zone: read this plugin's notes about questions you asked."
 
 let isMainTurnRunning = false
 const unreadNotes = new Set<string>()
@@ -447,11 +456,11 @@ const maybeWake = async ($: EngineInterface): Promise<void> => {
   void $.prompt.submit({ text: WAKE_TEXT }).then(
     result => {
       if (result.drop !== undefined) {
-        $.ui.log(`question-zone: the prompt for questions that came back was dropped: ${result.drop}`, { to: 'debug' })
+        $.ui.log(`question-zone: the prompt for unread question notes was dropped: ${result.drop}`, { to: 'debug' })
       }
     },
     (error: unknown) => {
-      $.ui.log(`question-zone: could not send the prompt for questions that came back: ${describeError(error)}`, {
+      $.ui.log(`question-zone: could not send the prompt for unread question notes: ${describeError(error)}`, {
         to: 'debug',
       })
     },
@@ -464,13 +473,59 @@ const wakeLater = ($: EngineInterface): void => {
   })
 }
 
-const note = async ($: EngineInterface, text: string): Promise<void> => {
+const note = async ($: EngineInterface, text: string): Promise<boolean> => {
   const appended = await $.session.append({ message: { type: 'user', content: [{ type: 'text', text }] } })
-  if (appended.deny === undefined) {
-    unreadNotes.add(appended.uuid)
-  } else {
+  if (appended.deny !== undefined) {
     $.ui.log(`question-zone: a note for the model was refused: ${appended.deny}`, { to: 'debug' })
+    return false
   }
+  unreadNotes.add(appended.uuid)
+  return true
+}
+
+const phoneNoteText = ({ context, question }: QuestionZoneEntry): string =>
+  [
+    "question-zone: a phone is attached. If the question below is still listed in the question zone section of your system prompt when you reply, state its open decision in chat once. Use plain words and say what the answer will change. The question stays in the queue.",
+    '',
+    context,
+    '',
+    question,
+  ].join('\n')
+
+const checkPhone = async ($: EngineInterface, at: string): Promise<void> => {
+  const surfaces = await $.session.surfaces()
+  $.ui.log(`question-zone: surfaces after ${at}: ${surfaces.join(', ') || '(none)'}`, { to: 'debug' })
+  const marked = await read($, phoneNoted)
+  const { checking, waiting, taken } = await read($, queue)
+  const active = new Set([...checking, ...waiting, ...taken].map(entry => entry.question))
+  const kept = marked.filter(question => active.has(question))
+  const first = waiting[0]
+  // A take changes the queue before the prompt box confirms it. Wait for
+  // that operation to settle before treating its new first question as ready.
+  if (
+    surfaces.includes('mobile') && takesUnderway.size === 0 &&
+    first !== undefined && first.isSearching !== true && !kept.includes(first.question)
+  ) {
+    if (await note($, phoneNoteText(first))) {
+      await update($, phoneNoted, () => [...kept, first.question])
+      $.ui.log(`question-zone: phone note sent for ${first.question}`, { to: 'debug' })
+      wakeLater($)
+      return
+    }
+  }
+  if (kept.length !== marked.length) {
+    await update($, phoneNoted, () => kept)
+  }
+}
+
+// An attach and a queue change can see the same first question. Save its
+// mark before the next check reads the queue and decides what to send.
+let phoneChecks = Promise.resolve()
+const checkPhoneInOrder = ($: EngineInterface, at: string): Promise<void> => {
+  phoneChecks = phoneChecks.then(() => checkPhone($, at)).catch((error: unknown) => {
+    $.ui.log(`question-zone: could not check the phone after ${at}: ${describeError(error)}`, { to: 'debug' })
+  })
+  return phoneChecks
 }
 
 // A clarity read's end: a clear entry moves from `checking` to the end of the
@@ -490,11 +545,15 @@ const settleCheck = async ($: EngineInterface, entry: QuestionZoneEntry, verdict
       ? { ...state, checking, waiting: [...state.waiting, { ...entry, isSearching: !verdict.isGoAhead }] }
       : { ...state, checking }
   })
-  if (wasChecking && verdict.kind === 'clear' && !verdict.isGoAhead) {
-    searchInBackground($, entry)
-  }
-  if (wasChecking && verdict.kind !== 'clear') {
-    await note($, refusalText(entry, verdict))
+  if (wasChecking) {
+    if (verdict.kind === 'clear') {
+      if (!verdict.isGoAhead) {
+        searchInBackground($, entry)
+      }
+      await checkPhoneInOrder($, 'a question joined the queue')
+    } else {
+      await note($, refusalText(entry, verdict))
+    }
   }
   // A read has ended: a wait for running reads may be over.
   await maybeWake($)
@@ -531,6 +590,7 @@ const settleSearch = async ($: EngineInterface, entry: QuestionZoneEntry, found:
   if (isRemoved && found.kind === 'answered') {
     await note($, answeredText(entry, found.found))
   }
+  await checkPhoneInOrder($, 'a search ended')
   // A search has ended: a wait for running reads and searches may be over.
   await maybeWake($)
 }
@@ -751,6 +811,7 @@ const take = async ($: EngineInterface): Promise<void> => {
     // Taken: a result kept on the claim is dropped, as the search's end would
     // have been.
     takesUnderway.delete(entryKey(entry))
+    await checkPhoneInOrder($, 'a question was taken')
     return
   }
   // Nothing reached the box, so the claim is undone: the entry is next again
@@ -767,10 +828,26 @@ const take = async ($: EngineInterface): Promise<void> => {
   takesUnderway.delete(entryKey(entry))
   if (held !== undefined) {
     await settleSearch($, entry, held)
+  } else {
+    await checkPhoneInOrder($, 'a take was refused')
   }
 }
 
 export const register: Register = on => {
+  on('session.attach', async ($, e, next) => {
+    $.ui.log(`question-zone: attach ${e.surface} ${e.clientId}`, { to: 'debug' })
+    const attached = await next(e)
+    if (e.surface === 'mobile') {
+      await checkPhoneInOrder($, 'a phone attached')
+    }
+    return attached
+  })
+
+  on('session.detach', ($, e, next) => {
+    $.ui.log(`question-zone: detach ${e.surface} ${e.clientId}`, { to: 'debug' })
+    return next(e)
+  })
+
   on('session.start', async ($, e, next) => {
     await $.tool.register({
       name: 'ask',
@@ -893,7 +970,8 @@ export const register: Register = on => {
     checkInBackground($, entry)
     return {
       result:
-        "Being read for clarity. If the reader can follow it, the question joins the queue above the person's prompt, and unless it is a go-ahead a search for an answer they already gave runs while it waits; if the read fails, or the search finds their answer and takes the question out of the queue, a note will say so, and a question rewritten or dropped because of it needs no word in chat. Do not write the question in chat or say you are waiting, and do not mention it unless the person asks where things stand or returns after a long absence.",
+        "Being read for clarity. If the reader can follow it, the question joins the queue above the person's prompt, and unless it is a go-ahead a search for an answer they already gave runs while it waits; if the read fails, or the search finds their answer and takes the question out of the queue, a note will say so, and a question rewritten or dropped because of it needs no word in chat. Do not write the question in chat or say you are waiting. You may mention it when the person asks where things stand or returns after a long absence, or when the following exception applies. " +
+        PHONE_EXCEPTION,
     }
   }).catch(($, e, next) => ({
     deny: `The question was not taken for checking (${failureOf(next.error)}).`,
@@ -918,6 +996,7 @@ export const register: Register = on => {
       waiting: state.waiting.filter(entry => !matches(entry)),
       taken: state.taken.filter(entry => !matches(entry)),
     }))
+    await checkPhoneInOrder($, 'a question was withdrawn')
     return { result: 'Withdrawn.' }
   }).catch(() => ({ deny: 'The question could not be withdrawn.' }))
 
@@ -942,6 +1021,9 @@ export const register: Register = on => {
         }
       })
       awaitingRecord = [...awaitingRecord, ...answered]
+      const submitted = await next(e)
+      await checkPhoneInOrder($, 'a question left the prompt box')
+      return submitted
     }
     return next(e)
   })

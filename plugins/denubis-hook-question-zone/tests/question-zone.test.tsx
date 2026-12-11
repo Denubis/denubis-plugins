@@ -76,6 +76,7 @@ type EngineOptions = {
   // The queue the session's state holds as the plugin loads: what an earlier
   // load of this version kept there, read through a reload.
   stored?: { checking: readonly Entry[]; waiting: readonly Stored[]; taken: readonly Entry[] }
+  surfaces?: readonly RenderSurface[]
   // Refuse a spawn past this many running subagents, as the engine does.
   slots?: Slots
   // The transcript file's path, as the engine reports it at the session's
@@ -84,6 +85,21 @@ type EngineOptions = {
 }
 
 const INTRO: PromptComposeSection = { id: 'intro', text: 'engine prompt', scope: 'shared' }
+
+const runningAgent = (id: string, description: string, type: string): AgentInfo => ({
+  id,
+  description,
+  type,
+  status: 'running',
+  kind: 'local_agent',
+  taskStatus: 'running',
+  label: description,
+  startTime: 0,
+  cwd: '/',
+  tokenCount: 0,
+  tokenSamples: [],
+  hasRow: false,
+})
 
 // How a subagent's final report reaches the main conversation: a hidden
 // prompt from a peer, opening with the agent's id (agent-notice-log.jsonl,
@@ -124,6 +140,7 @@ const engine = async (
     isHolding = false,
     endSearchDuring,
     stored,
+    surfaces = ['terminal'],
     slots,
     transcript,
   }: EngineOptions = {},
@@ -131,19 +148,23 @@ const engine = async (
   const agents: { agent: string; model: string | undefined; tools: readonly string[] | undefined }[] = []
   const spawned: Spawned[] = []
   const toasts: string[] = []
+  const logs: { text: string; to: string | undefined }[] = []
+  const paneCalls: string[] = []
   const messages: { text: string; origin: PromptOrigin }[] = []
   const delivered: { text: string; origin: PromptOrigin }[] = []
-  const listed: AgentInfo[] = [
-    { id: 'a-worker', description: 'Unrelated work', type: 'general-purpose', status: 'running' },
-  ]
+  const listed = [runningAgent('a-worker', 'Unrelated work', 'general-purpose')]
   const lines: string[] = []
   const held: { isSearch: boolean; endRun: () => Promise<unknown> }[] = []
   const box = { text: draft, cursor: draft.length }
   const clock = mock.clock(on)
   const session = mock.session(on)
+  let attachedSurfaces = surfaces
   let runningChecks = 0
 
   on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('session.surfaces', () => ({ value: attachedSurfaces }))
+  on('session.attach', (_, e) => ({ clientId: e.clientId }))
+  on('session.detach', (_, e) => ({ clientId: e.clientId }))
   on('tool.register', (_, e) => ({ value: { tool: `mcp__${PLUGIN}__${e.name}` } }))
   on('agent.register', (_, e) => {
     agents.push({ agent: `${PLUGIN}:${e.name}`, model: e.model, tools: e.tools })
@@ -173,7 +194,7 @@ const engine = async (
     }
     const agentId = `a-check-${spawned.length}`
     const turn = { agentId, durationMs: 1, turnId: `t-${agentId}` }
-    const agent: AgentInfo = { id: agentId, description: e.description, type: subagentType, status: 'running', spawnedBy: PLUGIN }
+    const agent = { ...runningAgent(agentId, e.description, subagentType), spawnedBy: PLUGIN }
     listed.push(agent)
     runningChecks += 1
     const freeSlot = () => {
@@ -186,7 +207,7 @@ const engine = async (
       await ('answer' in end
         ? $.turn.complete({ ...turn, answer: end.answer, reason: 'answer', isAborted: false })
         : $.turn.complete({ ...turn, answer: '', reason: end.ended, isAborted: end.ended === 'aborted' }))
-      listed.splice(listed.indexOf(agent), 1, { ...agent, status: 'completed' })
+      listed.splice(listed.indexOf(agent), 1, { ...agent, status: 'completed', taskStatus: 'completed' })
       if (slots?.freed !== 'before the end') {
         freeSlot()
       }
@@ -211,7 +232,19 @@ const engine = async (
     toasts.push(e.text)
     return { value: undefined }
   })
-  on('ui.log', () => ({ value: undefined }))
+  on('ui.log', (_, e) => {
+    logs.push({ text: e.text, to: e.to })
+    return { value: undefined }
+  })
+  on('ui.open', (_, e, next) => {
+    paneCalls.push(`open ${e.id}`)
+    return next(e)
+  })
+  // The kit's mount raises ui.render for the component it was asked to draw.
+  on('ui.render', { component: 'Pane' }, (_, e, next) => {
+    paneCalls.push(`render ${e.requestId}`)
+    return next(e)
+  })
   // When a held search ends inside a box call; a test may change it between
   // takes.
   const during = { endSearch: endSearchDuring }
@@ -334,6 +367,19 @@ const engine = async (
     return result
   }
 
+  // Each event states the surfaces the host should report. The kit's own
+  // attach/detach roster, if any, does not supply that answer.
+  const attach = async (surface: RenderSurface, clientId: string, roster: readonly RenderSurface[]) => {
+    attachedSurfaces = roster
+    await $.session.attach({ surface, clientId })
+    await clock.settle()
+  }
+  const detach = async (surface: RenderSurface, clientId: string, roster: readonly RenderSurface[]) => {
+    attachedSurfaces = roster
+    await $.session.detach({ surface, clientId, reason: 'detach' })
+    await clock.settle()
+  }
+
   // The oldest held run of one kind ends, and what follows it settles.
   const endNext = async (isSearch: boolean): Promise<void> => {
     const at = held.findIndex(run => run.isSearch === isSearch)
@@ -381,6 +427,8 @@ const engine = async (
     searches,
     reads,
     toasts,
+    logs,
+    paneCalls,
     messages,
     delivered,
     lines,
@@ -388,6 +436,8 @@ const engine = async (
     fill,
     during,
     ask,
+    attach,
+    detach,
     endNextCheck,
     endNextSearch,
     pass,
@@ -404,6 +454,7 @@ const BAND = {
   component: 'AbovePrompt',
   props: {
     hasSurvey: false,
+    isCollapsed: false,
     isWorking: false,
     maxRows: 10,
     bodyColumns: 80,
@@ -542,6 +593,165 @@ const FROM_PLUGIN = { kind: 'plugin', name: PLUGIN } as const
 
 // Which of `texts` carry `words`.
 const saying = (texts: readonly string[], words: string): string[] => texts.filter(text => text.includes(words))
+
+const PHONE = ['terminal', 'mobile'] as const
+const GO_AHEAD = readerSays(() => 'CLEAR GO-AHEAD')
+const phoneNotes = (zone: Awaited<ReturnType<typeof engine>>): string[] => saying(zone.notes(), 'phone is attached')
+
+test('a go-ahead queued with a phone attached appends one note and wakes the idle session without opening a pane', async ($, on) => {
+  const zone = await engine($, on, { surfaces: PHONE, checkEnds: GO_AHEAD })
+  await zone.ask(RELEASE)
+
+  expect(zone.notes()).toEqual([expect.stringContaining(RELEASE.question)])
+  expect(zone.notes()[0]).toContain(RELEASE.context)
+  expect(phoneNotes(zone)).toHaveLength(1)
+  expect(zone.messages).toHaveLength(1)
+  expect(zone.messages[0]?.text).not.toContain(RELEASE.question)
+  expect(zone.paneCalls).toEqual([])
+})
+
+for (const { kind, answer } of [
+  { kind: 'without finding an answer', answer: 'NOT_ANSWERED' },
+  { kind: 'with a warning', answer: 'HISTORY_WARNING: The chat index could not be read.' },
+]) {
+  test(`a phone note waits for the first question's search to end ${kind}`, async ($, on) => {
+    const zone = await engine($, on, { surfaces: PHONE, isHolding: true, checkEnds: searchFinds(() => answer) })
+    await zone.ask(RELEASE)
+    await zone.endNextCheck()
+
+    expect(zone.notes()).toEqual([])
+    expect(zone.messages).toEqual([])
+
+    await zone.endNextSearch()
+    expect(phoneNotes(zone)).toEqual([expect.stringContaining(RELEASE.question)])
+  })
+}
+
+test('a search that finds the first answer skips its phone note and advances to the next ready question', async ($, on) => {
+  const zone = await engine($, on, {
+    surfaces: PHONE,
+    isHolding: true,
+    checkEnds: spawn => {
+      if (spawn.isSearch) {
+        return { answer: FOUND }
+      }
+      return { answer: spawn.prompt.includes(RELEASE.question) ? 'CLEAR' : 'CLEAR GO-AHEAD' }
+    },
+  })
+  await zone.ask(RELEASE)
+  await zone.ask(NAMING)
+  await zone.endNextCheck()
+  await zone.endNextCheck()
+  expect(zone.notes()).toEqual([])
+
+  await zone.endNextSearch()
+  expect(listed(await pluginSections($), [RELEASE, NAMING])).toEqual([NAMING.question])
+  expect(phoneNotes(zone)).toEqual([expect.stringContaining(NAMING.question)])
+})
+
+test('a mobile attach notes the first waiting question and withdrawing it notes the next', async ($, on) => {
+  const zone = await engine($, on, { checkEnds: GO_AHEAD })
+  await zone.ask(RELEASE)
+  await zone.ask(NAMING)
+  expect(zone.notes()).toEqual([])
+
+  await zone.attach('mobile', 'phone-1', PHONE)
+  expect(phoneNotes(zone)).toEqual([expect.stringContaining(RELEASE.question)])
+  expect(saying(phoneNotes(zone), NAMING.question)).toEqual([])
+
+  await withdraw($, RELEASE.question)
+  await zone.pass(0)
+  expect(phoneNotes(zone)).toEqual([
+    expect.stringContaining(RELEASE.question),
+    expect.stringContaining(NAMING.question),
+  ])
+})
+
+test('taking and answering the first question leaves one phone note for the next waiting question', async ($, on) => {
+  const zone = await engine($, on, { checkEnds: GO_AHEAD })
+  await zone.ask(RELEASE)
+  await zone.ask(NAMING)
+  await take($)
+
+  await zone.attach('mobile', 'phone-1', PHONE)
+  await send($, zone.box, 'Yes.')
+  await zone.pass(0)
+  expect(phoneNotes(zone)).toEqual([expect.stringContaining(NAMING.question)])
+  expect(saying(phoneNotes(zone), RELEASE.question)).toEqual([])
+})
+
+test('a question withdrawn before its phone note is never named', async ($, on) => {
+  const zone = await engine($, on, { checkEnds: GO_AHEAD })
+  await zone.ask(RELEASE)
+  await zone.ask(NAMING)
+  await withdraw($, RELEASE.question)
+  await zone.attach('mobile', 'phone-1', PHONE)
+
+  expect(phoneNotes(zone)).toEqual([expect.stringContaining(NAMING.question)])
+  expect(saying(phoneNotes(zone), RELEASE.question)).toEqual([])
+})
+
+test('later attaches and questions behind the first do not repeat or advance its phone note', async ($, on) => {
+  const zone = await engine($, on, { surfaces: PHONE, checkEnds: GO_AHEAD })
+  await zone.ask(RELEASE)
+  await zone.attach('mobile', 'phone-2', PHONE)
+  await zone.detach('mobile', 'phone-2', ['terminal'])
+  await zone.attach('mobile', 'phone-2', PHONE)
+  await zone.ask(NAMING)
+
+  expect(phoneNotes(zone)).toEqual([expect.stringContaining(RELEASE.question)])
+  expect(saying(phoneNotes(zone), NAMING.question)).toEqual([])
+})
+
+test('taking a question with a phone attached advances the note, and putting it back does not repeat it', async ($, on) => {
+  const zone = await engine($, on, { surfaces: PHONE, checkEnds: GO_AHEAD })
+  await zone.ask(RELEASE)
+  await zone.ask(NAMING)
+  await take($)
+
+  expect(phoneNotes(zone)).toEqual([expect.stringContaining(RELEASE.question), expect.stringContaining(NAMING.question)])
+
+  zone.box.text = ''
+  await send($, zone.box, 'Something else.')
+  await zone.attach('mobile', 'phone-2', PHONE)
+  expect(phoneNotes(zone)).toHaveLength(2)
+})
+
+test('a mobile attach notes the first question read from the 0.3.0 queue shape', async ($, on) => {
+  const zone = await engine($, on, { stored: { checking: [], waiting: [RELEASE, NAMING], taken: [] } })
+  expect(listed(await pluginSections($), [RELEASE, NAMING])).toEqual([RELEASE.question, NAMING.question])
+
+  await zone.attach('mobile', 'phone-1', PHONE)
+  expect(phoneNotes(zone)).toEqual([expect.stringContaining(RELEASE.question)])
+  expect(listed(await pluginSections($), [RELEASE, NAMING])).toEqual([RELEASE.question, NAMING.question])
+})
+
+for (const surfaces of [['terminal'], ['terminal', 'desktop']] as const) {
+  test(`with ${surfaces.join(' and ')} attached a question generates no note, wake or pane`, async ($, on) => {
+    const zone = await engine($, on, { surfaces, checkEnds: GO_AHEAD })
+    await zone.ask(RELEASE)
+    await zone.attach('desktop', 'desktop-1', ['terminal', 'desktop'])
+
+    expect(zone.notes()).toEqual([])
+    expect(zone.messages).toEqual([])
+    expect(zone.paneCalls).toEqual([])
+  })
+}
+
+test('the surface checks, attach, detach and phone note are logged only to debug', async ($, on) => {
+  const zone = await engine($, on, { checkEnds: GO_AHEAD })
+  await zone.ask(RELEASE)
+  await zone.attach('mobile', 'phone-1', PHONE)
+  await zone.detach('mobile', 'phone-1', ['terminal'])
+
+  expect(zone.logs).toEqual([
+    { to: 'debug', text: expect.stringMatching(/surfaces.*terminal/) },
+    { to: 'debug', text: expect.stringMatching(/attach.*mobile.*phone-1/) },
+    { to: 'debug', text: expect.stringMatching(/surfaces.*terminal.*mobile/) },
+    { to: 'debug', text: expect.stringContaining(RELEASE.question) },
+    { to: 'debug', text: expect.stringMatching(/detach.*mobile.*phone-1/) },
+  ])
+})
 
 test('ask returns at once; the entry is listed while it is checked and joins the queue when the check passes', async ($, on) => {
   const zone = await engine($, on, { isHolding: true })
