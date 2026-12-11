@@ -262,9 +262,10 @@ const engine = async (
     return { value }
   })
   // Whether the box refuses to be filled, as when another plugin holds it.
-  const fill = { isRefused: false }
+  const fill: { isRefused: boolean; beforeRefusal?: () => Promise<void> } = { isRefused: false }
   on('prompt.fill', async (_, e) => {
     if (fill.isRefused) {
+      await fill.beforeRefusal?.()
       await endSearchNow('prompt.fill')
       return { isFilled: false }
     }
@@ -667,17 +668,37 @@ test('a mobile attach notes the first waiting question and withdrawing it notes 
   ])
 })
 
-test('taking and answering the first question leaves one phone note for the next waiting question', async ($, on) => {
+test('a composer submission notes the question it returns to waiting', async ($, on) => {
+  const zone = await engine($, on, { checkEnds: GO_AHEAD })
+  await zone.ask(RELEASE)
+  await take($)
+  await zone.attach('mobile', 'phone-1', PHONE)
+  expect(phoneNotes(zone)).toEqual([])
+
+  await zone.turn.start()
+  zone.box.text = ''
+  await send($, zone.box, 'Something else.')
+  await zone.pass(0)
+
+  expect(phoneNotes(zone)).toEqual([expect.stringContaining(RELEASE.question)])
+  expect(zone.messages).toEqual([])
+})
+
+test('a refused take notes the restored first question when a phone attached during the take', async ($, on) => {
   const zone = await engine($, on, { checkEnds: GO_AHEAD })
   await zone.ask(RELEASE)
   await zone.ask(NAMING)
+  zone.fill.isRefused = true
+  zone.fill.beforeRefusal = async () => {
+    await zone.attach('mobile', 'phone-1', PHONE)
+    expect(phoneNotes(zone)).toEqual([])
+  }
+
   await take($)
 
-  await zone.attach('mobile', 'phone-1', PHONE)
-  await send($, zone.box, 'Yes.')
-  await zone.pass(0)
-  expect(phoneNotes(zone)).toEqual([expect.stringContaining(NAMING.question)])
-  expect(saying(phoneNotes(zone), RELEASE.question)).toEqual([])
+  expect(zone.box.text).toBe('')
+  expect(phoneNotes(zone)).toEqual([expect.stringContaining(RELEASE.question)])
+  expect(saying(phoneNotes(zone), NAMING.question)).toEqual([])
 })
 
 test('a question withdrawn before its phone note is never named', async ($, on) => {

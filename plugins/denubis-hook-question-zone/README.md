@@ -95,12 +95,12 @@ The model reads a note at its next request. A note can come after a turn's last 
 or while the session is idle, and then nothing would carry it. So once no turn of the
 model's is running and no clarity read or search is running or waiting its turn, the
 plugin sends one short prompt. Its turn's first request carries every unread note. The
-plugin waits no more than 5 minutes for them. The prompt says only that questions came
-back or left the queue, so each note reaches the model once, and a burst of asks costs
-one message the person sees; a read or search still running after the 5-minute wait can
-add one more when it ends. A search waiting its turn behind another counts as running,
-so searches that take questions out of the queue one after another send one prompt when
-the last ends, not one each. A note
+plugin waits no more than 5 minutes for them. The prompt asks the model to read the
+plugin's notes about questions it asked. Each note reaches the model once, and a burst
+of asks costs one message the person sees. A read or search still running after the
+5-minute wait can add one more when it ends. A search waiting its turn behind another
+counts as running, so searches that take questions out of the queue one after another
+send one prompt when the last ends, not one each. A note
 counts as read once a request of the model's main loop (`turn.step`) starts after it. A
 prompt is sent for a note at most once, so a turn that fails before its first request
 cannot set off a run of prompts.

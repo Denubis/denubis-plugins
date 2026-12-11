@@ -9,6 +9,10 @@ a question joins the queue after its clarity read, the search runs afterwards an
 for a go-ahead, and Codex checks clarity only. For Codex, amended again 2026-11-24 by
 [2026-11-24-bbs-codex-question-search-runs-after-showing](2026-11-24-bbs-codex-question-search-runs-after-showing.md):
 no check before a question is shown, and the search runs afterwards in the background.
+For Claude Code, amended 2026-12-11 by [2026-12-11-bbs-phone-questions-in-chat](2026-12-11-bbs-phone-questions-in-chat.md):
+when the plugin reports a phone attached and names a question the standing rule still
+lists, the session states that question's open decision once in chat and leaves it in
+the queue.
 
 ## Authority evidence
 
