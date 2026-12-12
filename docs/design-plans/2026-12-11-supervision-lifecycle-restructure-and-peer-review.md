@@ -39,6 +39,7 @@ All human rulings are in Claude session `10f60807-9896-4d84-b1e6-119edc6f4925`, 
 | Automated dispatch uses restricted models only when the human names model and effort | ADR 0006 and ADR 0027 in the same directory | `ls docs/architecture/decisions/ \| grep -E '^(0006\|0027)-'` | Two accepted records |
 | Default pytest is offline and host-independent; live PostgreSQL tests are explicitly gated | [accepted design 2026-12-04](2026-12-04-any-to-any-supervision-loop.md) | `sed -n '351,358p'` on that file | The automated-checks list |
 | Critiques need demonstrated flaws; proposer never verifies | [critiques](../architecture/decisions/2026-11-08-bbs-critiques-need-demonstrated-flaws.md), [proposer](../architecture/decisions/2026-11-08-bbs-proposer-never-verifies.md) | `sed -n '1,40p'` on each | Accepted records |
+| The phone section builds only the state-it-in-chat-once repair, with no pane | line 1611 (`2026-12-11T10:13:11Z`) of `~/.claude/projects/-home-brian-people-Brian-brian-ed3d-plugins/19e62921-7dd3-47df-9510-833b0c04d1ad.jsonl` | `sed -n '1611p'` on that file | One `user` record quoting the amendment question and ending "yes" |
 | Questions go in the question zone | [ADR 2026-11-08](../architecture/decisions/2026-11-08-bbs-questions-go-in-question-zone.md) | `sed -n '120,130p'` on that file | The silence rule at lines 125–127 |
 
 G9's reading of line 722 as covering the phone is this design's interpretation: line 722
@@ -398,12 +399,9 @@ green and the wire contract unchanged.
 
 - The question-zone plugin tracks attached surfaces through the host's surface list
   and attach and detach events.
-- When a question enters the queue, or a surface attaches while questions wait, and
-  any attached surface is one where the band is not raised, the plugin shows the first
-  waiting question in a pane, which the host documents as raised on every surface.
-  Whether a pane is in fact shown on a phone is established by a probe before the
-  mechanism is fixed; if it is not, the plugin instead tells the session to state that
-  question's decision in chat once.
+- When a question enters the queue, or a surface attaches while questions wait, and a
+  phone is attached, the plugin tells the session to state the first waiting question's
+  decision in chat once. The plugin opens no pane.
 - The injected silence rule gains one exception to match: when the plugin reports an
   attached surface that cannot show the queue, the session states the open decision in
   chat once.
@@ -442,7 +440,7 @@ findings from the report before fixing the phase's scope.
 | Reviewer returns unverifiable quotes | Result stored; those findings excluded; excluded count returned | Caller reports the count; no fabricated quote is presented |
 | Daemon down when a review is requested | Skill reports the daemon is down | `doctor`; start the unit |
 | A refactoring move changes behaviour | Supervision suite or wire-contract check fails | Revert that move; the tests are not weakened |
-| Phone attached and no pane shown there | Session states the open decision in chat once | None needed |
+| Phone attached while a question waits | Session states the open decision in chat once | None needed |
 
 ## Decisions
 
@@ -584,8 +582,8 @@ outputs. AC-15 against a real phone.
 
 **Unverified assumptions this design rests on.** That the launcher keeps its server in
 its own process group on every supported Codex install, not only this one. That the
-host raises a pane on a phone, taken from a type file written by an earlier patch
-release than the installed host. That the four mandate validators agree. Each is tested
+host reports a Remote Control phone as an attached surface, taken from a type file
+written by an earlier patch release than the installed host. That the four mandate validators agree. Each is tested
 in the phase that depends on it, and the phase stops for a ruling if one fails.
 
 **Reserved for Brian.**
