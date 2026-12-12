@@ -193,8 +193,10 @@ const expectConsumed = (result: SessionReceiveResult): void => {
   expect(result.consumed).not.toBe('')
 }
 
-const idleContext = (names: string): string =>
-  `quiet-agents: these agents went idle since your last turn, their reports already received: ${names}.`
+const researcherIdle =
+  'quiet-agents: researcher went idle. The hook saw a message from researcher. It may not have appeared in this conversation yet.'
+const helperIdle =
+  'quiet-agents: helper went idle. The hook saw a message from helper. It may not have appeared in this conversation yet.'
 
 const REPORT = 'Both mods are built.\n\nTests pass for each.'
 
@@ -479,6 +481,24 @@ test('a report the engine did not deliver marks nothing', async ($, on) => {
   expect(queued).toEqual([prefixed(PROBE_IDLE)])
 })
 
+test('a typed prompt can arrive before the teammate message appears', async ($, on) => {
+  const { queued } = engine(on)
+  const entered = engineTakesPrompts(on)
+  const message = await $.session.receive(fromTeammate('researcher', REPORT))
+  const idle = await $.session.receive(fromTeammate('researcher', IDLE))
+  await $.prompt.submit(typed('What time is it?'))
+  await $.prompt.submit(typed('And in Sydney?'))
+
+  expect(message.consumed).toBeUndefined()
+  expect(queued).toEqual([REPORT])
+  expectConsumed(idle)
+  expect(entered).toEqual([
+    { text: 'What time is it?', context: ['quiet-agents: researcher went idle. The hook saw a message from researcher. It may not have appeared in this conversation yet.'] },
+    { text: 'And in Sydney?', context: undefined },
+  ])
+  expect(idle.consumed).toBe('quiet-agents: researcher went idle. The hook saw a message from researcher. It may not have appeared in this conversation yet.')
+})
+
 test('consumed idle notices are named once, in the next prompt’s context', async ($, on) => {
   engine(on)
   const entered = engineTakesPrompts(on)
@@ -491,7 +511,7 @@ test('consumed idle notices are named once, in the next prompt’s context', asy
   await $.prompt.submit(typed('and then?'))
 
   expect(entered).toEqual([
-    { text: 'carry on', context: [idleContext('researcher, helper')] },
+    { text: 'carry on', context: ['quiet-agents: researcher, helper went idle. The hook saw a message from each agent. These messages may not have appeared in this conversation yet.'] },
     { text: 'and then?', context: undefined },
   ])
 })
@@ -506,7 +526,7 @@ test('the next prompt does not name as idle an agent now waiting on its own back
   await $.session.receive(fromTeammate('helper', idleNotice('helper', 'done')))
   await $.prompt.submit(typed('carry on'))
 
-  expect(entered).toEqual([{ text: 'carry on', context: [idleContext('helper')] }])
+  expect(entered).toEqual([{ text: 'carry on', context: [helperIdle] }])
 })
 
 test('a prompt that did not enter leaves the names for the next one', async ($, on) => {
@@ -525,7 +545,7 @@ test('a prompt that did not enter leaves the names for the next one', async ($, 
   isEngineDropping = false
   await $.prompt.submit(typed('carry on'))
 
-  expect(entered).toEqual([{ text: 'carry on', context: [idleContext('researcher')] }])
+  expect(entered).toEqual([{ text: 'carry on', context: [researcherIdle] }])
 })
 
 test('a muted repeat notice leaves the names for the next prompt', async ($, on) => {
@@ -541,7 +561,7 @@ test('a muted repeat notice leaves the names for the next prompt', async ($, on)
   expect(muted.drop).toBe(`quiet-agents: repeat notice from ${noticeKey('peer-send-message')}, muted`)
   expect(entered).toEqual([
     { text: NOTICE, context: [NAMES_TASKSTOP] },
-    { text: 'carry on', context: [idleContext('researcher')] },
+    { text: 'carry on', context: [researcherIdle] },
   ])
 })
 
@@ -830,7 +850,7 @@ test('an agent the riding reminder names is left out of the same prompt’s idle
 
   const context = entered.flatMap(prompt => prompt.context ?? [])
   expect(context.filter(isReminder).map(named)).toEqual([['researcher']])
-  expect(context.filter(line => !isReminder(line))).toEqual([idleContext('helper')])
+  expect(context.filter(line => !isReminder(line))).toEqual([helperIdle])
 })
 
 test('an agent the reminder named on a delivery is left out of the next prompt’s idle line', async ($, on) => {
@@ -852,7 +872,7 @@ test('an agent the reminder named on a delivery is left out of the next prompt�
   expect(isReminder(line)).toBe(true)
   expect(named(line)).toEqual(['researcher'])
   expect(rest).toBe(REPORT)
-  expect(entered).toEqual([{ text: 'carry on', context: [idleContext('helper')] }])
+  expect(entered).toEqual([{ text: 'carry on', context: [helperIdle] }])
 })
 
 test('the reminder rides once, as a leading line, on the next delivery to the main conversation', async ($, on) => {
@@ -926,7 +946,7 @@ test('a delivery taken out carries no reminder; the next message does', async ($
   await $.session.receive(fromTeammate('researcher', REPORT))
 
   await $.turn.complete(TURN_END)
-  // Its report already received, researcher's idle notice is taken out.
+  // The hook saw a message from researcher and takes out its idle notice.
   const result = await $.session.receive(fromTeammate('researcher', IDLE))
   await $.prompt.submit(typed('carry on'))
 

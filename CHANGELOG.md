@@ -1,5 +1,10 @@
 # Changelog
 
+## [denubis-hook-quiet-agents] 0.1.7
+
+**Fixed:**
+- The next prompt’s context names the agents that went idle and says the hook saw a message from each. Those messages may still be waiting to appear in the conversation.
+
 ## [denubis-external-agents] 0.25.2
 
 Fixes orphaned active edges on failed `bind_edge` calls, silent event/approval routing drops
