@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import importlib
 import os
+import subprocess
 import sys
 import uuid
 from datetime import UTC, datetime, timedelta
@@ -38,7 +39,16 @@ def test_authoritative_value_sets() -> None:
 
 
 def test_schema_importable_without_psycopg() -> None:
-    assert "psycopg" not in sys.modules
+    # Daemon tests can already have loaded the optional driver in this process.
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import sys\nfrom denubis_supervision import schema\n"
+            "schema.build_schema_ddl('test_s')\nassert 'psycopg' not in sys.modules",
+        ],
+        check=True,
+    )
     ddl = schema.build_schema_ddl("test_s")
     assert "CREATE TABLE IF NOT EXISTS test_s.participants" in ddl
     assert "CREATE TABLE IF NOT EXISTS test_s.participant_presence" in ddl
@@ -475,8 +485,8 @@ def _assert_postgres_stop_wake(
     assert store.pop_undelivered_event_for_supervisor(supervisor_id, now) is None
 
 
-@pytest.mark.live
-def test_live_postgres_throwaway_schema_constraints() -> None:
+@pytest.fixture
+def postgres_schema():
     if os.environ.get("DENUBIS_LIVE_TESTS") != "1":
         pytest.skip("Set DENUBIS_LIVE_TESTS=1 to run live PostgreSQL tests")
     connected = _try_connect_postgres()
@@ -500,23 +510,213 @@ def test_live_postgres_throwaway_schema_constraints() -> None:
             with conn.cursor() as cur:
                 cur.execute(schema.build_grants_ddl(test_schema))
             conn.commit()
-        p2, edge1, edge_same_fam, mandate1 = _assert_live_edge_and_mandate_constraints(
-            psycopg, conn, test_schema
-        )
-        _assert_live_audit_return_event_constraints(
-            psycopg,
-            conn,
-            test_schema,
-            p2=p2,
-            edge1=edge1,
-            edge_same_fam=edge_same_fam,
-            mandate1=mandate1,
-        )
-        _assert_postgres_store_roundtrip(
-            dsn, test_schema, app_role=schema.ROLE_APP if has_app_role else None
-        )
+        yield psycopg, conn, dsn, test_schema, has_app_role
     finally:
         with conn.cursor() as cur:
             cur.execute(f"DROP SCHEMA IF EXISTS {test_schema} CASCADE")
         conn.commit()
         conn.close()
+
+
+@pytest.mark.live
+def test_live_postgres_throwaway_schema_constraints(postgres_schema) -> None:
+    psycopg, conn, dsn, test_schema, has_app_role = postgres_schema
+    p2, edge1, edge_same_fam, mandate1 = _assert_live_edge_and_mandate_constraints(
+        psycopg, conn, test_schema
+    )
+    _assert_live_audit_return_event_constraints(
+        psycopg,
+        conn,
+        test_schema,
+        p2=p2,
+        edge1=edge1,
+        edge_same_fam=edge_same_fam,
+        mandate1=mandate1,
+    )
+    _assert_postgres_store_roundtrip(
+        dsn, test_schema, app_role=schema.ROLE_APP if has_app_role else None
+    )
+
+
+@pytest.fixture(params=["memory", pytest.param("postgres", marks=pytest.mark.live)])
+def wake_pair(request):
+    from types import SimpleNamespace
+
+    from denubis_supervision.service import (
+        InMemoryStore,
+        PostgresStore,
+        SupervisionService,
+    )
+
+    if request.param == "postgres":
+        _, _, dsn, name, role = request.getfixturevalue("postgres_schema")
+        if role:
+            dsn += f" options='-c role={schema.ROLE_APP}'"
+        store = PostgresStore(dsn, schema_name=name)
+    else:
+        store = InMemoryStore()
+
+    class Inbox:
+        ok = True
+
+        def __init__(self):
+            self.calls = []
+
+        def wake(self, presence, *, pointer):
+            self.calls.append(pointer)
+            return SimpleNamespace(ok=self.ok)
+
+    inbox = Inbox()
+    svc = SupervisionService(store, adapters={"agy": inbox}, sync_push_wake=True)
+    svc.start_daemon_epoch()
+
+    def register(i, harness, endpoint):
+        return svc.register_presence(
+            harness=harness,
+            project_realpath="/repo",
+            tmux_server_pid=1000,
+            tmux_window="@1",
+            tmux_pane=f"%{i}",
+            pid=2000 + i,
+            endpoint_kind=endpoint,
+            endpoint_addr=f"fake-{i}",
+        )["presence_id"]
+
+    sup = register(1, "agy", "agy_agentapi")
+    worker = register(2, "codex", "codex_rpc")
+    inst = svc.start_supervisor_instance(sup, granted_by="test")
+    edge = svc.bind_edge(inst["instance_id"], worker, mandate="execute")["edge_id"]
+
+    def dispatch(turn=None):
+        row = svc.create_dispatch(
+            edge, mandate="execute", subject="work", prompt_text="work", deliver=False
+        )
+        if turn:
+            svc.settle_dispatch(row["dispatch_id"], "confirmed", vendor_turn_id=turn)
+        return row["dispatch_id"]
+
+    def stop(source, turn="T"):
+        return svc.record_event(
+            producer_key=f"{source}:{worker}:stop:{turn}",
+            kind="stop",
+            presence_id=worker,
+            vendor_turn_id=turn,
+        )
+
+    return svc, inbox, edge, sup, dispatch, stop
+
+
+def _emit_stops(order, stop):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    sources = ["adapter", "codex"]
+    if order == "codex":
+        sources.reverse()
+    if order == "together":
+        barrier = Barrier(2)
+
+        def emit(source):
+            barrier.wait()
+            return stop(source)
+
+        with ThreadPoolExecutor(2) as pool:
+            events = list(pool.map(emit, sources))
+    else:
+        events = [stop(source) for source in sources]
+    return events
+
+
+@pytest.mark.parametrize("order", ["adapter", "codex", "together", "failed"])
+def test_one_stop_wake(wake_pair, order):
+    from denubis_supervision.protocol import Request
+
+    svc, inbox, edge, sup, dispatch, stop = wake_pair
+    dispatch("T")
+    dispatch("U")
+    inbox.ok = order != "failed"
+    events = _emit_stops(order, stop)
+    assert len(inbox.calls) == 1
+    first = next(e for e in events if e["wake_pointer"] == inbox.calls[0])
+    if order != "together":
+        assert first == events[0]
+    for method in ("tail_edge", "inspect_edge"):
+        response = svc.handle_request(Request(method=method, params={"edge_id": edge}))
+        assert response.ok and response.result
+        assert {e["event_id"] for e in response.result["events"]} == {
+            e["event_id"] for e in events
+        }
+    assert svc.wait_event(edge_id=edge, timeout=0, after_event_id=first["event_id"])[
+        "timed_out"
+    ]
+    for i in range(2):
+        pending = svc.record_event(
+            producer_key=f"sup:{i}", kind="stop", presence_id=sup
+        )
+        assert pending.get("pending_wake") == (
+            inbox.calls[0] if i == 0 and not inbox.ok else None
+        )
+    assert svc.wait_event(edge_id=edge, timeout=0)["timed_out"]
+
+
+def test_helper_stop_wake(wake_pair):
+    from denubis_supervision.protocol import Request
+
+    svc, inbox, edge, sup, dispatch, stop = wake_pair
+    dispatch("T")
+    parent = stop("adapter")
+    child = stop("adapter", "child")
+    assert inbox.calls == [parent["wake_pointer"]]
+    result = svc.handle_request(
+        Request(method="tail_edge", params={"edge_id": edge})
+    ).result
+    assert result and child["event_id"] in {e["event_id"] for e in result["events"]}
+    assert svc.wait_event(edge_id=edge, timeout=0, after_event_id=parent["event_id"])[
+        "timed_out"
+    ]
+    assert "pending_wake" not in svc.record_event(
+        producer_key="sup", kind="stop", presence_id=sup
+    )
+    hook = stop("codex", "child")
+    assert inbox.calls == [parent["wake_pointer"], hook["wake_pointer"]]
+
+
+@pytest.mark.parametrize("state", ["none", "inflight", "overtaken", "uncertain"])
+def test_unknown_stop_wakes(wake_pair, state):
+    svc, inbox, _, _, dispatch, stop = wake_pair
+    if state != "none":
+        pending = dispatch()
+        if state == "uncertain":
+            svc.settle_dispatch(pending, "uncertain")
+        if state in {"overtaken", "uncertain"}:
+            dispatch("U")
+    event = stop("adapter")
+    assert inbox.calls == [event["wake_pointer"]]
+    if state in {"inflight", "overtaken"}:
+        svc.settle_dispatch(pending, "confirmed", vendor_turn_id="T")
+
+
+@pytest.mark.parametrize("kind,turn", [("stop", None), ("stop", ""), ("error", "T")])
+def test_independent_wakes(wake_pair, kind, turn):
+    svc, inbox, edge, _, dispatch, _ = wake_pair
+    dispatch("U")
+    worker = svc.store.get_edge(edge)["supervisee_presence_id"]
+    if turn == "":
+        with pytest.raises(ValueError, match="unsafe wake pointer token for turn_id"):
+            svc.record_event(
+                producer_key="adapter:empty",
+                kind=kind,
+                presence_id=worker,
+                vendor_turn_id=turn,
+            )
+        return
+    events = [
+        svc.record_event(
+            producer_key=f"{source}:{worker}:{kind}:{turn}",
+            kind=kind,
+            presence_id=worker,
+            vendor_turn_id=turn,
+        )
+        for source in ("adapter", "codex")
+    ]
+    assert inbox.calls == [e["wake_pointer"] for e in events]

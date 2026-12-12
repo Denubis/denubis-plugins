@@ -18,7 +18,7 @@ import uuid
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import TYPE_CHECKING, Any, LiteralString, Protocol
 
 from denubis_supervision import schema
 from denubis_supervision.adapters.base import Capability
@@ -111,6 +111,16 @@ def _normalize_value(value: Any) -> Any:
 def _normalize_row(row: Mapping[str, Any]) -> dict[str, Any]:
     """Normalize Postgres UUID and datetime columns to JSON-safe strings."""
     return {key: _normalize_value(value) for key, value in row.items()}
+
+
+def _suppressed_stop(event: Mapping[str, Any]) -> bool:
+    """A stop marked delivered at receipt stays in history even for cursor waits."""
+    return (
+        event["kind"] == "stop"
+        and bool(event.get("vendor_turn_id"))
+        and event.get("received_at") is not None
+        and event.get("delivered_to_supervisor_at") == event["received_at"]
+    )
 
 
 def _now_iso() -> str:
@@ -245,6 +255,9 @@ class SupervisionStore(Protocol):
         demonstrated_gap: str | None,
     ) -> dict[str, Any]: ...
     def get_event_by_producer_key(self, producer_key: str) -> dict[str, Any] | None: ...
+    def suppress_stop_wake(
+        self, presence_id: str, edge_id: str, turn: str, *, adapter: bool
+    ) -> bool: ...
     def create_event_or_get(
         self, record: dict[str, Any]
     ) -> tuple[dict[str, Any], bool]: ...
@@ -635,6 +648,29 @@ class InMemoryStore:
                 return None
             return dict(self.events[event_id])
 
+    def suppress_stop_wake(
+        self, presence_id: str, edge_id: str, turn: str, *, adapter: bool
+    ) -> bool:
+        with self._lock:
+            if any(
+                ev["kind"] == "stop"
+                and ev["presence_id"] == presence_id
+                and ev.get("edge_id") == edge_id
+                and ev.get("vendor_turn_id") == turn
+                and not _suppressed_stop(ev)
+                for ev in self.events.values()
+            ):
+                return True
+            if not adapter:
+                return False
+            rows = [d for d in self.dispatches.values() if d["edge_id"] == edge_id]
+            return bool(rows) and all(
+                d.get("settled_at")
+                and d.get("vendor_turn_id")
+                and d["vendor_turn_id"] != turn
+                for d in rows
+            )
+
     def create_event_or_get(
         self, record: dict[str, Any]
     ) -> tuple[dict[str, Any], bool]:
@@ -704,11 +740,11 @@ class PostgresStore:
         self._sql = importlib.import_module("psycopg.sql")
         self._schema_id = self._sql.Identifier(self._schema)
 
-    def _q(self, template: str) -> Any:
+    def _q(self, template: LiteralString) -> Any:
         return self._sql.SQL(template).format(s=self._schema_id)
 
     def _connect(self) -> Any:
-        return self._psycopg.connect(
+        return self._psycopg.Connection[dict[str, Any]].connect(
             self._dsn, autocommit=False, row_factory=self._dict_row
         )
 
@@ -1281,6 +1317,24 @@ class PostgresStore:
             (producer_key,),
         )
 
+    def suppress_stop_wake(
+        self, presence_id: str, edge_id: str, turn: str, *, adapter: bool
+    ) -> bool:
+        row = self._fetch_one(
+            self._q(
+                "SELECT EXISTS (SELECT 1 FROM {s}.events "
+                "WHERE presence_id = %s AND edge_id = %s AND kind = 'stop' "
+                "AND vendor_turn_id = %s "
+                "AND delivered_to_supervisor_at IS DISTINCT FROM received_at) "
+                "OR (%s AND (SELECT bool_and(settled_at IS NOT NULL "
+                "AND vendor_turn_id IS NOT NULL AND vendor_turn_id <> '' "
+                "AND vendor_turn_id <> %s) FROM {s}.dispatches WHERE edge_id = %s)) "
+                "AS suppressed"
+            ),
+            (presence_id, edge_id, turn, adapter, turn, edge_id),
+        )
+        return bool(row and row["suppressed"])
+
     def create_event_or_get(
         self, record: dict[str, Any]
     ) -> tuple[dict[str, Any], bool]:
@@ -1308,7 +1362,8 @@ class PostgresStore:
                 "INSERT INTO {s}.events ("
                 "event_id, producer_key, presence_id, edge_id, kind, "
                 "vendor_turn_id, payload_json, delivered_to_supervisor_at"
-                ") VALUES (%s, %s, %s, %s, %s, %s, %s::jsonb, %s) "
+                ") VALUES (%s, %s, %s, %s, %s, %s, %s::jsonb, "
+                "CASE WHEN %s THEN now() ELSE %s::timestamptz END) "
                 "ON CONFLICT (producer_key) DO NOTHING RETURNING *"
             ),
             (
@@ -1319,6 +1374,7 @@ class PostgresStore:
                 record["kind"],
                 record.get("vendor_turn_id"),
                 json.dumps(record.get("payload_json", {})),
+                _suppressed_stop(record),
                 record.get("delivered_to_supervisor_at"),
             ),
         )
@@ -2549,7 +2605,22 @@ class SupervisionService:
             "received_at": _now_iso(),
             "delivered_to_supervisor_at": None,
         }
-        stored, created = self.store.create_event_or_get(record)
+        if kind == "stop" and resolved_edge_in and vendor_turn_id:
+            # Delivery at receipt marks a history-only stop. Decide before insertion
+            # so neither wait nor the pending pop can see a transient wake.
+            adapter = producer_key.startswith("adapter:")
+            worker = self.store.get_presence(resolved_presence) if adapter else None
+            with self._wake_lock:
+                if self.store.suppress_stop_wake(
+                    resolved_presence,
+                    resolved_edge_in,
+                    vendor_turn_id,
+                    adapter=worker is not None and worker["harness"] == "codex",
+                ):
+                    record["delivered_to_supervisor_at"] = record["received_at"]
+                stored, created = self.store.create_event_or_get(record)
+        else:
+            stored, created = self.store.create_event_or_get(record)
         stored["deduplicated"] = not created
         resolved_edge = stored.get("edge_id")
         if resolved_edge is not None:
@@ -2622,6 +2693,7 @@ class SupervisionService:
             ev
             for ev in events
             if ev.get("kind") in _WAIT_EVENT_KINDS
+            and not _suppressed_stop(ev)
             and (
                 str(ev["event_id"]) > after_event_id
                 if after_event_id is not None
