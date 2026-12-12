@@ -358,15 +358,25 @@ const search = async ($: EngineInterface, entry: QuestionZoneEntry): Promise<Fou
   if (ran.kind === 'failed') {
     return cannotFinish(ran.reason)
   }
-  const found = /^ANSWERED:\s*(\S[\s\S]*)$/i.exec(ran.answer)?.[1]
-  if (found !== undefined) {
-    return { kind: 'answered', found }
+  // Unwrap a fenced report or a formatted verdict without touching the evidence after it.
+  const reply = ran.answer
+    .replace(/^(```|~~~)\w*[^\S\n]*\n([\s\S]*?)\n[ \t]*\1(?=\s|$)/, '$2')
+    .trimStart()
+    .replace(/^([*_`]+)([a-z_]+[.:]?)\1/i, '$2')
+  const verdict = /^(NOT_ANSWERED|ANSWERED|HISTORY_WARNING)\b[.:]?\s*/i.exec(reply)
+  if (verdict !== null) {
+    const content = reply.slice(verdict[0].length)
+    switch (verdict[1]?.toUpperCase()) {
+      case 'NOT_ANSWERED':
+        return { kind: 'none' }
+      case 'ANSWERED':
+        if (content) return { kind: 'answered', found: content }
+        break
+      case 'HISTORY_WARNING':
+        if (content) return { kind: 'warning', warning: content }
+    }
   }
-  const warning = /^HISTORY_WARNING:\s*(\S[\s\S]*)$/i.exec(ran.answer)?.[1]
-  if (warning !== undefined) {
-    return { kind: 'warning', warning }
-  }
-  return /^not_answered\.?$/i.test(ran.answer) ? { kind: 'none' } : cannotFinish('its reply could not be read')
+  return cannotFinish('its reply could not be read')
 }
 
 const describeError = (error: unknown): string =>

@@ -16,13 +16,14 @@ A question waiting in the queue is no longer left unmentioned when a person is o
   are logged to the debug log.
 
 **Changed:**
+- A search that reports `NOT_ANSWERED` and explains what it searched leaves the question waiting without a history warning.
 - The wake prompt now asks the model to read the plugin's notes about questions it
   asked.
 
 **Decision record:** `2026-12-11-bbs-phone-questions-in-chat` amends
 `2026-11-08-bbs-questions-go-in-question-zone`.
 
-**Tests:** `claude plugin test plugins/denubis-hook-question-zone` passed (76 pass, 0
+**Tests:** `claude plugin test plugins/denubis-hook-question-zone` passed (86 pass, 0
 fail, from 62), with the host's surface list supplied by the test.
 
 **Not verified:** the mod has not run live with a phone. Whether Claude Code reports a

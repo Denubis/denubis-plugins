@@ -511,9 +511,34 @@ const bandWarnings = async ($: Engine): Promise<string[]> => {
   )
 }
 
+for (const [label, answer] of [
+  ['bare', 'NOT_ANSWERED'],
+  ['with search details', `  NOT_ANSWERED
+
+  I checked the decision records and searched past chats.
+
+  - No matching decision turned up.
+  - The chat index still reported 11 files (about 0.5 MB) not yet indexed.`],
+  ['emphasised', '\n  **NOT_ANSWERED:** no match'],
+  ['inline code', '`NOT_ANSWERED`: details'],
+  ['underscored', '__NOT_ANSWERED__. details'],
+  ['fenced', '\n  ```text\n  NOT_ANSWERED.\n  ```'],
+] as const) {
+  test(`a negative search leaves the question waiting without a warning (${label})`, async ($, on) => {
+    const zone = await engine($, on, { checkEnds: searchFinds(() => answer) })
+    await zone.ask(RELEASE)
+    expect(await band($)).toEqual([waitingBand(1), waitingBand(1)])
+    expect(await bandWarnings($)).toEqual([])
+    expect(zone.notes()).toEqual([])
+  })
+}
+
 // A search for an earlier answer that does not finish cleanly, and the words
 // its warning should carry where the cause gives any.
 const SEARCH_FAILURES: { why: string; end: CheckEnd; shows?: string }[] = [
+  { why: 'a later verdict', end: { answer: 'Search report\nNOT_ANSWERED' }, shows: 'its reply could not be read' },
+  { why: 'a longer word', end: { answer: 'NOT_ANSWERED_YET' }, shows: 'its reply could not be read' },
+  { why: 'a coverage warning', end: { answer: '**HISTORY_WARNING**: missing chats' }, shows: 'missing chats' },
   {
     why: 'its coverage was partial',
     end: { answer: 'HISTORY_WARNING: History coverage is partial: six files were not searched.' },
@@ -526,7 +551,7 @@ const SEARCH_FAILURES: { why: string; end: CheckEnd; shows?: string }[] = [
   },
   { why: 'the engine refused to start it', end: { refused: 'past a host limit' }, shows: 'past a host limit' },
   { why: 'its run ended in an error', end: { ended: 'error' } },
-  { why: 'its reply could not be read', end: { answer: 'The person has probably not answered this.' } },
+  { why: 'its reply could not be read', end: { answer: 'The person has probably not answered this.' }, shows: 'its reply could not be read' },
 ]
 
 for (const { why, end, shows } of SEARCH_FAILURES) {
@@ -1813,4 +1838,12 @@ test('a check that hangs holds the wake prompt back five minutes at most', async
 
   expect(zone.messages).toHaveLength(1)
   expect(saying(zone.notes(), RELEASE.question)).toHaveLength(1)
+})
+
+test('a fenced answer keeps the citation and the quoted words', async ($, on) => {
+  const zone = await engine($, on, { checkEnds: searchFinds(() => '\n  ```\n  ANSWERED. record:14\n"Yes"\n  ```') })
+  await zone.ask(RELEASE)
+  expect(zone.notes()[0]).toContain('record:14\n"Yes"')
+  expect(zone.notes()[0]).not.toContain('```')
+  expect(await band($)).toEqual([ENGINE_BAND, ENGINE_BAND])
 })
