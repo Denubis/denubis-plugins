@@ -852,7 +852,12 @@ def test_migration_command_uses_record_owner(
     psycopg = importlib.import_module("psycopg")
     sql = importlib.import_module("psycopg.sql")
     conn = MagicMock()
-    conn.execute.return_value.fetchone.return_value = ("operator", owners, roles)
+    conn.execute.return_value.fetchone.return_value = (
+        "operator",
+        owners,
+        roles,
+        schema.ROLE_OWNER in roles,
+    )
     connect = MagicMock()
     connect.return_value.__enter__.return_value = conn
     monkeypatch.setattr(psycopg, "connect", connect)
@@ -875,7 +880,9 @@ def test_migration_command_uses_record_owner(
     assert apply.call_args.kwargs["schema"] == (
         "example" if owners or roles else "public"
     )
-    assert apply.call_args.kwargs["apply_grants"] is grants
+    assert apply.call_args.kwargs["apply_grants"] == (
+        {schema.ROLE_APP, schema.ROLE_READER} if grants else set()
+    )
     commands = [call.args[0] for call in conn.execute.call_args_list[1:]]
     assert commands == (
         [sql.SQL("SET LOCAL ROLE {}").format(sql.Identifier(switch))] if switch else []
@@ -1012,3 +1019,68 @@ def test_deployment_command_uses_operator_connection(
     assert conninfo.conninfo_to_dict(args[1]) == expected
     if "hidden" in dsn:
         assert "password omitted" in message.lower()
+
+
+def test_fresh_owner_without_create_keeps_caller_and_grants():
+    conn = MagicMock()
+    roles = [schema.ROLE_OWNER, schema.ROLE_APP, schema.ROLE_READER]
+    conn.execute.return_value.fetchone.return_value = ("operator", [], roles, False)
+    assert migrate._prepare_owner(conn, "scratch") == {
+        schema.ROLE_APP,
+        schema.ROLE_READER,
+    }
+    conn.execute.assert_called_once()
+    query, params = conn.execute.call_args.args
+    assert "has_schema_privilege" in query and "'CREATE'" in query
+    assert params[-2:] == ("scratch", schema.ROLE_OWNER)
+
+
+@pytest.mark.live
+def test_fresh_caller_owned_schema(monkeypatch):
+    if os.environ.get("DENUBIS_LIVE_TESTS") != "1":
+        pytest.skip("Set DENUBIS_LIVE_TESTS=1 for scratch schema tests")
+    psycopg = importlib.import_module("psycopg")
+    sql = importlib.import_module("psycopg.sql")
+    name = f"sup_fresh_{uuid.uuid4().hex[:12]}"
+    dsn = "dbname=agent_record"
+    monkeypatch.setenv("TMUX", "fixture")
+    monkeypatch.setenv("TMUX_PANE", "%1")
+    monkeypatch.setattr(migrate, "query_pane", lambda _: None)
+    with psycopg.connect(dsn) as conn:
+        conn.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(name)))
+        assert conn.execute(
+            "SELECT has_schema_privilege(%s, %s, 'CREATE')", (schema.ROLE_OWNER, name)
+        ).fetchone() == (False,)
+        conn.commit()
+        try:
+            assert migrate.main(["--dsn", dsn, "--schema", name]) == 0
+            owned = conn.execute(
+                "SELECT tablename FROM pg_tables "
+                "WHERE schemaname=%s AND tableowner=current_user",
+                (name,),
+            ).fetchall()
+            assert {row[0] for row in owned} == set(schema.TABLES)
+            for role, privilege in [
+                (schema.ROLE_APP, "INSERT"),
+                (schema.ROLE_READER, "SELECT"),
+            ]:
+                assert conn.execute(
+                    "SELECT has_schema_privilege(%s,%s,'USAGE') "
+                    "AND has_table_privilege(%s,%s,%s)",
+                    (role, name, role, f"{name}.participants", privilege),
+                ).fetchone() == (True,)
+        finally:
+            conn.rollback()
+            conn.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(name)))
+            conn.commit()
+
+
+@pytest.mark.parametrize("role", [schema.ROLE_APP, schema.ROLE_READER])
+def test_fresh_single_grantee(role):
+    conn = MagicMock()
+    conn.execute.return_value.fetchone.return_value = ("operator", [], [role], None)
+    roles = migrate._prepare_owner(conn, "scratch")
+    assert roles == {role}
+    grants = schema.build_grants_ddl("scratch", grantees=roles)
+    assert role in grants
+    assert ({schema.ROLE_APP, schema.ROLE_READER} - {role}).pop() not in grants
