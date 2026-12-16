@@ -6,9 +6,11 @@ import subprocess
 import sys
 import uuid
 from datetime import UTC, datetime, timedelta
+from unittest.mock import MagicMock
 
 import pytest
-from denubis_supervision import schema
+from denubis_supervision import daemon, migrate, schema
+from denubis_supervision.service import PostgresStore, SupervisionService
 from supervision_fake_tmux import FakeTmux, fake_tmux_script
 
 
@@ -103,6 +105,12 @@ def test_ddl_contains_declarative_invariants_and_roles() -> None:
     grants = schema.build_grants_ddl("agent_s")
     assert schema.ROLE_APP in grants
     assert schema.ROLE_READER in grants
+    assert "ALL TABLES IN SCHEMA" not in grants
+    for table in schema.TABLES:
+        assert any(
+            f"ON agent_s.{table} TO " in line and schema.ROLE_READER in line
+            for line in grants.splitlines()
+        )
     assert (
         f"GRANT SELECT ON agent_s.schema_migrations TO "
         f"{schema.ROLE_APP}, {schema.ROLE_READER};" in grants
@@ -315,7 +323,6 @@ def _assert_postgres_store_roundtrip(
     dsn: str, test_schema: str, *, app_role: str | None = None
 ) -> None:
     from denubis_supervision.protocol import ErrorCode, ProtocolError, Request
-    from denubis_supervision.service import PostgresStore, SupervisionService
 
     app_dsn = f"{dsn} options='-c role={app_role}'" if app_role else dsn
     pg_store = PostgresStore(app_dsn, schema_name=test_schema)
@@ -782,3 +789,226 @@ def test_live_postgres_throwaway_schema_constraints(postgres_schema) -> None:
     _assert_postgres_store_roundtrip(
         dsn, test_schema, app_role=schema.ROLE_APP if has_app_role else None
     )
+
+
+@pytest.mark.parametrize("state", ["empty", "old", "gap", "newer", "current"])
+def test_database_startup_checks_every_version(monkeypatch, capsys, state):
+    versions = [m.version for m in schema.MIGRATIONS]
+    applied = {
+        "empty": [],
+        "old": versions[:1],
+        "gap": versions[1:],
+        "newer": [*versions, max(versions) + 1],
+        "current": versions,
+    }[state]
+    conn = MagicMock()
+    cursor = conn.__enter__.return_value.cursor.return_value.__enter__.return_value
+    cursor.fetchall.return_value = [{"version": v} for v in applied]
+    monkeypatch.setattr(PostgresStore, "_connect", lambda self: conn)
+    dsn = "dbname=agent_record"
+    if state == "current":
+        store = PostgresStore(dsn, schema_name="scratch")
+        store.ping_database()
+        assert store.database_versions() == versions
+        return
+
+    def no_socket(*args, **kwargs):
+        pytest.fail("outdated schema reached daemon construction")
+
+    monkeypatch.setattr(daemon, "SupervisionDaemon", no_socket)
+    assert daemon.main(["--dsn", dsn, "--schema", "scratch"]) == 2
+    error = capsys.readouterr().err
+    assert "refusing startup" in error and "scratch" in error
+    if state == "newer":
+        assert "newer" in error and str(applied[-1]) in error
+        assert "supervision-migrate" not in error
+    else:
+        assert "missing" in error
+        assert all(str(v) in error for v in versions if v not in applied)
+        assert (
+            'supervision-migrate --dsn "dbname=agent_record" --schema scratch' in error
+        )
+
+
+@pytest.mark.parametrize(
+    ("owners", "roles", "switch", "grants"),
+    [
+        ([], [], None, False),
+        ([], [schema.ROLE_OWNER], schema.ROLE_OWNER, False),
+        (
+            [],
+            [schema.ROLE_OWNER, schema.ROLE_APP, schema.ROLE_READER],
+            schema.ROLE_OWNER,
+            True,
+        ),
+        (["operator"], [schema.ROLE_OWNER], None, False),
+        (["archive owner"], [schema.ROLE_OWNER], "archive owner", False),
+        (["operator", "other"], [], None, False),
+    ],
+)
+def test_migration_command_uses_record_owner(
+    monkeypatch, capsys, *, owners, roles, switch, grants
+):
+    psycopg = importlib.import_module("psycopg")
+    sql = importlib.import_module("psycopg.sql")
+    conn = MagicMock()
+    conn.execute.return_value.fetchone.return_value = ("operator", owners, roles)
+    connect = MagicMock()
+    connect.return_value.__enter__.return_value = conn
+    monkeypatch.setattr(psycopg, "connect", connect)
+    monkeypatch.setenv("TMUX", "fixture")
+    monkeypatch.setenv("TMUX_PANE", "%1")
+    monkeypatch.setattr(migrate, "query_pane", lambda _: None)
+    apply = MagicMock(return_value=[])
+    monkeypatch.setattr(migrate, "apply_migrations", apply)
+    args = ["--dsn", "dbname=example"]
+    if owners or roles:
+        args.extend(["--schema", "example"])
+    rc = migrate.main(args)
+    connect.assert_called_once_with("dbname=example")
+    if len(owners) > 1:
+        assert rc == 1 and "owners" in capsys.readouterr().err
+        apply.assert_not_called()
+        return
+    assert rc == 0
+    assert apply.call_args.args == (conn,)
+    assert apply.call_args.kwargs["schema"] == (
+        "example" if owners or roles else "public"
+    )
+    assert apply.call_args.kwargs["apply_grants"] is grants
+    commands = [call.args[0] for call in conn.execute.call_args_list[1:]]
+    assert commands == (
+        [sql.SQL("SET LOCAL ROLE {}").format(sql.Identifier(switch))] if switch else []
+    )
+
+
+@pytest.mark.live
+def test_migration_command_upgrades_existing_record_twice(
+    migration_schema, monkeypatch, capsys
+):
+    conn, name, psycopg = migration_schema
+    sql = psycopg.sql
+    store = PostgresStore(
+        f"dbname=agent_record options='-c role={schema.ROLE_OWNER}'", schema_name=name
+    )
+    with pytest.raises(RuntimeError, match="supervision-migrate"):
+        store.ping_database()
+    first = schema.MIGRATIONS[0].version
+    schema.apply_migrations(conn, schema=name, through_version=first)
+    with pytest.raises(RuntimeError, match="supervision-migrate"):
+        store.ping_database()
+
+    def privileges():
+        return conn.execute(
+            "SELECT tablename, tableowner, relacl FROM pg_tables JOIN pg_class "
+            "ON relname=tablename JOIN pg_namespace n ON n.oid=relnamespace "
+            "WHERE schemaname=%s AND nspname=schemaname ORDER BY tablename",
+            (name,),
+        ).fetchall()
+
+    if conn.execute(
+        "SELECT 1 FROM pg_roles WHERE rolname = %s", (schema.ROLE_READER,)
+    ).fetchone():
+        conn.execute(
+            sql.SQL("GRANT SELECT ON {}.events TO {}").format(
+                sql.Identifier(name), sql.Identifier(schema.ROLE_READER)
+            )
+        )
+    before = privileges()
+    assert len(before) == len(schema.TABLES)
+    conn.commit()
+    monkeypatch.setenv("TMUX", "fixture")
+    monkeypatch.setenv("TMUX_PANE", "%1")
+    monkeypatch.setattr(migrate, "query_pane", lambda _: None)
+    args = ["--dsn", "dbname=agent_record", "--schema", name]
+    assert migrate.main(args) == 0
+    store.ping_database()
+    assert privileges() == before
+    assert conn.execute(
+        "SELECT DISTINCT pg_get_userbyid(relowner) FROM pg_class c JOIN pg_namespace n "
+        "ON n.oid=c.relnamespace WHERE n.nspname=%s AND relkind='i'",
+        (name,),
+    ).fetchall() == [(schema.ROLE_OWNER,)]
+    assert migrate.main(args) == 0
+    assert "none pending" in capsys.readouterr().out
+    assert privileges() == before
+    assert SupervisionService(store).doctor()["database_versions"] == [
+        m.version for m in schema.MIGRATIONS
+    ]
+    conn.execute(
+        sql.SQL(
+            "INSERT INTO {}.schema_migrations (version,name) VALUES (%s,'future')"
+        ).format(sql.Identifier(name)),
+        (max(m.version for m in schema.MIGRATIONS) + 1,),
+    )
+    conn.commit()
+    with pytest.raises(RuntimeError, match="newer"):
+        store.ping_database()
+
+
+def test_missing_ledger_gives_safe_operator_command(monkeypatch):
+    psycopg = importlib.import_module("psycopg")
+    store = PostgresStore("dbname=example password=private")
+    conn = MagicMock()
+    cursor = conn.__enter__.return_value.cursor.return_value.__enter__.return_value
+    cursor.execute.side_effect = psycopg.errors.UndefinedTable("no ledger")
+    monkeypatch.setattr(store, "_connect", lambda: conn)
+    with pytest.raises(RuntimeError, match="supervision-migrate") as failure:
+        store.ping_database()
+    assert "private" not in str(failure.value)
+    assert "password omitted" in str(failure.value).lower()
+
+
+@pytest.mark.parametrize(
+    ("dsn", "expected"),
+    [
+        (
+            "dbname=agent_record options='-c role=agent_record_app'",
+            {"dbname": "agent_record"},
+        ),
+        (
+            "postgresql://operator:hidden@db.example:5433/second%20record?sslmode=require",
+            {
+                "dbname": "second record",
+                "host": "db.example",
+                "port": "5433",
+                "user": "operator",
+                "sslmode": "require",
+            },
+        ),
+        (
+            "dbname=local user=brian passfile=/tmp/private options='-c role=secret'",
+            {"dbname": "local", "user": "brian"},
+        ),
+    ],
+)
+def test_deployment_command_uses_operator_connection(
+    monkeypatch, capsys, dsn, expected
+):
+    import shlex
+
+    conninfo = importlib.import_module("psycopg.conninfo")
+    conn = MagicMock()
+    cur = conn.__enter__.return_value.cursor.return_value.__enter__.return_value
+    cur.fetchall.return_value = [{"version": schema.MIGRATIONS[0].version}]
+    monkeypatch.setattr(PostgresStore, "_connect", lambda self: conn)
+    monkeypatch.delenv("DENUBIS_SUPERVISION_DSN", raising=False)
+    monkeypatch.setenv("AGENT_RECORD_DSN", dsn)
+    assert daemon.main([]) == 2
+    message = capsys.readouterr().err
+    assert not any(
+        word in message
+        for word in (
+            "hidden",
+            "private",
+            "secret",
+            "options",
+            "agent_record_app",
+            "DENUBIS_SUPERVISION_DSN",
+        )
+    )
+    args = shlex.split(message.split("supervision-migrate ", 1)[1])
+    assert args[0] == "--dsn" and args[2:] == ["--schema", "public"]
+    assert conninfo.conninfo_to_dict(args[1]) == expected
+    if "hidden" in dsn:
+        assert "password omitted" in message.lower()

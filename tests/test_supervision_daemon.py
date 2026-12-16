@@ -1664,3 +1664,11 @@ def test_daemon_sweeps_legacy_owner_and_stops_its_launched_group(
     finally:
         if child is not None and child.path.exists():
             child.stop()
+
+
+def test_ctl_missing_socket_points_to_startup_error(tmp_path, capsys):
+    socket = tmp_path / "absent.sock"
+    assert cli_main(["--socket", str(socket), "--no-auto-caller", "doctor"]) == 1
+    message = json.loads(capsys.readouterr().out)["error"]["message"]
+    assert str(socket) in message
+    assert "journalctl --user -u permission-queue-supervision-daemon.service" in message
