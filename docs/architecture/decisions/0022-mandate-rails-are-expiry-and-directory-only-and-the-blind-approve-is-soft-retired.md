@@ -1,6 +1,8 @@
 # ADR 0022 — A supervisor's mandate carries expiry and a directory root as hard stops, no decision count; the screen-reading `--approve` keypress is soft-retired pending the hooks
 
-**Status:** Accepted (2026-10-09). Qualifies ADR 0013.
+**Status:** Accepted (2026-10-09). Qualifies ADR 0013. The directory limit is amended by
+[ADR 2026-12-17](2026-12-17-bbs-temporary-files-are-inside-every-grant.md): temporary files
+are inside every grant.
 
 ## Authority evidence
 

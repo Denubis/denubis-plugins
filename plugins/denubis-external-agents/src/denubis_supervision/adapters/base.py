@@ -2,14 +2,28 @@
 
 from __future__ import annotations
 
+import tempfile
 from dataclasses import dataclass, field
 from enum import StrEnum
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
 from denubis_supervision.protocol import ErrorCode
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
+
+
+def is_within_cwd_root(target_path: str, cwd_root: str) -> bool:
+    """A grant covers its root and temporary directories after symlink resolution."""
+    try:
+        target = Path(target_path).expanduser().resolve()
+        return any(
+            target.is_relative_to(Path(root).expanduser().resolve())
+            for root in (cwd_root, Path("/") / "tmp", tempfile.gettempdir())
+        )
+    except ValueError, OSError:
+        return False
 
 
 class Capability(StrEnum):

@@ -206,7 +206,8 @@ unauthorised `agy --mode auto`) and standing grants (`acceptForSession`, `allow_
 are unconditionally refused.
 
 - **Codex (`codex`):** full capability set over private Unix-socket JSON-RPC (`64 MiB`
-  frame cap); `approve` verifies both `cwd` and command target paths against `cwd_root`.
+  frame cap); `approve` verifies both `cwd` and command target paths against `cwd_root`
+  and the temporary directories, which every live grant covers.
 - **Claude Code (`claude`):** `send`/`wake` (`priority: "later"`), `steer` (default
   priority), `interrupt` (`Escape`), single-action `approve` via held `PermissionRequest`
   hook with immediate retirement on native `Yes` and `No`/Escape. Refuses `compact`.

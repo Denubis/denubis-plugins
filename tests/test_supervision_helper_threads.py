@@ -274,7 +274,7 @@ def test_helper_file_change_shows_and_checks_its_paths(
     fake_server: FakeCodexAppServer, tmp_path: Path, target: str
 ) -> None:
     root = tmp_path / "root"
-    inside, outside = str(root / "a.txt"), str(tmp_path / "elsewhere" / "b.txt")
+    inside, outside = str(root / "a.txt"), "/elsewhere/b.txt"
     presence = _worker(fake_server)
     fake_server.threads["child"] = {"id": "child", "parentThreadId": WORKER}
     adapter = CodexAdapter(settle_seconds=0.05)

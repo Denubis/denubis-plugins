@@ -30,7 +30,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 from weakref import WeakValueDictionary
 
 from denubis_supervision import schema
-from denubis_supervision.adapters.base import Capability
+from denubis_supervision.adapters.base import Capability, is_within_cwd_root
 from denubis_supervision.adapters.claude import _approval_mandate_error_reason
 from denubis_supervision.adapters.codex import (
     _check_affirmable,
@@ -2013,13 +2013,7 @@ def _mandate_covers_path(
     )
     if not valid or target_path is None:
         return valid
-    try:
-        Path(target_path).expanduser().resolve().relative_to(
-            Path(str(cwd_root)).expanduser().resolve()
-        )
-    except ValueError, OSError:
-        return False
-    return True
+    return is_within_cwd_root(target_path, str(cwd_root))
 
 
 def _extract_approval_mandate_spec(

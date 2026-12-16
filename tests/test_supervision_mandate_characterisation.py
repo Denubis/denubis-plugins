@@ -67,7 +67,7 @@ def _record(edge: dict, case: str, root: Path) -> tuple[dict[str, Any], str | No
         case "missing_expiry":
             mandate["expires_at"] = None
         case "outside_scope":
-            target = str(root.parent / "elsewhere.py")
+            target = "/elsewhere/file.py"
         case "blank_task":
             mandate["task_statement"] = " "
         case "blank_root_no_target":

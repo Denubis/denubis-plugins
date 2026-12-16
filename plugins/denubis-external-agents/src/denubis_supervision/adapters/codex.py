@@ -21,7 +21,11 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from denubis_supervision.adapters.base import AdapterResult, Capability
+from denubis_supervision.adapters.base import (
+    AdapterResult,
+    Capability,
+    is_within_cwd_root,
+)
 from denubis_supervision.process_owner import (
     OwnedProcess,
     ProcessCleanupError,
@@ -219,17 +223,6 @@ def _default_launch_app_server(
 def should_halt_at_stop(mandate: str) -> bool:
     """Return True when a worker Stop must halt for human decision without coding."""
     return mandate != "execute"
-
-
-def is_within_cwd_root(target_path: str, cwd_root: str) -> bool:
-    """Return True iff target_path resolves inside cwd_root."""
-    root = Path(cwd_root).expanduser().resolve()
-    target = Path(target_path).expanduser().resolve()
-    try:
-        target.relative_to(root)
-    except ValueError:
-        return False
-    return True
 
 
 def resolve_effort(model: str | None, requested: str | None) -> str:

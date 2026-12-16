@@ -754,6 +754,8 @@ def _assert_stop_history(
 
 
 class WorkerProbe:
+    cwd = "/tmp"
+
     def pending_snapshot(self, presence):
         return contextlib.nullcontext([{"request_id": 0}] if self.waiting else [])
 
@@ -768,7 +770,7 @@ class WorkerProbe:
             "method": "item/commandExecution/requestApproval",
             "params": {
                 "command": "pwd",
-                "cwd": "/tmp",
+                "cwd": self.cwd,
                 "availableDecisions": ["accept"],
             },
         }
@@ -804,6 +806,8 @@ class WorkerProbe:
 )
 def test_workers_listing(store: SupervisionStore, state: str) -> None:
     probe = WorkerProbe()
+    if state == "outside rails":
+        probe.cwd = "/workspace"
     probe.waiting = state not in {"active", "idle", "offline"}
     probe.status = state if not probe.waiting else "active"
     svc = SupervisionService(

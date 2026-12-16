@@ -69,7 +69,7 @@ flowchart LR
   unauthorised `agy --mode auto`, and standing approval grants (`allow_always`,
   `accept_for_session`) are mechanically refused.
 - **Same-family approval prohibition:** remote approval requires an active, unexpired,
-  cross-family `approval_mandate` bounded to `cwd_root`; on Claude, native terminal
+  cross-family `approval_mandate` bounded to `cwd_root` and temporary files; on Claude, native terminal
   answers (`claude_state != "blocked"`) retire the held request immediately while leaving
   concurrent/subsequent requests answerable.
 - **Cross-model review boundary:** `review-pass` refuses same-harness runs and rejects

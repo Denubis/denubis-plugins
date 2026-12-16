@@ -21,7 +21,8 @@ Detailed transport, quota, context-hygiene, and approval notes backing the
   unauthorised `agy --mode auto` are mechanically refused on spawn.
 - **Single-action only.** Standing grants (`allow_always`, `accept_for_session`, etc.) are
   refused. Every remote approval requires an active, unexpired, cross-family
-  `approval_mandate` (`supervisor_harness != supervisee_harness`) bounded to `cwd_root`.
+  `approval_mandate` (`supervisor_harness != supervisee_harness`) bounded to `cwd_root`
+  and the temporary directories.
 - **Native-answer retirement (Claude).** When a human answers a Claude permission prompt
   natively in the terminal, `claude_state` leaves `"blocked"` and the held request is
   retired immediately while leaving any second concurrent or subsequent pending request
