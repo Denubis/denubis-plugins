@@ -153,11 +153,25 @@ The installer does not remove previously renamed plugins; if an older install st
 `supervision-ctl`, provisioning `agent_record` PostgreSQL, and starting
 `supervision-daemon` on a new machine.
 
+## CLI wrappers and standalone approver
+
+| Wrapper | Harness | Install source |
+|---|---|---|
+| `claudew` | Claude Code | Symlink `plugins/denubis-plan-and-execute/scripts/claude-wrapper.sh` to `~/.local/bin/claudew` ([details](plugins/denubis-plan-and-execute/README.md#claudew-scriptsclaude-wrappersh)) |
+| `agyw` | Antigravity (`agy`) | Symlink `plugins/denubis-plan-and-execute/scripts/agy-wrapper.sh` to `~/.local/bin/agyw` ([details](plugins/denubis-plan-and-execute/README.md#agyw-scriptsagy-wrappersh)) |
+| `codexw` | Codex | Installed to `~/.local/bin/codexw` via `uv tool install --force ./plugins/denubis-external-agents` ([details](plugins/denubis-external-agents/README.md#2-install-the-denubis-supervision-cli-tools-non-editable)) |
+
+The standalone command approver lives in a separate repository (deployed to
+`~/.claude/hooks/approver/`) and owns its base Claude Code, Codex, and Antigravity hook
+installations. For how this repository connects to it — including the optional
+`~/.gemini/config/hooks.json` `agy_approver_intake.py` pass-through wrapper for
+supervised `agy` workers — see
+[Approver wiring across harnesses](plugins/denubis-external-agents/README.md#6-approver-wiring-across-harnesses-optional-separate-repo).
+
 ## Requirements
 
 - Git for repository and worktree operations.
-- Python 3.9+ for Claude hook scripts.
-- Python 3.14+ and `uv` for the academic bibliography helpers and token-estimator scripts.
+- Python 3.14+ and `uv` for hook scripts, supervision tooling, academic bibliography helpers, and token-estimator scripts (ADR 0038).
 - Zotero with Better BibTeX for bibliography resolution and rendering.
 - `gh` only for requested pull-request operations.
 

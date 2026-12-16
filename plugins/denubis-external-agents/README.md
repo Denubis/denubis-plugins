@@ -96,10 +96,49 @@ supervision-daemon --dsn "postgresql:///agent_record"
 Supervision binds panes in the **same tmux window** (`tmux split-window -h`), so start `agy` inside `tmux` (`TMUX_PANE` set) with `codex` installed and authenticated on `PATH`.
 
 - **Spawned Codex workers** need only `codex` on `PATH` — the daemon launches a private `codex app-server` automatically. Install `denubis-external-agents@denubis-plugins` in Codex only if you also want Codex hooks/MCP or hand-opened Codex supervisors (`codexw`).
-- **Supervised `agy` workers (optional):** if supervising another `agy` pane and using `~/.claude/hooks/approver/agy_approver.py`, invoke it through `scripts/agy_approver_intake.py` (configurable via `--approver-python`/`--approver-script` or `DENUBIS_AGY_APPROVER_PYTHON`/`DENUBIS_AGY_APPROVER_SCRIPT`) so `PreToolUse`/`PostToolUse` decisions reach the daemon.
+- **CLI wrappers (`claudew`, `codexw`, `agyw`):** `codexw` is installed by Step 2 above. For `claudew` and `agyw`, see [denubis-plan-and-execute/README.md](../denubis-plan-and-execute/README.md#runtime-wrappers-and-statusline).
 - **Target repository layout:** the `supervising-codex` skill expects an untracked, gitignored `codex-prompts/` directory, a tracked ADR register (`docs/decisions/` or `docs/architecture/decisions/`), and `.notes/project_open-questions.md`.
 
-### 6. Verify before supervising
+### 6. Approver wiring across harnesses (optional, separate repo)
+
+The standalone command approver lives in its own repository (deployed to `~/.claude/hooks/approver/`) and owns the base policy hooks for Claude Code, Codex, and Antigravity. At the seam with this repository:
+
+- **Claude Code:** keep standalone `approver.py` in `~/.claude/settings.json` (do not remove it when configuring `denubis-hook-pretooluse-dispatcher`; see `plugins/denubis-00-getting-started/commands/setup.md`). Supervision's held `PermissionRequest` hook registers automatically from `hooks/claude-hooks.json` when `denubis-external-agents` is enabled.
+- **Codex:** approver hook registration is owned by the `approver` repository. Supervision's `hooks/codex-hooks.json` registers when `denubis-external-agents@denubis-plugins` is installed in Codex (review and trust in `/hooks`).
+- **Antigravity (`agy` — required only for remote/auto-settle approvals on supervised `agy` workers):** wrap `~/.claude/hooks/approver/agy_approver.py` with `scripts/agy_approver_intake.py` in `~/.gemini/config/hooks.json` so `agy_approver.py`'s exact stdout/stderr/exit status passes through unchanged while `PreToolUse`/`PostToolUse` decisions are reported fail-open to `supervision-daemon`:
+
+```json
+{
+  "agy-approver": {
+    "PreToolUse": [
+      {
+        "matcher": ".*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "uv run --script --python '>=3.14' --no-project ~/.gemini/config/plugins/denubis-external-agents/scripts/agy_approver_intake.py --event PreToolUse --approver-python \"$HOME/.claude/hooks/approver/.venv/bin/python3\" --approver-script \"$HOME/.claude/hooks/approver/agy_approver.py\""
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": ".*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "uv run --script --python '>=3.14' --no-project ~/.gemini/config/plugins/denubis-external-agents/scripts/agy_approver_intake.py --event PostToolUse --approver-python \"$HOME/.claude/hooks/approver/.venv/bin/python3\" --approver-script \"$HOME/.claude/hooks/approver/agy_approver.py\""
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+`--approver-python` and `--approver-script` may also be supplied via `DENUBIS_AGY_APPROVER_PYTHON` and `DENUBIS_AGY_APPROVER_SCRIPT` (their defaults are `/home/brian/.claude/hooks/approver/.venv/bin/python3` and `/home/brian/.claude/hooks/approver/agy_approver.py`).
+
+### 7. Verify before supervising
 
 Inside your `tmux` session, check that the daemon responds:
 

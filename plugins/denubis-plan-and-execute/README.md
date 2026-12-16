@@ -112,12 +112,55 @@ Optional project guidance lives at .ed3d/design-plan-guidance.md and
 .ed3d/implementation-plan-guidance.md. /how-to-customize describes these files.
 /flesh-it-out provides standalone clarification.
 
-## Claude runtime surfaces
+## Runtime wrappers and statusline
 
-The Claude package includes a SessionStart adapter that keeps the crash-recovery plugin's
-live-transcript marker current, plus the claudew wrapper and workflow statusline. The
-live-marker contract is Claude-specific and is not part of provider-neutral planning
-semantics. Textual pre-write quality detectors are not shipped.
+The Claude package includes a `SessionStart` adapter (`hooks/update-live-marker.py`) that
+keeps the crash-recovery plugin's live-transcript marker current. Textual pre-write
+quality detectors are not shipped.
+
+### `claudew` (`scripts/claude-wrapper.sh`)
+
+Wraps `claude` to disable conflicting built-in tools (`NotebookEdit`, `EnterPlanMode`,
+`ExitPlanMode`, `EnterWorktree`, `ExitWorktree`, `ListMcpResourcesTool`,
+`ReadMcpResourceTool`, `RemoteTrigger`, `CronCreate`, `CronDelete`, `CronList`), enable
+agent teams (`CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS=1`, `--teammate-mode=auto`), manage
+the crash-recovery liveness marker (`$CRASH_RECOVERY_RUN_DIR/$$.live`, default
+`~/.claude/run`, exported as `CR_LIVE_FILE`), and prompt to archive transcripts on clean
+exit when `ai_transcripts/` or `.ai-transcripts/` exists. Requires `uuidgen` on `PATH`
+on every launch (and `claude-research-transcript` on `PATH` to run archiving).
+
+Install from a local checkout (or from `~/.claude/plugins/marketplaces/denubis-plugins/`):
+
+```bash
+ln -sf /absolute/path/to/brian-ed3d-plugins/plugins/denubis-plan-and-execute/scripts/claude-wrapper.sh ~/.local/bin/claudew
+```
+
+Override the underlying binary path with `CLAUDE_REAL_BINARY` (default `~/.local/bin/claude`).
+
+### `agyw` (`scripts/agy-wrapper.sh`)
+
+Wraps `agy` so interactive and print sessions inside a Git working tree launch from
+`git rev-parse --show-toplevel` (mapping the session to the repository project rather than
+a subdirectory), resolving relative paths for `--add-dir`, `--log-file`, and file-backed
+`--settings` / `--json-schema` against the caller's original directory. Help flags
+(`-h`, `--help`) and management subcommands (`help`, `plugin`/`plugins`, `mcp`,
+`conversations`, `models`, `changelog`, `update`, `install`, `agent`/`agents`,
+`remote-control`, `mic-serve`, `acp`) run without switching directories; set
+`AGY_NO_GIT_ROOT=1` to skip switching for a single invocation.
+
+Install from a local checkout:
+
+```bash
+ln -sf /absolute/path/to/brian-ed3d-plugins/plugins/denubis-plan-and-execute/scripts/agy-wrapper.sh ~/.local/bin/agyw
+```
+
+Override the underlying binary path with `AGY_REAL_BINARY` (default `~/.local/bin/agy`).
+
+For the third wrapper, `codexw` (attaching hand-opened Codex supervisors to a private
+`codex app-server` socket for idle supervision wakes), see
+[denubis-external-agents/README.md](../denubis-external-agents/README.md).
+
+### Workflow statusline and Byobu quota cells
 
 The [workflow-statusline package](scripts/workflow_statusline/README.md) also ships the
 Claude, Codex, and Antigravity Byobu quota cells, including installation instructions
