@@ -618,3 +618,96 @@ def test_helper_approved_from_push_alone(store, edge, fake_server, *, request):
     assert fake_server.client_responses == [
         {"id": "5", "result": {"decision": "accept"}}
     ]
+
+
+@pytest.mark.parametrize(
+    ("thread", "move", "large"),
+    [
+        ("first", None, False),
+        ("child", None, False),
+        ("first", "/tmp/new", False),
+        ("child", None, True),
+    ],
+)
+def test_edit_evidence(store, edge, fake_server, thread, move, *, large, request):
+    case = _helper_case(store, edge, fake_server)
+    request.addfinalizer(case.adapter.close_watchers)
+    started, offer = _file_change(7, thread, "/tmp/a", move)
+    changes = started["params"]["item"]["changes"]
+    targets = ["/tmp/a"]
+    if move:
+        targets.append(move)
+    if large:
+        changes[0]["diff"] = "+" + "x" * 50000
+        changes.append({"path": "/tmp/b", "kind": {"type": "add"}, "diff": "+small"})
+        targets.append("/tmp/b")
+    for msg in (started, offer):
+        fake_server.push_to_subscribers("first", msg)
+    _eventually(lambda: case.sent)
+    body = json.loads(case.sent[0].split(" request=", 1)[1])
+    assert body["target_paths"] == targets
+    assert body["change_source"] == "watcher"
+    shown = body["worker"]["changes"]
+    if large:
+        assert shown[1] == changes[1]
+        assert shown[0]["path"] == changes[0]["path"]
+        assert (
+            body["cut_characters"]
+            == len(changes[0]["diff"]) - len(shown[0]["diff"])
+            > 0
+        )
+        assert body["action"] == "inspect"
+    else:
+        assert shown == changes
+    [detail] = case.rpc("inspect_edge", edge_id=edge["edge_id"])["pending_approvals"]
+    assert detail["changes"] == changes
+    assert detail["change_source"] == "watcher"
+    [row] = case.rpc("list_workers")["workers"]
+    assert "changes" not in row["requests"][0]
+    events = store.list_events_for_edge(edge["edge_id"], limit=None)
+    [stored] = [
+        e["payload_json"] for e in events if e["producer_key"].startswith("offer:")
+    ]
+    assert "changes" not in stored and "diff" not in json.dumps(stored)
+
+
+@pytest.mark.parametrize("hooks", [0, 1, 2])
+def test_late_edit_evidence(store, edge, fake_server, hooks, *, request):
+    case = _helper_case(store, edge, fake_server)
+    request.addfinalizer(case.adapter.close_watchers)
+    started, offer = _file_change(8, "first", "/tmp/a", None)
+    patch = "*** Begin Patch\n*** Add File: /tmp/a\n+x\n*** End Patch"
+    for n in range(hooks):
+        case.svc.record_event(
+            producer_key=f"codex:first:permission_request:{n}",
+            presence_id=case.pid,
+            edge_id=edge["edge_id"],
+            kind="permission_request",
+            vendor_turn_id="turn-first",
+            payload_json={
+                "session_id": "first",
+                "tool_name": "apply_patch",
+                "tool_input": {"command": patch},
+            },
+        )
+    fake_server.push_to_subscribers("first", offer)
+    _eventually(lambda: case.sent)
+    body = json.loads(case.sent[0].split(" request=", 1)[1])
+
+    def inspect():
+        return case.rpc("inspect_edge", edge_id=edge["edge_id"])["pending_approvals"][0]
+
+    if hooks == 1:
+        assert body["change_source"] == "apply_patch"
+        assert body["worker"]["patch"] == inspect()["patch"] == patch
+    else:
+        assert body["change_source"] == "unavailable"
+        assert body["action"] == "inspect"
+        assert "patch" not in body["worker"]
+    fake_server.push_to_subscribers("first", started)
+    _eventually(
+        lambda: inspect().get("changes") == started["params"]["item"]["changes"]
+    )
+    assert inspect()["change_source"] == "watcher"
+    assert "patch" not in inspect()
+    assert len(case.sent) == 1

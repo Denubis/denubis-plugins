@@ -32,6 +32,7 @@ from denubis_supervision import schema
 from denubis_supervision.adapters.base import Capability
 from denubis_supervision.adapters.claude import _approval_mandate_error_reason
 from denubis_supervision.adapters.codex import (
+    _FILE_CHANGE_METHOD,
     _check_affirmable,
     _parse_vendor_request_id,
 )
@@ -1880,10 +1881,21 @@ def _grant_status(grants: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
-def _match_descriptions(
+def _codex_request_evidence(req: dict[str, Any]) -> dict[str, Any]:
+    if req.get("method") != _FILE_CHANGE_METHOD:
+        return dict(req)
+    changes = req.get("changes")
+    complete = changes and all(
+        isinstance(change, dict) and isinstance(change.get("diff"), str)
+        for change in changes
+    )
+    return {**req, "change_source": "watcher" if complete else "unavailable"}
+
+
+def _match_hook_evidence(
     requests: list[dict[str, Any]], events: list[dict[str, Any]], session: str
 ) -> None:
-    """Display only a solitary hook description on a solitary offer in this turn."""
+    """Only attach a solitary hook to a solitary offer in this turn."""
     if len(requests) != 1:
         return
     hooks = [
@@ -1902,9 +1914,20 @@ def _match_descriptions(
     ):
         return
     tool = hooks[0].get("tool_input")
-    description = tool.get("description") if isinstance(tool, dict) else None
+    if not isinstance(tool, dict):
+        return
+    req = requests[0]
+    patch = tool.get("command")
+    if (
+        req.get("change_source") == "unavailable"
+        and hooks[0].get("tool_name") == "apply_patch"
+        and isinstance(patch, str)
+        and patch.strip()
+    ):
+        req.update(change_source="apply_patch", patch=patch)
+    description = tool.get("description")
     if isinstance(description, str) and description.strip():
-        requests[0]["description"] = description
+        req["description"] = description
 
 
 def _request_answer(
@@ -3666,7 +3689,7 @@ class SupervisionService:
                     req, {"can_answer": False, "reason": "hook evidence only"}
                 )
             current = self._cached_offer(worker, edge_id, event["producer_key"])
-            [req] = self._with_descriptions(
+            [req] = self._with_request_evidence(
                 {"edge_id": edge_id}, worker, [current or req]
             )
             if current is None:
@@ -5457,7 +5480,7 @@ class SupervisionService:
             return adapter, presence
         return None
 
-    def _with_descriptions(
+    def _with_request_evidence(
         self,
         edge: Mapping[str, Any],
         worker: Mapping[str, Any],
@@ -5465,10 +5488,10 @@ class SupervisionService:
     ) -> list[dict[str, Any]]:
         if worker["harness"] != "codex":
             return pending
+        result = [_codex_request_evidence(req) for req in pending]
         session = worker.get("vendor_session_id")
         if not session:
-            return pending
-        result = [dict(req) for req in pending]
+            return result
         owned = [
             req
             for req in result
@@ -5481,7 +5504,7 @@ class SupervisionService:
                 edge["edge_id"], limit=None, permission_turn=turn
             )
             observed = [e for e in events if e["presence_id"] == worker["presence_id"]]
-            _match_descriptions(
+            _match_hook_evidence(
                 [r for r in owned if r["turn_id"] == turn], observed, session
             )
         return result
@@ -5501,7 +5524,7 @@ class SupervisionService:
         if not ok:
             return {"live_error": error} if error else {}
         return {
-            "pending_approvals": self._with_descriptions(
+            "pending_approvals": self._with_request_evidence(
                 edge,
                 presence,
                 [
@@ -5600,7 +5623,7 @@ class SupervisionService:
             req for req in pending if self._request_on_edge(req, worker, edge_id)
         ]
         if pending:
-            pending = self._with_descriptions(edge, worker, pending)
+            pending = self._with_request_evidence(edge, worker, pending)
             return dict(
                 row,
                 state="waiting",

@@ -19,7 +19,7 @@ import time
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from denubis_supervision.adapters.base import AdapterResult, Capability
 from denubis_supervision.process_owner import (
@@ -1193,18 +1193,21 @@ def _request_thread(request: Mapping[str, Any]) -> Any:
     return params.get("threadId") if isinstance(params, Mapping) else None
 
 
+type _PendingView = Literal["offer", "inspect", "details"]
+
+
 def _pending_entry(
     request: Mapping[str, Any],
     *,
     belongs: bool,
     bound: str,
     changes: Sequence[Any],
-    details: bool,
+    view: _PendingView,
 ) -> dict[str, Any]:
     """Show one held request as the supervisor sees it."""
     entry = (
         _listing_request(request, changes)
-        if details
+        if view == "details"
         else _format_pending_approval(request)
     )
     thread = _request_thread(request)
@@ -1217,6 +1220,8 @@ def _pending_entry(
         params = request.get("params", {})
         targets = _file_change_targets(params, changes)
         entry["target_paths"] = targets or "unavailable"
+        if view == "inspect":
+            entry["changes"] = changes
     return entry
 
 
@@ -1574,7 +1579,7 @@ class CodexSocketWatcher:
         self,
         thread_id: str | None = None,
         *,
-        details: bool = False,
+        view: _PendingView = "offer",
         unseen: bool = True,
     ) -> list[dict[str, Any]]:
         """Return the held requests of `thread_id`'s worker, helpers included.
@@ -1604,7 +1609,7 @@ class CodexSocketWatcher:
                 belongs=belongs,
                 bound=target,
                 changes=req.get("changes", []),
-                details=details,
+                view=view,
             )
             entries.append(entry if visible else dict(entry, not_visible=_NOT_VISIBLE))
         return entries
@@ -2253,7 +2258,9 @@ class CodexAdapter:
                 status="ok",
                 payload={
                     "thread_id": thread_id,
-                    "pending": watcher.list_pending(thread_id, details=details),
+                    "pending": watcher.list_pending(
+                        thread_id, view="details" if details else "inspect"
+                    ),
                 },
             )
         return None
@@ -2267,7 +2274,7 @@ class CodexAdapter:
         endpoint = presence.get("endpoint_addr")
         watcher = self._get_live_watcher(endpoint) if endpoint else None
         return (
-            watcher.list_pending(presence.get("vendor_session_id"), details=True)
+            watcher.list_pending(presence.get("vendor_session_id"), view="details")
             if watcher
             else []
         )
@@ -2318,7 +2325,7 @@ class CodexAdapter:
                     ),
                     bound=thread_id,
                     changes=_file_change_events(client.events, req["params"]),
-                    details=details,
+                    view="details" if details else "inspect",
                 )
                 for req in held
             ]

@@ -127,6 +127,10 @@ def permission_details(req: dict[str, Any], answer: dict[str, Any]) -> dict[str,
         for k in ("command", "cwd", "reason", "description", "rewritten_args")
         if req.get(k) is not None
     }
+    if req.get("change_source") == "watcher":
+        worker["changes"] = req["changes"]
+    if req.get("change_source") == "apply_patch":
+        worker["patch"] = req["patch"]
     worker["tool_name"] = req.get("tool_name") or req.get("method")
     if "tool_args" in req or "tool_input" in req:
         worker["tool_input"] = req.get("tool_args", req.get("tool_input"))
@@ -138,9 +142,12 @@ def permission_details(req: dict[str, Any], answer: dict[str, Any]) -> dict[str,
             "target_paths",
             "target_path",
             "approver_output",
+            "change_source",
         )
         if k in req
     }
+    if req.get("change_source") == "unavailable":
+        facts["action"] = "inspect"
     rid = req.get("request_id")
     if rid is not None:
         facts["request_id"] = str(rid)

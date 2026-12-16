@@ -59,11 +59,20 @@ def _service(store, h, tmp_path, sent):
 
 
 @pytest.mark.parametrize(
-    ("h", "late_binding"),
-    [("codex", False), ("claude", False), ("agy", False), ("codex", True)],
+    ("h", "late_binding", "tool", "content"),
+    [
+        ("codex", False, None, {}),
+        ("claude", False, "Write", {"content": "written"}),
+        ("claude", False, "Edit", {"old_string": "before", "new_string": "after"}),
+        ("agy", False, "write_file", {"Content": "written"}),
+        ("agy", False, "edit_file", {"OldString": "before", "NewString": "after"}),
+        ("codex", True, None, {}),
+    ],
 )
 @pytest.mark.parametrize("covered", [True, False])
-def test_own_edge(store, fake_server, h, covered, tmp_path, *, request, late_binding):
+def test_own_edge(
+    store, fake_server, h, covered, tmp_path, *, tool, content, request, late_binding
+):
     sent = []
     svc = _service(store, h, tmp_path, sent)
     if h == "codex":
@@ -127,12 +136,24 @@ def test_own_edge(store, fake_server, h, covered, tmp_path, *, request, late_bin
         other = bind("execute", True)
     owner = bind("review", covered)
     with ThreadPoolExecutor() as pool:
-        held = _submit(pool, rpc, h, worker, root, server=fake_server, covered=covered)
+        held = _submit(
+            pool,
+            rpc,
+            h,
+            worker,
+            root,
+            tool=tool,
+            content=content,
+            server=fake_server,
+            covered=covered,
+        )
         if h == "codex":
             _wait_for_offer(svc, store, owner)
         if late_binding:
             other = bind("execute", True)
-        rid = _check_request(rpc, sup, h, other, owner, covered=covered)
+        rid = _check_request(
+            rpc, sup, h, other, owner, tool=tool, content=content, covered=covered
+        )
         assert len(sent) == int(h == "agy" and covered)
         assert fake_server.client_responses == (
             [{"id": 7, "result": {"decision": "accept"}}]
@@ -161,7 +182,7 @@ def _wait_for_offer(svc, store, owner):
         assert svc._event_cond.wait_for(offered, timeout=2)
 
 
-def _submit(pool, rpc, h, worker, root, *, server, covered):
+def _submit(pool, rpc, h, worker, root, *, tool, content, server, covered):
     if h == "codex":
         cmd = "cat file"
         _wait_for_subscriber(server, "thr-app")
@@ -183,8 +204,8 @@ def _submit(pool, rpc, h, worker, root, *, server, covered):
             "hold_permission_request",
             producer_key="req7",
             presence_id=worker,
-            tool_name="Write",
-            tool_input={"file_path": root + "/file"},
+            tool_name=tool,
+            tool_input={"file_path": root + "/file", **content},
             hold_timeout=4,
         )
     else:
@@ -192,8 +213,8 @@ def _submit(pool, rpc, h, worker, root, *, server, covered):
             "report_agy_pre_tool_use",
             presence_id=worker,
             tool_call_id="7",
-            tool_name="write_file",
-            tool_args={"Path": root + "/file"},
+            tool_name=tool,
+            tool_args={"Path": root + "/file", **content},
             effective_decision="ask",
             approver_output=OUTPUT,
             wait_for_dialog=False,
@@ -202,7 +223,16 @@ def _submit(pool, rpc, h, worker, root, *, server, covered):
     return None
 
 
-def _check_request(rpc, sup, h, other, owner, *, covered):
+def _check_edit_content(h, body, tool, content):
+    if h == "agy":
+        assert body["approver_output"] == OUTPUT
+    if tool:
+        key = "Path" if h == "agy" else "file_path"
+        assert body["worker"]["tool_name"] == tool
+        assert body["worker"]["tool_input"] == {key: body["target_path"], **content}
+
+
+def _check_request(rpc, sup, h, other, owner, *, tool, content, covered):
     a, b = other["edge_id"], owner["edge_id"]
     wake = rpc("wait_event", edge_id=b, timeout=1)
     assert wake["timed_out"] == (h == "agy" and not covered)
@@ -214,11 +244,7 @@ def _check_request(rpc, sup, h, other, owner, *, covered):
             grant = owner["approval_mandate"]
             assert body["mandate_id"] == grant["mandate_id"]
             assert body["task_statement"] == grant["task_statement"]
-        if h == "agy":
-            assert body["approver_output"] == OUTPUT
-            assert body["worker"]["tool_input"]["Path"] == body["target_path"]
-        if h == "claude":
-            assert body["worker"]["tool_input"]["file_path"] == body["target_path"]
+        _check_edit_content(h, body, tool, content)
         assert rpc("wait_event", edge_id=b, timeout=0, after_event_id=wake["event_id"])[
             "timed_out"
         ]
@@ -296,7 +322,17 @@ def test_agy_output(store, tmp_path):
             "granted_by": "human",
         },
     )["edge_id"]
-    _submit(None, rpc, "agy", worker, str(tmp_path), server=None, covered=True)
+    _submit(
+        None,
+        rpc,
+        "agy",
+        worker,
+        str(tmp_path),
+        tool="write_file",
+        content={},
+        server=None,
+        covered=True,
+    )
     for method in ("inspect_edge", "tail_edge"):
         result = rpc(method, edge_id=edge)
         [event] = [e for e in result["events"] if e["kind"] == "permission_request"]
