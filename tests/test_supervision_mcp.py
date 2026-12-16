@@ -13,15 +13,18 @@ from denubis_supervision.daemon import SupervisionDaemon
 from denubis_supervision.mcp_server import EXPECTED_TOOL_NAMES, SupervisionMCPServer
 from denubis_supervision.protocol import ErrorCode, Response
 from denubis_supervision.service import InMemoryStore, SupervisionService
+from supervision_fake_tmux import FakeTmux
 
 if TYPE_CHECKING:
     from pathlib import Path
 
     import pytest
 
-ALL_14_TOOLS = frozenset(
+ALL_TOOLS = frozenset(
     {
         "supervision_status",
+        "supervision_workers",
+        "supervision_doctor",
         "supervision_bind",
         "supervision_spawn",
         "supervision_new",
@@ -88,8 +91,8 @@ def test_mcp_initialize_and_tools_list(tmp_path: Path) -> None:
 
     tools = responses[1]["result"]["tools"]
     names = {t["name"] for t in tools}
-    assert names == ALL_14_TOOLS
-    assert frozenset(EXPECTED_TOOL_NAMES) == ALL_14_TOOLS
+    assert names == ALL_TOOLS
+    assert frozenset(EXPECTED_TOOL_NAMES) == ALL_TOOLS
     for tool in tools:
         assert tool.get("description")
         assert tool["inputSchema"]["type"] == "object"
@@ -234,7 +237,9 @@ def test_mcp_tools_call_end_to_end_and_review_mandate_scoping(
 ) -> None:
     sock_path = tmp_path / "run" / "hub.sock"
     store = InMemoryStore()
-    service = SupervisionService(store)
+    service = SupervisionService(
+        store, tmux=FakeTmux(500, {"%1": ("@1", 1001), "%2": ("@1", 1002)})
+    )
     daemon = SupervisionDaemon(sock_path, service)
 
     thread = threading.Thread(target=daemon.serve_forever, daemon=True)
@@ -431,7 +436,9 @@ def test_mcp_unset_presence_id_resolves_caller_without_param_leakage(
     """When caller_presence_id is None, env metadata resolves caller and is stripped."""
     sock_path = tmp_path / "run" / "hub.sock"
     store = InMemoryStore()
-    service = SupervisionService(store)
+    service = SupervisionService(
+        store, tmux=FakeTmux(600, {"%10": ("@2", 2001), "%11": ("@2", 2002)})
+    )
     daemon = SupervisionDaemon(sock_path, service)
 
     thread = threading.Thread(target=daemon.serve_forever, daemon=True)
@@ -703,6 +710,7 @@ def test_mcp_spawn_bind_by_pane_and_send_without_manual_uuids(
     sock_path = tmp_path / "run" / "hub.sock"
     service = SupervisionService(
         InMemoryStore(),
+        tmux=FakeTmux(600, {"%100": ("@2", 2100), "%667": ("@2", 2667)}),
         adapters={"codex": _FakeCodexAdapter()},
     )
     daemon = SupervisionDaemon(sock_path, service)

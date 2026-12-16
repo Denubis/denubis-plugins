@@ -1,5 +1,55 @@
 # Changelog
 
+## [denubis-external-agents] 0.26.0
+
+Supervision lifecycle repair. Supervisors see and answer every worker's requests,
+including those from a Codex worker's helpers, and the daemon tracks panes and child
+processes by verified identity.
+
+**Upgrade:** Stop the daemon, run `supervision-migrate` from inside tmux (migrations 2 and
+3), then start it. See "Supervision daemon: migrating the record" in the plugin README.
+
+**New:**
+- A supervisor's grant covers permission requests from helper threads its Codex worker
+  started, when Codex's thread records show the descent. File-change requests show their
+  target paths.
+- `supervision_workers` / `supervision-ctl workers` lists every worker, its grant and its
+  waiting requests. A wake says how many sibling workers are also waiting.
+- `supervision_doctor` / `supervision-ctl doctor` reports supervision health. `--repair`
+  cleans up stale presences and abandoned process groups.
+- `supervision-migrate` applies database migrations.
+- Binding again with a new `approval_mandate` renews a grant without a second edge.
+- Spawned workers stack beside the supervisor's main pane.
+
+**Changed:**
+- A supervisor wakes once per worker turn and once per permission request. It gets one
+  `lost_sight` wake per outage when the daemon cannot see a worker.
+- A Claude worker's tool calls are kept as history and no longer wake its supervisor.
+- `approve` accepts only a grant from the request's own edge.
+- A helper's finish is kept as history when Codex's records show it is a helper, and does
+  not read as the worker finishing.
+- A helper request hidden by a reconnect stays listed as not visible and is answered in
+  the worker's pane.
+
+**Fixed:**
+- Presences and edges end only when tmux confirms the pane or server is gone.
+- App-servers and review processes are stopped with their whole process group, including
+  after a daemon restart.
+
+**Known gaps:**
+- A crash between sending a wake and recording it can repeat the wake. A supervisor that
+  waits manually can see one request twice.
+- `approve` matches a Codex request by its number, and Codex numbers from zero again when
+  a worker restarts. A late approval can reach a newer request with the same number,
+  within the grant's limits.
+- A helper request is shown only in the worker's pane if it was first raised while the
+  daemon was disconnected, or if Codex did not say in time which thread started the helper.
+- A helper that finishes without asking permission can read as a hand-started worker
+  finishing.
+- Outage state is lost when the daemon restarts, and a `lost_sight` wake reaches only the
+  newest supervisor.
+- Antigravity helper agents are unverified.
+
 ## [denubis-external-agents] 0.25.2
 
 Fixes orphaned active edges on failed `bind_edge` calls, silent event/approval routing drops

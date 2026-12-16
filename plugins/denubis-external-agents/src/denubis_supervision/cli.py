@@ -5,20 +5,28 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import subprocess
 import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from denubis_supervision.client import SupervisionClient, default_socket_path
+from denubis_supervision.protocol import ErrorCode, Request, Response
 from denubis_supervision.review_pass import DEFAULT_REVIEW_TIMEOUT, parse_review_timeout
+from denubis_supervision.tmux import TmuxError, query_pane
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Callable, Mapping, Sequence
 
 
 def _add_session_parsers(sub: Any) -> None:
     sub.add_parser("ping", help="Check daemon liveness and epoch")
+    doctor = sub.add_parser(
+        "doctor", help="Check daemon environment, presences and owned processes"
+    )
+    doctor.add_argument(
+        "--repair", action="store_true", help="Sweep dead presences and orphaned groups"
+    )
+    sub.add_parser("workers", help="List workers and waiting approvals")
     sub.add_parser("status", help="Return daemon status")
 
     reg_p = sub.add_parser("register", help="Register or upsert live caller presence")
@@ -158,7 +166,7 @@ def _add_review_parsers(sub: Any) -> None:
     rr_p.add_argument("--pass-id", default=None)
 
 
-def _build_parser() -> argparse.ArgumentParser:
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="supervision-ctl",
         description="One-shot JSON client for supervision-daemon",
@@ -188,29 +196,8 @@ def _build_parser() -> argparse.ArgumentParser:
 
 
 def _query_tmux_identity(pane_id: str) -> tuple[int, str, str, int]:
-    if pane_id:
-        try:
-            proc = subprocess.run(
-                [
-                    "tmux",
-                    "display-message",
-                    "-p",
-                    "-t",
-                    pane_id,
-                    "#{pid}\t#{window_id}\t#{pane_id}\t#{pane_pid}",
-                ],
-                capture_output=True,
-                text=True,
-                timeout=0.4,
-                check=False,
-            )
-            if proc.returncode == 0:
-                parts = proc.stdout.strip().split("\t")
-                if len(parts) == 4:
-                    return int(parts[0]), parts[1], parts[2], int(parts[3])
-        except OSError, ValueError, subprocess.SubprocessError:
-            pass
-    return 0, "", pane_id or "%0", 0
+    pane = query_pane(pane_id)
+    return pane.server_pid, pane.window_id, pane.pane_id, pane.pane_pid
 
 
 def _discover_agy_env(env: Mapping[str, str]) -> dict[str, Any]:
@@ -270,12 +257,14 @@ def _discover_caller_env(env: Mapping[str, str]) -> dict[str, Any]:
 
 
 def _build_register_params(
-    args: argparse.Namespace, env: Mapping[str, str]
+    args: argparse.Namespace,
+    env: Mapping[str, str],
+    query_tmux: Callable[[str], tuple[int, str, str, int]],
 ) -> dict[str, Any]:
     discovered = _discover_caller_env(env)
     harness = args.harness or discovered.get("caller_harness") or "agy"
     pane_in = args.pane or discovered.get("caller_tmux_pane") or ""
-    server_pid, window_id, pane_id, pane_pid = _query_tmux_identity(pane_in)
+    server_pid, window_id, pane_id, pane_pid = query_tmux(pane_in)
     cwd = os.path.realpath(args.cwd or str(Path.cwd()))
     default_kind = {
         "agy": "agy_agentapi",
@@ -335,19 +324,26 @@ def _build_return_params(args: argparse.Namespace) -> dict[str, Any]:
     return params
 
 
-def _command_to_rpc(
-    args: argparse.Namespace, env: Mapping[str, str] | None = None
+def command_to_rpc(
+    args: argparse.Namespace,
+    env: Mapping[str, str] | None = None,
+    *,
+    query_tmux: Callable[[str], tuple[int, str, str, int]] = _query_tmux_identity,
 ) -> tuple[str, dict[str, Any]]:
     resolved_env = os.environ if env is None else env
     cmd = args.command
     if cmd == "register":
-        return "register_presence", _build_register_params(args, resolved_env)
+        return "register_presence", _build_register_params(
+            args, resolved_env, query_tmux
+        )
     if cmd == "bind":
         return "bind_edge", _build_bind_params(args)
     if cmd == "return":
         return "record_return", _build_return_params(args)
     mapping: dict[str, tuple[str, dict[str, Any]]] = {
         "ping": ("ping", {}),
+        "doctor": ("doctor", {"repair": getattr(args, "repair", False)}),
+        "workers": ("list_workers", {}),
         "status": ("status", {}),
         "spawn": (
             "spawn_worker",
@@ -477,16 +473,30 @@ def _io_timeout_for_method(method: str, params: dict[str, Any]) -> float | None:
         return float(params["timeout"]) + 10.0
     if method == "review_pass":
         return float(params["timeout"]) + 60.0 if params.get("wait") else 60.0
-    if method in {"spawn_worker", "new_session", "create_dispatch", "compact_edge"}:
+    if method in {
+        "doctor",
+        "spawn_worker",
+        "new_session",
+        "create_dispatch",
+        "compact_edge",
+    }:
         return 30.0
     return None
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     """Run supervision-ctl and print JSON output."""
-    parser = _build_parser()
+    parser = build_parser()
     args = parser.parse_args(argv)
-    method, params = _command_to_rpc(args, os.environ)
+    try:
+        method, params = command_to_rpc(args, os.environ)
+    except TmuxError as exc:
+        request = Request(method="register_presence")
+        response = Response.failure(
+            request.request_id, ErrorCode.SERVICE_UNAVAILABLE, f"tmux: {exc}"
+        )
+        sys.stdout.write(json.dumps(response.to_dict(), sort_keys=True) + "\n")
+        return 1
     if not args.no_auto_caller and method != "register_presence":
         discovered = _discover_caller_env(os.environ)
         for key, value in discovered.items():
@@ -499,4 +509,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         io_timeout=_io_timeout_for_method(method, params),
     )
     sys.stdout.write(json.dumps(response.to_dict(), sort_keys=True) + "\n")
+    if response.ok and method == "doctor":
+        return 0 if (response.result or {}).get("ok") else 1
     return 0 if response.ok else 1

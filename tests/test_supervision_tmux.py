@@ -104,6 +104,22 @@ def test_split_window_defaults_to_horizontal_side_by_side() -> None:
     assert called[0][:3] == ("tmux", "split-window", "-h")
 
 
+def test_execute_in_pane_passes_the_literal_command_arguments_to_tmux() -> None:
+    called: list[tuple[str, ...]] = []
+
+    def run(command: tuple[str, ...]) -> str:
+        called.append(command)
+        return "%2"
+
+    prompt = r"Review \\this path\\ and 'these quotes'"
+    tmux = TmuxController(run)
+    tmux.split_window(
+        "@1", "/tmp", ["claude", prompt], harness="claude", exec_in_pane=True
+    )
+    [command] = called
+    assert command[-2:] == ("claude", prompt)
+
+
 def test_zero_capture_pane_in_denubis_supervision_source() -> None:
     pkg_root = (
         Path(__file__).resolve().parent.parent
@@ -115,17 +131,67 @@ def test_zero_capture_pane_in_denubis_supervision_source() -> None:
     py_files = list(pkg_root.rglob("*.py"))
     assert py_files, "expected denubis_supervision source files"
     allowed_capture = {pkg_root / "adapters" / "agy_input_guard.py"}
-    forbidden_guard_importers = {
-        pkg_root / "cli.py",
-        pkg_root / "mcp_server.py",
-        pkg_root / "adapters" / "codex.py",
-        pkg_root / "adapters" / "claude.py",
-    }
+    allowed_guard_importers = {pkg_root / "adapters" / "agy.py"}
     for path in py_files:
         text = path.read_text(encoding="utf-8")
         if path not in allowed_capture:
             assert "capture-pane" not in text, f"capture-pane found in {path}"
-        if path in forbidden_guard_importers:
+        if path not in allowed_guard_importers:
             assert "agy_input_guard" not in text, (
-                f"AI/Codex/Claude module must not import agy_input_guard: {path}"
+                f"unauthorised agy_input_guard reference: {path}"
             )
+
+
+def test_closing_bound_reviewer_pane_stops_review_process_group(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import os
+    import time
+
+    from denubis_supervision.process_owner import ProcessOwner, read_owner_record
+    from denubis_supervision.review_pass import (
+        spawn_bound_reviewer,
+        stop_bound_reviewer,
+    )
+    from denubis_supervision.tmux import TmuxPaneGone
+    from supervision_fake_tmux import ReviewPane
+
+    executable = tmp_path / "codex"
+    staging = tmp_path / "stage"
+    staging.mkdir()
+    started = staging / "started"
+    executable.write_text("#!/bin/sh\n: >started\nexec sleep 30\n")
+    executable.chmod(0o700)
+    monkeypatch.setenv("PATH", str(tmp_path), prepend=os.pathsep)
+    owner = ProcessOwner(tmp_path / "records")
+    tmux = ReviewPane(tmp_path / "pane-output")
+    try:
+        reviewer = spawn_bound_reviewer(
+            tmux,
+            "@1",
+            "codex",
+            staging,
+            "Review staging",
+            model="sol",
+            effort=None,
+            process_owner=owner,
+        )
+        [record] = owner.records()
+        pgid = read_owner_record(record).pgid
+        reviewer.release()
+        deadline = time.monotonic() + 2
+        while not started.is_file():
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
+        os.killpg(pgid, 0)
+        tmux.kill_pane(reviewer.pane_id)
+        with pytest.raises(TmuxPaneGone, match="reviewer pane exited"):
+            reviewer.wait(tmux, timeout=2)
+        stop_bound_reviewer(owner, reviewer.output_dir)
+        assert owner.records() == []
+        with pytest.raises(ProcessLookupError):
+            os.killpg(pgid, 0)
+    finally:
+        tmux.close()
+        assert owner.shutdown() == []

@@ -27,7 +27,8 @@ from denubis_supervision.adapters.base import (
 from denubis_supervision.daemon import EphemeralSecretStore, SupervisionDaemon
 from denubis_supervision.protocol import ErrorCode
 from denubis_supervision.service import InMemoryStore, SupervisionService
-from denubis_supervision.tmux import TmuxController
+from denubis_supervision.tmux import PaneMembership, TmuxController
+from supervision_fake_tmux import FakeTmux, fake_tmux_path
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -95,8 +96,13 @@ def test_agy_adapter_capabilities_and_approve_refused() -> None:
     assert standing.error_code == ErrorCode.REFUSED.value
 
 
-def test_agy_human_answer_refuses_reused_occurrence(monkeypatch) -> None:
-    adapter = AgyAdapter(secret_store=EphemeralSecretStore())
+def test_agy_human_answer_refuses_reused_occurrence() -> None:
+    def unexpected_input(*args, **kwargs):
+        pytest.fail("an answer for the replaced occurrence sent input")
+
+    adapter = AgyAdapter(
+        secret_store=EphemeralSecretStore(), guarded_decision_sender=unexpected_input
+    )
     coordinator = adapter.approval_coordinator
 
     def on_edge(edge_id: str):
@@ -114,12 +120,6 @@ def test_agy_human_answer_refuses_reused_occurrence(monkeypatch) -> None:
     replacement = on_edge("edge-replacement")
     assert coordinator.mark_escalated("call")
 
-    def unexpected_input(*args, **kwargs):
-        pytest.fail("an answer for the replaced occurrence sent input")
-
-    monkeypatch.setattr(
-        "denubis_supervision.adapters.agy.send_guarded_agy_decision", unexpected_input
-    )
     result = adapter.approve(
         _make_presence(),
         request_id="call",
@@ -270,7 +270,7 @@ def test_agy_send_wake_steer_isolate_csrf_in_ram_and_never_log_or_persist(
     monkeypatch.setenv("ANTIGRAVITY_CONVERSATION_ID", "wrong-conv")
 
     store = InMemoryStore()
-    service = SupervisionService(store)
+    service = SupervisionService(store, tmux=FakeTmux(100, {"%42": ("@3", 2000)}))
     secrets = EphemeralSecretStore()
     presence = service.register_presence(
         harness="agy",
@@ -420,7 +420,7 @@ def test_agy_hook_session_start_passes_csrf_to_daemon_ram_only(
 ) -> None:
     sock_path = tmp_path / "run" / "hub.sock"
     store = InMemoryStore()
-    service = SupervisionService(store)
+    service = SupervisionService(store, tmux=FakeTmux(3333, {"%11": ("@5", 2011)}))
     secrets = EphemeralSecretStore()
     daemon = SupervisionDaemon(sock_path, service, secret_store=secrets)
 
@@ -436,8 +436,9 @@ def test_agy_hook_session_start_passes_csrf_to_daemon_ram_only(
         env["ANTIGRAVITY_LS_ADDRESS"] = "127.0.0.1:44444"
         env["ANTIGRAVITY_CONVERSATION_ID"] = "conv-hook-1"
         env["TMUX_PANE"] = "%11"
-        env["DENUBIS_SUPERVISION_TMUX_SERVER_PID"] = "3333"
-        env["DENUBIS_SUPERVISION_TMUX_WINDOW"] = "@5"
+        env["PATH"] = fake_tmux_path(
+            tmp_path, PaneMembership(3333, "$1", "@5", "%11", 2011)
+        )
 
         proc = subprocess.run(
             [sys.executable, str(AGY_HOOK_SCRIPT), "--event", "SessionStart"],
@@ -681,7 +682,11 @@ def test_agy_inspect_can_report_sign_in_before_language_server_registration() ->
         )
 
     adapter = AgyAdapter(secret_store=EphemeralSecretStore(), tmux_runner=tmux_runner)
-    service = SupervisionService(InMemoryStore(), adapters={"agy": adapter})
+    service = SupervisionService(
+        InMemoryStore(),
+        tmux=FakeTmux(100, {"%42": ("@1", 105)}),
+        adapters={"agy": adapter},
+    )
     worker = service.register_presence(
         harness="agy",
         project_realpath="/workspace/repo",

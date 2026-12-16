@@ -25,6 +25,7 @@ from denubis_supervision.cli import main as cli_main
 from denubis_supervision.client import SupervisionClient
 from denubis_supervision.daemon import EphemeralSecretStore, SupervisionDaemon
 from denubis_supervision.service import InMemoryStore, SupervisionService
+from supervision_fake_tmux import FakeTmux
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 INTAKE_SCRIPT = (
@@ -146,7 +147,7 @@ def test_cli_auto_discovery_upserts_presence_and_captures_csrf_across_rpcs(
     sock_path = tmp_path / "run" / "hub.sock"
     store = InMemoryStore()
     secrets = EphemeralSecretStore()
-    service = SupervisionService(store)
+    service = SupervisionService(store, tmux=FakeTmux(100, {"%55": ("@1", 255)}))
     daemon = SupervisionDaemon(sock_path, service, secret_store=secrets)
     t = threading.Thread(target=daemon.serve_forever, daemon=True)
     t.start()
@@ -206,7 +207,10 @@ def test_unified_exclusive_claim_wake_and_stale_endpoint_fallback() -> None:
             return AdapterResult(ok=True, status="confirmed")
 
     svc = SupervisionService(
-        store, adapters={"agy": _WakeAdapter()}, sync_push_wake=True
+        store,
+        tmux=FakeTmux(100, {"%1": ("@1", 200), "%2": ("@1", 201)}),
+        adapters={"agy": _WakeAdapter()},
+        sync_push_wake=True,
     )
     sup = svc.register_presence(
         harness="agy",
@@ -307,6 +311,7 @@ def test_claude_held_permission_approve_and_native_retirement(tmp_path: Path) ->
 
     svc = SupervisionService(
         store,
+        tmux=FakeTmux(100, {"%1": ("@1", 200), "%2": ("@1", 201)}),
         adapters={"claude": ClaudeAdapter(permission_coordinator=coord)},
         permission_coordinator=coord,
         claude_state_checker=observe_state,
@@ -559,7 +564,12 @@ def test_agy_approver_intake_passthrough_and_server_bridge(tmp_path: Path) -> No
         approval_coordinator=coord,
         settlement_timeout=0.5,
     )
-    svc = SupervisionService(store, adapters={"agy": agy_adapter}, sync_push_wake=True)
+    svc = SupervisionService(
+        store,
+        tmux=FakeTmux(100, {"%1": ("@1", 200), "%88": ("@1", 201)}),
+        adapters={"agy": agy_adapter},
+        sync_push_wake=True,
+    )
     daemon = SupervisionDaemon(
         sock_path, svc, secret_store=secrets, adapters={"agy": agy_adapter}
     )
@@ -652,7 +662,7 @@ def test_agy_approver_intake_passthrough_and_server_bridge(tmp_path: Path) -> No
         assert json.loads(proc.stdout) == {"decision": "allow"}
         open_call = coord.get("call-bare-1")
         assert open_call is not None
-        assert open_call.effective_decision == "ask"
+        _check_native_output(proc, open_call, coord, in_payload, env_bare)
         assert sent_keys == []
 
         # 2. Out-of-scope call escalates straight to Brian (escalated_to_human=True)
@@ -692,24 +702,13 @@ def test_agy_approver_intake_passthrough_and_server_bridge(tmp_path: Path) -> No
 
 
 def test_register_presence_resolves_missing_tmux_identity_on_daemon(
-    tmp_path: Path, monkeypatch: Any
+    tmp_path: Path,
 ) -> None:
     """Sandboxed CLI clients sending server_pid=0/window='' upsert cleanly."""
-    from denubis_supervision import service as svc_mod
-    from denubis_supervision.tmux import PaneMembership
+    from denubis_supervision.tmux import TmuxController
 
-    monkeypatch.setattr(
-        svc_mod,
-        "_safe_query_tmux_pane",
-        lambda pane: PaneMembership(
-            server_pid=12277,
-            session_id="$1",
-            window_id="@212",
-            pane_id=pane,
-            pane_pid=4110965,
-        ),
-    )
-    svc = SupervisionService(InMemoryStore())
+    tmux = TmuxController(runner=lambda _: "12277\t$1\t@212\t%588\t4110965\n")
+    svc = SupervisionService(InMemoryStore(), tmux=tmux)
     p1 = svc.register_presence(
         harness="agy",
         project_realpath=str(tmp_path),
@@ -736,3 +735,48 @@ def test_register_presence_resolves_missing_tmux_identity_on_daemon(
     assert p2["tmux_server_pid"] == 12277
     assert p2["tmux_window"] == "@212"
     assert len(svc.store.list_active_presences()) == 1
+
+
+def test_intake_unreachable_daemon_preserves_child_bytes(tmp_path):
+    child = tmp_path / "child.py"
+    stdout = b'{"decision":"force_ask","reason":"check"}\r\n'
+    stderr = b"\xff\x00error\n"
+    child.write_text(
+        f"import sys\nsys.stdout.buffer.write({stdout!r})\n"
+        f"sys.stderr.buffer.write({stderr!r})\nsys.exit(7)"
+    )
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(INTAKE_SCRIPT),
+            "--approver-python",
+            sys.executable,
+            "--approver-script",
+            str(child),
+        ],
+        input=b'{"toolCall":{"id":"7"}}',
+        capture_output=True,
+        env={**os.environ, "DENUBIS_SUPERVISION_SOCKET": str(tmp_path / "absent")},
+        check=False,
+    )
+    assert (result.stdout, result.stderr, result.returncode) == (stdout, stderr, 7)
+
+
+def _check_native_output(proc, open_call, coord, in_payload, env_bare):
+    assert open_call.effective_decision == "ask"
+    assert open_call.to_summary()["approver_output"] == {"decision": "allow"}
+    ask = subprocess.run(
+        proc.args,
+        input=in_payload.replace("call-bare-1", "call-ask"),
+        capture_output=True,
+        text=True,
+        env={**env_bare, "FAKE_MODE": "force_ask"},
+        check=False,
+    )
+    assert ask.returncode == 0
+    asked = coord.get("call-ask")
+    assert asked is not None
+    assert asked.to_summary()["approver_output"] == {
+        "decision": "force_ask",
+        "reason": "check",
+    }

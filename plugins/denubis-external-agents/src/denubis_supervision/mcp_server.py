@@ -7,6 +7,7 @@ import json
 import os
 import sys
 from pathlib import Path
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, TextIO
 
 from denubis_supervision.client import SupervisionClient, default_socket_path
@@ -20,6 +21,19 @@ MCP_PROTOCOL_VERSION = "2025-03-26"
 SERVER_INFO = {"name": "denubis-supervision", "version": "0.24.5"}
 
 _TOOL_DEFINITIONS: tuple[dict[str, Any], ...] = (
+    {
+        "name": "supervision_doctor",
+        "description": "Check supervision health or run the startup sweep.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"repair": {"type": "boolean", "default": False}},
+        },
+    },
+    {
+        "name": "supervision_workers",
+        "description": "List active workers, requests and approval authority.",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
     {
         "name": "supervision_status",
         "description": "Return supervision daemon epoch and status.",
@@ -287,6 +301,8 @@ _TOOL_DEFINITIONS: tuple[dict[str, Any], ...] = (
 EXPECTED_TOOL_NAMES: tuple[str, ...] = tuple(tool["name"] for tool in _TOOL_DEFINITIONS)
 
 _TOOL_TO_RPC: dict[str, str] = {
+    "supervision_doctor": "doctor",
+    "supervision_workers": "list_workers",
     "supervision_status": "status",
     "supervision_bind": "bind_edge",
     "supervision_spawn": "spawn_worker",
@@ -304,6 +320,7 @@ _TOOL_TO_RPC: dict[str, str] = {
     "supervision_approve": "record_approval",
     "supervision_retire": "retire_edge",
 }
+TOOL_TO_RPC: Mapping[str, str] = MappingProxyType(_TOOL_TO_RPC)
 
 
 def _jsonrpc_result(req_id: Any, result: dict[str, Any]) -> dict[str, Any]:
@@ -455,6 +472,8 @@ class SupervisionMCPServer:
             "new_session",
             "create_dispatch",
             "inspect_edge",
+            "doctor",
+            "list_workers",
             "record_approval",
         }:
             io_timeout = 30.0
@@ -465,7 +484,10 @@ class SupervisionMCPServer:
             io_timeout=io_timeout,
         )
         if response.ok:
-            return _tool_text_result(response.result or {}, is_error=False)
+            result = response.result or {}
+            return _tool_text_result(
+                result, is_error=rpc_method == "doctor" and not result.get("ok")
+            )
         err_dict = (
             response.error.to_dict()
             if response.error is not None

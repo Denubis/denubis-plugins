@@ -46,11 +46,20 @@ Before starting a supervision loop in a target repository:
 
 ## Control surface: `supervision-ctl` and MCP tools
 
+When asked about supervision health, run `supervision-ctl doctor` or call
+`supervision_doctor`. Report failed checks, including any pane the daemon could
+not observe. If the daemon does not answer, give the socket named in the error.
+Reserve `--repair` for authorised cleanup. It ends stale presences, retires their
+edges, can send crash events to supervisors and attempts to stop abandoned groups
+or retry failed stops. If the supervisor pane is gone, repair retires its edges
+and can stop a live worker’s app-server or end a bound review. Report the ended
+supervisor in `ended_presences` and its retired edges in `retired_edges`.
+
 - **Antigravity (`agy`):** Intentionally ships **no** `mcp_config.json` — do not expect
   or report a missing supervision MCP server. Call `supervision-ctl` directly via
-  `run_command` inside Standard Sandbox Mode (zero prompts; automatically upserts
-  `ANTIGRAVITY_*` / `TMUX_PANE` and daemon RAM-only CSRF on every call so idle wakes
-  arrive automatically without remembering any wait command):
+  `run_command` inside Standard Sandbox Mode. Registering calls use `ANTIGRAVITY_*` and `TMUX_PANE` for
+  automatic idle wakes. The daemon keeps supplied CSRF tokens in RAM when it
+  resolves the caller, including on `list_workers`. `doctor` never updates them.
   ```bash
   supervision-ctl <verb> [args...]
   ```
@@ -74,8 +83,10 @@ Before starting a supervision loop in a target repository:
 | Operation | MCP tool | `supervision-ctl` CLI | Purpose |
 |---|---|---|---|
 | Daemon status | `supervision_status` | `supervision-ctl status` / `ping` | Check daemon liveness, epoch, presences, and active edges |
+| Supervision health | `supervision_doctor` | `supervision-ctl doctor` | Check the environment, pane identities and orphaned groups |
 | Register caller | *(auto)* | `supervision-ctl register` | Upsert live caller presence and push-wake endpoint |
-| Spawn worker | `supervision_spawn` | `supervision-ctl spawn` | Launch a sandboxed worker pane side-by-side (`-h`) |
+| All workers | `supervision_workers` | `supervision-ctl workers` | Check every active edge and waiting request for this instance |
+| Spawn worker | `supervision_spawn` | `supervision-ctl spawn` | Launch a sandboxed worker. In the supervisor’s window the daemon attempts a main pane with stacked workers |
 | Bind edge | `supervision_bind` | `supervision-ctl bind` | Bind a supervisee pane in the same tmux server and window |
 | Fresh session | `supervision_new` | `supervision-ctl new` | Respawn an existing pane with a clean session |
 | Dispatch task | `supervision_send` | `supervision-ctl send` | Create a bounded dispatch under an explicit mandate |
@@ -97,12 +108,59 @@ Every supervisor-supervisee exchange follows one pattern: **daemon wakes supervi
 with a fixed prose-free pointer → supervisor calls `inspect` + acts in one turn → server
 executes directly → supervisor goes idle.**
 
+A Codex worker with an app-server endpoint gets one permission offer per pending
+request on its owning edge. A second binding leaves the owner in place. A replacement
+owner gets an offer if the request is still pending. The hook records evidence and
+prompts a connection attempt. Without an endpoint, each hook on a bound worker
+produces its own wake.
+
+Requests from the worker's helper (subagent) threads arrive on the same edge. Each
+pending request shows `thread_id` and `lineage`. Answer a `helper` request as you would
+the worker's own, under the same grant: Codex's thread records show it descends from
+the worker. For `unverified` (also `escalate_to_human: true`, or `pass to human` in
+`workers`), tell the human. `approve` refuses it. A file change lists `target_paths`,
+move targets included. `unavailable` means `accept` is refused. A helper request marked
+`not_visible` was hidden by a reconnect, and after a daemon restart it is not listed at
+all. Either way it is answered only in the worker's pane, so tell the human which pane.
+
+A `kind=lost_sight` pointer warns once per outage that the daemon cannot see the
+worker's requests. Check `workers` or `inspect` for that state. The daemon retries
+in the background. Run `inspect` or `tail` to reconnect, repeating if needed.
+Once connected, the daemon
+offers each still-pending request once and you can list and decide it. The worker's
+own prompt remains available in its pane throughout. A crash between sending and
+recording delivery can repeat a pointer. Use the event ID to recognise retries.
+
 - **`investigate`**, **`plan`**, **`review`**, **`verify`**: non-coding mandates. A
   worker `Stop` halts for supervisor inspection and human decision — never transitions
   silently into code edits.
 - **`execute`**: bounded implementation mandate scoped to `allowed_scope`.
 
 ### Epicycle gate (mandatory)
+
+Before dispatch, check the `approval_mandate` column in `denubis-supervision:supervision_workers`
+(or `supervision-ctl workers`). For a live grant, check its expiry and directory
+root. For `none`, `expired` or `revoked`, attach or renew a narrow cross-family
+grant only within the human’s authority. Otherwise tell the human the worker
+has no live approval mandate. A work mandate grants no approval authority.
+
+To attach or renew, bind the same instance, worker pane, work mandate and scope
+again. Supply `approval_mandate` to `denubis-supervision:supervision_bind`, or use `supervision-ctl bind`
+with `--approval-task-statement`, `--approval-cwd-root`, `--approval-expires-at`
+and optionally `--approval-granted-by`. The supplied grant replaces any
+live grant and reports `replaced_live_mandate`. Changing the work mandate or
+scope creates a separate edge.
+
+On every wake and before going idle, call `supervision_workers` (or
+`supervision-ctl workers`). A wake names one edge. The optional `siblings_waiting`
+counts other active edges of this instance with waiting permission requests, once
+per edge. Check all rows even when the count is absent.
+
+- For each waiting request, answer through `approve` if the grant covers it and
+  the task needs it. Otherwise tell the human immediately in chat which pane
+  needs which decision. Keep it outstanding and avoid workarounds while it is open.
+- Steering leaves the request open. List again after intervention to verify clearance.
+  Report unreadable workers and inspect idle ones for a return or retirement.
 
 1. **Dispatch** (`send`) with one bounded task, explicit mandate, and acceptance checks.
 2. **Wait passively for push wake** (busy supervisors receive unclaimed wakes on `Stop`;

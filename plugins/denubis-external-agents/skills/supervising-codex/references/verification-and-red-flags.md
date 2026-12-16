@@ -76,3 +76,5 @@ in frozen snapshots are load-bearing; never edit them.
   require an active cross-family mandate and execute only through `supervision-daemon`'s
   server-side 6-field `input_guard` bridge over `PreToolUse`/`PostToolUse` intake; out-of-scope
   or unmandated prompts escalate to the human.
+- For a held `agy` request, inspect the call and use `approve` within the grant.
+  Escalate uncovered requests to the human immediately.

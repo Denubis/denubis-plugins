@@ -11,7 +11,6 @@ import sys
 import threading
 import time
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -25,11 +24,13 @@ from denubis_supervision.adapters.codex import (
 from denubis_supervision.protocol import ErrorCode, ProtocolError, Request
 from denubis_supervision.review_gate import compute_artifact_manifest_sha256
 from denubis_supervision.review_pass import (
+    BoundReviewer,
     stage_review_tree_with_map,
     verify_quote_provenance,
 )
 from denubis_supervision.service import InMemoryStore, SupervisionService
 from denubis_supervision.tmux import PaneMembership, TmuxController, TmuxError
+from supervision_fake_tmux import FakeTmux
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 CODEX_HOOK = (
@@ -166,7 +167,11 @@ def test_new_session_persists_thread_id_and_retire_surfaces_cleanup_errors() -> 
                 payload={"cleanup_errors": ["kill_pane %2 failed: gone"]},
             )
 
-    svc = SupervisionService(store, adapters={"codex": _Adapter()})
+    svc = SupervisionService(
+        store,
+        tmux=FakeTmux(100, {"%1": ("@1", 200), "%2": ("@1", 201)}),
+        adapters={"codex": _Adapter()},
+    )
     sup = svc.register_presence(
         harness="agy",
         project_realpath="/repo",
@@ -297,19 +302,33 @@ def test_async_review_pass_durable_post_teardown_read_and_review_worker_scope(
     )
     monkeypatch.setattr(TmuxController, "kill_pane", lambda _self, _pane: None)
     output = tmp_path / "denubis-review-output-test"
-    monkeypatch.setattr(
-        "denubis_supervision.service.spawn_bound_reviewer",
-        lambda *args, **kwargs: SimpleNamespace(
-            pane_id="%2", output_dir=output, release=lambda: None, wait=fake_exec
-        ),
-    )
+
+    class Reviewer(BoundReviewer):
+        def release(self) -> None:
+            pass
+
+        def wait(self, tmux: TmuxController, *, timeout: float = 1800.0):
+            return fake_exec(tmux, timeout=timeout)
 
     store = InMemoryStore()
 
     class _DummyAdapter:
         harness = "codex"
 
-    svc = SupervisionService(store, adapters={"codex": _DummyAdapter()})
+    svc = SupervisionService(
+        store,
+        tmux=FakeTmux(
+            100,
+            {
+                "%1": ("@1", 200),
+                "%2": ("@1", 201),
+                "%3": ("@1", 202),
+                "%4": ("@1", 203),
+            },
+        ),
+        adapters={"codex": _DummyAdapter()},
+        bound_reviewer_spawner=lambda *args, **kwargs: Reviewer("%2", output),
+    )
     sup = svc.register_presence(
         harness="agy",
         project_realpath=str(repo),
@@ -360,8 +379,8 @@ def test_async_review_pass_durable_post_teardown_read_and_review_worker_scope(
         project_realpath=str(repo),
         tmux_server_pid=100,
         tmux_window="@1",
-        tmux_pane="%2",
-        pid=201,
+        tmux_pane="%4",
+        pid=203,
     )
     wrk2 = svc.register_presence(
         harness="claude",
@@ -408,7 +427,9 @@ def test_ac13_disk_manifest_lineage_halt_open_questions_and_ac11_reconcile(
     target_file.write_text("x = 1\n", encoding="utf-8")
 
     store = InMemoryStore()
-    svc = SupervisionService(store)
+    svc = SupervisionService(
+        store, tmux=FakeTmux(100, {"%1": ("@1", 200), "%2": ("@1", 201)})
+    )
     sup_a = svc.register_presence(
         harness="agy",
         project_realpath=str(repo),
@@ -516,7 +537,18 @@ def test_ac13_disk_manifest_lineage_halt_open_questions_and_ac11_reconcile(
 
 def test_ac11_replacement_session_start_and_pane_reconcile(tmp_path: Path) -> None:
     store = InMemoryStore()
-    svc = SupervisionService(store)
+    svc = SupervisionService(
+        store,
+        tmux=FakeTmux(
+            100,
+            {
+                "%1": ("@1", 200),
+                "%2": ("@1", 201),
+                "%11": ("@2", 300),
+                "%12": ("@2", 301),
+            },
+        ),
+    )
     sup_a = svc.register_presence(
         harness="agy",
         project_realpath=str(tmp_path),
@@ -673,6 +705,7 @@ def test_hold_permission_request_over_unix_socket_and_claude_pending_approvals(
     coord = HeldPermissionCoordinator()
     svc = SupervisionService(
         InMemoryStore(),
+        tmux=FakeTmux(100, {"%1": ("@1", 200), "%2": ("@1", 201)}),
         adapters={"claude": ClaudeAdapter(permission_coordinator=coord)},
         permission_coordinator=coord,
     )
@@ -741,6 +774,12 @@ def test_hold_permission_request_over_unix_socket_and_claude_pending_approvals(
             time.sleep(0.05)
         assert len(pending) == 1
         req_id = pending[0]["request_id"]
+        [row] = svc.list_workers(sup["presence_id"])["workers"]
+        assert row["requests"][0]["summary"] == {
+            "tool_name": "Write",
+            "tool_args": {"file_path": "/tmp/outside-nope.txt"},
+            "target_path": "/tmp/outside-nope.txt",
+        }
         # Accept outside cwd_root refused; decline succeeds!
         bad = client.call(
             "record_approval",

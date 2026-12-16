@@ -10,7 +10,6 @@ import logging
 import os
 import re
 import shlex
-import signal
 import socket
 import struct
 import subprocess
@@ -23,6 +22,11 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from denubis_supervision.adapters.base import AdapterResult, Capability
+from denubis_supervision.process_owner import (
+    OwnedProcess,
+    ProcessCleanupError,
+    ProcessOwner,
+)
 from denubis_supervision.protocol import ErrorCode
 from denubis_supervision.tmux import (
     SpawnPolicyError,
@@ -75,6 +79,15 @@ _APPROVAL_METHODS = frozenset(
     }
 )
 _USER_INPUT_METHOD = "item/tool/requestUserInput"
+_FILE_CHANGE_METHOD = "item/fileChange/requestApproval"
+_FILE_CHANGE_ITEM_EVENTS = frozenset(
+    {"item/started", "item/completed", "item/fileChange/patchUpdated"}
+)
+_MAX_LINEAGE_DEPTH = 64
+_NOT_VISIBLE = (
+    "not visible to the daemon since its connection to the worker was restored; "
+    "it may already be answered; answer it in the worker's pane"
+)
 _CATALOGUE_SOURCES: tuple[tuple[str, ...], ...] = (
     ("codex", "debug", "models", "--refresh"),
     ("codex", "debug", "models"),
@@ -157,18 +170,13 @@ def ensure_private_socket_dir(socket_path: Path | str) -> Path:
     return parent
 
 
-def _read_process_stderr(proc: subprocess.Popen[bytes]) -> str:
-    if proc.stderr is None:
-        return ""
-    with contextlib.suppress(OSError):
-        raw = proc.stderr.read()
-        return raw.decode("utf-8", errors="replace").strip()
-    return ""
-
-
 def _default_launch_app_server(
-    sock_path: Path, *, cwd: str | None = None, timeout: float = 10.0
-) -> subprocess.Popen[bytes]:
+    sock_path: Path,
+    *,
+    cwd: str | None = None,
+    timeout: float = 10.0,
+    owner: ProcessOwner | None = None,
+) -> OwnedProcess:
     """Start `codex app-server --listen unix://<sock_path>` and wait for socket."""
     argv = ["codex", "app-server", "--listen", f"unix://{sock_path}"]
     if cwd is not None:
@@ -176,37 +184,36 @@ def _default_launch_app_server(
         # dots and quotes in the path, which Codex's dotted override parser splits.
         project_key = json.dumps(str(Path(cwd).resolve()), ensure_ascii=False)
         argv.extend(["-c", f'projects={{{project_key}={{trust_level="trusted"}}}}'])
-    proc = subprocess.Popen(
-        argv,
-        cwd=cwd,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.PIPE,
-        start_new_session=True,
-    )
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if sock_path.exists() or sock_path.is_symlink():
-            return proc
-        if proc.poll() is not None:
-            detail = _read_process_stderr(proc)
-            suffix = f": {detail}" if detail else ""
-            raise CodexAdapterError(
-                f"codex app-server exited early (code {proc.returncode}){suffix}"
-            )
-        time.sleep(0.05)
-    if sock_path.exists() or sock_path.is_symlink():
-        return proc
-    with contextlib.suppress(OSError):
-        proc.terminate()
-    detail = ""
-    with contextlib.suppress(OSError, subprocess.TimeoutExpired):
-        _out, err = proc.communicate(timeout=1.0)
-        detail = err.decode("utf-8", errors="replace").strip() if err else ""
-    suffix = f": {detail}" if detail else ""
-    raise CodexAdapterError(
-        f"timed out waiting for codex app-server socket {sock_path}{suffix}"
-    )
+    owner = owner if owner is not None else ProcessOwner()
+    with tempfile.TemporaryFile() as stderr:
+        proc = owner.start(
+            argv,
+            cwd=cwd,
+            kind="codex_app_server",
+            sockets=(sock_path,),
+            stdout=subprocess.DEVNULL,
+            stderr=stderr,
+        )
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if sock_path.exists() or sock_path.is_symlink():
+                return proc
+            if proc.exited():
+                break
+            time.sleep(min(0.05, max(0.0, deadline - time.monotonic())))
+        reason = (
+            "codex app-server exited early"
+            if proc.exited()
+            else f"timed out waiting for codex app-server socket {sock_path}"
+        )
+        try:
+            owner.stop(proc)
+        except ProcessCleanupError as exc:
+            raise ProcessCleanupError(f"{reason}; {exc}") from exc
+        stderr.seek(0)
+        detail = stderr.read(2000).decode("utf-8", errors="replace").strip()
+        suffix = f": {detail}" if detail else ""
+        raise CodexAdapterError(f"{reason}{suffix}")
 
 
 def should_halt_at_stop(mandate: str) -> bool:
@@ -584,7 +591,9 @@ class CodexRpcClient:
             raise CodexRpcError("protocol_error", "notification params must be object")
         self.events.append(message)
         if "id" in message:
-            self.pending[_id_key(message["id"])] = message
+            self.pending[_id_key(message["id"])] = dict(
+                message, observed=time.monotonic()
+            )
         elif method == "serverRequest/resolved":
             req_id = params.get("requestId")
             if type(req_id) in (int, str):
@@ -685,6 +694,15 @@ def _validate_approval_mandate(
     return (error is None), error
 
 
+def _listing_request(req: Mapping[str, Any], changes: Sequence[Any]) -> dict[str, Any]:
+    return {
+        **_format_pending_approval(req),
+        "params": req["params"],
+        "changes": changes,
+        "age_seconds": time.monotonic() - req["observed"],
+    }
+
+
 def _format_pending_approval(request: Mapping[str, Any]) -> dict[str, Any]:
     params = request.get("params", {})
     if not isinstance(params, Mapping):
@@ -695,7 +713,10 @@ def _format_pending_approval(request: Mapping[str, Any]) -> dict[str, Any]:
         else (params.get("parsedCmd") or params.get("parsed_cmd"))
     )
     return {
+        **({"turn_id": params["turnId"]} if params.get("turnId") else {}),
+        "thread_id": params.get("threadId"),
         "request_id": request.get("id"),
+        **({"item_id": params["itemId"]} if "itemId" in params else {}),
         "method": request.get("method"),
         "command": command,
         "cwd": params.get("cwd"),
@@ -891,9 +912,10 @@ def _patch_target_paths(changes: Sequence[Any]) -> list[str] | None:
     return paths
 
 
-def _check_file_change_paths(
-    params: Mapping[str, Any], cwd_root: str, changes: Sequence[Any]
-) -> str | None:
+def _file_change_targets(
+    params: Mapping[str, Any], changes: Sequence[Any]
+) -> list[str] | None:
+    """Every path a file change writes, move targets included; None if unresolved."""
     reported_changes = params.get("changes", [])
     native_paths = (
         _patch_target_paths([*changes, *reported_changes])
@@ -901,8 +923,16 @@ def _check_file_change_paths(
         else None
     )
     if native_paths is None:
+        return None
+    return [*_extract_file_change_raw_paths(params), *native_paths]
+
+
+def _check_file_change_paths(
+    params: Mapping[str, Any], cwd_root: str, changes: Sequence[Any]
+) -> str | None:
+    paths = _file_change_targets(params, changes)
+    if paths is None:
         return "file approval has an unresolved target path"
-    paths = [*_extract_file_change_raw_paths(params), *native_paths]
     if not paths:
         return "file approval has no verified target paths"
     cwd = params.get("cwd")
@@ -961,7 +991,7 @@ def _check_affirmable(
         reason = "network or broader permission approval requires human handling"
     elif not _offers_single_accept(method, params):
         reason = "single-action accept is not offered by server"
-    elif method == "item/fileChange/requestApproval":
+    elif method == _FILE_CHANGE_METHOD:
         reason = _check_file_change_paths(params, cwd_root, changes)
     else:
         reason = _check_scope_and_targets(str(method), params, cwd_root)
@@ -969,10 +999,7 @@ def _check_affirmable(
 
 
 def _offers_single_accept(method: Any, params: Mapping[str, Any]) -> bool:
-    if (
-        method == "item/fileChange/requestApproval"
-        and "availableDecisions" not in params
-    ):
+    if method == _FILE_CHANGE_METHOD and "availableDecisions" not in params:
         # The native file-change RPC defines accept in its response enum.
         return _file_change_identity(params) is not None
     offered = params.get("availableDecisions")
@@ -1071,6 +1098,153 @@ def _recv_until_deadline(
         raise
 
 
+def _recorded_parent(thread: Mapping[str, Any]) -> str | None:
+    """Return the one parent Codex's thread record names, else None.
+
+    Codex sets `parentThreadId` only on a subagent thread and also names the
+    parent in `source.subAgent.thread_spawn`. A record naming no parent, two
+    different parents, or a subagent without a parent ends the chain.
+    """
+    source = thread.get("source")
+    agent = source.get("subAgent") if isinstance(source, Mapping) else None
+    spawn = agent.get("thread_spawn") if isinstance(agent, Mapping) else None
+    named = [
+        parent
+        for parent in (
+            thread.get("parentThreadId"),
+            spawn.get("parent_thread_id") if isinstance(spawn, Mapping) else None,
+        )
+        if parent is not None
+    ]
+    if not named or any(not isinstance(p, str) or p != named[0] for p in named):
+        return None
+    return named[0] or None
+
+
+class _ThreadLineage:
+    """Which threads belong to a worker, from Codex's own thread records.
+
+    A thread belongs to a bound worker thread when it is that thread, or when
+    its recorded parent chain reaches that thread at any depth. A thread Codex
+    has not yet described leaves the answer open; a record naming no parent,
+    an unreadable record, or a cycle ends the chain and the answer is no.
+    """
+
+    def __init__(self) -> None:
+        self._parents: dict[str, str | None] = {}
+
+    def remember(self, thread: Any) -> None:
+        if isinstance(thread, Mapping) and isinstance(thread.get("id"), str):
+            self._parents[thread["id"]] = _recorded_parent(thread)
+
+    def record(self, thread_id: str, thread: Any) -> None:
+        """Store Codex's answer to reading `thread_id`; no record ends the chain."""
+        if isinstance(thread, Mapping) and thread.get("id") == thread_id:
+            self.remember(thread)
+        else:
+            self._parents[thread_id] = None
+
+    def parent(self, thread_id: str) -> str | None:
+        return self._parents.get(thread_id)
+
+    def _walk(self, thread_id: Any, bound: str) -> tuple[bool | None, str | None]:
+        current, seen = thread_id, set()
+        while current != bound:
+            if not isinstance(current, str) or not current:
+                return False, None
+            if current in seen or len(seen) >= _MAX_LINEAGE_DEPTH:
+                return False, None
+            seen.add(current)
+            if current not in self._parents:
+                return None, current
+            current = self._parents[current]
+        return True, None
+
+    def belongs(self, thread_id: Any, bound: str) -> bool | None:
+        """True if shown to belong, False if not, None while a link is unread."""
+        return self._walk(thread_id, bound)[0]
+
+    def unread_link(self, thread_id: Any, bound: str) -> str | None:
+        """The next thread whose record the answer still needs."""
+        return self._walk(thread_id, bound)[1]
+
+
+def _read_thread(client: CodexRpcClient, thread_id: str) -> Any:
+    """Codex's record of one thread; None when the app-server has none."""
+    try:
+        return client.call("thread/read", {"threadId": thread_id}).get("thread")
+    except CodexRpcError as exc:
+        if exc.status != "rpc_error":
+            raise
+        return None
+
+
+def _belongs_on_connection(
+    client: CodexRpcClient, lineage: _ThreadLineage, thread_id: Any, bound: str
+) -> bool:
+    """Read every missing link on a direct connection, then answer."""
+    while (link := lineage.unread_link(thread_id, bound)) is not None:
+        lineage.record(link, _read_thread(client, link))
+    return lineage.belongs(thread_id, bound) is True
+
+
+def _request_thread(request: Mapping[str, Any]) -> Any:
+    params = request.get("params")
+    return params.get("threadId") if isinstance(params, Mapping) else None
+
+
+def _pending_entry(
+    request: Mapping[str, Any],
+    *,
+    belongs: bool,
+    bound: str,
+    changes: Sequence[Any],
+    details: bool,
+) -> dict[str, Any]:
+    """Show one held request as the supervisor sees it."""
+    entry = (
+        _listing_request(request, changes)
+        if details
+        else _format_pending_approval(request)
+    )
+    thread = _request_thread(request)
+    entry["lineage"] = (
+        "worker" if thread == bound else "helper" if belongs else "unverified"
+    )
+    if not belongs:
+        entry["escalate_to_human"] = True
+    if request.get("method") == _FILE_CHANGE_METHOD:
+        params = request.get("params", {})
+        targets = _file_change_targets(params, changes)
+        entry["target_paths"] = targets or "unavailable"
+    return entry
+
+
+def _not_shown_refusal(request_id: str) -> AdapterResult:
+    return AdapterResult(
+        ok=False,
+        status="escalated",
+        error_code=ErrorCode.REFUSED.value,
+        message=(
+            "Codex's thread records do not show that this request's thread "
+            "descends from the supervised worker; pass it to the human"
+        ),
+        payload={"escalate_to_human": True, "request_id": request_id},
+    )
+
+
+def _permission_event(
+    msg: Mapping[str, Any], socket_path: str, thread_id: str
+) -> dict[str, Any]:
+    return {
+        "socket_path": socket_path,
+        "thread_id": thread_id,
+        "kind": "permission_request",
+        "vendor_request_id": str(msg["id"]),
+        "payload": _format_pending_approval(msg),
+    }
+
+
 def _event_from_server_message(
     msg: Mapping[str, Any], socket_path: str, default_thread_id: str
 ) -> dict[str, Any] | None:
@@ -1079,13 +1253,7 @@ def _event_from_server_message(
     params: Mapping[str, Any] = raw_params if isinstance(raw_params, Mapping) else {}
     tid = str(params.get("threadId") or default_thread_id)
     if "id" in msg and isinstance(method, str):
-        return {
-            "socket_path": socket_path,
-            "thread_id": tid,
-            "kind": "permission_request",
-            "vendor_request_id": str(msg["id"]),
-            "payload": _format_pending_approval(msg),
-        }
+        return _permission_event(msg, socket_path, tid)
     if method == "turn/completed":
         raw_turn = params.get("turn", {})
         turn: Mapping[str, Any] = raw_turn if isinstance(raw_turn, Mapping) else {}
@@ -1097,7 +1265,12 @@ def _event_from_server_message(
             "thread_id": tid,
             "kind": "stop",
             "vendor_turn_id": turn_id,
-            "payload": {"status": status, "turn_id": turn_id},
+            "payload": {
+                "status": status,
+                "turn_id": turn_id,
+                "thread_id": params.get("threadId"),
+                "parent_thread_id": params.get("parentThreadId"),
+            },
         }
     return None
 
@@ -1112,18 +1285,29 @@ class CodexSocketWatcher:
         *,
         on_event: Callable[[dict[str, Any]], None] | None = None,
         rpc_timeout: float = 15.0,
+        frame_timeout: float = _WATCH_FRAME_TIMEOUT,
     ) -> None:
         self.socket_path = str(socket_path)
         self.thread_id = thread_id
         self._on_event = on_event
         self._rpc_timeout = rpc_timeout
+        self._frame_timeout = frame_timeout
         self._lock = threading.Lock()
-        self._state_lock = threading.Lock()
+        self._state_lock = threading.RLock()
+        # Held by the worker's one reconnect loop; `reporter` hears its attempts.
+        self._reconnecting = threading.Lock()
+        self.reporter: Callable[[bool], bool] | None = None
         self._stop = threading.Event()
         self._sock: socket.socket | None = None
         self._client: CodexRpcClient | None = None
         self._subscribed = False
+        # Guarded by _state_lock. Lineage facts survive reconnects; requests do not.
+        self._lineage = _ThreadLineage()
         self._pending: dict[tuple[str, int | str], dict[str, Any]] = {}
+        # Another thread's request held when the connection dropped. Resuming the
+        # worker does not replay it, so its last row stays until it is replayed,
+        # resolved or the worker's own turn ends.
+        self._unseen: dict[tuple[str, int | str], dict[str, Any]] = {}
         self._thread: threading.Thread | None = None
 
     def set_event_callback(self, cb: Callable[[dict[str, Any]], None] | None) -> None:
@@ -1142,9 +1326,8 @@ class CodexSocketWatcher:
         """Connect, initialize, attempt `thread/resume`, and start reader thread."""
         emitted: list[dict[str, Any]] = []
         with self._lock:
-            if self.is_alive():
+            if self._stop.is_set() or self.is_alive():
                 return
-            self._stop.clear()
             try:
                 emitted.extend(self._connect_locked())
             except CodexRpcError, OSError:
@@ -1178,9 +1361,18 @@ class CodexSocketWatcher:
             self._sock.close()
         self._sock = None
         self._client = None
-        self._subscribed = False
         with self._state_lock:
+            self._subscribed = False
+            self._unseen.update(
+                (key, req)
+                for key, req in self._pending.items()
+                if _request_thread(req) not in (None, self.thread_id)
+            )
             self._pending.clear()
+
+    def is_subscribed(self, thread_id: object) -> bool:
+        with self._state_lock:
+            return self._subscribed and (not thread_id or thread_id == self.thread_id)
 
     def ensure_subscribed(self, thread_id: str | None = None) -> bool:
         """Ensure `thread/resume` has succeeded on the persistent connection."""
@@ -1189,8 +1381,11 @@ class CodexSocketWatcher:
             if self._stop.is_set():
                 return False
             if thread_id and thread_id != self.thread_id:
-                self.thread_id = thread_id
-                self._subscribed = False
+                with self._state_lock:
+                    self.thread_id = thread_id
+                    self._subscribed = False
+                    self._pending.clear()
+                    self._unseen.clear()
             if self._client is None:
                 return False
             if self._subscribed:
@@ -1206,33 +1401,119 @@ class CodexSocketWatcher:
             return []
         before = len(self._client.events)
         try:
-            self._client.call("thread/resume", {"threadId": self.thread_id})
+            resumed = self._client.call("thread/resume", {"threadId": self.thread_id})
         except CodexRpcError as exc:
             if exc.status == "rpc_error":
-                self._subscribed = False
+                with self._state_lock:
+                    self._subscribed = False
                 return []
             raise
-        self._subscribed = True
+        with self._state_lock:
+            self._lineage.remember(resumed.get("thread"))
+            self._subscribed = True
         events: list[dict[str, Any]] = []
         for msg in self._client.events[before:]:
             ev = self._process_message_locked(msg)
             if ev is not None:
                 events.append(ev)
-        return events
+        return events + self._read_lineage_locked()
+
+    def _read_lineage_locked(self) -> list[dict[str, Any]]:
+        """Ask Codex for each thread a held request's lineage still needs.
+
+        Runs on the reader with the transport lock held and the pending-state
+        lock released, so an offer never waits on the app-server. A request is
+        offered once its answer is known: its event is emitted again then.
+        """
+        events: list[dict[str, Any]] = []
+        decided: dict[tuple[str, int | str], dict[str, Any]] = {}
+        while (client := self._client) is not None:
+            with self._state_lock:
+                links = {
+                    key: (
+                        req,
+                        self._lineage.unread_link(_request_thread(req), self.thread_id),
+                    )
+                    for key, req in self._pending.items()
+                }
+            unread = {key: pair for key, pair in links.items() if pair[1] is not None}
+            decided.update({key: req for key, (req, _) in unread.items()})
+            if not unread:
+                break
+            link = next(iter(unread.values()))[1]
+            before = len(client.events)
+            client.wire.deadline = time.monotonic() + self._rpc_timeout
+            thread = _read_thread(client, str(link))
+            with self._state_lock:
+                self._lineage.record(str(link), thread)
+            for msg in client.events[before:]:
+                if (ev := self._process_message_locked(msg)) is not None:
+                    events.append(ev)
+        return events + [self._request_event(req) for req in decided.values()]
+
+    def _request_event(self, request: Mapping[str, Any]) -> dict[str, Any]:
+        # A held request wakes the bound worker's offer, whichever thread raised it.
+        return _permission_event(request, self.socket_path, self.thread_id)
+
+    def belongs(self, thread_id: Any, bound: str) -> bool:
+        """True only when Codex's records show `thread_id` is `bound` or its helper."""
+        with self._state_lock:
+            return self._lineage.belongs(thread_id, bound) is True
 
     def _process_message_locked(self, msg: dict[str, Any]) -> dict[str, Any] | None:
         method = msg.get("method")
         if "id" in msg and isinstance(method, str):
+            changes = self._file_changes_seen(msg)
             with self._state_lock:
-                self._pending[_id_key(msg["id"])] = msg
-        elif method == "serverRequest/resolved":
-            params = msg.get("params", {})
+                self._unseen.pop(_id_key(msg["id"]), None)
+                self._pending[_id_key(msg["id"])] = dict(
+                    msg, observed=time.monotonic(), changes=changes
+                )
+            return self._request_event(msg)
+        params = msg.get("params", {})
+        if method == "serverRequest/resolved":
             if isinstance(params, Mapping):
                 req_id = params.get("requestId")
                 if type(req_id) in (int, str):
                     with self._state_lock:
                         self._pending.pop(_id_key(req_id), None)
-        return _event_from_server_message(msg, self.socket_path, self.thread_id)
+                        self._unseen.pop(_id_key(req_id), None)
+        elif method == "thread/started" and isinstance(params, Mapping):
+            with self._state_lock:
+                self._lineage.remember(params.get("thread"))
+        elif method in _FILE_CHANGE_ITEM_EVENTS:
+            self._update_file_changes(msg)
+        event = _event_from_server_message(msg, self.socket_path, self.thread_id)
+        if event and event["kind"] == "stop":
+            self._note_stop(event)
+        return event
+
+    def _note_stop(self, event: dict[str, Any]) -> None:
+        """Name a stop's parent; the worker's own turn ending retires hidden rows."""
+        payload = event["payload"]
+        with self._state_lock:
+            if event["thread_id"] == self.thread_id:
+                self._unseen.clear()
+            if not payload["parent_thread_id"]:
+                payload["parent_thread_id"] = self._lineage.parent(payload["thread_id"])
+
+    def _file_changes_seen(self, request: Mapping[str, Any]) -> list[Any]:
+        if request.get("method") != _FILE_CHANGE_METHOD or self._client is None:
+            return []
+        return _file_change_events(self._client.events, request.get("params", {}))
+
+    def _update_file_changes(self, event: Mapping[str, Any]) -> None:
+        # Shown paths follow the item; approval rechecks the socket's own record.
+        with self._state_lock:
+            for req in self._pending.values():
+                identity = (
+                    _file_change_identity(req.get("params", {}))
+                    if req.get("method") == _FILE_CHANGE_METHOD
+                    else None
+                )
+                changes = _matching_file_change(event, identity) if identity else None
+                if changes is not None:
+                    req["changes"] = changes
 
     def _emit_events(self, events: Sequence[dict[str, Any]]) -> None:
         cb = self._on_event
@@ -1250,11 +1531,14 @@ class CodexSocketWatcher:
                     "rpc_error", "could not restore thread subscription"
                 )
             return events
+        # Requests held while an approval owned the transport are read here.
+        if events := self._read_lineage_locked():
+            return events
         idle_deadline = time.monotonic() + _WATCH_IDLE_TIMEOUT
-        self._client.wire.deadline = idle_deadline + _WATCH_FRAME_TIMEOUT
+        self._client.wire.deadline = idle_deadline + self._frame_timeout
         try:
             msg = self._client.wire.recv_json(
-                deadline=idle_deadline, frame_timeout=_WATCH_FRAME_TIMEOUT
+                deadline=idle_deadline, frame_timeout=self._frame_timeout
             )
         except CodexRpcError as exc:
             if exc.status == "timed_out" and not exc.incomplete:
@@ -1286,21 +1570,53 @@ class CodexSocketWatcher:
             else:
                 self._stop.wait(0.01)
 
-    def list_pending(self, thread_id: str | None = None) -> list[dict[str, Any]]:
-        """Return formatted pending approvals held by this watcher."""
+    def list_pending(
+        self,
+        thread_id: str | None = None,
+        *,
+        details: bool = False,
+        unseen: bool = True,
+    ) -> list[dict[str, Any]]:
+        """Return the held requests of `thread_id`'s worker, helpers included.
+
+        A request whose thread Codex has not yet described is left out until
+        the reader has read it; one whose descent is not shown is marked for
+        the human. With `unseen`, a request a reconnect hid keeps its last row,
+        marked as answerable only in the worker's pane.
+        """
         target = thread_id or self.thread_id
         with self._state_lock:
-            items = list(self._pending.values())
-        return [
-            _format_pending_approval(req)
-            for req in items
-            if isinstance(req.get("params"), Mapping)
-            and req["params"].get("threadId") == target
-        ]
+            held = [
+                (req, self._lineage.belongs(_request_thread(req), target), visible)
+                for requests, visible in (
+                    (self._pending, True),
+                    (self._unseen if unseen else {}, False),
+                )
+                for req in requests.values()
+                if isinstance(req.get("params"), Mapping)
+            ]
+        entries = []
+        for req, belongs, visible in held:
+            if belongs is None:
+                continue
+            entry = _pending_entry(
+                req,
+                belongs=belongs,
+                bound=target,
+                changes=req.get("changes", []),
+                details=details,
+            )
+            entries.append(entry if visible else dict(entry, not_visible=_NOT_VISIBLE))
+        return entries
+
+    def is_unseen(self, request_id: str | int) -> bool:
+        """True when a reconnect hid this request from the daemon."""
+        with self._state_lock:
+            return _id_key(request_id) in self._unseen
 
     def get_pending(self, request_id: str | int) -> dict[str, Any] | None:
         """Return the raw pending serverRequest matching `request_id`, if present."""
-        key = _id_key(_parse_vendor_request_id(request_id))
+        key = _id_key(request_id)
         with self._state_lock:
             req = self._pending.get(key)
             return dict(req) if req is not None else None
@@ -1323,7 +1639,7 @@ class CodexSocketWatcher:
     ) -> dict[str, Any]:
         """Answer a pending approval on the persistent socket and await resolution."""
         emitted: list[dict[str, Any]] = []
-        target_id = _parse_vendor_request_id(request_id)
+        target_id = request_id
         key = _id_key(target_id)
         with self._lock:
             if self._client is None:
@@ -1417,64 +1733,6 @@ class CodexSocketWatcher:
             self._disconnect_locked()
 
 
-def _owner_sidecar_path(sock_path: Path) -> Path:
-    return sock_path.with_name(f"{sock_path.name}.owner.json")
-
-
-def _write_server_owner(sock_path: Path, pid: int) -> None:
-    sidecar = _owner_sidecar_path(sock_path)
-    data = json.dumps({"pid": pid, "socket_path": str(sock_path)})
-    fd = os.open(str(sidecar), os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600)
-    try:
-        os.write(fd, data.encode("utf-8"))
-    finally:
-        os.close(fd)
-
-
-def _read_server_owner_pid(sock_path: Path) -> int | None:
-    sidecar = _owner_sidecar_path(sock_path)
-    if not sidecar.is_file():
-        return None
-    try:
-        parsed = json.loads(sidecar.read_text(encoding="utf-8"))
-    except OSError, json.JSONDecodeError:
-        return None
-    pid = parsed.get("pid")
-    return pid if isinstance(pid, int) and pid > 1 else None
-
-
-def _is_codex_app_server_pid(pid: int) -> bool:
-    cmdline_path = Path(f"/proc/{pid}/cmdline")
-    try:
-        raw = cmdline_path.read_bytes().decode("utf-8", errors="replace")
-    except OSError:
-        return False
-    return "app-server" in raw and "codex" in raw
-
-
-def _terminate_pid_gracefully(pid: int) -> str | None:
-    if not _is_codex_app_server_pid(pid):
-        return None
-    err: str | None = None
-    try:
-        os.kill(pid, signal.SIGTERM)
-    except ProcessLookupError:
-        return None
-    except OSError as exc:
-        return f"failed to SIGTERM owned app-server pid {pid}: {exc}"
-    deadline = time.monotonic() + 2.0
-    while time.monotonic() < deadline and _is_codex_app_server_pid(pid):
-        time.sleep(0.05)
-    if _is_codex_app_server_pid(pid):
-        try:
-            os.kill(pid, signal.SIGKILL)
-        except ProcessLookupError:
-            err = None
-        except OSError as exc:
-            err = f"failed to SIGKILL owned app-server pid {pid}: {exc}"
-    return err
-
-
 class CodexAdapter:
     """Codex 0.172.0 harness adapter backed by `codex app-server` JSON-RPC."""
 
@@ -1492,6 +1750,9 @@ class CodexAdapter:
         runtime_dir: Path | None = None,
         server_launcher: Callable[[Path], Any] | None = None,
         on_event: Callable[[dict[str, Any]], None] | None = None,
+        watcher_frame_timeout: float = _WATCH_FRAME_TIMEOUT,
+        process_owner: ProcessOwner | None = None,
+        server_start_timeout: float = 10.0,
     ) -> None:
         self._tmux = tmux or TmuxController()
         self._rpc_timeout = rpc_timeout
@@ -1501,9 +1762,18 @@ class CodexAdapter:
         self._runtime_dir = runtime_dir or _default_runtime_dir()
         self._server_launcher = server_launcher
         self._on_event = on_event
+        self._watcher_frame_timeout = watcher_frame_timeout
         self._watchers: dict[str, CodexSocketWatcher] = {}
-        self._server_procs: dict[str, subprocess.Popen[Any]] = {}
+        self._server_procs: dict[str, OwnedProcess] = {}
+        self._process_owner = (
+            process_owner if process_owner is not None else ProcessOwner()
+        )
+        self._server_start_timeout = server_start_timeout
         self._watchers_lock = threading.Lock()
+
+    def set_process_owner(self, owner: ProcessOwner) -> None:
+        """Bind new adapter launches to the daemon's owner."""
+        self._process_owner = owner
 
     def set_event_callback(self, cb: Callable[[dict[str, Any]], None] | None) -> None:
         """Attach or replace the asynchronous watcher event callback."""
@@ -1520,32 +1790,156 @@ class CodexAdapter:
             return watcher
         return None
 
+    def has_live_subscription(self, presence: Mapping[str, Any]) -> bool:
+        endpoint = presence.get("endpoint_addr")
+        thread_id = presence.get("vendor_session_id")
+        watcher = self._get_live_watcher(endpoint) if endpoint else None
+        return bool(thread_id and watcher and watcher.is_subscribed(thread_id))
+
+    def is_helper_thread(self, presence: Mapping[str, Any], thread_id: Any) -> bool:
+        """True only when Codex's records show `thread_id` is the worker's helper.
+
+        A thread with no record, the worker's own thread, or a worker whose
+        session is not yet known is not shown to be a helper.
+        """
+        endpoint = presence.get("endpoint_addr")
+        bound = presence.get("vendor_session_id")
+        watcher = self._get_live_watcher(endpoint) if endpoint else None
+        if watcher is None or not bound or not thread_id or thread_id == bound:
+            return False
+        return watcher.belongs(thread_id, bound)
+
+    def retry_permission_watch(
+        self, presence: Mapping[str, Any], report: Callable[[bool], bool]
+    ) -> None:
+        """Reconnect the worker's reader, telling `report` what each attempt saw.
+
+        `report` returns whether the outage is still worth watching. The
+        worker's one reconnect loop stops when it is not, or once subscribed.
+        """
+        endpoint = presence["endpoint_addr"]
+        thread_id = presence.get("vendor_session_id")
+        if not thread_id:
+            report(False)
+            return
+        self._keep_watching(endpoint, thread_id, report)
+
+    @contextlib.contextmanager
+    def pending_snapshot(self, presence: Mapping[str, Any]):
+        endpoint = presence.get("endpoint_addr")
+        watcher = self._get_live_watcher(endpoint) if endpoint else None
+        if watcher is None:
+            yield []
+            return
+        thread = presence.get("vendor_session_id")
+        with watcher._state_lock:
+            yield (
+                watcher.list_pending(thread, unseen=False)
+                if watcher.is_subscribed(thread)
+                else []
+            )
+
+    def watch_bound_worker(self, presence: Mapping[str, Any]) -> None:
+        endpoint = presence.get("endpoint_addr")
+        thread_id = presence.get("vendor_session_id")
+        if endpoint and thread_id and not self.has_live_subscription(presence):
+            self._keep_watching(endpoint, thread_id)
+
+    def _keep_watching(
+        self,
+        endpoint: str,
+        thread_id: str,
+        report: Callable[[bool], bool] | None = None,
+    ) -> None:
+        """Start the worker's one reconnect loop unless it is already running."""
+        watcher = self._reserve_reader(endpoint, thread_id)
+        if report is not None:
+            with watcher._state_lock:
+                watcher.reporter = report
+        self._start_reconnect(endpoint, watcher, thread_id)
+
+    def _start_reconnect(
+        self, endpoint: str, watcher: CodexSocketWatcher, thread_id: str
+    ) -> None:
+        if watcher._reconnecting.acquire(blocking=False):
+            threading.Thread(
+                target=self._reconnect,
+                args=(endpoint, watcher, thread_id),
+                name=f"codex-reconnect:{endpoint}",
+                daemon=True,
+            ).start()
+
+    def _reconnect(
+        self, endpoint: str, watcher: CodexSocketWatcher, thread_id: str
+    ) -> None:
+        try:
+            while self._reconnect_once(endpoint, watcher, thread_id):
+                if watcher._stop.wait(_WATCH_RECONNECT_DELAY):
+                    return
+        finally:
+            watcher._reconnecting.release()
+        with watcher._state_lock:
+            late = watcher.reporter is not None
+        if late and not watcher._stop.is_set():
+            # A report was asked for as this loop was finishing.
+            self._start_reconnect(endpoint, watcher, thread_id)
+
+    def _reconnect_once(
+        self, endpoint: str, watcher: CodexSocketWatcher, thread_id: str
+    ) -> bool:
+        """Make one attempt; return whether the loop should try again."""
+        if watcher._stop.is_set():
+            return False
+        if not watcher.is_subscribed(thread_id):
+            self._subscribe(watcher, thread_id)
+        with self._watchers_lock:
+            if self._watchers.get(endpoint) is not watcher:
+                return False
+        ready = watcher.is_subscribed(thread_id)
+        with watcher._state_lock:
+            report = watcher.reporter
+        if report is None:
+            # Once its first connection exists, the reader reconnects by itself.
+            return not watcher.is_alive()
+        again = report(ready) and not ready
+        if not again:
+            with watcher._state_lock:
+                if watcher.reporter is report:
+                    watcher.reporter = None
+        return again
+
+    def _reserve_reader(self, endpoint: str, thread_id: str) -> CodexSocketWatcher:
+        # Reserve the reader before bind returns so sends and retirement share it.
+        with self._watchers_lock:
+            watcher = self._watchers.get(endpoint)
+            if watcher is None:
+                watcher = self._watchers[endpoint] = CodexSocketWatcher(
+                    endpoint,
+                    thread_id,
+                    on_event=self._on_event,
+                    rpc_timeout=self._rpc_timeout,
+                    frame_timeout=self._watcher_frame_timeout,
+                )
+        return watcher
+
     def _ensure_watcher(
         self, endpoint: str, thread_id: str
     ) -> CodexSocketWatcher | None:
         if not thread_id:
             return None
-        existing = self._get_live_watcher(endpoint)
-        if existing is not None:
-            with contextlib.suppress(CodexRpcError, OSError):
-                existing.ensure_subscribed(thread_id)
-            return existing
-        watcher = CodexSocketWatcher(
-            endpoint,
-            thread_id,
-            on_event=self._on_event,
-            rpc_timeout=self._rpc_timeout,
-        )
+        return self._subscribe(self._reserve_reader(endpoint, thread_id), thread_id)
+
+    @staticmethod
+    def _subscribe(
+        watcher: CodexSocketWatcher, thread_id: str
+    ) -> CodexSocketWatcher | None:
         try:
-            watcher.start()
+            if watcher.is_alive():
+                watcher.ensure_subscribed(thread_id)
+            else:
+                watcher.start()
         except CodexRpcError, OSError:
-            watcher.stop()
             return None
-        with self._watchers_lock:
-            old = self._watchers.get(endpoint)
-            self._watchers[endpoint] = watcher
-        if old is not None and old is not watcher:
-            old.stop()
         return watcher
 
     def _connect(self, socket_path: str) -> tuple[socket.socket, CodexRpcClient]:
@@ -1597,19 +1991,22 @@ class CodexAdapter:
 
     def _ensure_app_server(
         self, sock_path: Path, *, cwd: str | None = None
-    ) -> subprocess.Popen[bytes] | None:
+    ) -> OwnedProcess | None:
         if sock_path.exists() or sock_path.is_symlink():
             return None
         proc: Any = None
         if self._server_launcher is not None:
             proc = self._server_launcher(sock_path)
         elif self._tmux._run is _default_runner:
-            proc = _default_launch_app_server(sock_path, cwd=cwd)
-        if isinstance(proc, subprocess.Popen):
+            proc = _default_launch_app_server(
+                sock_path,
+                cwd=cwd,
+                timeout=self._server_start_timeout,
+                owner=self._process_owner,
+            )
+        if isinstance(proc, OwnedProcess):
             with self._watchers_lock:
                 self._server_procs[str(sock_path)] = proc
-            with contextlib.suppress(OSError):
-                _write_server_owner(sock_path, proc.pid)
             return proc
         return None
 
@@ -1723,8 +2120,16 @@ class CodexAdapter:
             pane_id = self._tmux.split_window(
                 target_window, cwd, argv, harness="codex", env=env
             )
-        except (SpawnPolicyError, CodexAdapterError, TmuxError, OSError) as exc:
+        except (
+            SpawnPolicyError,
+            CodexAdapterError,
+            TmuxError,
+            OSError,
+            ProcessCleanupError,
+        ) as exc:
             cleanup_errors = self._cleanup_spawn_server(sock_path, proc)
+            if isinstance(exc, ProcessCleanupError):
+                cleanup_errors.append(str(exc))
             return AdapterResult(
                 ok=False,
                 status="refused",
@@ -1761,7 +2166,7 @@ class CodexAdapter:
         )
 
     def _cleanup_spawn_server(
-        self, sock_path: Path, proc: subprocess.Popen[bytes] | None
+        self, sock_path: Path, proc: OwnedProcess | None
     ) -> list[str]:
         if proc is None:
             return []
@@ -1826,7 +2231,48 @@ class CodexAdapter:
             client.wire.close()
             sock.close()
 
-    def pending_approvals(self, presence: dict[str, Any]) -> AdapterResult:
+    def _watcher_approvals(
+        self, endpoint: str, presence: dict[str, Any], *, details: bool
+    ) -> AdapterResult | None:
+        """Read listings without resubscribing or replaying callbacks."""
+        watcher = self._get_live_watcher(endpoint)
+        if watcher is not None and (
+            not details or watcher.is_subscribed(presence.get("vendor_session_id"))
+        ):
+            raw_tid = presence.get("vendor_session_id")
+            thread_id = (
+                str(raw_tid)
+                if isinstance(raw_tid, str) and raw_tid
+                else watcher.thread_id
+            )
+            if not details:
+                with contextlib.suppress(CodexRpcError, OSError):
+                    watcher.ensure_subscribed(thread_id)
+            return AdapterResult(
+                ok=True,
+                status="ok",
+                payload={
+                    "thread_id": thread_id,
+                    "pending": watcher.list_pending(thread_id, details=details),
+                },
+            )
+        return None
+
+    def pending_for_listing(self, presence: dict[str, Any]) -> AdapterResult:
+        return self.pending_approvals(presence, details=True)
+
+    def recorded_requests(self, presence: dict[str, Any]) -> list[dict[str, Any]]:
+        # The reader holds its transport lock during recv. Pending state has
+        # its own lock and is retired by serverRequest/resolved or disconnect.
+        endpoint = presence.get("endpoint_addr")
+        watcher = self._get_live_watcher(endpoint) if endpoint else None
+        return (
+            watcher.list_pending(presence.get("vendor_session_id")) if watcher else []
+        )
+
+    def pending_approvals(
+        self, presence: dict[str, Any], *, details: bool = False
+    ) -> AdapterResult:
         """Query live pending serverRequest approvals for a Codex thread."""
         try:
             endpoint = self._endpoint(presence)
@@ -1837,24 +2283,9 @@ class CodexAdapter:
                 error_code=ErrorCode.SERVICE_UNAVAILABLE.value,
                 message=str(exc),
             )
-        watcher = self._get_live_watcher(endpoint)
-        if watcher is not None:
-            raw_tid = presence.get("vendor_session_id")
-            thread_id = (
-                str(raw_tid)
-                if isinstance(raw_tid, str) and raw_tid
-                else watcher.thread_id
-            )
-            with contextlib.suppress(CodexRpcError, OSError):
-                watcher.ensure_subscribed(thread_id)
-            return AdapterResult(
-                ok=True,
-                status="ok",
-                payload={
-                    "thread_id": thread_id,
-                    "pending": watcher.list_pending(thread_id),
-                },
-            )
+        cached = self._watcher_approvals(endpoint, presence, details=details)
+        if cached is not None:
+            return cached
         try:
             sock, client = self._connect(endpoint)
         except (CodexAdapterError, CodexRpcError, OSError) as exc:
@@ -1871,11 +2302,23 @@ class CodexAdapter:
             if not _is_empty_thread(thread):
                 client.call("thread/resume", {"threadId": thread_id})
             client.drain(self._settle_seconds)
-            pending = [
-                _format_pending_approval(req)
+            lineage = _ThreadLineage()
+            held = [
+                req
                 for req in client.pending.values()
                 if isinstance(req.get("params"), Mapping)
-                and req["params"].get("threadId") == thread_id
+            ]
+            pending = [
+                _pending_entry(
+                    req,
+                    belongs=_belongs_on_connection(
+                        client, lineage, _request_thread(req), thread_id
+                    ),
+                    bound=thread_id,
+                    changes=_file_change_events(client.events, req["params"]),
+                    details=details,
+                )
+                for req in held
             ]
             return AdapterResult(
                 ok=True,
@@ -2369,19 +2812,21 @@ class CodexAdapter:
         self,
         pending: Mapping[str, Any] | None,
         *,
-        thread_id: str,
+        belongs: bool,
         request_id: str,
         decision: str,
         cwd_root: str,
         changes: Sequence[Any] = (),
     ) -> AdapterResult | None:
-        if pending is None or pending.get("params", {}).get("threadId") != thread_id:
+        if pending is None:
             return AdapterResult(
                 ok=False,
                 status="refused",
                 error_code=ErrorCode.REFUSED.value,
                 message="approval request_id is stale or belongs to another thread",
             )
+        if not belongs:
+            return _not_shown_refusal(request_id)
         if pending.get("method") == _USER_INPUT_METHOD:
             return AdapterResult(
                 ok=False,
@@ -2413,16 +2858,23 @@ class CodexAdapter:
     ) -> AdapterResult | None:
         pending = watcher.get_pending(target_id)
         if pending is None:
+            if watcher.is_unseen(target_id):
+                return AdapterResult(
+                    ok=False,
+                    status="refused",
+                    error_code=ErrorCode.REFUSED.value,
+                    message=_NOT_VISIBLE,
+                    payload={"request_id": request_id},
+                )
             return None
         changes = (
             watcher.file_change_context(pending["params"])
-            if decision == "accept"
-            and pending.get("method") == "item/fileChange/requestApproval"
+            if decision == "accept" and pending.get("method") == _FILE_CHANGE_METHOD
             else []
         )
         rejection = self._validate_pending_approval(
             pending,
-            thread_id=thread_id,
+            belongs=watcher.belongs(_request_thread(pending), thread_id),
             request_id=request_id,
             decision=decision,
             cwd_root=cwd_root,
@@ -2504,12 +2956,15 @@ class CodexAdapter:
                 _file_change_events(client.events, pending["params"])
                 if pending is not None
                 and decision == "accept"
-                and pending.get("method") == "item/fileChange/requestApproval"
+                and pending.get("method") == _FILE_CHANGE_METHOD
                 else []
             )
             rejection = self._validate_pending_approval(
                 pending,
-                thread_id=thread_id,
+                belongs=pending is not None
+                and _belongs_on_connection(
+                    client, _ThreadLineage(), _request_thread(pending), thread_id
+                ),
                 request_id=request_id,
                 decision=decision,
                 cwd_root=cwd_root,
@@ -2541,57 +2996,44 @@ class CodexAdapter:
             client.wire.close()
             sock.close()
 
-    @staticmethod
-    def _terminate_owned_proc(
-        proc: subprocess.Popen[bytes] | None, sock_path: Path
-    ) -> list[str]:
+    def record_presence_owner(self, endpoint: str, presence_id: str) -> None:
+        """Associate a newly registered presence with its app-server."""
+        with self._watchers_lock:
+            proc = self._server_procs.get(endpoint)
         if proc is not None:
-            try:
-                proc.terminate()
-                proc.wait(timeout=2.0)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-            except OSError as exc:
-                return [f"app-server terminate failed: {exc}"]
-            return []
-        owner_pid = _read_server_owner_pid(sock_path)
-        if owner_pid is None:
-            return []
-        err = _terminate_pid_gracefully(owner_pid)
-        return [err] if err else []
-
-    @staticmethod
-    def _unlink_socket_files(sock_path: Path) -> list[str]:
-        errors: list[str] = []
-        for path in (sock_path, _owner_sidecar_path(sock_path)):
-            if path.exists() or path.is_symlink():
-                try:
-                    path.unlink()
-                except OSError as exc:
-                    errors.append(f"unlink {path} failed: {exc}")
-        return errors
+            proc.set_presence(presence_id)
 
     def _cleanup_endpoint_runtime(
-        self, endpoint: str, *, expected_proc: subprocess.Popen[bytes] | None = None
+        self, endpoint: str, *, expected_proc: OwnedProcess | None = None
     ) -> list[str]:
         errors: list[str] = []
         with self._watchers_lock:
-            if (
-                expected_proc is not None
-                and self._server_procs.get(endpoint) is not expected_proc
-            ):
+            proc = self._server_procs.get(endpoint)
+            if expected_proc is not None and proc is not expected_proc:
                 return []
             watcher = self._watchers.pop(endpoint, None)
-            proc = self._server_procs.pop(endpoint, None)
         if watcher is not None:
             try:
                 watcher.stop()
             except Exception as exc:
                 errors.append(f"watcher stop failed: {exc}")
-        sock_path = Path(endpoint)
-        errors.extend(self._terminate_owned_proc(proc, sock_path))
-        errors.extend(self._unlink_socket_files(sock_path))
+        try:
+            if proc is None:
+                self._process_owner.stop_socket(Path(endpoint))
+            else:
+                self._process_owner.stop(proc)
+                with self._watchers_lock:
+                    self._server_procs.pop(endpoint, None)
+        except ProcessCleanupError as exc:
+            errors.append(str(exc))
         return errors
+
+    def close_watchers(self) -> None:
+        with self._watchers_lock:
+            watchers = tuple(self._watchers.values())
+            self._watchers.clear()
+        for watcher in watchers:
+            watcher.stop()
 
     def retire(
         self, presence: Mapping[str, Any], *, kill_pane: bool = True
@@ -2638,17 +3080,19 @@ class CodexAdapter:
                 error_code=ErrorCode.REFUSED.value,
                 message="approval request was already resolved before response",
             )
+        # Codex resolves the request, and the agent continues, on its own thread.
+        raised_on = str(_request_thread(pending))
         start_idx = len(client.events)
         client.wire.send_json({"id": pending["id"], "result": {"decision": decision}})
-        resolved_idx = self._wait_request_resolved(client, thread_id, key, start_idx)
-        post_msg = self._capture_post_approval_message(client, thread_id, resolved_idx)
+        resolved_idx = self._wait_request_resolved(client, raised_on, key, start_idx)
+        post_msg = self._capture_post_approval_message(client, raised_on, resolved_idx)
         return AdapterResult(
             ok=True,
             status="resolved",
             payload={
                 "request_id": request_id,
                 "vendor_request_id": pending["id"],
-                "thread_id": thread_id,
+                "thread_id": raised_on,
                 "decision": decision,
                 "post_approval_message": post_msg,
             },

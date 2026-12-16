@@ -6,6 +6,7 @@ import os
 import shlex
 import subprocess
 from dataclasses import dataclass
+from functools import partial
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -16,6 +17,17 @@ type CommandRunner = Callable[[tuple[str, ...]], str]
 
 class TmuxError(RuntimeError):
     """Operational error invoking tmux."""
+
+
+class TmuxPaneGone(TmuxError):
+    """Tmux confirmed that a pane or its server is absent."""
+
+    def __init__(
+        self, message: str, *, server_pid: int | None = None, server_gone: bool = False
+    ):
+        super().__init__(message)
+        self.server_pid = server_pid
+        self.server_gone = server_gone
 
 
 class SpawnPolicyError(ValueError):
@@ -39,6 +51,15 @@ class PaneMembership:
     window_id: str
     pane_id: str
     pane_pid: int
+
+    def matches_presence(self, presence: Mapping[str, object]) -> bool:
+        """Compare the identity fields persisted for a participant."""
+        return (self.server_pid, self.window_id, self.pane_id, self.pane_pid) == (
+            presence["tmux_server_pid"],
+            presence["tmux_window"],
+            presence["tmux_pane"],
+            presence["pid"],
+        )
 
 
 def same_window_and_server(left: PaneMembership, right: PaneMembership) -> bool:
@@ -93,12 +114,53 @@ def validate_spawn_args(
             raise SpawnPolicyError("unauthorised bypass flag: agy --mode auto")
 
 
-def _default_runner(cmd: tuple[str, ...]) -> str:
-    completed = subprocess.run(cmd, capture_output=True, text=True, check=False)
+def _default_runner(cmd: tuple[str, ...], *, timeout: float | None = None) -> str:
+    completed = subprocess.run(
+        cmd, capture_output=True, text=True, check=False, timeout=timeout
+    )
     if completed.returncode != 0:
         msg = completed.stderr.strip() or f"tmux exited {completed.returncode}"
         raise TmuxError(msg)
     return completed.stdout
+
+
+def query_pane(pane_id: str, *, runner: CommandRunner | None = None) -> PaneMembership:
+    """Observe a pane, report confirmed absence, or raise an observation error."""
+    if not pane_id:
+        raise TmuxError("tmux pane is required")
+    run = runner if runner is not None else partial(_default_runner, timeout=0.4)
+    fmt = "#{pid}\t#{session_id}\t#{window_id}\t#{pane_id}\t#{pane_pid}"
+    try:
+        raw = run(("tmux", "display-message", "-p", "-t", pane_id, fmt)).rstrip("\n")
+    except TmuxError as exc:
+        message = str(exc)
+        if message == f"can't find pane: {pane_id}":
+            raise TmuxPaneGone(message) from exc
+        if message.startswith("no server running on ") or (
+            message.startswith("error connecting to ")
+            and message.endswith(" (No such file or directory)")
+        ):
+            raise TmuxPaneGone(message, server_gone=True) from exc
+        raise TmuxError(f"tmux could not observe pane {pane_id}: {message}") from exc
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise TmuxError(f"tmux could not observe pane {pane_id}: {exc}") from exc
+    try:
+        server, session, window, pane, pid = raw.split("\t")
+        server_pid = int(server)
+        # tmux 3.8 reports its own PID with empty target fields for a missing pane.
+        if server_pid > 0 and not any((session, window, pane, pid)):
+            raise TmuxPaneGone(
+                f"tmux server {server_pid} has no pane {pane_id}", server_pid=server_pid
+            )
+        membership = PaneMembership(server_pid, session, window, pane, int(pid))
+    except ValueError as exc:
+        raise TmuxError(f"unexpected tmux membership response: {raw!r}") from exc
+    if (
+        not all((session, window, pane))
+        or min(membership.server_pid, membership.pane_pid) <= 0
+    ):
+        raise TmuxError(f"incomplete tmux membership response: {raw!r}")
+    return membership
 
 
 _CANONICAL_ANTIGRAVITY_VARS: tuple[str, ...] = (
@@ -110,10 +172,10 @@ _CANONICAL_ANTIGRAVITY_VARS: tuple[str, ...] = (
 )
 
 
-def _build_env_command(
+def _env_command(
     command: Sequence[str],
     env: Mapping[str, str] | None,
-) -> str:
+) -> tuple[str, ...]:
     parts: list[str] = ["env"]
     scrubbed = scrub_antigravity_env(env if env is not None else os.environ)
     # Always unset canonical + any inherited ANTIGRAVITY_* vars inside the spawned pane.
@@ -127,7 +189,7 @@ def _build_env_command(
         for key, value in sorted(scrubbed.items()):
             parts.append(f"{key}={value}")
     parts.extend(command)
-    return " ".join(shlex.quote(part) for part in parts)
+    return tuple(parts)
 
 
 class TmuxController:
@@ -138,17 +200,8 @@ class TmuxController:
 
     def query_pane(self, pane_id: str) -> PaneMembership:
         """Query server PID, session, window, pane ID, and pane PID."""
-        fmt = "#{pid}\t#{session_id}\t#{window_id}\t#{pane_id}\t#{pane_pid}"
-        raw = self._run(("tmux", "display-message", "-p", "-t", pane_id, fmt)).strip()
-        fields = raw.split("\t")
-        if len(fields) != 5:
-            raise TmuxError(f"unexpected tmux membership response: {raw!r}")
-        return PaneMembership(
-            server_pid=int(fields[0]),
-            session_id=fields[1],
-            window_id=fields[2],
-            pane_id=fields[3],
-            pane_pid=int(fields[4]),
+        return query_pane(
+            pane_id, runner=None if self._run is _default_runner else self._run
         )
 
     def pane_exited(self, pane_id: str) -> bool:
@@ -163,6 +216,17 @@ class TmuxController:
         # tmux 3.8 renders both fields empty for an absent pane.
         return raw.rstrip("\n") in {"\t", f"{pane_id}\t1"}
 
+    def layout_workers(self, window: str, supervisor: str, worker: str) -> None:
+        panes = self._run(
+            ("tmux", "list-panes", "-t", window, "-F", "#{pane_id}")
+        ).splitlines()
+        if supervisor not in panes or worker not in panes or worker == supervisor:
+            return
+        if panes[0] != supervisor:
+            self._run(("tmux", "swap-pane", "-d", "-s", supervisor, "-t", panes[0]))
+        self._run(("tmux", "select-layout", "-t", window, "main-vertical"))
+        self._run(("tmux", "resize-pane", "-t", supervisor, "-x", "60%"))
+
     def split_window(
         self,
         target_window: str,
@@ -172,10 +236,13 @@ class TmuxController:
         harness: str,
         env: Mapping[str, str] | None = None,
         allow_agy_auto: bool = False,
+        exec_in_pane: bool = False,
     ) -> str:
         """Split a new pane in target_window after enforcing spawn policy."""
         validate_spawn_args(harness, command, allow_agy_auto=allow_agy_auto)
-        shell_cmd = _build_env_command(command, env)
+        argv = _env_command(command, env)
+        # Multiple command arguments make tmux exec directly, bypassing the login shell.
+        pane_command = argv if exec_in_pane else (shlex.join(argv),)
         return self._run(
             (
                 "tmux",
@@ -188,7 +255,7 @@ class TmuxController:
                 target_window,
                 "-c",
                 cwd,
-                shell_cmd,
+                *pane_command,
             )
         ).strip()
 
@@ -204,7 +271,7 @@ class TmuxController:
     ) -> None:
         """Respawn an existing pane with a fresh session after spawn policy check."""
         validate_spawn_args(harness, command, allow_agy_auto=allow_agy_auto)
-        shell_cmd = _build_env_command(command, env)
+        shell_cmd = shlex.join(_env_command(command, env))
         self._run(("tmux", "respawn-pane", "-k", "-t", pane_id, "-c", cwd, shell_cmd))
 
     def kill_pane(self, pane_id: str) -> None:

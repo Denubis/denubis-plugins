@@ -15,15 +15,20 @@ correlation under a shared daemon. On `SessionStart`, registers standalone or
 
 from __future__ import annotations
 
+import importlib
 import json
 import os
 import socket
-import subprocess
 import sys
 import tempfile
 import uuid
 from pathlib import Path
 from typing import Any
+
+_PLUGIN_SRC = str(Path(__file__).resolve().parents[1] / "src")
+if _PLUGIN_SRC not in sys.path:
+    sys.path.insert(0, _PLUGIN_SRC)
+_tmux = importlib.import_module("denubis_supervision.tmux")
 
 _CONNECT_TIMEOUT = 0.35
 _IO_TIMEOUT = 0.45
@@ -103,53 +108,28 @@ def _read_stdin_payload() -> dict[str, Any] | None:
     return parsed if isinstance(parsed, dict) else None
 
 
-def _resolve_tmux_context() -> tuple[int, str, str]:
-    pane = os.environ.get("TMUX_PANE", "")
-    if pane:
-        try:
-            proc = subprocess.run(
-                [
-                    "tmux",
-                    "display-message",
-                    "-p",
-                    "-t",
-                    pane,
-                    "#{pid}\t#{window_id}\t#{pane_id}",
-                ],
-                capture_output=True,
-                text=True,
-                timeout=0.3,
-                check=False,
-            )
-            if proc.returncode == 0:
-                parts = proc.stdout.strip().split("\t")
-                if len(parts) == 3:
-                    return int(parts[0]), parts[1], parts[2]
-        except OSError, ValueError, subprocess.SubprocessError:
-            pass
-    return max(os.getppid(), 1), "@0", pane or "%0"
-
-
 def _handle_session_start(payload: dict[str, Any], session_id: str) -> None:
     codex_socket = os.environ.get("DENUBIS_CODEX_SOCKET")
-    if codex_socket or os.environ.get("TMUX_PANE"):
-        server_pid, window_id, pane_id = _resolve_tmux_context()
-        cwd = payload.get("cwd") or str(Path.cwd())
-        _send_ndjson_once(
-            "register_presence",
-            {
-                "harness": "codex",
-                "vendor_session_id": session_id,
-                "project_realpath": os.path.realpath(str(cwd)),
-                "tmux_server_pid": server_pid,
-                "tmux_window": window_id,
-                "tmux_pane": pane_id,
-                "pid": max(os.getppid(), 1),
-                "endpoint_kind": "codex_rpc" if codex_socket else "none",
-                "endpoint_addr": codex_socket,
-                "capabilities": list(_CODEX_CAPABILITIES),
-            },
-        )
+    try:
+        membership = _tmux.query_pane(os.environ.get("TMUX_PANE", ""))
+    except _tmux.TmuxError:
+        return
+    cwd = payload.get("cwd") or str(Path.cwd())
+    _send_ndjson_once(
+        "register_presence",
+        {
+            "harness": "codex",
+            "vendor_session_id": session_id,
+            "project_realpath": os.path.realpath(str(cwd)),
+            "tmux_server_pid": membership.server_pid,
+            "tmux_window": membership.window_id,
+            "tmux_pane": membership.pane_id,
+            "pid": membership.pane_pid,
+            "endpoint_kind": "codex_rpc" if codex_socket else "none",
+            "endpoint_addr": codex_socket,
+            "capabilities": list(_CODEX_CAPABILITIES),
+        },
+    )
 
 
 def _build_event_params(

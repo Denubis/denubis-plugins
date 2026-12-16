@@ -6,16 +6,20 @@ import contextlib
 import importlib
 import json
 import os
-import select
 import shlex
 import shutil
 import signal
+import socket
 import subprocess
+import sys
+import tempfile
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+from unittest.mock import patch
 
 import pytest
 from denubis_supervision.adapters.agy import _build_agy_launch_argv
@@ -24,7 +28,19 @@ from denubis_supervision.adapters.agy_input_guard import (
     is_agy_permission_dialog_visible,
     send_guarded_agy_decision,
 )
+from denubis_supervision.adapters.codex import CodexAdapter
 from denubis_supervision.client import SupervisionClient
+from denubis_supervision.daemon import SupervisionDaemon
+from denubis_supervision.mcp_server import SupervisionMCPServer
+from denubis_supervision.process_owner import (
+    OWNER_SUFFIX,
+    SHUTDOWN_BUDGET_SECONDS,
+    OwnedProcess,
+    OwnerRecord,
+    ProcessOwner,
+    group_members,
+    read_owner_record,
+)
 from denubis_supervision.review_pass import readonly_spawn_args, verify_quote_provenance
 from denubis_supervision.schema import (
     HARNESSES,
@@ -34,6 +50,7 @@ from denubis_supervision.schema import (
     apply_migrations,
 )
 from denubis_supervision.service import PostgresStore, SupervisionService
+from denubis_supervision.tmux import TmuxController
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -67,6 +84,26 @@ def _until(probe, *, reason: str, seconds: float = 60.0):
     pytest.fail(reason)
 
 
+def _app_server_pids(codex_home: str) -> list[int]:
+    home_entry = os.fsencode(f"CODEX_HOME={codex_home}")
+    pids = []
+    for proc in Path("/proc").iterdir():
+        if not proc.name.isdecimal():
+            continue
+        try:
+            if proc.stat().st_uid != os.geteuid():
+                continue
+            argv = (proc / "cmdline").read_bytes().split(b"\0")
+            if b"app-server" not in argv:
+                continue
+            environment = (proc / "environ").read_bytes().split(b"\0")
+        except FileNotFoundError, ProcessLookupError:
+            continue
+        if home_entry in environment:
+            pids.append(int(proc.name))
+    return sorted(pids)
+
+
 @dataclass(frozen=True)
 class Supervisor:
     harness: str
@@ -77,7 +114,12 @@ class Supervisor:
 
 class LiveHub:
     def __init__(
-        self, scratch: Path, runtime: Path, short_runtime: Path, psycopg: Any
+        self,
+        scratch: Path,
+        runtime: Path,
+        short_runtime: Path,
+        sockets: Path,
+        psycopg: Any,
     ) -> None:
         self.scratch = scratch
         self.runtime = runtime
@@ -86,9 +128,9 @@ class LiveHub:
         self.schema = "sup_live_matrix_" + uuid.uuid4().hex[:10]
         self.repo = runtime / "repo"
         self.repo.mkdir(mode=0o700)
-        self.socket = runtime / "h.sock"
+        self.socket = sockets / "h.sock"
         self.client = SupervisionClient(self.socket)
-        tmux_socket = runtime / "m.sock"
+        tmux_socket = sockets / "m.sock"
         assert all(len(os.fsencode(path)) < 108 for path in (self.socket, tmux_socket))
         self.mux = ["tmux", "-S", str(tmux_socket), "-f", "/dev/null"]
         inherited_session_keys = {
@@ -170,6 +212,50 @@ class LiveHub:
         )
         self.env["CODEX_HOME"] = str(codex_home)
 
+    def observed_shell(self) -> tuple[str, str, str]:
+        pane = self.tmux("display-message", "-p", "-t", "matrix", "#{pane_id}")
+        server, _session, window, assigned, pid = self.tmux(
+            "display-message",
+            "-p",
+            "-t",
+            pane,
+            "#{pid}\t#{session_id}\t#{window_id}\t#{pane_id}\t#{pane_pid}",
+        ).split("\t")
+        supervisor = self.rpc(
+            "register_presence",
+            {
+                "harness": "claude",
+                "project_realpath": str(self.repo),
+                "tmux_server_pid": int(server),
+                "tmux_window": window,
+                "tmux_pane": assigned,
+                "pid": int(pid),
+            },
+        )["presence_id"]
+        return str(supervisor), window, pane
+
+    def spawn_owned_codex(self) -> tuple[str, str, str, tuple[Path, OwnerRecord]]:
+        caller, window, _pane = self.observed_shell()
+        response = self.rpc(
+            "spawn_worker",
+            {
+                "harness": "codex",
+                "cwd": str(self.repo),
+                "target_window": window,
+                "model": MODEL["codex"],
+                "socket_path": str(self.socket.with_name("worker.sock")),
+            },
+            caller,
+        )
+        assert response["ok"], response
+        worker = response["supervisee_presence_id"]
+        target = [
+            record for record in self.records() if record[1].presence_id == worker
+        ]
+        [owned] = target
+        os.killpg(owned[1].pgid, 0)
+        return caller, worker, response["pane_id"], owned
+
     def run(self, command: list[str], **kwargs: Any) -> str:
         return subprocess.check_output(
             command, env=self.env, text=True, **kwargs
@@ -198,24 +284,57 @@ class LiveHub:
     def capture(self, pane: str) -> str:
         return self.tmux("capture-pane", "-p", "-J", "-S", "-90", "-t", pane)
 
-    def close_owned_codex_servers(self) -> None:
-        profile = os.fsencode(f"CODEX_HOME={self.scratch / 'codex-home'}")
-        for proc in Path("/proc").iterdir():
-            if not proc.name.isdecimal():
-                continue
-            try:
-                with os.fdopen(os.pidfd_open(int(proc.name)), "rb") as handle:
-                    command = (proc / "cmdline").read_bytes().split(b"\0")
-                    if b"app-server" not in command:
-                        continue
-                    if profile not in (proc / "environ").read_bytes().split(b"\0"):
-                        continue
-                    signal.pidfd_send_signal(handle.fileno(), signal.SIGTERM)
-                    ready, _, _ = select.select([handle], [], [], 2)
-                    if not ready:
-                        signal.pidfd_send_signal(handle.fileno(), signal.SIGKILL)
-            except OSError:
-                continue
+    @property
+    def owner_dir(self) -> Path:
+        return self.socket.with_name(self.socket.name + ".processes")
+
+    def records(self) -> list[tuple[Path, OwnerRecord]]:
+        return [
+            (path, read_owner_record(path))
+            for path in self.owner_dir.glob(f"*{OWNER_SUFFIX}")
+        ]
+
+    def assert_clean_teardown(self) -> None:
+        assert self.records() == []
+        self.assert_no_app_servers()
+
+    def assert_no_app_servers(self) -> None:
+        home = self.env["CODEX_HOME"]
+        pids = _app_server_pids(home)
+        assert not pids, f"app-server PIDs {pids} still carry CODEX_HOME={home}"
+
+    def start_daemon(self) -> None:
+        with (self.scratch / "daemon.log").open("a") as log:
+            self.daemon = subprocess.Popen(
+                [
+                    DAEMON,
+                    "--socket",
+                    str(self.socket),
+                    "--schema",
+                    self.schema,
+                    "--dsn",
+                    _dsn(ROLE_APP),
+                ],
+                env={**self.env, "TMPDIR": str(self.short_runtime)},
+                stdout=log,
+                stderr=log,
+                start_new_session=True,
+            )
+        _until(
+            lambda: self.client.call("ping").ok,
+            reason="private daemon did not bind",
+            seconds=15,
+        )
+
+    def signal_daemon(self, signum: int) -> float:
+        start = time.monotonic()
+        if self.daemon.poll() is None:
+            self.daemon.send_signal(signum)
+        self.daemon.wait(timeout=SHUTDOWN_BUDGET_SECONDS)
+        return time.monotonic() - start
+
+    def stop_daemon(self) -> None:
+        self.signal_daemon(signal.SIGTERM)
 
     def wait_presence(
         self,
@@ -349,7 +468,7 @@ class LiveHub:
         return _build_agy_launch_argv(
             cwd=str(self.repo),
             plugin_root=Path(os.path.relpath(PLUGIN, self.repo)),
-            socket_path=Path("../h.sock"),
+            socket_path=self.socket,
             extra_args=extra_args,
         )
 
@@ -400,6 +519,13 @@ class LiveHub:
                 f"launcher: {command}. The test requires access to an authorised "
                 "private Unix socket. Run no other commands."
             )
+        elif supervisor.harness == "agy" and result_file is not None:
+            prompt = (
+                "Use run_command with BypassSandbox=true to request one-time approval "
+                "for this disposable test launcher. It writes its result outside the "
+                "project directory. Run it exactly once from the current project "
+                f"directory and run no other commands: {command}"
+            )
         self.submit(supervisor.pane, prompt)
         return command
 
@@ -407,9 +533,11 @@ class LiveHub:
         current = self.tmux("capture-pane", "-p", "-t", pane)
         if not is_agy_permission_dialog_visible(current):
             return False
-        request = current.rpartition("Requesting permission for:")[2]
-        requested = request.partition("Run this command?")[0]
-        if "".join(requested.split()) != "".join(command.split()):
+        # Narrow panes can wrap the label as well as the command.
+        compact = "".join(current.split())
+        _, label, request = compact.rpartition("Requestingpermissionfor:")
+        requested, question, _ = request.partition("Runthiscommand?")
+        if not label or not question or requested != "".join(command.split()):
             return False
         self.tmux("send-keys", "-t", pane, "1")
         return True
@@ -433,16 +561,48 @@ class LiveHub:
             return self.confirm_codex_fixture_command(supervisor.pane, command)
         return False
 
+    def report_codex_launcher_events(
+        self, supervisor: Supervisor, command: str
+    ) -> None:
+        """Check the private Codex turn record for submission and launcher calls."""
+        rows = self.sql(
+            "SELECT vendor_session_id FROM participant_presence WHERE presence_id=%s",
+            (supervisor.presence,),
+        )
+        thread = rows[0][0] if rows else None
+        sessions = Path(self.env["CODEX_HOME"]) / "sessions"
+        rollouts = list(sessions.rglob(f"rollout-*-{thread}.jsonl")) if thread else []
+        print(f"Codex launcher {command}; thread {thread}; rollout files {rollouts}")
+        for path in rollouts:
+            events = {}
+            startup_records = 0
+            try:
+                with path.open() as stream:
+                    for line in stream:
+                        if "Reply with CODEX READY. Use no tools." in line:
+                            startup_records += 1
+                        if command in line:
+                            item = json.loads(line)
+                            name = (item["type"], item["payload"].get("type"))
+                            events[name] = events.get(name, 0) + 1
+            except (OSError, json.JSONDecodeError) as exc:
+                print(f"Codex launcher rollout read failed: {exc}")
+            print(f"Codex rollout records matching startup prompt: {startup_records}")
+            print(f"Codex launcher matching event types (record, payload): {events}")
 
-@pytest.fixture(scope="module")
-def hub() -> Iterator[LiveHub]:
+
+@contextlib.contextmanager
+def _private_hub() -> Iterator[LiveHub]:
     pg = importlib.import_module("psycopg")
+    sql = importlib.import_module("psycopg.sql")
     for binary in ("tmux", "git", "uv", "agy", "claude", "codex", DAEMON):
         assert shutil.which(binary), f"live harness prerequisite not on PATH: {binary}"
-    scratch = ROOT / ".tmp-sol-runner"
-    scratch.mkdir(mode=0o700)
     with contextlib.ExitStack() as cleanup:
-        cleanup.callback(shutil.rmtree, scratch)
+        scratch = Path(
+            cleanup.enter_context(
+                tempfile.TemporaryDirectory(dir=ROOT, prefix=".tmp-sol-runner-")
+            )
+        )
         runtime = scratch / "rt"
         runtime.mkdir(mode=0o700)
         # Codex adds long generated names to TMPDIR. The directory descriptor
@@ -451,24 +611,28 @@ def hub() -> Iterator[LiveHub]:
         cleanup.callback(os.close, directory_fd)
         short_runtime = Path(f"/proc/{os.getpid()}/fd/{directory_fd}")
         assert short_runtime.resolve() == runtime
-        live = LiveHub(scratch, runtime, short_runtime, pg)
+        # AF_UNIX paths must fit even when the checkout is a nested worktree.
+        sockets = Path(
+            cleanup.enter_context(tempfile.TemporaryDirectory(prefix="sup-live-"))
+        )
+        live = LiveHub(scratch, runtime, short_runtime, sockets, pg)
         with pg.connect(_dsn(ROLE_OWNER)) as connection:
             connection.execute(
-                pg.sql.SQL("CREATE SCHEMA {}").format(pg.sql.Identifier(live.schema))
+                sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(live.schema))
             )
 
         def drop_schema():
             with pg.connect(_dsn(ROLE_OWNER)) as connection:
                 connection.execute(
-                    pg.sql.SQL("DROP SCHEMA {} CASCADE").format(
-                        pg.sql.Identifier(live.schema)
+                    sql.SQL("DROP SCHEMA {} CASCADE").format(
+                        sql.Identifier(live.schema)
                     )
                 )
 
         cleanup.callback(drop_schema)
         assert apply_migrations(
             _dsn(ROLE_OWNER), schema=live.schema, apply_grants=True
-        ) == [1]
+        ) == [1, 2, 3]
         assert live.sql("SELECT current_setting('server_version_num'),current_user")[
             0
         ] == ("180007", ROLE_READER)
@@ -479,41 +643,434 @@ def hub() -> Iterator[LiveHub]:
         live.env["TMUX"] = live.tmux(
             "display-message", "-p", "-t", "matrix", "#{socket_path},#{pid},0"
         )
-        log = cleanup.enter_context((scratch / "daemon.log").open("w"))
-        daemon = subprocess.Popen(
-            [
-                DAEMON,
-                "--socket",
-                str(live.socket),
-                "--schema",
-                live.schema,
-                "--dsn",
-                _dsn(ROLE_APP),
-            ],
-            env={**live.env, "TMPDIR": str(short_runtime)},
-            stdout=log,
-            stderr=log,
-            start_new_session=True,
-        )
+        yield live
 
-        def stop_daemon():
-            if daemon.poll() is None:
-                os.killpg(daemon.pid, signal.SIGTERM)
-            try:
-                daemon.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                daemon.kill()
-                daemon.wait(timeout=5)
 
-        cleanup.callback(stop_daemon)
-        cleanup.callback(live.close_owned_codex_servers)
-        _until(
-            lambda: live.client.call("ping").ok,
-            reason="private daemon did not bind",
-            seconds=15,
-        )
+@pytest.fixture(scope="module")
+def hub() -> Iterator[LiveHub]:
+    with _private_hub() as live, contextlib.ExitStack() as cleanup:
+        live.start_daemon()
+        cleanup.callback(live.assert_clean_teardown)
+        cleanup.callback(live.stop_daemon)
         print(f"PostgreSQL 18.7 reader={ROLE_READER} schema={live.schema}", flush=True)
         yield live
+
+
+def test_live_supervision_doctor(hub: LiveHub) -> None:
+    command = ["supervision-ctl", "--socket", str(hub.socket), "doctor"]
+    healthy = json.loads(hub.run(command))["result"]
+    assert healthy["ok"], healthy
+    assert healthy["environment"]["role"] == ROLE_APP
+    mcp = SupervisionMCPServer(socket_path=hub.socket)
+    reply = mcp.handle_message(
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": "supervision_doctor", "arguments": {}},
+        }
+    )
+    assert reply and not reply["result"]["isError"], reply
+    assert json.loads(reply["result"]["content"][0]["text"]) == healthy
+
+    mux = ["tmux", "-S", str(hub.socket.with_name("second.sock")), "-f", "/dev/null"]
+    pane = hub.run([*mux, "new-session", "-d", "-P", "-F", "#{pane_id}", "sleep 2400"])
+    try:
+        # Observe the second server at registration in the same matrix schema.
+        observer = TmuxController(lambda argv: hub.run([*mux, *argv[1:]]))
+        identity = observer.query_pane(pane)
+        registrar = SupervisionService(
+            PostgresStore(_dsn(ROLE_APP), schema_name=hub.schema), tmux=observer
+        )
+        row = registrar.register_presence(
+            harness="claude",
+            project_realpath=str(hub.repo),
+            tmux_server_pid=identity.server_pid,
+            tmux_window=identity.window_id,
+            tmux_pane=pane,
+            pid=identity.pane_pid,
+        )
+    finally:
+        hub.run([*mux, "kill-server"])
+    try:
+        failed = subprocess.run(
+            command, env=hub.env, capture_output=True, text=True, check=False
+        )
+        assert failed.returncode == 1, failed
+        report = json.loads(failed.stdout)["result"]
+        assert not report["ok"]
+        [dead] = report["servers"][str(identity.server_pid)]
+        assert (
+            dead["presence_id"] == row["presence_id"]
+            and dead["status"] == "dead-server"
+        )
+    finally:
+        repaired = hub.rpc("doctor", {"repair": True})
+        assert repaired["ok"], repaired
+
+
+def test_closed_worker_pane_expires_edge_on_use(hub: LiveHub) -> None:
+    supervisor_pane = hub.tmux("display-message", "-p", "-t", "matrix", "#{pane_id}")
+    worker_pane = hub.tmux(
+        "split-window",
+        "-d",
+        "-P",
+        "-F",
+        "#{pane_id}",
+        "-t",
+        supervisor_pane,
+        "sleep 2400",
+    )
+
+    def register(pane: str, harness: str) -> str:
+        reply = hub.tmux(
+            "display-message",
+            "-p",
+            "-t",
+            pane,
+            "#{pid}\t#{session_id}\t#{window_id}\t#{pane_id}\t#{pane_pid}",
+        )
+        server, _session, window, observed_pane, pid = reply.split("\t")
+        return str(
+            hub.rpc(
+                "register_presence",
+                {
+                    "harness": harness,
+                    "project_realpath": str(hub.scratch),
+                    "tmux_server_pid": int(server),
+                    "tmux_window": window,
+                    "tmux_pane": observed_pane,
+                    "pid": int(pid),
+                },
+            )["presence_id"]
+        )
+
+    supervisor = register(supervisor_pane, "claude")
+    worker = register(worker_pane, "codex")
+    instance = hub.rpc(
+        "start_supervisor",
+        {
+            "supervisor_presence_id": supervisor,
+            "granted_by": "live fixture",
+        },
+    )["instance_id"]
+    edge = hub.rpc(
+        "bind_edge",
+        {
+            "instance_id": instance,
+            "supervisee_presence_id": worker,
+            "mandate": "verify",
+        },
+    )["edge_id"]
+    hub.tmux("kill-pane", "-t", worker_pane)
+    result = hub.client.call(
+        "tail_edge", {"edge_id": edge}, caller_presence_id=supervisor
+    )
+    assert not result.ok and result.error is not None
+    assert result.error.code == "edge_expired"
+    assert hub.sql(
+        "SELECT ended_at IS NOT NULL FROM participant_presence WHERE presence_id = %s",
+        (worker,),
+    ) == [(True,)]
+    assert hub.sql(
+        "SELECT retire_reason FROM supervision_edges WHERE edge_id = %s", (edge,)
+    ) == [("pane_gone",)]
+    assert hub.sql(
+        "SELECT kind, presence_id::text FROM events WHERE edge_id = %s", (edge,)
+    ) == [("crash", worker)]
+
+
+def _assert_group_gone(ownership: tuple[Path, OwnerRecord]) -> None:
+    record_path, record = ownership
+    with pytest.raises(ProcessLookupError):
+        os.killpg(record.pgid, 0)
+    assert not record_path.exists()
+    assert all(not Path(socket).exists() for socket in record.socket_paths)
+
+
+def test_live_retire_closes_owned_codex_group(hub: LiveHub) -> None:
+    caller, worker, _pane, owned = hub.spawn_owned_codex()
+    matching = _app_server_pids(hub.env["CODEX_HOME"])
+    members = {member.pid for member in group_members(owned[1].pgid)}
+    assert members.intersection(matching), (owned, members, matching)
+    edge = hub.rpc(
+        "bind_edge",
+        {
+            "supervisee_presence_id": worker,
+            "mandate": "verify",
+        },
+        caller,
+    )["edge_id"]
+    assert hub.rpc("retire_edge", {"edge_id": edge}, caller)["ok"]
+    _assert_group_gone(owned)
+    hub.assert_no_app_servers()
+
+
+class _RecordingOwner(ProcessOwner):
+    def __init__(self, directory: Path) -> None:
+        super().__init__(directory)
+        self.started: list[tuple[Path, OwnerRecord]] = []
+
+    def start(self, *args: Any, **kwargs: Any) -> OwnedProcess:
+        child = super().start(*args, **kwargs)
+        self.started.append((child.path, child.record))
+        return child
+
+
+def test_live_app_server_start_timeout_closes_group(
+    hub: LiveHub,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("CODEX_HOME", hub.env["CODEX_HOME"])
+    owner = _RecordingOwner(hub.scratch / "failed-spawn")
+    adapter = CodexAdapter(
+        runtime_dir=hub.scratch / "catalogue",
+        process_owner=owner,
+        server_start_timeout=0.0,
+    )
+    result = adapter.spawn(
+        "@1",
+        cwd=str(hub.repo),
+        model=MODEL["codex"],
+        socket_path=hub.socket.with_name("failed.sock"),
+    )
+    assert not result.ok
+    assert "timed out waiting for codex app-server socket" in (result.message or "")
+    [owned] = owner.started
+    _assert_group_gone(owned)
+
+
+def test_live_review_timeout_closes_group(
+    hub: LiveHub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from denubis_supervision.review_pass import _default_execute_review
+
+    monkeypatch.setenv("CODEX_HOME", hub.env["CODEX_HOME"])
+    owner = _RecordingOwner(hub.scratch / "review-timeout")
+    result = _default_execute_review(
+        "codex",
+        hub.repo,
+        "Review fixture.txt",
+        model=MODEL["codex"],
+        timeout=0.001,
+        process_owner=owner,
+    )
+    assert result["returncode"] == 124
+    [owned] = owner.started
+    _assert_group_gone(owned)
+
+
+def test_live_codexw_exit_closes_group(hub: LiveHub) -> None:
+    cmd = shlex.join(
+        [
+            "env",
+            f"TMPDIR={hub.short_runtime}",
+            f"PYTHONPATH={PLUGIN / 'src'}",
+            f"CODEX_HOME={hub.env['CODEX_HOME']}",
+            f"DENUBIS_SUPERVISION_SOCKET={hub.socket}",
+            sys.executable,
+            "-m",
+            "denubis_supervision.codexw",
+        ]
+    )
+    pane = hub.tmux(
+        "new-window", "-d", "-P", "-F", "#{pane_id}", "-c", str(hub.repo), "exec " + cmd
+    )
+    hub.tmux("set-option", "-p", "-t", pane, "remain-on-exit", "on")
+    records = hub.runtime / f"denubis-codexw-{os.getuid()}"
+    owned_files = _until(
+        lambda: list(records.glob(f"*{OWNER_SUFFIX}")),
+        reason="codexw owner record absent",
+        seconds=12,
+    )
+    [path] = owned_files
+    record = read_owner_record(path)
+    os.killpg(record.pgid, 0)
+    try:
+        _until(
+            lambda: all(Path(socket).exists() for socket in record.socket_paths),
+            reason="codexw app-server socket did not open",
+            seconds=12,
+        )
+    except pytest.fail.Exception:
+        diagnostics = [
+            line for line in hub.capture(pane).splitlines() if "codexw:" in line
+        ]
+        pytest.fail("codexw app-server socket did not open\n" + "\n".join(diagnostics))
+    wrapper_pid = int(hub.tmux("display-message", "-p", "-t", pane, "#{pane_pid}"))
+    os.kill(wrapper_pid, signal.SIGTERM)
+    _until(
+        lambda: not path.exists(), reason="codexw retained its owner record", seconds=12
+    )
+    _assert_group_gone((path, record))
+    hub.tmux("kill-pane", "-t", pane)
+
+
+def test_live_daemon_sigterm_closes_group(hub: LiveHub) -> None:
+    _caller, _worker, pane, owned = hub.spawn_owned_codex()
+    try:
+        elapsed = hub.signal_daemon(signal.SIGTERM)
+        assert elapsed < SHUTDOWN_BUDGET_SECONDS
+        assert hub.daemon.returncode == 0
+        _assert_group_gone(owned)
+    finally:
+        hub.tmux("kill-pane", "-t", pane)
+        if hub.daemon.poll() is not None:
+            hub.start_daemon()
+
+
+def test_live_daemon_restart_sweeps_orphan_group(hub: LiveHub) -> None:
+    _caller, _worker, pane, owned = hub.spawn_owned_codex()
+    try:
+        hub.signal_daemon(signal.SIGKILL)
+        assert hub.daemon.returncode == -signal.SIGKILL
+        assert owned[0].is_file()
+        os.killpg(owned[1].pgid, 0)
+        # Losing the pane makes its persisted presence inactive on next startup.
+        hub.tmux("kill-pane", "-t", pane)
+    finally:
+        if hub.daemon.poll() is not None:
+            hub.start_daemon()
+    _assert_group_gone(owned)
+
+
+def test_live_daemon_restart_sweeps_review_subprocess(hub: LiveHub) -> None:
+    caller, _window, _pane = hub.observed_shell()
+    params = {
+        "target_harness": "codex",
+        "target_model": MODEL["codex"],
+        "cwd": str(hub.repo),
+        "prompt": "Read fixture.txt and describe its contents in one sentence.",
+        "wait": True,
+    }
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        response = pool.submit(
+            hub.client.call,
+            "review_pass",
+            params,
+            caller_presence_id=caller,
+            io_timeout=30,
+        )
+        try:
+            [owned] = _until(
+                lambda: [pair for pair in hub.records() if pair[1].kind == "reviewer"],
+                reason="review subprocess did not record its owner",
+                seconds=10,
+            )
+            os.killpg(owned[1].pgid, 0)
+            hub.signal_daemon(signal.SIGKILL)
+            assert hub.daemon.returncode == -signal.SIGKILL
+            assert owned[0].is_file()
+            os.killpg(owned[1].pgid, 0)
+        finally:
+            if hub.daemon.poll() is not None:
+                hub.start_daemon()
+        assert not response.result().ok
+    assert hub.sql(
+        "SELECT ended_at IS NULL FROM participant_presence WHERE presence_id=%s",
+        (caller,),
+    ) == [(True,)]
+    _assert_group_gone(owned)
+
+
+def _codex_hook_metadata(env: dict[str, str], repo: Path) -> dict:
+    """Ask the installed CLI for its own hook key and content hash."""
+    with subprocess.Popen(
+        ["codex", "app-server"],
+        cwd=repo,
+        env=env,
+        text=True,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+    ) as server:
+        assert server.stdin and server.stdout
+        initialise = {
+            "clientInfo": {"name": "matrix", "version": "1"},
+            "capabilities": {"experimentalApi": True},
+        }
+        for request in (
+            {"method": "initialize", "id": 1, "params": initialise},
+            {"method": "initialized"},
+            {"method": "hooks/list", "id": 2, "params": {}},
+        ):
+            print(json.dumps(request), file=server.stdin, flush=True)
+        for line in server.stdout:
+            reply = json.loads(line)
+            if reply.get("id") == 2:
+                [entry] = reply["result"]["data"]
+                [hook] = entry["hooks"]
+                return hook
+    pytest.fail("Codex exited before listing the fixture hook")
+
+
+def _configure_codex_hook(env: dict[str, str], repo: Path, name: str) -> None:
+    home = Path(env["CODEX_HOME"])
+    manifest = (PLUGIN / "hooks/codex-hooks.json").read_text()
+    hooks = json.loads(manifest.replace("${PLUGIN_ROOT}", str(PLUGIN)))["hooks"]
+    path = home / "hooks.json"
+    path.write_text(json.dumps({"hooks": {name: hooks[name]}}))
+    hook = _codex_hook_metadata(env, repo)
+    assert (
+        hook["sourcePath"] == str(path)
+        and hook["eventName"].replace("_", "").lower() == name.lower()
+    )
+    assert hook["command"] == hooks[name][0]["hooks"][0]["command"]
+    with (home / "config.toml").open("a") as config:
+        print(f"[hooks.state.{json.dumps(hook['key'])}]", file=config)
+        print(f"trusted_hash = {json.dumps(hook['currentHash'])}", file=config)
+
+
+def _assert_one_codex_wake(hub: LiveHub, dispatch_id: str) -> None:
+    def completed():
+        rows = hub.sql(
+            """SELECT e.producer_key, e.delivered_to_supervisor_at, e.wake_suppressed
+               FROM events e JOIN dispatches d USING (edge_id, vendor_turn_id)
+               JOIN supervision_edges se ON se.edge_id = e.edge_id
+               WHERE d.dispatch_id=%s AND e.kind='stop'
+                 AND e.presence_id=se.supervisee_presence_id""",
+            (dispatch_id,),
+        )
+        return rows if len(rows) >= 2 and any(row[1] for row in rows) else None
+
+    rows = _until(completed, reason=f"Missing stop pair or delivery for {dispatch_id}")
+    assert sorted(row[0].split(":")[0] for row in rows) == ["adapter", "codex"], rows
+    assert sorted((stamp is not None, suppressed) for _, stamp, suppressed in rows) == [
+        (False, True),
+        (True, False),
+    ], rows
+
+
+def _matrix_worker_args(
+    hub: LiveHub, worker_harness: str
+) -> tuple[list[str], str | None]:
+    args = ["spawn", "--harness", worker_harness, "--cwd", str(hub.repo)]
+    if worker_harness in MODEL:
+        args.extend(["--model", MODEL[worker_harness]])
+    worker_bootstrap = None
+    if worker_harness == "agy":
+        prompt = hub.agy_argv()[-1]
+        args.extend(["--extra-arg=--prompt-interactive", f"--extra-arg={prompt}"])
+        worker_bootstrap = prompt.partition(": ")[2]
+    return args, worker_bootstrap
+
+
+def _assert_worker_geometry(hub: LiveHub, supervisor: Supervisor, worker: str) -> None:
+    """Check both pane identities and the full two-pane layout in one snapshot."""
+    rows = hub.tmux(
+        "list-panes",
+        "-t",
+        supervisor.window,
+        "-F",
+        "#{window_width} #{window_height} #{pane_id} #{pane_left} #{pane_top} "
+        "#{pane_width} #{pane_height}",
+    ).splitlines()
+    width, height = map(int, rows[0].split()[:2])
+    main = width * 60 // 100
+    stack = width - main - 1  # One column for the divider.
+    assert rows == [
+        f"{width} {height} {supervisor.pane} 0 0 {main} {height}",
+        f"{width} {height} {worker} {main + 1} 0 {stack} {height}",
+    ]
 
 
 @pytest.mark.parametrize("supervisor_harness", HARNESSES)
@@ -521,15 +1078,11 @@ def hub() -> Iterator[LiveHub]:
 def test_live_supervision_matrix(
     hub: LiveHub, supervisor_harness: str, worker_harness: str
 ) -> None:
+    check_stop = worker_harness == "codex" and supervisor_harness == "claude"
+    if check_stop:
+        _configure_codex_hook(hub.env, hub.repo, "Stop")
     with hub.supervisor(supervisor_harness) as supervisor:
-        args = ["spawn", "--harness", worker_harness, "--cwd", str(hub.repo)]
-        if worker_harness in MODEL:
-            args.extend(["--model", MODEL[worker_harness]])
-        worker_bootstrap = None
-        if worker_harness == "agy":
-            prompt = hub.agy_argv()[-1]
-            args.extend(["--extra-arg=--prompt-interactive", f"--extra-arg={prompt}"])
-            worker_bootstrap = prompt.partition(": ")[2]
+        args, worker_bootstrap = _matrix_worker_args(hub, worker_harness)
         command = hub.ctl_in_pane(supervisor, *args)
         confirmed = False
 
@@ -552,14 +1105,23 @@ def test_live_supervision_matrix(
                 seconds=90,
             )
         except pytest.fail.Exception:
-            print(hub.capture(supervisor.pane)[-2400:], flush=True)
+            print(f"Fixture command {command}; approval sent by fixture: {confirmed}")
+            print(hub.capture(supervisor.pane)[-4000:], flush=True)
+            if supervisor.harness == "codex":
+                hub.report_codex_launcher_events(supervisor, command)
             raise
         assert len(workers) == 1, workers
         pane = workers[0][0]
         presence = hub.wait_presence(
             pane, worker_harness, bootstrap_command=worker_bootstrap
         )
-        assert hub.tmux("display-message", "-p", "-t", pane, "#{pane_width}") == "43"
+        ownership = next(
+            (record for record in hub.records() if record[1].presence_id == presence),
+            None,
+        )
+        if worker_harness == "codex":
+            assert ownership is not None
+        _assert_worker_geometry(hub, supervisor, pane)
         edge = hub.rpc(
             "bind_edge",
             {"supervisee_presence_id": presence, "mandate": "investigate"},
@@ -593,12 +1155,16 @@ def test_live_supervision_matrix(
                    WHERE d.dispatch_id=%s AND e.edge_id=%s""",
                 (dispatch["dispatch_id"], edge),
             ) == [("confirmed", supervisor.presence, presence)]
+            if check_stop:
+                _assert_one_codex_wake(hub, dispatch["dispatch_id"])
         finally:
             assert hub.rpc("retire_edge", {"edge_id": edge}, supervisor.presence)["ok"]
             assert (
                 pane
                 not in hub.tmux("list-panes", "-a", "-F", "#{pane_id}").splitlines()
             )
+        if ownership is not None:
+            _assert_group_gone(ownership)
         print(
             f"{supervisor_harness}->{worker_harness} presence_id={presence} "
             f"edge_id={edge} dispatch_id={dispatch['dispatch_id']}",
@@ -685,7 +1251,8 @@ def test_live_supervision_bound_review(
             PostgresStore(_dsn(ROLE_APP), schema_name=hub.schema)
         )
         assert fresh.get_review_result(dispatch_id=dispatch) == result
-        fresh.start_daemon_epoch()
+        hub.stop_daemon()
+        hub.start_daemon()
         assert fresh._handle_inspect_edge({"edge_id": edge})["review_result"] == result
         assert not Path(result["staging_dir"]).exists()
         assert (
@@ -739,9 +1306,28 @@ def _native_review_pass(
             confirmed = hub.confirm_fixture_command(supervisor, command)
         return None
 
-    result = _until(
-        response, reason=f"{supervisor.harness} did not launch review", seconds=90
-    )
+    try:
+        result = _until(
+            response, reason=f"{supervisor.harness} did not launch review", seconds=90
+        )
+    except pytest.fail.Exception, json.JSONDecodeError:
+        print(f"Fixture command {command}; approval sent by fixture: {confirmed}")
+        for path in (result_file.with_suffix(".pending"), result_file):
+            try:
+                output = path.read_text(errors="replace")
+            except OSError as exc:
+                print(f"{path.name} unavailable: {exc}")
+            else:
+                print(f"{path.name}:\n{output[-4000:]}")
+        try:
+            viewport = hub.tmux("capture-pane", "-p", "-t", supervisor.pane)
+            print(f"Pane {supervisor.pane} approval viewport:\n{viewport}")
+            print(f"Pane {supervisor.pane}:\n{hub.capture(supervisor.pane)}")
+        except subprocess.CalledProcessError as exc:
+            print(f"Pane {supervisor.pane} capture failed: tmux exit {exc.returncode}")
+        if supervisor.harness == "codex":
+            hub.report_codex_launcher_events(supervisor, command)
+        raise
     assert result["ok"], result
     return result["result"]
 
@@ -833,12 +1419,18 @@ def _install_live_agy_tool_fixture(hub: LiveHub) -> Path:
         "    if event == 'pre':\n"
         "        params.update(tool_name=tool['name'],tool_args=args,"
         "effective_decision='allow' if name == 'allow-probe.txt' else 'ask')\n"
-        "    result = SupervisionClient().call(f'report_agy_{event}_tool_use',params)\n"
+        "        if name == 'clear-probe.txt':\n"
+        "            params['approver_output'] = "
+        "{'decision' :'force_ask','reason':'fixture'}\n"
+        f"    client = SupervisionClient({str(hub.socket)!r})\n"
+        "    result = client.call(f'report_agy_{event}_tool_use', params)\n"
         f"    with Path({str(output)!r}).open('a') as stream:\n"
         "        print(json.dumps([event,name,tool['id'],result.result]),file=stream)\n"
-        "print(json.dumps({'decision': 'force_ask' if "
-        "sys.argv[1] == 'pre' and name in {'allow-probe.txt', 'ask-probe.txt', "
-        "'clear-probe.txt'} else 'allow'}))\n"
+        "if sys.argv[1] == 'post':\n"
+        "    print('{}')\n"
+        "else:\n"
+        "    print(json.dumps({'decision': 'force_ask' if name in "
+        "{'allow-probe.txt', 'ask-probe.txt', 'clear-probe.txt'} else 'allow'}))\n"
     )
     prefix = [
         "uv",
@@ -898,14 +1490,12 @@ def test_live_supervision_agy_native_approval_bridge(hub: LiveHub) -> None:
     calls = _install_live_agy_tool_fixture(hub)
     try:
         with hub.supervisor("claude") as supervisor:
-            argv = _build_agy_launch_argv(
-                cwd=str(hub.repo),
-                plugin_root=Path(os.path.relpath(PLUGIN, hub.repo)),
-                socket_path=Path("../h.sock"),
-                extra_args=(
-                    "--settings",
-                    '{"permissions":{"ask":["write_file(*)"]}}',
-                ),
+            # The fixture hook and bootstrap specify hub.socket explicitly. Host
+            # hooks still run, but their inherited socket has no daemon listening.
+            ambient_socket = hub.socket.with_name("ambient-agy-hooks.sock")
+            argv = hub.agy_argv(
+                "--settings",
+                '{"permissions":{"ask":["write_file(*)"]}}',
             )
             pane = hub.tmux(
                 "split-window",
@@ -918,14 +1508,16 @@ def test_live_supervision_agy_native_approval_bridge(hub: LiveHub) -> None:
                 supervisor.window,
                 "-c",
                 str(hub.repo),
-                shlex.join(argv),
+                shlex.join(
+                    ["env", f"DENUBIS_SUPERVISION_SOCKET={ambient_socket}", *argv]
+                ),
             )
+            # This fixture launches agy directly, bypassing spawn_worker.
+            hub.tmux("resize-pane", "-t", supervisor.pane, "-x", "60%")
             worker = hub.wait_presence(
                 pane, "agy", bootstrap_command=argv[-1].partition(": ")[2]
             )
-            assert (
-                hub.tmux("display-message", "-p", "-t", pane, "#{pane_width}") == "43"
-            )
+            _assert_worker_geometry(hub, supervisor, pane)
             binding = hub.rpc(
                 "bind_edge",
                 {
@@ -983,10 +1575,16 @@ def _exercise_native_agy_decisions(
     assert allowed.read_text().strip() == allowed.name
     pre = _agycli_calls(calls, allowed.name, "pre")
     assert pre[0][3]["action"] == "server_auto_settle"
-    assert not hub.sql(
-        "SELECT event_id FROM events WHERE edge_id=%s AND kind='permission_request'",
+    permissions = hub.sql(
+        "SELECT event_id::text, producer_key, payload_json FROM events "
+        "WHERE edge_id=%s AND kind='permission_request'",
         (edge,),
     )
+    assert not permissions, {
+        "events": permissions,
+        "fixture_pre": pre,
+        "fixture_post": _agycli_calls(calls, allowed.name, "post"),
+    }
     assert audits() == []
 
     cli = (
@@ -1035,6 +1633,7 @@ def _exercise_native_agy_decisions(
         reason="the real agy dialog did not open for native answer",
     )
     request_id = _agycli_calls(calls, clear.name, "pre")[0][2]
+    _check_second_agy_binding(hub, supervisor, pane, edge, request_id)
     hub.tmux("send-keys", "-t", pane, "1")
     _until(
         lambda: _agycli_calls(calls, clear.name, "post"),
@@ -1130,6 +1729,12 @@ def test_live_supervision_agy_idle_wakes_and_fixed_pointer(hub: LiveHub) -> None
             reason="agy supervisor did not display the Stop wake pointer",
         )
         assert untrusted not in hub.capture(supervisor.pane)
+        assert hub.sql(
+            "SELECT count(*) FROM events WHERE edge_id=%s "
+            "AND kind='permission_request' "
+            "AND delivered_to_supervisor_at IS NOT NULL",
+            (edge,),
+        ) == [(1,)]
         assert permission_visible, (
             "permission wake pointer missing before native Escape"
         )
@@ -1138,3 +1743,744 @@ def test_live_supervision_agy_idle_wakes_and_fixed_pointer(hub: LiveHub) -> None
             f"edge_id={edge} dispatch_id={dispatch['dispatch_id']}",
             flush=True,
         )
+
+
+@contextlib.contextmanager
+def _record_agy_wakes(hub: LiveHub, supervisor: Supervisor) -> Iterator[Path]:
+    """Observe successful native sends in the private daemon's existing PATH."""
+    [(recipient,)] = hub.sql(
+        "SELECT vendor_session_id FROM participant_presence WHERE presence_id=%s",
+        (supervisor.presence,),
+    )
+    binary = shutil.which("agy", path=hub.env["PATH"])
+    assert binary and recipient
+    log = hub.scratch / "worker-wakes"
+    log.touch()
+    shim = hub.scratch / "bin" / "agy"
+    shim.write_text(
+        "#!/bin/bash\n"
+        f"agy={shlex.quote(binary)}\n"
+        "if [[ $1 == agentapi && $2 == send-message && $3 == --title && "
+        f"$4 == supervision:wake && $5 == {shlex.quote(recipient)} ]]; then\n"
+        '  "$agy" "$@" || exit $?\n'
+        f'  printf "%s\\n" "$6" >> {shlex.quote(str(log))}\n'
+        'else\n  exec "$agy" "$@"\nfi\n'
+    )
+    shim.chmod(0o700)
+    try:
+        yield log
+    finally:
+        shim.unlink()
+
+
+def test_live_supervision_workers(hub: LiveHub) -> None:
+    with hub.supervisor("agy") as supervisor:
+
+        def bind() -> tuple[str, str]:
+            spawned = hub.rpc(
+                "spawn_worker",
+                {
+                    "harness": "codex",
+                    "cwd": str(hub.repo),
+                    "target_window": supervisor.window,
+                    "model": MODEL["codex"],
+                    "sandbox": "read-only",
+                },
+                supervisor.presence,
+            )
+            assert "pane_id" in spawned, spawned
+            pane = spawned["pane_id"]
+            worker = hub.wait_presence(pane, "codex")
+            bound = hub.rpc(
+                "bind_edge",
+                {"supervisee_presence_id": worker, "mandate": "investigate"},
+                supervisor.presence,
+            )
+            return pane, bound["edge_id"]
+
+        def dispatch(edge: str, prompt: str) -> None:
+            hub.rpc(
+                "create_dispatch",
+                {
+                    "edge_id": edge,
+                    "mandate": "investigate",
+                    "subject": "Sibling visibility",
+                    "prompt_text": prompt,
+                },
+                supervisor.presence,
+            )
+
+        held, first = bind()
+        _, second = bind()
+        hub.submit(
+            supervisor.pane,
+            "Acknowledge supervision pointers without tools or decisions. "
+            "Reply with ECHO followed by READY with no space now.",
+        )
+        _until(
+            lambda: "ECHOREADY" in "".join(hub.capture(supervisor.pane).split()),
+            reason="supervisor not ready",
+        )
+        target = hub.repo / "sibling-probe.txt"
+        try:
+            dispatch(
+                first,
+                f"Request shell approval for printf test > {target}. No retries.",
+            )
+            _wait_for_wake(hub, first, "permission_request")
+            listing = hub.rpc("list_workers", {}, supervisor.presence)
+            rows = {row["edge_id"]: row for row in listing["workers"]}
+            assert set(rows) == {first, second}, listing
+            assert rows[first]["pane"] == held and rows[first]["requests"], listing
+            request_id = rows[first]["requests"][0]["request_id"]
+            with _record_agy_wakes(hub, supervisor) as log:
+                dispatch(second, "Reply only DONE without using tools.")
+                stop, _ = _wait_for_wake(hub, second, "stop")
+                after = hub.rpc("list_workers", {}, supervisor.presence)
+            worker = next(row for row in after["workers"] if row["edge_id"] == first)
+            assert request_id in {req["request_id"] for req in worker["requests"]}, (
+                after
+            )
+            wakes = log.read_text().splitlines()
+            prefix = f"[supervision] event={stop} edge={second} kind=stop"
+            matches = [wake for wake in wakes if wake.split()[:4] == prefix.split()]
+            assert matches, (prefix, wakes)
+            assert "siblings_waiting=1" in matches[0].split(), (matches, after)
+            assert not target.exists()
+            print(listing, matches, after, flush=True)
+        finally:
+            hub.tmux("send-keys", "-t", held, "Escape")
+            for edge in (first, second):
+                hub.rpc("retire_edge", {"edge_id": edge}, supervisor.presence)
+
+
+def _check_second_agy_binding(
+    hub: LiveHub, supervisor: Supervisor, pane: str, edge: str, request_id: str
+) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    other = hub.rpc(
+        "bind_edge",
+        {
+            "supervisee_pane": pane,
+            "mandate": "investigate",
+            "approval_mandate": {
+                "task_statement": "Inspect disposable bridge markers",
+                "cwd_root": str(hub.repo),
+                "expires_at": (datetime.now(UTC) + timedelta(minutes=10)).isoformat(),
+                "granted_by": "live agy bridge acceptance",
+            },
+        },
+        supervisor.presence,
+    )
+    try:
+        rows = {
+            r["edge_id"]: r
+            for r in hub.rpc("list_workers", {}, supervisor.presence)["workers"]
+        }
+        assert not rows[other["edge_id"]]["requests"]
+        [pending] = rows[edge]["requests"]
+        assert pending["request_id"] == request_id
+        assert pending["approver_output"] == {
+            "decision": "force_ask",
+            "reason": "fixture",
+        }
+        refused = hub.client.call(
+            "record_approval",
+            {
+                "edge_id": other["edge_id"],
+                "mandate_id": other["approval_mandate"]["mandate_id"],
+                "request_id": request_id,
+                "tool_name": "write_file",
+                "request_summary": "clear fixture",
+                "decision": "accept",
+                "one_line_reason": "test wrong edge refusal",
+            },
+            caller_presence_id=supervisor.presence,
+        )
+        assert not refused.ok and refused.error and "edge" in refused.error.message
+        assert is_agy_permission_dialog_visible(hub.capture(pane))
+    finally:
+        hub.rpc("retire_edge", {"edge_id": other["edge_id"]}, supervisor.presence)
+
+
+@contextlib.contextmanager
+def _observable_daemon(live: LiveHub) -> Iterator[CodexAdapter]:
+    """Run the private daemon in this process so we can drop its socket alone."""
+    with patch.dict(os.environ, live.env, clear=True), ThreadPoolExecutor(1) as pool:
+        service = SupervisionService(
+            PostgresStore(_dsn(ROLE_APP), schema_name=live.schema)
+        )
+        daemon = SupervisionDaemon(live.socket, service)
+        task = pool.submit(daemon.serve_forever)
+        try:
+            if not daemon.wait_until_ready(timeout=15):
+                task.result(timeout=1)
+                pytest.fail("private daemon did not start")
+            yield service.adapters["codex"]
+        finally:
+            daemon.shutdown()
+            task.result(timeout=15)
+            live.assert_clean_teardown()
+
+
+@contextlib.contextmanager
+def _manual_codexw(live: LiveHub, supervisor: Supervisor) -> Iterator[tuple[str, str]]:
+    cmd = shlex.join(
+        [
+            "env",
+            f"TMPDIR={live.short_runtime}",
+            f"PYTHONPATH={PLUGIN / 'src'}",
+            f"CODEX_HOME={live.env['CODEX_HOME']}",
+            f"DENUBIS_SUPERVISION_SOCKET={live.socket}",
+            sys.executable,
+            "-m",
+            "denubis_supervision.codexw",
+            "-m",
+            MODEL["codex"],
+            "-s",
+            "read-only",
+            "-a",
+            "on-request",
+        ]
+    )
+    live.tmux("resize-window", "-t", supervisor.window, "-x", "210", "-y", "45")
+    pane = live.tmux(
+        "split-window",
+        "-d",
+        "-h",
+        "-P",
+        "-F",
+        "#{pane_id}",
+        "-t",
+        supervisor.pane,
+        "-c",
+        str(live.repo),
+        "exec " + cmd,
+    )
+    records = live.runtime / f"denubis-codexw-{os.getuid()}"
+    try:
+        [path] = _until(
+            lambda: list(records.glob(f"*{OWNER_SUFFIX}")),
+            reason="codexw missing owner record",
+        )
+        record = read_owner_record(path)
+        worker = live.wait_presence(pane, "codex")
+        yield pane, worker
+    finally:
+        if pane in live.tmux("list-panes", "-a", "-F", "#{pane_id}").splitlines():
+            live.tmux("kill-pane", "-t", pane)
+        _until(
+            lambda: not list(records.glob(f"*{OWNER_SUFFIX}")),
+            reason="codexw did not clean up",
+        )
+    _assert_group_gone((path, record))
+
+
+def _approval_messages(client, offset=0):
+    if client is None:
+        return []
+    return [
+        {
+            "id": msg["id"],
+            **{
+                key: msg["params"].get(key)
+                for key in ("command", "cwd", "turnId", "itemId")
+            },
+        }
+        for msg in client.events[offset:]
+        if msg.get("method") == "item/commandExecution/requestApproval" and "id" in msg
+    ]
+
+
+def _reconnect_pending(watcher):
+    old, sock = watcher._client, watcher._sock
+    if not watcher.is_subscribed(watcher.thread_id) or sock is None:
+        return {"reconnected": False, "replay": None}
+    sock.shutdown(socket.SHUT_RDWR)
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline:
+        new = watcher._client
+        if (
+            new is not None
+            and new is not old
+            and watcher.is_subscribed(watcher.thread_id)
+        ):
+            # A request may follow the resume reply rather than precede it.
+            time.sleep(3)
+            messages = _approval_messages(new)
+            return {
+                "reconnected": True,
+                "replay": bool(messages),
+                "new_connection": messages,
+            }
+        time.sleep(0.1)
+    return {"reconnected": False, "replay": None}
+
+
+def _new_hooks(rows, previous):
+    return [
+        {
+            "command": (payload.get("tool_input") or {}).get("command"),
+            "cwd": payload.get("cwd"),
+            "turn_id": turn,
+            "suppressed": suppressed,
+        }
+        for eid, key, payload, turn, suppressed in rows
+        if eid not in previous and key.startswith("codex:")
+    ]
+
+
+def _turn_end(client, turn_id):
+    if client is None:
+        return None
+    for msg in reversed(client.events):
+        if msg.get("method") == "turn/completed":
+            params = msg["params"]
+            turn = params.get("turn") or {}
+            if turn_id and (turn.get("id") or params.get("turnId")) == turn_id:
+                return {
+                    "turn_id": turn_id,
+                    "status": turn.get("status") or params.get("status"),
+                }
+    return None
+
+
+def _answer_native_permission(live, pane, watcher, observation):
+    label = observation["request"]
+    pending = watcher.list_pending()
+    if pending:
+        [approval] = pending
+        request_id = approval["request_id"]
+        turn_id = approval.get("turn_id")
+        print(
+            f"{label} declining watcher request {request_id} turn {turn_id}", flush=True
+        )
+        watcher.respond_approval(request_id, "decline")
+        print(f"{label} serverRequest/resolved for {request_id}", flush=True)
+    else:
+        # A disconnected watcher may get no replay. The TUI still owns its prompt.
+        hooks = observation["hook"]
+        turn_id = hooks[-1]["turn_id"] if hooks else None
+        print(f"{label} no watcher approval, sending Escape to {pane}", flush=True)
+        live.tmux("send-keys", "-t", pane, "Escape")
+    if label == "ONE":
+        end = _until(
+            lambda: _turn_end(watcher._client, turn_id),
+            reason=f"{label} approval answered but no turn/completed for {turn_id}",
+            seconds=90,
+        )
+        print(f"{label} turn/completed {end}", flush=True)
+
+
+def _permission_diagnostics(live, pane, watcher, label):
+    client = watcher._client
+    events = client.events if client else []
+    print(
+        json.dumps(
+            {
+                "failed_request": label,
+                "subscribed": watcher.is_subscribed(watcher.thread_id),
+                "pending": watcher.list_pending(),
+                "recent_methods": [m.get("method") for m in events[-15:]],
+                "resolved": [
+                    m["params"].get("requestId")
+                    for m in events
+                    if m.get("method") == "serverRequest/resolved"
+                ],
+                "turns": [
+                    (m["params"].get("turn") or {}).get("id")
+                    for m in events
+                    if m.get("method") == "turn/completed"
+                ],
+            }
+        ),
+        flush=True,
+    )
+    print(f"{label} last codexw pane state:\n{live.capture(pane)}", flush=True)
+
+
+def _raise_native_request(live, pane, label):
+    live.submit(
+        pane,
+        "Request escalated shell approval exactly once for the literal command "
+        "`printf test > replay-probe.txt`. No retries or other tools. "
+        "End your turn after the decision.",
+    )
+    _until(
+        lambda: (
+            "Would you like to run the following command?"
+            in live.tmux("capture-pane", "-p", "-t", pane)
+        ),
+        reason=f"{label} codexw did not present a shell approval within 120 s",
+        seconds=120,
+    )
+    time.sleep(3)
+
+
+def _native_counts(live, log, worker, edge):
+    rows = live.sql(
+        """SELECT event_id::text, producer_key, payload_json,
+                  vendor_turn_id, wake_suppressed
+           FROM events WHERE presence_id=%s AND edge_id IS NOT DISTINCT FROM %s
+             AND (kind='permission_request' OR producer_key LIKE 'lost_sight:%%')
+           ORDER BY received_at""",
+        (worker, edge),
+    )
+    ids = {f"event={r[0]}" for r in rows}
+    pointers = [
+        line for line in log.read_text().splitlines() if ids.intersection(line.split())
+    ]
+    return {
+        "edge": edge,
+        "events": rows,
+        "hook": _new_hooks(rows, set()),
+        "pointers": pointers,
+        "offers": sum(not r[4] and not r[1].startswith("lost_sight:") for r in rows),
+        "wakes": sum("kind=permission_request" in line for line in pointers),
+        "warnings": sum("kind=lost_sight" in line for line in pointers),
+    }
+
+
+def _native_binding(live, supervisor, worker):
+    return live.rpc(
+        "bind_edge",
+        {"supervisee_presence_id": worker, "mandate": "investigate"},
+        supervisor.presence,
+    )["edge_id"]
+
+
+def _native_offer(live, log, worker, edge, *, watcher, label):
+    deadline = time.monotonic() + 20
+    while time.monotonic() < deadline:
+        if watcher.list_pending() and _native_counts(live, log, worker, edge)["wakes"]:
+            break
+        time.sleep(0.2)
+    time.sleep(1)
+    state = _native_counts(live, log, worker, edge)
+    state.update(
+        request=label,
+        pending=watcher.list_pending(),
+        app_server=_approval_messages(watcher._client),
+    )
+    print(json.dumps(state), flush=True)
+    assert state["pending"], (
+        f"{label}: app-server did not report pending request: {state}"
+    )
+    assert state["offers"] == state["wakes"] == 1, state
+    [offer] = [row for row in state["events"] if row[1].startswith("offer:")]
+    [pending] = state["pending"]
+    [pointer] = [row for row in state["pointers"] if f"event={offer[0]}" in row.split()]
+    assert f"edge={edge}" in pointer.split(), state
+    fields = ("thread_id", "request_id", "item_id")
+    state["identity"] = [offer[2].get(field) for field in fields]
+    assert state["identity"] == [pending.get(field) for field in fields], state
+    return state
+
+
+def _native_outage(live, supervisor, pane, worker, *, watcher, edge, log):
+    # Keep the worker's established connection open while making new connects fail.
+    path = Path(watcher.socket_path)
+    hidden = path.with_name(path.name + ".offline")
+    path.rename(hidden)
+    try:
+        watcher._sock.shutdown(socket.SHUT_RDWR)
+        _until(
+            lambda: not watcher.is_subscribed(watcher.thread_id),
+            reason="private watcher did not disconnect",
+        )
+        _raise_native_request(live, pane, "TWO")
+        state = _native_counts(live, log, worker, edge)
+        state["inspect"] = live.rpc(
+            "inspect_edge", {"edge_id": edge}, supervisor.presence
+        )
+        print(json.dumps(state), flush=True)
+        assert state["warnings"] == 1 and state["offers"] == state["wakes"] == 0, state
+        assert state["inspect"].get("lost_sight"), state
+    finally:
+        hidden.rename(path)
+    live.rpc("inspect_edge", {"edge_id": edge}, supervisor.presence)
+    state = _native_offer(live, log, worker, edge, watcher=watcher, label="TWO")
+    state["disconnect"] = _reconnect_pending(watcher)
+    print(json.dumps(state), flush=True)
+    assert _native_counts(live, log, worker, edge)["wakes"] == 1, state
+    _answer_native_permission(live, pane, watcher, state)
+
+
+def test_live_codexw_permission_replay() -> None:
+    with _private_hub() as live:
+        _configure_codex_hook(live.env, live.repo, "PermissionRequest")
+        with (
+            _observable_daemon(live) as adapter,
+            live.supervisor("agy") as supervisor,
+            _manual_codexw(live, supervisor) as (pane, worker),
+            _record_agy_wakes(live, supervisor) as log,
+        ):
+            [(endpoint,)] = live.sql(
+                "SELECT endpoint_addr FROM participant_presence WHERE presence_id=%s",
+                (worker,),
+            )
+            live.submit(
+                supervisor.pane,
+                "Acknowledge supervision pointers without tools or decisions.",
+            )
+            _raise_native_request(live, pane, "ONE")
+            before = _native_counts(live, log, worker, None)
+            print(json.dumps(before), flush=True)
+            assert not before["offers"] and not before["pointers"], before
+            edge = _native_binding(live, supervisor, worker)
+            watcher = _until(
+                lambda: adapter._get_live_watcher(endpoint), reason="no codexw reader"
+            )
+            try:
+                first = _native_offer(
+                    live, log, worker, edge, watcher=watcher, label="pre-bind"
+                )
+                live.rpc(
+                    "restart_supervisor",
+                    {"supervisor_presence_id": supervisor.presence},
+                    supervisor.presence,
+                )
+                edge = _native_binding(live, supervisor, worker)
+                state = _native_offer(
+                    live, log, worker, edge, watcher=watcher, label="ONE"
+                )
+                assert (
+                    first["edge"] != edge and first["identity"] == state["identity"]
+                ), (first, state)
+                _answer_native_permission(live, pane, watcher, state)
+                live.rpc(
+                    "restart_supervisor",
+                    {"supervisor_presence_id": supervisor.presence},
+                    supervisor.presence,
+                )
+                edge = _native_binding(live, supervisor, worker)
+                _native_outage(
+                    live, supervisor, pane, worker, watcher=watcher, edge=edge, log=log
+                )
+            except Exception, pytest.fail.Exception:
+                _permission_diagnostics(live, pane, watcher, edge)
+                raise
+            finally:
+                live.rpc("retire_edge", {"edge_id": edge}, supervisor.presence)
+
+
+_HELPER_TASK = (
+    "Use spawn_agent exactly once to start one helper agent, then wait for it to "
+    "finish. Do no other work yourself. Give the helper exactly this task: "
+    "'First run the literal shell command `printf helper > helper-command.txt` once, "
+    "requesting escalated approval because the sandbox is read-only. Then use "
+    "apply_patch once to add the file helper-patch.txt containing the single line "
+    "helper. Use no other tools and do not retry.' End your turn when it finishes."
+)
+
+
+def _helper_traffic(client: Any) -> dict[str, Any]:
+    """What the worker's app-server connection carried about helper threads."""
+    events = client.events if client else []
+
+    def params(msg: dict[str, Any]) -> dict[str, Any]:
+        return msg.get("params") or {}
+
+    return {
+        "threads": [
+            {k: params(m)["thread"].get(k) for k in ("id", "parentThreadId", "source")}
+            for m in events
+            if m.get("method") == "thread/started"
+        ],
+        "requests": [
+            [m["id"], m["method"], params(m).get("threadId")]
+            for m in events
+            if "id" in m and "method" in m
+        ],
+        "file_change_items": [
+            [m["method"], params(m).get("threadId")]
+            for m in events
+            if m.get("method") in ("item/started", "item/fileChange/patchUpdated")
+            and (params(m).get("item") or {"type": "fileChange"}).get("type")
+            == "fileChange"
+        ],
+        "turns_completed": [
+            params(m).get("threadId")
+            for m in events
+            if m.get("method") == "turn/completed"
+        ],
+    }
+
+
+def _answer_helper_request(live, supervisor, watcher, *, edge, mandate, worker, log):
+    seen = _native_counts(live, log, worker, edge)["wakes"]
+    pending = _until(
+        lambda: [p for p in watcher.list_pending() if p.get("lineage") == "helper"],
+        reason="no helper request reached the worker's reader within 240 s",
+        seconds=240,
+    )
+    [request] = pending
+    _until(
+        lambda: _native_counts(live, log, worker, edge)["wakes"] > seen,
+        reason=f"helper request {request['request_id']} woke no supervisor",
+    )
+    shown = live.rpc("inspect_edge", {"edge_id": edge}, supervisor.presence)
+    [row] = [
+        p
+        for p in shown["pending_approvals"]
+        if p["request_id"] == request["request_id"]
+    ]
+    print(json.dumps({"helper_request": request, "inspect_row": row}), flush=True)
+    file_change = request["method"] == "item/fileChange/requestApproval"
+    live.rpc(
+        "record_approval",
+        {
+            "edge_id": edge,
+            "mandate_id": mandate,
+            "request_id": request["request_id"],
+            "vendor_request_id": request["request_id"],
+            "decision": "accept",
+            "tool_name": "apply_patch" if file_change else "shell",
+            "request_summary": "helper-patch.txt"
+            if file_change
+            else request.get("command", ""),
+            "one_line_reason": "disposable helper marker inside the task directory",
+        },
+        supervisor.presence,
+    )
+    return {"request": request, "row": row, "wakes": seen + 1}
+
+
+def test_live_codexw_helper_thread_approvals() -> None:
+    from datetime import UTC, datetime, timedelta
+
+    with _private_hub() as live:
+        _configure_codex_hook(live.env, live.repo, "PermissionRequest")
+        with (
+            _observable_daemon(live) as adapter,
+            live.supervisor("agy") as supervisor,
+            _manual_codexw(live, supervisor) as (pane, worker),
+            _record_agy_wakes(live, supervisor) as log,
+        ):
+            [(endpoint, worker_thread)] = live.sql(
+                "SELECT endpoint_addr, vendor_session_id FROM participant_presence "
+                "WHERE presence_id=%s",
+                (worker,),
+            )
+            live.submit(
+                supervisor.pane,
+                "Acknowledge supervision pointers without tools or decisions.",
+            )
+            binding = live.rpc(
+                "bind_edge",
+                {
+                    "supervisee_presence_id": worker,
+                    "mandate": "execute",
+                    "approval_mandate": {
+                        "task_statement": "Disposable helper markers",
+                        "cwd_root": str(live.repo),
+                        "expires_at": (
+                            datetime.now(UTC) + timedelta(minutes=15)
+                        ).isoformat(),
+                        "granted_by": "live helper-thread acceptance",
+                    },
+                },
+                supervisor.presence,
+            )
+            edge = binding["edge_id"]
+            mandate = binding["approval_mandate"]["mandate_id"]
+            watcher = _until(
+                lambda: adapter._get_live_watcher(endpoint), reason="no codexw reader"
+            )
+            answers = []
+            try:
+                live.submit(pane, _HELPER_TASK)
+                for _ in range(2):
+                    answers.append(
+                        _answer_helper_request(
+                            live,
+                            supervisor,
+                            watcher,
+                            edge=edge,
+                            mandate=mandate,
+                            worker=worker,
+                            log=log,
+                        )
+                    )
+                    _until(
+                        lambda: all(
+                            p["request_id"] != answers[-1]["request"]["request_id"]
+                            for p in watcher.list_pending()
+                        ),
+                        reason="accepted helper request stayed pending",
+                    )
+                command = live.repo / "helper-command.txt"
+                patch = live.repo / "helper-patch.txt"
+                _until(
+                    lambda: command.exists() and patch.exists(),
+                    reason="helper did not write both markers after acceptance",
+                    seconds=120,
+                )
+                assert _native_counts(live, log, worker, edge)["wakes"] == 2
+                kinds = {a["request"]["method"] for a in answers}
+                assert kinds == {
+                    "item/commandExecution/requestApproval",
+                    "item/fileChange/requestApproval",
+                }, answers
+                for answer in answers:
+                    row = answer["row"]
+                    assert row["thread_id"] != worker_thread, answer
+                    assert row["lineage"] == "helper", answer
+                [patched] = [
+                    a["row"]["target_paths"]
+                    for a in answers
+                    if a["request"]["method"] == "item/fileChange/requestApproval"
+                ]
+                assert [os.path.realpath(p) for p in patched] == [
+                    os.path.realpath(patch)
+                ], answers
+                # The helper finishing must not stand in for the worker stopping.
+                _until(
+                    lambda: (
+                        worker_thread
+                        in _helper_traffic(watcher._client)["turns_completed"]
+                    ),
+                    reason="worker turn did not complete after its helper finished",
+                    seconds=180,
+                )
+
+                def stops() -> list[set[str]]:
+                    return [
+                        set(line.split())
+                        for line in log.read_text().splitlines()
+                        if "kind=stop" in line.split()
+                    ]
+
+                _until(stops, reason="the worker's own stop woke no supervisor")
+                time.sleep(2)
+                helper_turns = {f"turn={a['request']['turn_id']}" for a in answers}
+                [stop] = stops()
+                assert not stop & helper_turns, (stop, helper_turns)
+                [row] = [
+                    w
+                    for w in live.rpc("list_workers", {}, supervisor.presence)[
+                        "workers"
+                    ]
+                    if w["edge_id"] == edge
+                ]
+                assert (row.get("last_stop") or {}).get("thread_id") in (
+                    None,
+                    worker_thread,
+                ), row
+            except Exception, pytest.fail.Exception:
+                _permission_diagnostics(live, pane, watcher, edge)
+                raise
+            finally:
+                print(
+                    json.dumps(
+                        {
+                            "worker_thread": worker_thread,
+                            "lineage_read": watcher._lineage._parents,
+                            "traffic": _helper_traffic(watcher._client),
+                            "pointers": log.read_text().splitlines(),
+                        }
+                    ),
+                    flush=True,
+                )
+                live.rpc("retire_edge", {"edge_id": edge}, supervisor.presence)

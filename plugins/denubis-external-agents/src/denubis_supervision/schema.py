@@ -5,7 +5,12 @@ from __future__ import annotations
 import importlib
 import re
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+from denubis_supervision.tmux import PaneMembership, TmuxPaneGone, query_pane
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 DB_NAME = "agent_record"
 ROLE_OWNER = "agent_record_owner"
@@ -59,11 +64,20 @@ def _sql_in(values: tuple[str, ...]) -> str:
 
 
 @dataclass(frozen=True)
+class PresenceEnd:
+    """One active row ended by a migration."""
+
+    presence_id: str
+    reason: str
+
+
+@dataclass(frozen=True)
 class Migration:
     """One versioned DDL migration for agent_record."""
 
     version: int
     name: str
+    apply: Callable[[Any, str, Callable[[str], PaneMembership]], list[PresenceEnd]]
 
 
 _ROLE_CHECK_TEMPLATE = (
@@ -351,8 +365,116 @@ def build_grants_ddl(
     return "\n".join(lines)
 
 
+def _apply_initial_schema(
+    cursor: Any, schema_name: str, _observe: Callable[[str], PaneMembership]
+) -> list[PresenceEnd]:
+    cursor.execute(build_schema_ddl(schema_name))
+    return []
+
+
+def _active_pane_reason(
+    presence: dict[str, Any],
+    observe: Callable[[str], PaneMembership],
+    confirmed: set[tuple[int, str]],
+) -> str | None:
+    pane = presence["tmux_pane"]
+    try:
+        membership = observe(pane)
+    except TmuxPaneGone:
+        return "unconfirmed_tmux_identity"
+    if not membership.matches_presence(presence):
+        return "unconfirmed_tmux_identity"
+    key = (membership.server_pid, membership.pane_id)
+    if key in confirmed:
+        return "duplicate_active_pane"
+    confirmed.add(key)
+    return None
+
+
+def _apply_active_pane_index(
+    cursor: Any, schema_name: str, observe: Callable[[str], PaneMembership]
+) -> list[PresenceEnd]:
+    sql = importlib.import_module("psycopg.sql")
+    identifier = sql.Identifier(schema_name)
+    cursor.execute(
+        sql.SQL(
+            "LOCK TABLE {}.participant_presence IN SHARE ROW EXCLUSIVE MODE"
+        ).format(identifier)
+    )
+    cursor.execute(
+        sql.SQL(
+            "SELECT presence_id, tmux_server_pid, tmux_window, tmux_pane, pid "
+            "FROM {}.participant_presence WHERE ended_at IS NULL "
+            "ORDER BY seen_at DESC, presence_id DESC"
+        ).format(identifier)
+    )
+    confirmed: set[tuple[int, str]] = set()
+    ended: list[PresenceEnd] = []
+    for presence_id, server, window, pane, pid in cursor.fetchall():
+        reason = _active_pane_reason(
+            {
+                "tmux_server_pid": server,
+                "tmux_window": window,
+                "tmux_pane": pane,
+                "pid": pid,
+            },
+            observe,
+            confirmed,
+        )
+        if reason is not None:
+            cursor.execute(
+                sql.SQL(
+                    "UPDATE {}.participant_presence SET ended_at = now() "
+                    "WHERE presence_id = %s"
+                ).format(identifier),
+                (presence_id,),
+            )
+            ended.append(PresenceEnd(str(presence_id), reason))
+    cursor.execute(
+        sql.SQL(
+            "CREATE UNIQUE INDEX idx_participant_presence_active_pane "
+            "ON {}.participant_presence (tmux_server_pid, tmux_pane) "
+            "WHERE ended_at IS NULL"
+        ).format(identifier)
+    )
+    return ended
+
+
+def _apply_stop_wakes(
+    cursor: Any, schema_name: str, _observe: Callable[[str], PaneMembership]
+) -> list[PresenceEnd]:
+    sql = importlib.import_module("psycopg.sql")
+    cursor.execute(
+        sql.SQL("""
+        ALTER TABLE {s}.events ADD COLUMN wake_suppressed bool NOT NULL DEFAULT false;
+        -- The version-2 hotfix used transaction time for both timestamps.
+        -- History-only rows must never compete with a pending or delivered owner.
+        UPDATE {s}.events SET wake_suppressed = true
+        WHERE kind = 'stop' AND edge_id IS NOT NULL AND vendor_turn_id <> ''
+          AND delivered_to_supervisor_at = received_at;
+        WITH ranked AS (
+            SELECT event_id, row_number() OVER (
+                PARTITION BY presence_id, edge_id, vendor_turn_id
+                ORDER BY delivered_to_supervisor_at NULLS LAST, received_at, event_id
+            ) AS position
+            FROM {s}.events
+            WHERE kind = 'stop' AND edge_id IS NOT NULL AND vendor_turn_id <> ''
+              AND NOT wake_suppressed
+        )
+        UPDATE {s}.events SET wake_suppressed = true
+        FROM ranked WHERE events.event_id = ranked.event_id AND ranked.position > 1;
+        CREATE UNIQUE INDEX idx_events_stop_wake
+            ON {s}.events (presence_id, edge_id, vendor_turn_id)
+            WHERE kind = 'stop' AND vendor_turn_id <> '' AND NOT wake_suppressed
+    """).format(s=sql.Identifier(schema_name))
+    )
+    return []
+
+
 MIGRATIONS: tuple[Migration, ...] = (
-    Migration(version=1, name="initial_agent_record_supervision_core"),
+    Migration(1, "initial_agent_record_supervision_core", _apply_initial_schema),
+    Migration(2, "one_active_presence_per_tmux_pane", _apply_active_pane_index),
+    Migration(3, "one_stop_wake_per_turn", _apply_stop_wakes),
 )
 
 
@@ -361,6 +483,9 @@ def apply_migrations(
     *,
     schema: str = "public",
     apply_grants: bool = False,
+    observe: Callable[[str], PaneMembership] = query_pane,
+    through_version: int | None = None,
+    report_ended: Callable[[PresenceEnd], None] | None = None,
 ) -> list[int]:
     """Apply pending agent_record migrations to a Postgres connection or DSN.
 
@@ -376,6 +501,7 @@ def apply_migrations(
         conn = conn_or_dsn
 
     applied: list[int] = []
+    ended: list[PresenceEnd] = []
     pg_sql = importlib.import_module("psycopg.sql")
     schema_id = pg_sql.Identifier(s)
     try:
@@ -396,10 +522,11 @@ def apply_migrations(
             existing = {row[0] for row in cur.fetchall()}
 
             for migration in MIGRATIONS:
+                if through_version is not None and migration.version > through_version:
+                    break
                 if migration.version in existing:
                     continue
-                if migration.version == 1:
-                    cur.execute(build_schema_ddl(s))
+                ended.extend(migration.apply(cur, s, observe))
                 cur.execute(
                     pg_sql.SQL(
                         "INSERT INTO {s}.schema_migrations (version, name) "
@@ -409,7 +536,7 @@ def apply_migrations(
                 )
                 applied.append(migration.version)
             if apply_grants:
-                cur.execute(build_grants_ddl(s))
+                cur.execute(build_grants_ddl(s).encode("ascii"))
         conn.commit()
     except Exception:
         conn.rollback()
@@ -417,4 +544,7 @@ def apply_migrations(
     finally:
         if owns_conn:
             conn.close()
+    if report_ended is not None:
+        for presence in ended:
+            report_ended(presence)
     return applied

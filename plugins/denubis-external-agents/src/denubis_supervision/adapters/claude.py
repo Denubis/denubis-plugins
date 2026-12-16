@@ -7,6 +7,7 @@ import os
 import socket
 import subprocess
 import threading
+import time
 import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -130,8 +131,11 @@ def _validate_approval_mandate(
     *,
     target_path: str | None,
     now: datetime,
+    edge_id: str,
 ) -> AdapterResult | None:
     """Validate cross-family, active, unexpired, cwd-bounded approval_mandate."""
+    if mandate and mandate.get("edge_id") != edge_id:
+        return _mandate_error("approval request belongs to another edge")
     reason = _approval_mandate_error_reason(mandate, target_path=target_path, now=now)
     return _mandate_error(reason) if reason is not None else None
 
@@ -196,6 +200,8 @@ class HeldPermissionRequest:
     state: str = "pending"
     decision: str | None = None
     reason: str | None = None
+    tool_args: dict[str, Any] = field(default_factory=dict)
+    opened: float = field(default_factory=time.monotonic)
     resolved: threading.Event = field(default_factory=threading.Event)
 
 
@@ -216,6 +222,7 @@ class HeldPermissionCoordinator:
         tool_name: str,
         target_path: str | None = None,
         vendor_request_id: str | None = None,
+        tool_args: dict[str, Any] | None = None,
     ) -> HeldPermissionRequest:
         """Register a new held PermissionRequest."""
         with self._lock:
@@ -226,6 +233,7 @@ class HeldPermissionCoordinator:
                 tool_name=tool_name,
                 target_path=target_path,
                 vendor_request_id=vendor_request_id,
+                tool_args=dict(tool_args or {}),
             )
             self._requests[request_id] = entry
             self._order.append(request_id)
@@ -252,10 +260,12 @@ class HeldPermissionCoordinator:
                 out.append(
                     {
                         "request_id": entry.request_id,
+                        "age_seconds": time.monotonic() - entry.opened,
                         "presence_id": entry.presence_id,
                         "edge_id": entry.edge_id,
                         "tool_name": entry.tool_name,
                         "target_path": entry.target_path,
+                        "tool_args": dict(entry.tool_args),
                         "vendor_request_id": entry.vendor_request_id,
                         "state": entry.state,
                     }
@@ -604,6 +614,9 @@ class ClaudeAdapter:
             payload={"context": "unknown", "guidance": "send a handover prompt"},
         )
 
+    def recorded_requests(self, presence: dict[str, Any]) -> list[dict[str, Any]]:
+        return self._permissions.list_pending(presence_id=presence["presence_id"])
+
     def pending_approvals(self, presence: dict[str, Any]) -> AdapterResult:
         """List currently held pending PermissionRequest entries for this presence."""
         presence_id = _opt_str(presence.get("presence_id"))
@@ -665,6 +678,7 @@ class ClaudeAdapter:
         violation = _validate_approval_mandate(
             mandate if isinstance(mandate, Mapping) else None,
             target_path=effective_path,
+            edge_id=pending.edge_id,
             now=now or datetime.now(UTC),
         )
         if violation is not None:

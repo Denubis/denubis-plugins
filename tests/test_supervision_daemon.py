@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import json
 import stat
 import threading
@@ -7,6 +8,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+import pytest
 from denubis_supervision.adapters.base import AdapterResult, Capability
 from denubis_supervision.cli import main as cli_main
 from denubis_supervision.client import SupervisionClient, call_fail_open
@@ -14,6 +16,7 @@ from denubis_supervision.daemon import EphemeralSecretStore, SupervisionDaemon
 from denubis_supervision.protocol import ErrorCode
 from denubis_supervision.review_pass import ReviewPassResult
 from denubis_supervision.service import InMemoryStore, SupervisionService
+from supervision_fake_tmux import FakeTmux
 
 
 def test_client_fail_open_when_daemon_down(tmp_path: Path) -> None:
@@ -36,7 +39,9 @@ def test_daemon_socket_permissions_secret_isolation_and_roundtrip(
 ) -> None:
     sock_path = tmp_path / "run" / "hub.sock"
     store = InMemoryStore()
-    service = SupervisionService(store)
+    service = SupervisionService(
+        store, tmux=FakeTmux(4242, {"%9": ("@7", 5000), "%10": ("@7", 5001)})
+    )
     secrets = EphemeralSecretStore()
     daemon = SupervisionDaemon(sock_path, service, secret_store=secrets)
 
@@ -122,7 +127,12 @@ def test_sequential_daemon_restart_bumps_epoch_and_expires_edges(
     shared_store = InMemoryStore()
 
     # First daemon instance (epoch 1)
-    d1 = SupervisionDaemon(sock_path, SupervisionService(shared_store))
+    d1 = SupervisionDaemon(
+        sock_path,
+        SupervisionService(
+            shared_store, tmux=FakeTmux(100, {"%1": ("@1", 200), "%2": ("@1", 201)})
+        ),
+    )
     t1 = threading.Thread(target=d1.serve_forever, daemon=True)
     t1.start()
     d1.wait_until_ready(timeout=2.0)
@@ -174,7 +184,12 @@ def test_sequential_daemon_restart_bumps_epoch_and_expires_edges(
         t1.join(timeout=2.0)
 
     # Second daemon instance sharing the same store bumps epoch to 2 & expires edge
-    d2 = SupervisionDaemon(sock_path, SupervisionService(shared_store))
+    d2 = SupervisionDaemon(
+        sock_path,
+        SupervisionService(
+            shared_store, tmux=FakeTmux(100, {"%1": ("@1", 200), "%2": ("@1", 201)})
+        ),
+    )
     t2 = threading.Thread(target=d2.serve_forever, daemon=True)
     t2.start()
     d2.wait_until_ready(timeout=2.0)
@@ -367,6 +382,9 @@ def test_daemon_attaches_default_adapters_and_dispatches_adapter_rpcs(
     sock_path = tmp_path / "run" / "adapters.sock"
     service = SupervisionService(
         InMemoryStore(),
+        tmux=FakeTmux(
+            777, {"%1": ("@5", 3001), "%2": ("@5", 3002), "%42": ("@5", 3042)}
+        ),
         adapters={"codex": _StubCodexAdapter(calls)},
         review_pass_runner=_stub_review_pass,
     )
@@ -502,6 +520,9 @@ def test_rich_status_spawn_autoregister_ergonomic_bind_and_live_dispatch(
     sock_path = tmp_path / "run" / "uat1.sock"
     service = SupervisionService(
         InMemoryStore(),
+        tmux=FakeTmux(
+            777, {"%1": ("@5", 3001), "%2": ("@5", 3002), "%42": ("@5", 3042)}
+        ),
         adapters={"codex": _StubCodexAdapter(calls)},
     )
     daemon = SupervisionDaemon(sock_path, service)
@@ -606,7 +627,13 @@ def test_spawn_worker_populates_capabilities_and_vendor_session_id(
     store = InMemoryStore()
     sock_path = tmp_path / "run" / "caps.sock"
     adapter = _CapableStubAdapter([])
-    service = SupervisionService(store, adapters={"codex": adapter})
+    service = SupervisionService(
+        store,
+        tmux=FakeTmux(
+            777, {"%1": ("@5", 3001), "%2": ("@5", 3002), "%42": ("@5", 3042)}
+        ),
+        adapters={"codex": adapter},
+    )
     daemon = SupervisionDaemon(sock_path, service)
     thread = threading.Thread(target=daemon.serve_forever, daemon=True)
     thread.start()
@@ -671,6 +698,7 @@ def test_create_dispatch_returns_delivery_error_when_adapter_refuses(
     sock_path = tmp_path / "run" / "refuse.sock"
     service = SupervisionService(
         InMemoryStore(),
+        tmux=FakeTmux(777, {"%1": ("@5", 3001), "%2": ("@5", 3002)}),
         adapters={"codex": _RefusingCodexAdapter([])},
     )
     daemon = SupervisionDaemon(sock_path, service)
@@ -800,7 +828,11 @@ def test_inspect_edge_includes_live_pending_approvals_and_status(
 
     adapter = _InspectStubAdapter()
     sock_path = tmp_path / "run" / "inspect.sock"
-    service = SupervisionService(InMemoryStore(), adapters={"codex": adapter})
+    service = SupervisionService(
+        InMemoryStore(),
+        tmux=FakeTmux(777, {"%1": ("@5", 3001), "%2": ("@5", 3002)}),
+        adapters={"codex": adapter},
+    )
     daemon = SupervisionDaemon(sock_path, service)
     thread = threading.Thread(target=daemon.serve_forever, daemon=True)
     thread.start()
@@ -934,7 +966,11 @@ def test_record_approval_invokes_live_adapter_and_captures_post_message(
     store = InMemoryStore()
     adapter = _ApprovingCodexAdapter()
     sock_path = tmp_path / "run" / "approve.sock"
-    service = SupervisionService(store, adapters={"codex": adapter})
+    service = SupervisionService(
+        store,
+        tmux=FakeTmux(777, {"%1": ("@5", 3001), "%2": ("@5", 3002)}),
+        adapters={"codex": adapter},
+    )
     daemon = SupervisionDaemon(sock_path, service)
     thread = threading.Thread(target=daemon.serve_forever, daemon=True)
     thread.start()
@@ -1049,7 +1085,9 @@ def test_supervision_bind_with_approval_mandate_creates_mandate(
 
     store = InMemoryStore()
     sock_path = tmp_path / "run" / "bind-mandate.sock"
-    service = SupervisionService(store)
+    service = SupervisionService(
+        store, tmux=FakeTmux(777, {"%1": ("@5", 3001), "%2": ("@5", 3002)})
+    )
     daemon = SupervisionDaemon(sock_path, service)
     thread = threading.Thread(target=daemon.serve_forever, daemon=True)
     thread.start()
@@ -1152,15 +1190,25 @@ def test_adapter_event_records_permission_request_and_pushes_supervisor_wake(
 
         def __init__(self) -> None:
             self.cb: Any = None
+            self.pending: list[dict[str, Any]] = []
 
         def set_event_callback(self, cb: Any) -> None:
-            self.cb = cb
+            def emit(event):
+                self.pending = [event["payload"]]
+                cb(event)
+
+            self.cb = emit
+
+        def pending_snapshot(self, presence):
+            return contextlib.nullcontext(self.pending)
 
     codex_stub = _StubEventCodexAdapter()
     store = InMemoryStore()
     service = SupervisionService(
         store,
+        tmux=FakeTmux(900, {"%10": ("@9", 4001), "%11": ("@9", 4002)}),
         adapters={"agy": _StubSupervisorAdapter(), "codex": codex_stub},
+        sync_push_wake=True,
     )
     assert codex_stub.cb is not None
 
@@ -1239,7 +1287,11 @@ def test_retire_edge_and_mcp_supervision_retire_invoke_adapter_retire(
 
     sock_path = tmp_path / "run" / "retire.sock"
     store = InMemoryStore()
-    service = SupervisionService(store, adapters={"codex": _RetiringCodexAdapter()})
+    service = SupervisionService(
+        store,
+        tmux=FakeTmux(777, {"%1": ("@5", 3001), "%2": ("@5", 3002)}),
+        adapters={"codex": _RetiringCodexAdapter()},
+    )
     daemon = SupervisionDaemon(sock_path, service)
     thread = threading.Thread(target=daemon.serve_forever, daemon=True)
     thread.start()
@@ -1324,7 +1376,12 @@ def test_wait_event_blocks_until_worker_event_and_times_out_cleanly(
     """wait_event and CLI wait --once block for worker events without leaking prose."""
     sock_path = tmp_path / "run" / "wait.sock"
     store = InMemoryStore()
-    daemon = SupervisionDaemon(sock_path, SupervisionService(store))
+    daemon = SupervisionDaemon(
+        sock_path,
+        SupervisionService(
+            store, tmux=FakeTmux(777, {"%1": ("@5", 3001), "%2": ("@5", 3002)})
+        ),
+    )
     thread = threading.Thread(target=daemon.serve_forever, daemon=True)
     thread.start()
     daemon.wait_until_ready(timeout=2.0)
@@ -1546,3 +1603,57 @@ def test_daemon_main_fails_closed_without_dsn_or_unreachable_db(
         == 2
     )
     assert "refusing startup" in capsys.readouterr().err
+
+
+def test_daemon_sweeps_legacy_owner_and_stops_its_launched_group(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import os
+    import subprocess
+    import tempfile
+
+    from denubis_supervision.client import default_socket_path
+    from denubis_supervision.process_owner import socket_record_path
+
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    legacy_dir = tmp_path / "denubis-codex-sockets"
+    legacy_dir.mkdir()
+    legacy_socket = legacy_dir / "codex-old.sock"
+    legacy_socket.touch()
+    legacy_record = socket_record_path(legacy_socket)
+    with subprocess.Popen(["sleep", "30"], start_new_session=True) as previous:
+        previous.terminate()
+        previous.wait(timeout=2)
+    legacy_record.write_text(
+        json.dumps(
+            {
+                "pid": previous.pid,
+                "socket_path": str(legacy_socket),
+            }
+        )
+    )
+
+    daemon = SupervisionDaemon(
+        default_socket_path({}), SupervisionService(InMemoryStore())
+    )
+    thread = threading.Thread(target=daemon.serve_forever, daemon=True)
+    thread.start()
+    child = None
+    try:
+        assert daemon.wait_until_ready()
+        assert not legacy_record.exists()
+        assert not legacy_socket.exists()
+        child = daemon.process_owner.start(["sleep", "30"], kind="daemon-test")
+        assert child.path.exists()
+    finally:
+        daemon.shutdown()
+        thread.join(timeout=6)
+    try:
+        assert not thread.is_alive()
+        assert child is not None
+        with pytest.raises(ProcessLookupError):
+            os.killpg(child.pid, 0)
+        assert not child.path.exists()
+    finally:
+        if child is not None and child.path.exists():
+            child.stop()

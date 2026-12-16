@@ -20,6 +20,12 @@ from denubis_supervision.adapters.codex import (
     CodexRpcWire,
 )
 from denubis_supervision.client import call_fail_open, default_socket_path
+from denubis_supervision.process_owner import (
+    OwnedProcess,
+    ProcessCleanupError,
+    ProcessOwner,
+)
+from denubis_supervision.tmux import TmuxError, TmuxPaneGone, query_pane
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -47,9 +53,11 @@ def _private_socket_path() -> Path:
     return sock_dir / f"codexw-{os.getpid()}-{token}.sock"
 
 
-def _wait_for_socket(sock_path: Path, timeout: float = 5.0) -> bool:
+def _wait_for_socket(
+    sock_path: Path, stop_event: threading.Event, timeout: float = 5.0
+) -> bool:
     deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
+    while not stop_event.is_set() and time.monotonic() < deadline:
         if sock_path.exists():
             try:
                 with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
@@ -58,34 +66,8 @@ def _wait_for_socket(sock_path: Path, timeout: float = 5.0) -> bool:
                 return True
             except OSError:
                 pass
-        time.sleep(0.05)
+        stop_event.wait(0.05)
     return False
-
-
-def _query_tmux_identity(pane_id: str) -> tuple[int, str, str, int]:
-    if pane_id:
-        try:
-            proc = subprocess.run(
-                [
-                    "tmux",
-                    "display-message",
-                    "-p",
-                    "-t",
-                    pane_id,
-                    "#{pid}\t#{window_id}\t#{pane_id}\t#{pane_pid}",
-                ],
-                capture_output=True,
-                text=True,
-                timeout=0.4,
-                check=False,
-            )
-            if proc.returncode == 0:
-                parts = proc.stdout.strip().split("\t")
-                if len(parts) == 4:
-                    return int(parts[0]), parts[1], parts[2], int(parts[3])
-        except OSError, ValueError, subprocess.SubprocessError:
-            pass
-    return max(os.getppid(), 1), "@0", pane_id or "%0", os.getpid()
 
 
 def _register_presence(
@@ -95,18 +77,21 @@ def _register_presence(
     cwd: str,
     pane_id: str,
     thread_id: str | None = None,
-) -> None:
-    server_pid, window_id, final_pane, pane_pid = _query_tmux_identity(pane_id)
-    call_fail_open(
+) -> str | None:
+    try:
+        membership = query_pane(pane_id)
+    except TmuxError:
+        return None
+    reply = call_fail_open(
         hub_socket,
         "register_presence",
         {
             "harness": "codex",
             "project_realpath": os.path.realpath(cwd),
-            "tmux_server_pid": server_pid,
-            "tmux_window": window_id,
-            "tmux_pane": final_pane,
-            "pid": pane_pid,
+            "tmux_server_pid": membership.server_pid,
+            "tmux_window": membership.window_id,
+            "tmux_pane": membership.pane_id,
+            "pid": membership.pane_pid,
             "endpoint_kind": "codex_rpc",
             "endpoint_addr": str(codex_socket),
             "vendor_session_id": thread_id,
@@ -115,6 +100,8 @@ def _register_presence(
         connect_timeout=0.4,
         io_timeout=0.5,
     )
+    presence_id = reply.get("presence_id") if reply is not None else None
+    return presence_id if isinstance(presence_id, str) else None
 
 
 def _poll_and_register_thread(
@@ -124,14 +111,17 @@ def _poll_and_register_thread(
     cwd: str,
     pane_id: str,
     stop_event: threading.Event,
+    server: OwnedProcess,
     timeout: float = 20.0,
 ) -> None:
-    _register_presence(
+    presence_id = _register_presence(
         hub_socket=hub_socket,
         codex_socket=codex_socket,
         cwd=cwd,
         pane_id=pane_id,
     )
+    if presence_id is not None:
+        server.set_presence(presence_id)
     deadline = time.monotonic() + timeout
     while not stop_event.is_set() and time.monotonic() < deadline:
         try:
@@ -144,13 +134,15 @@ def _poll_and_register_thread(
                 threads = client.loaded_threads()
                 wire.close()
             if threads:
-                _register_presence(
+                presence_id = _register_presence(
                     hub_socket=hub_socket,
                     codex_socket=codex_socket,
                     cwd=cwd,
                     pane_id=pane_id,
                     thread_id=threads[-1],
                 )
+                if presence_id is not None:
+                    server.set_presence(presence_id)
                 return
         except OSError, CodexRpcError:
             stop_event.wait(0.25)
@@ -158,41 +150,69 @@ def _poll_and_register_thread(
         stop_event.wait(0.25)
 
 
-def _terminate_server(proc: subprocess.Popen[bytes], sock_path: Path) -> None:
-    if proc.poll() is None:
-        proc.terminate()
-        try:
-            proc.wait(timeout=3.0)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait(timeout=2.0)
-    try:
-        if sock_path.exists():
-            sock_path.unlink()
-    except OSError:
-        pass
-
-
 def main(argv: Sequence[str] | None = None) -> int:
     """Launch a private codex app-server + interactive codex --remote TUI."""
+    try:
+        pane = os.environ.get("TMUX_PANE")
+        if not pane:
+            raise TmuxPaneGone("no current pane")
+        pane_id = query_pane(pane).pane_id
+    except TmuxPaneGone:
+        print("codexw must run inside tmux. Nothing started.", file=sys.stderr)
+        return 0
+    except TmuxError as exc:
+        print(
+            f"codexw: {' '.join(str(exc).splitlines())}. Nothing started.",
+            file=sys.stderr,
+        )
+        return 0
     user_args = list(sys.argv[1:] if argv is None else argv)
     codex_socket = _private_socket_path()
     hub_socket = default_socket_path()
     cwd = str(Path.cwd())
-    pane_id = os.environ.get("TMUX_PANE", "")
 
-    server_proc = subprocess.Popen(
-        ["codex", "app-server", "--listen", f"unix://{codex_socket}"],
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
-    stop_event = threading.Event()
+    owner = ProcessOwner()
     try:
-        if not _wait_for_socket(codex_socket, timeout=8.0):
-            sys.stderr.write(
-                f"codexw: timed out waiting for app-server socket {codex_socket}\n"
-            )
+        return _launch_in_pane(
+            owner,
+            codex_socket,
+            hub_socket,
+            pane_id=pane_id,
+            cwd=cwd,
+            user_args=user_args,
+        )
+    except ProcessCleanupError as exc:
+        print(f"codexw: {exc}", file=sys.stderr)
+        return 1
+
+
+def _launch_in_pane(
+    owner: ProcessOwner,
+    codex_socket: Path,
+    hub_socket: Path,
+    *,
+    pane_id: str,
+    cwd: str,
+    user_args: list[str],
+) -> int:
+    tui_proc: subprocess.Popen[bytes] | None = None
+    exit_signal: int | None = None
+    stop_event = threading.Event()
+
+    def _forward_signal(signum: int, _frame: object) -> None:
+        nonlocal exit_signal
+        exit_signal = signum
+        stop_event.set()
+        if tui_proc is not None:
+            tui_proc.send_signal(signum)
+
+    signals = (signal.SIGTERM, signal.SIGHUP)
+    handlers = {signum: signal.signal(signum, _forward_signal) for signum in signals}
+    try:
+        server_proc = _start_server(owner, codex_socket, stop_event)
+        if exit_signal is not None:
+            return 128 + exit_signal
+        if server_proc is None:
             return 1
         watcher = threading.Thread(
             target=_poll_and_register_thread,
@@ -202,6 +222,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "cwd": cwd,
                 "pane_id": pane_id,
                 "stop_event": stop_event,
+                "server": server_proc,
             },
             daemon=True,
         )
@@ -210,16 +231,43 @@ def main(argv: Sequence[str] | None = None) -> int:
         env["DENUBIS_CODEX_SOCKET"] = str(codex_socket)
         tui_cmd = ["codex", "--remote", f"unix://{codex_socket}", *user_args]
         tui_proc = subprocess.Popen(tui_cmd, env=env)
-
-        def _forward_signal(signum: int, _frame: object) -> None:
-            if tui_proc.poll() is None:
-                tui_proc.send_signal(signum)
-
-        signal.signal(signal.SIGTERM, _forward_signal)
+        if exit_signal is not None:
+            tui_proc.send_signal(exit_signal)
         return tui_proc.wait()
     finally:
         stop_event.set()
-        _terminate_server(server_proc, codex_socket)
+        try:
+            failures = owner.shutdown()
+        finally:
+            for signum, handler in handlers.items():
+                signal.signal(signum, handler)
+        if failures:
+            raise ProcessCleanupError("; ".join(failures))
+
+
+def _start_server(
+    owner: ProcessOwner, socket: Path, stop_event: threading.Event
+) -> OwnedProcess | None:
+    with tempfile.TemporaryFile() as errors:
+        child = owner.start(
+            ["codex", "app-server", "--listen", f"unix://{socket}"],
+            kind="codexw_app_server",
+            sockets=(socket,),
+            stdout=subprocess.DEVNULL,
+            stderr=errors,
+        )
+        if _wait_for_socket(socket, stop_event, timeout=8.0):
+            return child
+        owner.stop(child)
+        if not stop_event.is_set():
+            errors.seek(0)
+            detail = errors.read(2000).decode("utf-8", errors="replace").strip()
+            message = f"timed out waiting for app-server socket {socket}"
+            print(
+                f"codexw: {message}: {detail}" if detail else f"codexw: {message}",
+                file=sys.stderr,
+            )
+    return None
 
 
 if __name__ == "__main__":

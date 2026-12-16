@@ -15,15 +15,20 @@ stdout (never empty stdout) even when supervision-daemon is unavailable.
 from __future__ import annotations
 
 import argparse
+import importlib
 import json
 import os
 import socket
-import subprocess
 import sys
 import tempfile
 import uuid
 from pathlib import Path
 from typing import Any
+
+_PLUGIN_SRC = str(Path(__file__).resolve().parents[1] / "src")
+if _PLUGIN_SRC not in sys.path:
+    sys.path.insert(0, _PLUGIN_SRC)
+_tmux = importlib.import_module("denubis_supervision.tmux")
 
 PROTOCOL_VERSION = 1
 CONNECT_TIMEOUT = 0.4
@@ -100,40 +105,6 @@ def _rpc_call_fail_open(
     return None
 
 
-def _resolve_tmux_context() -> tuple[int, str, str]:
-    pane = os.environ.get("TMUX_PANE", "")
-    env_pid = os.environ.get("DENUBIS_SUPERVISION_TMUX_SERVER_PID")
-    env_win = os.environ.get("DENUBIS_SUPERVISION_TMUX_WINDOW")
-    if env_pid and env_win and pane:
-        try:
-            return int(env_pid), env_win, pane
-        except ValueError:
-            pass
-    if pane:
-        try:
-            proc = subprocess.run(
-                [
-                    "tmux",
-                    "display-message",
-                    "-p",
-                    "-t",
-                    pane,
-                    "#{pid}\t#{window_id}\t#{pane_id}",
-                ],
-                capture_output=True,
-                text=True,
-                timeout=0.3,
-                check=False,
-            )
-            if proc.returncode == 0:
-                parts = proc.stdout.strip().split("\t")
-                if len(parts) == 3:
-                    return int(parts[0]), parts[1], parts[2]
-        except OSError, ValueError, subprocess.SubprocessError:
-            pass
-    return max(os.getppid(), 1), "@0", pane or "%0"
-
-
 def _read_stdin_payload() -> dict[str, Any]:
     try:
         raw = sys.stdin.read()
@@ -146,7 +117,10 @@ def _read_stdin_payload() -> dict[str, Any]:
 
 
 def _handle_session_start(payload: dict[str, Any], socket_path: Path) -> dict[str, Any]:
-    server_pid, window_id, pane_id = _resolve_tmux_context()
+    try:
+        membership = _tmux.query_pane(os.environ.get("TMUX_PANE", ""))
+    except _tmux.TmuxError:
+        return {}
     cwd = payload.get("cwd") or str(Path.cwd())
     project_realpath = os.path.realpath(str(cwd))
     conv_id = payload.get("conversationId") or os.environ.get(
@@ -155,10 +129,10 @@ def _handle_session_start(payload: dict[str, Any], socket_path: Path) -> dict[st
     params: dict[str, Any] = {
         "harness": "agy",
         "project_realpath": project_realpath,
-        "tmux_server_pid": server_pid,
-        "tmux_window": window_id,
-        "tmux_pane": pane_id,
-        "pid": os.getppid() or os.getpid(),
+        "tmux_server_pid": membership.server_pid,
+        "tmux_window": membership.window_id,
+        "tmux_pane": membership.pane_id,
+        "pid": membership.pane_pid,
         "endpoint_kind": "agy_agentapi",
         "endpoint_addr": os.environ.get("ANTIGRAVITY_LS_ADDRESS"),
         "vendor_session_id": str(conv_id) if conv_id else None,

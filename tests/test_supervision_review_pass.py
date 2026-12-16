@@ -3,15 +3,26 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
+import sys
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import asdict, replace
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import pytest
+from denubis_supervision.process_owner import (
+    OwnedProcess,
+    ProcessOwner,
+    read_owner_record,
+)
+from denubis_supervision.protocol import Request
 from denubis_supervision.review_pass import (
     CLAUDE_READONLY_DISALLOWED_TOOLS,
+    DEFAULT_REVIEW_TIMEOUT,
     BoundReviewer,
     ReviewPassError,
     _build_review_exec_argv,
@@ -23,7 +34,11 @@ from denubis_supervision.review_pass import (
     verify_quote_provenance,
 )
 from denubis_supervision.service import InMemoryStore, SupervisionService
-from denubis_supervision.tmux import PaneMembership, TmuxController, TmuxError
+from denubis_supervision.tmux import PaneMembership, TmuxController, TmuxPaneGone
+from supervision_fake_tmux import ReviewPane
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
 
 
 def _init_git_repo(repo: Path) -> None:
@@ -235,27 +250,26 @@ def test_bound_reviewer_decodes_native_claude_structured_envelope(
 
 @pytest.mark.parametrize("return_at", [0.004, 0.1])
 def test_bound_reviewer_respects_fractional_timeout(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, return_at: float
+    tmp_path: Path, return_at: float
 ) -> None:
-    from types import SimpleNamespace
-
-    from denubis_supervision import review_pass
-
     elapsed = 0.0
 
-    def sleep(seconds: float) -> None:
-        nonlocal elapsed
-        elapsed += seconds
-        if elapsed >= return_at:
-            (tmp_path / "status").write_text("0\n")
-            (tmp_path / "stderr").write_text("")
-            (tmp_path / "stdout").write_text('{"summary": "Reviewed", "findings": []}')
+    class Clock:
+        def monotonic(self) -> float:
+            return elapsed
 
-    monkeypatch.setattr(
-        review_pass, "time", SimpleNamespace(monotonic=lambda: elapsed, sleep=sleep)
-    )
+        def sleep(self, seconds: float, /) -> None:
+            nonlocal elapsed
+            elapsed += seconds
+            if elapsed >= return_at:
+                (tmp_path / "status").write_text("0\n")
+                (tmp_path / "stderr").write_text("")
+                (tmp_path / "stdout").write_text(
+                    '{"summary": "Reviewed", "findings": []}'
+                )
+
     tmux = TmuxController(runner=lambda _cmd: "123\t$0\t@1\t%8\t201\n")
-    reviewer = BoundReviewer("%8", tmp_path)
+    reviewer = BoundReviewer("%8", tmp_path, clock=Clock())
     if return_at < 0.01:
         assert reviewer.wait(tmux, timeout=0.01)["returncode"] == 0
         assert elapsed < 0.01
@@ -283,10 +297,6 @@ def _assert_bound_review_does_not_wake_supervisor(
 def test_bound_review_has_one_durable_terminal_transition(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str
 ) -> None:
-    from denubis_supervision import service as implementation
-
-    monkeypatch.setenv("TMPDIR", str(tmp_path))
-    monkeypatch.setattr(implementation.tempfile, "tempdir", str(tmp_path))
     source = tmp_path / "source"
     source.mkdir()
     (source / "fixture").write_text("header\nverified review line\n")
@@ -297,28 +307,27 @@ def test_bound_review_has_one_durable_terminal_transition(
     killed = []
     store = InMemoryStore()
 
-    class Terminal:
-        def query_pane(self, pane):
-            if pane in killed:
-                raise TmuxError("pane exited")
-            return PaneMembership(123, "$0", "@1", pane, 200 + int(pane[1:]))
+    class Terminal(TmuxController):
+        def query_pane(self, pane_id: str) -> PaneMembership:
+            if pane_id in killed:
+                raise TmuxPaneGone("pane exited")
+            return PaneMembership(123, "$0", "@1", pane_id, 200 + int(pane_id[1:]))
 
-        def kill_pane(self, pane):
+        def kill_pane(self, pane_id: str) -> None:
             assert any(
                 event["kind"] in {"completion", "error"}
                 for event in store.events.values()
             )
-            killed.append(pane)
+            killed.append(pane_id)
 
-    class Reviewer:
-        pane_id = "%2"
-        output_dir = output
-
-        def release(self):
+    class Reviewer(BoundReviewer):
+        def release(self) -> None:
             started.set()
 
-        def wait(self, terminal, *, timeout=300.0):
-            assert isinstance(terminal, Terminal)
+        def wait(
+            self, tmux: TmuxController, *, timeout: float = DEFAULT_REVIEW_TIMEOUT
+        ) -> dict[str, Any]:
+            assert isinstance(tmux, Terminal)
             assert proceed.wait(timeout=5)
             assert timeout == 12.5
             return {
@@ -330,13 +339,16 @@ def test_bound_review_has_one_durable_terminal_transition(
                 ],
             }
 
-    monkeypatch.setattr(implementation, "TmuxController", Terminal)
-    monkeypatch.setattr(
-        implementation, "spawn_bound_reviewer", lambda *args, **kwargs: Reviewer()
-    )
     if mode == "launch_failure":
         monkeypatch.setattr(threading.Thread, "start", _fail_thread_start)
-    service = SupervisionService(store, adapters={"codex": object()})
+    terminal = Terminal()
+    service = SupervisionService(
+        store,
+        adapters={"codex": object()},
+        tmux=terminal,
+        bound_reviewer_spawner=lambda *args, **kwargs: Reviewer("%2", output),
+        review_staging_root=tmp_path,
+    )
     caller = service.register_presence(
         harness="claude",
         project_realpath=str(source),
@@ -352,7 +364,7 @@ def test_bound_review_has_one_durable_terminal_transition(
     dispatch_id, edge = initial["dispatch_id"], initial["edge_id"]
     if mode != "launch_failure":
         assert started.wait(timeout=5)
-    fresh = SupervisionService(store)
+    fresh = SupervisionService(store, tmux=terminal)
     try:
         if mode == "complete":
             _assert_bound_review_does_not_wake_supervisor(
@@ -371,7 +383,9 @@ def test_bound_review_has_one_durable_terminal_transition(
     assert fresh.wait_event(edge_id=edge, timeout=0)["timed_out"] is False
     later = "ffffffff-ffff-ffff-ffff-ffffffffffff"
     assert fresh.wait_event(edge_id=edge, timeout=0, after_event_id=later)["timed_out"]
-    assert not Path(initial["staging_dir"]).exists()
+    staged = Path(initial["staging_dir"])
+    assert not staged.exists()
+    assert staged.parent == tmp_path
     assert killed == ["%2"]
     if mode != "complete":
         assert result["failure"] == ("restart" if mode == "restart" else "crash")
@@ -385,6 +399,207 @@ def _fail_thread_start(_thread: threading.Thread) -> None:
     raise RuntimeError("worker thread unavailable")
 
 
+def _fake_review_binary(
+    directory: Path, monkeypatch: pytest.MonkeyPatch, harness: str, output: str
+) -> None:
+    command = directory / harness
+    command.write_text(f"#!{sys.executable}\nprint({output!r})\n")
+    command.chmod(0o700)
+    monkeypatch.setenv("PATH", str(directory), prepend=os.pathsep)
+
+
+def _registered_review_caller(
+    service: SupervisionService, source: Path, harness: str
+) -> str:
+    return str(
+        service.register_presence(
+            harness=harness,
+            project_realpath=str(source),
+            tmux_server_pid=123,
+            tmux_window="@1",
+            tmux_pane="%1",
+            pid=201,
+        )["presence_id"]
+    )
+
+
+@pytest.mark.parametrize(
+    ("portable", "reject_stop"), [(True, False), (False, True), (False, False)]
+)
+def test_bound_reviewer_runs_in_the_recorded_pane_group(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reject_stop: bool, portable: bool
+) -> None:
+    if portable:
+        monkeypatch.setattr(
+            "denubis_supervision.process_owner._PROC", tmp_path / "missing"
+        )
+    source = tmp_path / "source"
+    source.mkdir()
+    reviewer = tmp_path / "claude"
+    reviewer.write_text(
+        f"#!{sys.executable}\n"
+        "import os, pathlib, sys, time\n"
+        f"root = pathlib.Path({str(tmp_path)!r})\n"
+        "(root / 'reviewer-group').write_text(str(os.getpgrp()))\n"
+        "print('Reviewer progress', file=sys.stderr, flush=True)\n"
+        "while not (root / 'return').is_file(): time.sleep(0.01)\n"
+        """print('{"summary": "Pane review", "findings": []}')\n"""
+    )
+    reviewer.chmod(0o700)
+    monkeypatch.setenv("PATH", str(tmp_path), prepend=os.pathsep)
+    owner = ProcessOwner(tmp_path / "owners")
+    tmux = ReviewPane(tmp_path / "pane-output")
+    service = SupervisionService(
+        InMemoryStore(),
+        adapters={"claude": object()},
+        tmux=tmux,
+        review_staging_root=tmp_path,
+    )
+    service.set_process_owner(owner)
+    caller = _registered_review_caller(service, source, "codex")
+    try:
+        initial = service.handle_request(
+            Request(
+                method="review_pass",
+                params={"target_harness": "claude", "prompt": "Review", "timeout": 5},
+                caller_presence_id=caller,
+            )
+        )
+        assert initial.ok, initial
+        assert tmux.process is not None
+        deadline = time.monotonic() + 5
+        while not (tmp_path / "reviewer-group").is_file():
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
+        [path] = owner.records()
+        record = read_owner_record(path)
+        assert int((tmp_path / "reviewer-group").read_text()) == tmux.process.pid
+        assert record.pgid == tmux.process.pid
+        _assert_worker_identity(service, record.presence_id, tmux.process.pid)
+        _assert_visible_progress(tmux)
+        assert initial.result is not None
+        if portable:
+            _assert_portable_retirement(service, initial.result, path)
+            return
+        elif reject_stop:
+            _assert_bound_review_reports_cleanup_failure(service, initial.result, path)
+            return
+        (tmp_path / "return").touch()
+        result = service.get_review_result(pass_id=initial.result["pass_id"])
+        while result["status"] == "running" or path.exists():
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
+            result = service.get_review_result(pass_id=initial.result["pass_id"])
+        assert result["status"] == "completed", result
+        assert result["review_output"]["summary"] == "Pane review"
+        assert "Pane review" in tmux.output.read_text()
+        with pytest.raises(ProcessLookupError):
+            os.killpg(record.pgid, 0)
+    finally:
+        (tmp_path / "return").touch()
+        tmux.close()
+        owner.shutdown()
+
+
+def _assert_visible_progress(tmux: ReviewPane) -> None:
+    visible_deadline = time.monotonic() + 2
+    while "Reviewer progress" not in tmux.output.read_text():
+        assert time.monotonic() < visible_deadline, "review progress missing from pane"
+        time.sleep(0.01)
+
+
+def _assert_portable_retirement(
+    service: SupervisionService, initial: dict[str, Any], path: Path
+) -> None:
+    record = read_owner_record(path)
+    assert record.start_time is None
+    reply = service.handle_request(
+        Request(method="retire_edge", params={"edge_id": initial["edge_id"]})
+    )
+    assert reply.result and reply.result["ok"], reply
+    assert not path.exists()
+    with pytest.raises(ProcessLookupError):
+        os.killpg(record.pgid, 0)
+
+
+def _assert_bound_review_reports_cleanup_failure(
+    service: SupervisionService, initial: dict[str, Any], path: Path
+) -> None:
+    record = read_owner_record(path)
+    wrong = replace(record, start_time=(record.start_time or 0) + 1)
+    path.write_text(json.dumps(asdict(wrong)))
+    reply = service.handle_request(
+        Request(method="retire_edge", params={"edge_id": initial["edge_id"]})
+    )
+    assert reply.ok and reply.result is not None, reply
+    assert reply.result["ok"] is False
+    errors = reply.result["cleanup_errors"]
+    assert "start time or group has changed" in errors[0]
+    assert path.is_file()
+    assert Path(initial["staging_dir"]).is_dir()
+    os.killpg(record.pgid, 0)
+    reader = SupervisionService(service.store)
+    review = reader.handle_request(
+        Request(method="review_result", params={"pass_id": initial["pass_id"]})
+    )
+    assert review.ok and review.result is not None, review
+    assert review.result["cleanup_errors"] == errors
+
+
+def test_startup_sweep_stops_unbound_review_with_live_caller(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    reviewer = tmp_path / "codex"
+    reviewer.write_text("#!/bin/sh\nexec sleep 30\n")
+    reviewer.chmod(0o700)
+    monkeypatch.setenv("PATH", str(tmp_path), prepend=os.pathsep)
+    started = threading.Event()
+
+    class ReviewOwner(ProcessOwner):
+        def wait(self, child: OwnedProcess, timeout: float) -> int:
+            started.set()
+            return super().wait(child, timeout)
+
+    old_owner = ReviewOwner(tmp_path / "owners")
+    source = tmp_path / "source"
+    source.mkdir()
+    store = InMemoryStore()
+    tmux = TmuxController(lambda _argv: "123\t$0\t@1\t%1\t201\n")
+    service = SupervisionService(store, adapters={"codex": object()}, tmux=tmux)
+    service.set_process_owner(old_owner)
+    caller = _registered_review_caller(service, source, "claude")
+    request = Request(
+        method="review_pass",
+        params={"target_harness": "codex", "prompt": "Review", "wait": True},
+        caller_presence_id=caller,
+    )
+    with ThreadPoolExecutor() as executor:
+        future = executor.submit(service.handle_request, request)
+        try:
+            assert started.wait(timeout=5)
+            [path] = old_owner.records()
+            record = read_owner_record(path)
+            os.killpg(record.pgid, 0)
+            fresh = SupervisionService(store, tmux=tmux)
+            fresh.start_daemon_epoch()
+            active = {row["presence_id"] for row in store.list_active_presences()}
+            assert active == {caller}
+            errors = ProcessOwner(old_owner.directory).sweep(active)
+            if record.start_time is None:
+                [error] = errors
+                assert "no recorded start time" in error
+                assert path.is_file()
+            else:
+                assert errors == []
+                assert not path.exists(), record
+                with pytest.raises(ProcessLookupError):
+                    os.killpg(record.pgid, 0)
+            assert record.presence_id is None
+        finally:
+            old_owner.shutdown()
+        future.result(timeout=5)
+
+
 @pytest.mark.parametrize("wait", [True, False])
 @pytest.mark.parametrize("timeout", [None, 12.5])
 def test_review_pass_timeout_reaches_reviewer_process(
@@ -394,18 +609,17 @@ def test_review_pass_timeout_reaches_reviewer_process(
     timeout: float | None,
 ) -> None:
     observed: list[float] = []
-    run = subprocess.run
+    _fake_review_binary(
+        tmp_path, monkeypatch, "codex", '{"summary": "Reviewed", "findings": []}'
+    )
 
-    def run_process(argv, **kwargs):
-        if argv[0] != "codex":
-            return run(argv, **kwargs)
-        observed.append(kwargs["timeout"])
-        return subprocess.CompletedProcess(
-            argv, 0, stdout='{"summary": "Reviewed", "findings": []}', stderr=""
-        )
+    class ObservedOwner(ProcessOwner):
+        def wait(self, child: OwnedProcess, timeout: float) -> int:
+            observed.append(timeout)
+            return super().wait(child, timeout)
 
-    monkeypatch.setattr(subprocess, "run", run_process)
     service = SupervisionService(InMemoryStore(), adapters={"codex": object()})
+    service.set_process_owner(ObservedOwner())
     params: dict[str, Any] = {
         "target_harness": "codex",
         "supervisor_harness": "claude",
@@ -496,10 +710,33 @@ def test_verify_quote_provenance_accepts_verbatim_and_rejects_fabricated(
     assert len(escape_result.unverified) == 2
 
 
-def test_cli_review_pass_parses_and_dispatches() -> None:
-    from denubis_supervision.cli import _build_parser, _command_to_rpc
+def test_cli_register_maps_the_injected_tmux_identity() -> None:
+    from denubis_supervision.cli import build_parser, command_to_rpc
 
-    parser = _build_parser()
+    def query(pane: str) -> tuple[int, str, str, int]:
+        assert pane == "%12"
+        return 123, "@8", "%12", 981
+
+    args = build_parser().parse_args(
+        ["register", "--harness", "claude", "--pane", "%12"]
+    )
+    method, params = command_to_rpc(args, {}, query_tmux=query)
+    assert method == "register_presence"
+    assert {
+        key: params[key]
+        for key in ("tmux_server_pid", "tmux_window", "tmux_pane", "pid")
+    } == {
+        "tmux_server_pid": 123,
+        "tmux_window": "@8",
+        "tmux_pane": "%12",
+        "pid": 981,
+    }
+
+
+def test_cli_review_pass_parses_and_dispatches() -> None:
+    from denubis_supervision.cli import build_parser, command_to_rpc
+
+    parser = build_parser()
     args = parser.parse_args(
         [
             "review-pass",
@@ -518,7 +755,7 @@ def test_cli_review_pass_parses_and_dispatches() -> None:
             "--include-confirmed",
         ]
     )
-    method, params = _command_to_rpc(args)
+    method, params = command_to_rpc(args)
     assert method == "review_pass"
     assert params["target_harness"] == "codex"
     assert params["target_model"] == "gpt-6-sol"
@@ -541,18 +778,18 @@ def test_cli_review_pass_parses_and_dispatches() -> None:
             "src/other.py",
         ]
     )
-    _, alias_params = _command_to_rpc(alias_args)
+    _, alias_params = command_to_rpc(alias_args)
     assert alias_params["paths"] == ["src/other.py"]
 
 
 def test_cli_review_pass_wait_timeout() -> None:
     from denubis_supervision.cli import (
-        _build_parser,
-        _command_to_rpc,
         _io_timeout_for_method,
+        build_parser,
+        command_to_rpc,
     )
 
-    parser = _build_parser()
+    parser = build_parser()
     command = [
         "review-pass",
         "--target-harness",
@@ -561,10 +798,10 @@ def test_cli_review_pass_wait_timeout() -> None:
         "Review",
         "--wait",
     ]
-    method, params = _command_to_rpc(parser.parse_args(command))
+    method, params = command_to_rpc(parser.parse_args(command))
     assert _io_timeout_for_method(method, params) == 1860.0
 
-    method, params = _command_to_rpc(parser.parse_args([*command, "--timeout", "12.5"]))
+    method, params = command_to_rpc(parser.parse_args([*command, "--timeout", "12.5"]))
     assert params["timeout"] == 12.5
     assert _io_timeout_for_method(method, params) == 72.5
     with pytest.raises(SystemExit, match="2"):
@@ -572,10 +809,10 @@ def test_cli_review_pass_wait_timeout() -> None:
 
 
 def test_cli_review_result_can_select_pass_id() -> None:
-    from denubis_supervision.cli import _build_parser, _command_to_rpc
+    from denubis_supervision.cli import build_parser, command_to_rpc
 
-    method, params = _command_to_rpc(
-        _build_parser().parse_args(["review-result", "--pass-id", "review-123"])
+    method, params = command_to_rpc(
+        build_parser().parse_args(["review-result", "--pass-id", "review-123"])
     )
     assert method == "review_result"
     assert params["pass_id"] == "review-123"
@@ -726,17 +963,30 @@ def test_default_execute_review_builds_exact_argv_and_scrubs_env(
 
     recorded: list[dict[str, Any]] = []
 
-    def fake_run(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
-        recorded.append({"cmd": list(cmd), "kwargs": dict(kwargs)})
-        if cmd[0] == "codex":
-            out_path = Path(cmd[cmd.index("-o") + 1])
-            out_path.write_text("Codex review findings\n", encoding="utf-8")
-            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
-        return subprocess.CompletedProcess(
-            cmd, 0, stdout=f"{cmd[0]} review findings\n", stderr=""
-        )
+    class RecordingOwner(ProcessOwner):
+        def start(self, argv: Sequence[str], **kwargs: Any) -> OwnedProcess:
+            recorded.append(
+                {
+                    "cmd": list(argv),
+                    "kwargs": {
+                        **kwargs,
+                        "cwd": str(kwargs["cwd"]) if kwargs["cwd"] else None,
+                    },
+                }
+            )
+            return super().start(argv, **kwargs)
 
-    monkeypatch.setattr(subprocess, "run", fake_run)
+    owner = RecordingOwner()
+    _fake_review_binary(tmp_path, monkeypatch, "claude", "claude review findings")
+    _fake_review_binary(tmp_path, monkeypatch, "agy", "agy review findings")
+    codex = tmp_path / "codex"
+    codex.write_text(
+        f"#!{sys.executable}\n"
+        "import pathlib, sys\n"
+        "out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
+        "out.write_text('Codex review findings\\n')\n"
+    )
+    codex.chmod(0o700)
 
     # 1. codex
     codex_out = _default_execute_review(
@@ -745,6 +995,7 @@ def test_default_execute_review_builds_exact_argv_and_scrubs_env(
         "Audit security",
         model="gpt-5.4",
         effort="medium",
+        process_owner=owner,
     )
     assert codex_out == {
         "text": "Codex review findings",
@@ -778,6 +1029,7 @@ def test_default_execute_review_builds_exact_argv_and_scrubs_env(
         "Audit invariants",
         model="sonnet",
         effort="high",
+        process_owner=owner,
     )
     assert claude_out == {
         "text": "claude review findings",
@@ -805,6 +1057,7 @@ def test_default_execute_review_builds_exact_argv_and_scrubs_env(
         "Audit design",
         model="gemini-4",
         effort="low",
+        process_owner=owner,
     )
     assert agy_out == {
         "text": "agy review findings",
@@ -840,16 +1093,7 @@ def test_run_review_pass_default_runner_skips_tmux_pane_and_returns_text(
     tmux_calls: list[tuple[str, ...]] = []
     tmux = TmuxController(runner=lambda cmd: (tmux_calls.append(cmd), "%99\n")[1])
 
-    real_run = subprocess.run
-
-    def fake_run(cmd: Any, **kwargs: Any) -> subprocess.CompletedProcess[Any]:
-        if isinstance(cmd, (list, tuple)) and cmd and cmd[0] == "claude":
-            return subprocess.CompletedProcess(
-                cmd, 0, stdout="Looks clean, no regressions.", stderr=""
-            )
-        return real_run(cmd, **kwargs)
-
-    monkeypatch.setattr(subprocess, "run", fake_run)
+    _fake_review_binary(tmp_path, monkeypatch, "claude", "Looks clean, no regressions.")
 
     result = run_review_pass(
         supervisor_harness="agy",
@@ -868,3 +1112,12 @@ def test_run_review_pass_default_runner_skips_tmux_pane_and_returns_text(
     assert result.review_output["returncode"] == 0
     assert tmux_calls == []
     assert not result.staging_dir.exists()
+
+
+def _assert_worker_identity(
+    service: SupervisionService, presence_id: str | None, pid: int
+) -> None:
+    worker = service.store.find_active_presence(tmux_pane="%2", tmux_server_pid=123)
+    assert worker is not None
+    assert worker["presence_id"] == presence_id
+    assert worker["pid"] == pid

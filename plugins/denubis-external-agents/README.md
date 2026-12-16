@@ -247,6 +247,103 @@ the lead's context naming the teammate, pane, session id, model and cwd. Forward
 offers are remembered in `@ysk_forwarded` on the lead's pane. This is the interim
 carrier until the messaging record exists; it writes nothing of its own.
 
+## Supervision daemon: migrating the record
+
+Stop the daemon before migrating. From inside tmux, run this command in the plugins
+checkout with the schema name substituted for `<schema>`.
+
+```fish
+uv run --frozen --all-packages --all-extras supervision-migrate --dsn "dbname=agent_record" --schema <schema>
+```
+
+The command connects as `agent_record_owner` and requires a reachable tmux server.
+It lists each ended presence with its reason and reports which migration versions
+it applied. Migration 2 ends unconfirmed rows and older duplicate active rows, then
+enforces one active presence per pane on each tmux server.
+
+### Claude tool calls
+
+A Claude worker's hook reports each finished or failed tool call. The daemon keeps it in
+the edge's history and wakes no one. The worker's permission requests and its stop still
+wake the supervisor.
+
+### Codex permission wakes
+
+A Codex worker with an app-server endpoint gets one permission offer per pending
+request on its owning edge. A second binding leaves the owner in place. A replacement
+owner gets an offer if the request is still pending. The hook records evidence and
+prompts a connection attempt. Without an endpoint, each hook on a bound worker
+produces its own wake.
+
+A request raised by one of the worker's helper (subagent) threads belongs to the
+worker when Codex's own thread records show the helper descends from the worker's
+thread, at any depth. The daemon asks the app-server for the record of a thread it has
+not yet seen before it offers that thread's request. Such a request is offered, listed
+and answered on the worker's owning edge under the worker's grant, with the same
+directory limit, expiry and live recheck at approval. A request whose descent the
+records do not show is offered once with `escalate_to_human: true` and
+`lineage: unverified`, and `approve` refuses it. Every pending request shows the
+`thread_id` that raised it and its `lineage` (`worker`, `helper` or `unverified`). A
+file change also shows `target_paths`, move targets included, or `unavailable`. When
+those records show a helper thread descends from the worker, the helper's turn ending is
+kept in the edge's history with `lineage: helper` and wakes no one. A finish from a
+thread the records do not place is handled as the worker's own. Codex does not resend a
+helper's open request when the daemon reconnects, so its row stays marked `not_visible`:
+it cannot be approved and is answered in the worker's pane. After a daemon restart the
+daemon has no record of such a request at all, and only the worker's pane shows it.
+
+A `kind=lost_sight` pointer warns once per outage that the daemon cannot see the
+worker's requests. Check `workers` or `inspect` for that state. The daemon retries
+in the background. Run `inspect` or `tail` to reconnect, repeating if needed. Each
+worker has one reconnect attempt at a time. An outage first seen while the worker
+has no binding is watched from the next binding. Once connected, the daemon
+offers each still-pending request once and you can list and decide it. The worker's
+own prompt remains available in its pane throughout. A crash between sending and
+recording delivery can repeat a pointer. Use the event ID to recognise retries.
+
+### Check supervision health
+
+Run `supervision-ctl doctor` for a read-only report. If the daemon does not answer,
+the command names the socket and exits non-zero. Otherwise inspect `result.ok` in
+the JSON response. The command exits zero only when all checks pass. The MCP tool
+`supervision_doctor` returns the same report and sets `isError` on failure.
+
+- Compare `daemon_epoch`, `version` and `package_path` with the deployment you expect.
+  `environment` shows the daemon's Python executable, PATH, effective database role,
+  login shell check and paths for tmux, codex, claude, agy and uv. Startup writes
+  each environment failure once to standard error and continues serving. Correct
+  the daemon's environment and restart it to apply changes.
+- `servers` groups active presences by recorded tmux server PID. Each observed pane
+  has status `live`, `dead-server`, `dead-pane` or `identity-mismatch`. A row with
+  `observed: false` has an error and no status. Restore tmux access and check again.
+  Use one tmux server per login. A second live server can appear dead.
+- `in_progress` shows group IDs and kinds for active work, including running review passes,
+  bound reviewers awaiting registration and Codex servers starting up. An unregistered
+  Codex server has up to 60 seconds from launch to register.
+  A failed stop appears in `owner_records` once the presence ends.
+- `orphaned_groups` lists group and member PIDs for abandoned work.
+  Inspect `owner_records` and `leftover_sockets` for associated paths and errors.
+
+After checking which groups would be affected, run `supervision-ctl doctor --repair`
+(or pass `repair: true` to the MCP tool). It runs the startup sweep and reports the
+remaining problems. It lists the IDs of confirmed stale presences it ended in
+`ended_presences` and the IDs of their edges retired for `pane_gone` in
+`retired_edges`. When a worker disappears, its active supervisor can receive a
+crash event. Bound reviews use their own completion path. If the supervisor pane
+has disappeared, repair ends that supervisor presence and retires its edges. This
+can stop a live worker’s app-server or end a bound review. Check the supervisor ID
+in `ended_presences` and the affected edge IDs in `retired_edges`.
+
+Repair leaves unobserved rows, the daemon epoch and work in progress alone.
+It attempts to stop abandoned groups and retries failed stops through the daemon's
+original handle once the owning presence is inactive. It removes owner records and
+their listed sockets once the group is gone.
+
+If a group survives or the sweep refuses a record, inspect `cleanup_errors`. Retry
+with `supervision-ctl doctor --repair` or restart the daemon. If the problem persists,
+verify the listed processes still belong to the abandoned work before stopping them
+by hand. Run repair again to clear their records and sockets once the groups are gone.
+
 ## Tests
 
 ```sh

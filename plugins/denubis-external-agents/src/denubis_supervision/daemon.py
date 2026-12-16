@@ -10,6 +10,7 @@ import signal
 import socketserver
 import stat
 import sys
+import tempfile
 import threading
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -21,6 +22,7 @@ from denubis_supervision.adapters.claude import (
 )
 from denubis_supervision.adapters.codex import CodexAdapter
 from denubis_supervision.client import default_socket_path
+from denubis_supervision.process_owner import ProcessOwner
 from denubis_supervision.protocol import (
     ProtocolError,
     Request,
@@ -180,11 +182,12 @@ def build_default_adapters(
     *,
     permission_coordinator: HeldPermissionCoordinator | None = None,
     on_event: Any | None = None,
+    process_owner: ProcessOwner | None = None,
 ) -> dict[str, Any]:
     """Instantiate default Codex, Antigravity, and Claude harness adapters."""
     coordinator = permission_coordinator or HeldPermissionCoordinator()
     return {
-        "codex": CodexAdapter(on_event=on_event),
+        "codex": CodexAdapter(on_event=on_event, process_owner=process_owner),
         "agy": AgyAdapter(secret_store=secret_store),
         "claude": ClaudeAdapter(permission_coordinator=coordinator),
     }
@@ -204,6 +207,13 @@ class SupervisionDaemon:
     ) -> None:
         self.socket_path = Path(socket_path)
         self.service = service
+        self.process_owner = ProcessOwner(
+            self.socket_path.with_name(self.socket_path.name + ".processes"),
+            legacy_directory=Path(tempfile.gettempdir()) / "denubis-codex-sockets"
+            if self.socket_path == default_socket_path({})
+            else None,
+        )
+        self.service.set_process_owner(self.process_owner)
         self.secret_store = secret_store or EphemeralSecretStore()
         self.permission_coordinator = (
             permission_coordinator
@@ -217,7 +227,11 @@ class SupervisionDaemon:
                 self.secret_store,
                 permission_coordinator=self.permission_coordinator,
                 on_event=self.service._on_adapter_event,
+                process_owner=self.process_owner,
             )
+        codex = self.service.adapters.get("codex")
+        if isinstance(codex, CodexAdapter):
+            codex.set_process_owner(self.process_owner)
         self.service._wire_adapter_callbacks()
         if self.service.permission_coordinator is None:
             self.service.permission_coordinator = self.permission_coordinator
@@ -259,7 +273,7 @@ class SupervisionDaemon:
         response, resolved_presence_id = self.service.handle_request_with_context(
             clean_req
         )
-        if secrets_map and resolved_presence_id:
+        if secrets_map and resolved_presence_id and request.method != "doctor":
             for key, value in secrets_map.items():
                 self.secret_store.set(resolved_presence_id, key, value)
         return response
@@ -272,6 +286,8 @@ class SupervisionDaemon:
         try:
             _remove_stale_socket(self.socket_path)
             self.service.start_daemon_epoch()
+            for error in self.service.sweep_processes():
+                print(f"supervision-daemon startup cleanup: {error}", file=sys.stderr)
             old_umask = os.umask(0o177)
             try:
                 self._server = _UnixNDJSONServer(
@@ -287,6 +303,13 @@ class SupervisionDaemon:
                 self._server.serve_forever(poll_interval=0.1)
             finally:
                 self._server.server_close()
+                for error in self.process_owner.shutdown():
+                    print(
+                        f"supervision-daemon shutdown cleanup: {error}", file=sys.stderr
+                    )
+                codex = self.service.adapters.get("codex")
+                if isinstance(codex, CodexAdapter):
+                    codex.close_watchers()
                 self.secret_store.clear_all()
                 _unlink_owned_socket(self.socket_path, bound_identity)
         finally:
@@ -356,6 +379,12 @@ def main(
         print(f"supervision-daemon: refusing startup: {exc}", file=sys.stderr)
         return 2
     service = SupervisionService(store, claude_state_checker=claude_state_checker)
+    for failure in service.check_environment()["failures"]:
+        print(
+            "supervision-daemon environment:",
+            " ".join(failure.splitlines()),
+            file=sys.stderr,
+        )
     daemon = SupervisionDaemon(args.socket, service)
 
     def _handle_signal(_signum: int, _frame: Any) -> None:

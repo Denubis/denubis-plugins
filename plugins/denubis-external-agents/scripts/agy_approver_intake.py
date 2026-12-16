@@ -43,8 +43,10 @@ def _socket_path() -> Path:
     )
 
 
-def classify_effective_decision(raw_stdout: bytes) -> tuple[str, dict[str, Any] | None]:
-    """Map agy_approver.py JSON stdout to ('allow' | 'ask' | 'deny', rewritten_args).
+def classify_effective_decision(
+    raw_stdout: bytes,
+) -> tuple[str, dict[str, Any] | None, dict[str, Any]]:
+    """Map agy_approver.py JSON stdout to a verdict, overwrite and native output.
 
     Only explicit ``{"decision": "auto_approve", ...}`` maps to ``'allow'``.
     Bare ``{"decision": "allow"}`` (file-tool no-opinion), ``force_ask``,
@@ -53,17 +55,18 @@ def classify_effective_decision(raw_stdout: bytes) -> tuple[str, dict[str, Any] 
     try:
         parsed = json.loads(raw_stdout.decode("utf-8"))
     except UnicodeDecodeError, json.JSONDecodeError:
-        return "ask", None
+        return "ask", None, {}
     if not isinstance(parsed, dict):
-        return "ask", None
+        return "ask", None, {}
+    output = {key: parsed[key] for key in ("decision", "reason") if key in parsed}
     raw_decision = parsed.get("decision")
     overwrite = parsed.get("overwrite")
     rewritten = dict(overwrite) if isinstance(overwrite, dict) else None
     if raw_decision == "auto_approve":
-        return "allow", rewritten
+        return "allow", rewritten, output
     if raw_decision == "deny":
-        return "deny", rewritten
-    return "ask", rewritten
+        return "deny", rewritten, output
+    return "ask", rewritten, output
 
 
 def _notify_daemon(method: str, params: dict[str, Any]) -> None:
@@ -113,7 +116,7 @@ def _report_to_daemon(event_name: str, stdin_bytes: bytes, stdout_bytes: bytes) 
             },
         )
         return
-    effective, rewritten = classify_effective_decision(stdout_bytes)
+    effective, rewritten, output = classify_effective_decision(stdout_bytes)
     args = tool_call.get("args")
     tool_args = dict(args) if isinstance(args, dict) else {}
     if isinstance(payload.get("cwd"), str) and "cwd" not in tool_args:
@@ -125,6 +128,7 @@ def _report_to_daemon(event_name: str, stdin_bytes: bytes, stdout_bytes: bytes) 
             "tool_name": str(tool_call.get("name") or ""),
             "tool_args": tool_args,
             "effective_decision": effective,
+            "approver_output": output,
             "rewritten_args": rewritten,
             "conversation_id": str(conv_id) if conv_id else None,
             "tmux_pane": tmux_pane,

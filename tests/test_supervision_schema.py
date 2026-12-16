@@ -9,6 +9,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 from denubis_supervision import schema
+from supervision_fake_tmux import FakeTmux, fake_tmux_script
 
 
 def test_authoritative_value_sets() -> None:
@@ -39,16 +40,21 @@ def test_authoritative_value_sets() -> None:
 
 
 def test_schema_importable_without_psycopg() -> None:
-    # Daemon tests can already have loaded the optional driver in this process.
-    subprocess.run(
+    probe = subprocess.run(
         [
             sys.executable,
             "-c",
-            "import sys\nfrom denubis_supervision import schema\n"
-            "schema.build_schema_ddl('test_s')\nassert 'psycopg' not in sys.modules",
+            "import importlib\n"
+            "import sys\n"
+            'assert "psycopg" not in sys.modules, "probe started with psycopg loaded"\n'
+            "importlib.import_module(sys.argv[1]).build_schema_ddl('test_s')\n"
+            'assert "psycopg" not in sys.modules, "schema import loaded psycopg"\n',
+            schema.__name__,
         ],
-        check=True,
+        capture_output=True,
+        text=True,
     )
+    assert probe.returncode == 0, probe.stderr
     ddl = schema.build_schema_ddl("test_s")
     assert "CREATE TABLE IF NOT EXISTS test_s.participants" in ddl
     assert "CREATE TABLE IF NOT EXISTS test_s.participant_presence" in ddl
@@ -125,14 +131,12 @@ def _try_connect_postgres():
         psycopg = importlib.import_module("psycopg")
     except ModuleNotFoundError:
         return None
-    for dsn in ("dbname=agent_record", "dbname=postgres"):
-        try:
-            conn = psycopg.connect(dsn, autocommit=False)
-        except Exception:
-            conn = None
-        if conn is not None:
-            return psycopg, conn, dsn
-    return None
+    dsn = "dbname=agent_record"
+    try:
+        conn = psycopg.connect(dsn, options=f"-c role={schema.ROLE_OWNER}")
+    except psycopg.Error:
+        return None
+    return psycopg, conn, dsn
 
 
 def _assert_live_edge_and_mandate_constraints(
@@ -316,7 +320,9 @@ def _assert_postgres_store_roundtrip(
     app_dsn = f"{dsn} options='-c role={app_role}'" if app_role else dsn
     pg_store = PostgresStore(app_dsn, schema_name=test_schema)
     pg_store.ping_database()
-    svc = SupervisionService(pg_store)
+    svc = SupervisionService(
+        pg_store, tmux=FakeTmux(777, {"%91": ("@9", 9001), "%92": ("@9", 9002)})
+    )
     epoch = svc.start_daemon_epoch()
     assert epoch >= 2
     sup = svc.register_presence(
@@ -345,13 +351,14 @@ def _assert_postgres_store_roundtrip(
     assert found_vendor is not None
     assert found_vendor["presence_id"] == wrk["presence_id"]
 
-    found_pane = pg_store.find_active_presence(tmux_pane="%92")
+    found_pane = pg_store.find_active_presence(tmux_pane="%92", tmux_server_pid=777)
     assert found_pane is not None
     assert found_pane["presence_id"] == wrk["presence_id"]
 
     found_both = pg_store.find_active_presence(
         vendor_session_id="conv-live-sup-1",
         tmux_pane="%91",
+        tmux_server_pid=777,
     )
     assert found_both is not None
     assert found_both["presence_id"] == sup["presence_id"]
@@ -435,7 +442,9 @@ def _assert_postgres_store_roundtrip(
     assert ev2["deduplicated"] is True
     assert ev2["event_id"] == ev1["event_id"]
 
-    svc2 = SupervisionService(pg_store)
+    svc2 = SupervisionService(
+        pg_store, tmux=FakeTmux(777, {"%91": ("@9", 9001), "%92": ("@9", 9002)})
+    )
     assert svc2.start_daemon_epoch() == epoch + 1
     with pytest.raises(ProtocolError) as exc_exp:
         svc2.create_dispatch(
@@ -505,7 +514,7 @@ def postgres_schema():
                     f"TO {schema.ROLE_APP}, {schema.ROLE_READER}"
                 )
         conn.commit()
-        assert schema.apply_migrations(conn, schema=test_schema) == [1]
+        assert schema.apply_migrations(conn, schema=test_schema) == [1, 2, 3]
         if has_app_role:
             with conn.cursor() as cur:
                 cur.execute(schema.build_grants_ddl(test_schema))
@@ -516,6 +525,243 @@ def postgres_schema():
             cur.execute(f"DROP SCHEMA IF EXISTS {test_schema} CASCADE")
         conn.commit()
         conn.close()
+
+
+@pytest.fixture
+def migration_schema():
+    if os.environ.get("DENUBIS_LIVE_TESTS") != "1":
+        pytest.skip("Set DENUBIS_LIVE_TESTS=1 to run migration 2 tests")
+    psycopg = importlib.import_module("psycopg")
+    sql = importlib.import_module("psycopg.sql")
+    name = f"sup_migration_{uuid.uuid4().hex[:12]}"
+    with psycopg.connect(
+        "dbname=agent_record", options=f"-c role={schema.ROLE_OWNER}"
+    ) as conn:
+        conn.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(name)))
+        conn.commit()
+        try:
+            yield conn, name, psycopg
+        finally:
+            conn.rollback()
+            conn.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(name)))
+            conn.commit()
+
+
+def _migration_insert(
+    conn, sql, name: str, *, pane: str, pid: int, seen_at: str
+) -> uuid.UUID:
+    presence_id = uuid.uuid7()
+    conn.execute(
+        sql.SQL(
+            "INSERT INTO {}.participant_presence "
+            "(presence_id, address, harness, project_realpath, tmux_server_pid, "
+            "tmux_window, tmux_pane, pid, endpoint_kind, seen_at) "
+            "VALUES (%s, 'ag-aaaaaaaaaa', 'codex', '/tmp', 100, '@1', "
+            "%s, %s, 'none', %s)"
+        ).format(sql.Identifier(name)),
+        (presence_id, pane, pid, seen_at),
+    )
+    return presence_id
+
+
+@pytest.fixture
+def legacy_presence_rows(migration_schema, tmp_path, monkeypatch):
+    from denubis_supervision.tmux import PaneMembership
+    from supervision_fake_tmux import fake_tmux_path
+
+    conn, name, psycopg = migration_schema
+    sql = psycopg.sql
+    ident = sql.Identifier(name)
+    conn.execute(schema.build_schema_ddl(name))
+    initial = schema.MIGRATIONS[0]
+    conn.execute(
+        sql.SQL(
+            "INSERT INTO {}.schema_migrations (version, name) VALUES (%s, %s)"
+        ).format(ident),
+        (initial.version, initial.name),
+    )
+    conn.execute(
+        sql.SQL(
+            "INSERT INTO {}.participants (address, harness) "
+            "VALUES ('ag-aaaaaaaaaa', 'codex')"
+        ).format(ident)
+    )
+    early = "2026-01-01T00:00:00Z"
+    late = "2026-01-02T00:00:00Z"
+    old = _migration_insert(conn, sql, name, pane="%8", pid=222, seen_at=early)
+    live = _migration_insert(conn, sql, name, pane="%8", pid=222, seen_at=late)
+    wrong_pid = _migration_insert(conn, sql, name, pane="%8", pid=333, seen_at=late)
+    conn.commit()
+    monkeypatch.setenv(
+        "PATH", fake_tmux_path(tmp_path, PaneMembership(100, "$1", "@1", "%8", 222))
+    )
+    return conn, name, psycopg, old, live, wrong_pid
+
+
+@pytest.mark.live
+def test_migration_runner_applies_each_pending_version_once(migration_schema) -> None:
+    conn, name, _ = migration_schema
+    assert schema.apply_migrations(conn, schema=name) == [1, 2, 3]
+    assert schema.apply_migrations(conn, schema=name) == []
+
+
+@pytest.mark.live
+def test_migration_keeps_only_the_newest_confirmed_active_presence(
+    legacy_presence_rows,
+) -> None:
+    conn, name, psycopg, old, live, wrong_pid = legacy_presence_rows
+    schema.apply_migrations(conn, schema=name)
+    rows = conn.execute(
+        psycopg.sql.SQL(
+            "SELECT presence_id, ended_at IS NULL FROM {}.participant_presence"
+        ).format(psycopg.sql.Identifier(name))
+    ).fetchall()
+    assert dict(rows) == {old: False, live: True, wrong_pid: False}
+
+
+@pytest.mark.live
+def test_migration_index_refuses_a_second_active_presence(legacy_presence_rows) -> None:
+    conn, name, psycopg, *_ = legacy_presence_rows
+    schema.apply_migrations(conn, schema=name)
+    with pytest.raises(psycopg.errors.UniqueViolation) as violation:
+        _migration_insert(
+            conn, psycopg.sql, name, pane="%8", pid=222, seen_at="2026-01-03T00:00:00Z"
+        )
+    assert violation.value.sqlstate == "23505"
+    assert (
+        violation.value.diag.constraint_name == "idx_participant_presence_active_pane"
+    )
+
+
+@pytest.mark.live
+@pytest.mark.parametrize("failure", ["missing", "timeout"])
+def test_migration_command_rolls_back_when_tmux_cannot_finish_observing(
+    legacy_presence_rows, tmp_path, failure: str
+) -> None:
+    conn, name, psycopg, old, live, wrong_pid = legacy_presence_rows
+    sql = psycopg.sql
+    ident = sql.Identifier(name)
+    missing_pane = _migration_insert(
+        conn, sql, name, pane="%7", pid=444, seen_at="2026-01-03T00:00:00Z"
+    )
+    conn.commit()
+    # Tmux answers the preflight and the first row before the outage.
+    after_first_row = '/bin/rm "$0"' if failure == "missing" else ":"
+    fake_tmux_script(
+        tmp_path / "tmux",
+        f"""case "$4" in
+    %99) printf '100\t$1\t@1\t%%99\t999\n' ;;
+    %7) printf '100\t\t\t\t\n'; {after_first_row} ;;
+    %8) exec /bin/sleep 30 ;;
+esac""",
+    )
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "denubis_supervision.migrate",
+            "--dsn",
+            "dbname=agent_record",
+            "--schema",
+            name,
+        ],
+        env={
+            **os.environ,
+            "PATH": str(tmp_path),
+            "TMUX": "fixture",
+            "TMUX_PANE": "%99",
+        },
+        text=True,
+        capture_output=True,
+        check=False,
+        timeout=10,
+    )
+
+    assert result.returncode == 1, (result.stdout, result.stderr)
+    assert "tmux" in result.stderr
+    assert result.stdout == ""
+    assert conn.execute(
+        sql.SQL("SELECT version FROM {}.schema_migrations").format(ident)
+    ).fetchall() == [(1,)]
+    rows = conn.execute(
+        sql.SQL("SELECT presence_id, ended_at FROM {}.participant_presence").format(
+            ident
+        )
+    ).fetchall()
+    assert dict(rows) == dict.fromkeys((old, live, wrong_pid, missing_pane))
+    assert conn.execute(
+        "SELECT to_regclass(%s)", (f"{name}.idx_participant_presence_active_pane",)
+    ).fetchone() == (None,)
+
+
+def test_supervision_migrate_refuses_outside_tmux(tmp_path) -> None:
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "denubis_supervision.migrate",
+            "--dsn",
+            f"host={tmp_path} dbname=agent_record",
+            "--schema",
+            "outside_tmux_fixture",
+        ],
+        env={"PATH": os.environ["PATH"]},
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert result.returncode == 1
+    assert "inside tmux" in result.stderr
+
+
+@pytest.mark.live
+def test_stop_wake_migration_preserves_deliveries(migration_schema) -> None:
+    conn, name, psycopg = migration_schema
+    assert schema.apply_migrations(conn, schema=name, through_version=2) == [1, 2]
+    worker, edge, *_ = _assert_live_edge_and_mandate_constraints(psycopg, conn, name)
+    ident = psycopg.sql.Identifier(name)
+    for producer, turn, delivered in (
+        ("early", "a", "pending"),
+        ("later", "a", "delivered"),
+        ("pending", "c", "pending"),
+        ("duplicate", "c", "marker"),
+        ("helper", "d", "marker"),
+        ("marked", "e", "marker"),
+        ("ack", "e", "delivered"),
+        ("first", "b", "pending"),
+        ("second", "b", "pending"),
+    ):
+        conn.execute(
+            psycopg.sql.SQL("""
+            INSERT INTO {}.events
+              (event_id, producer_key, presence_id, edge_id, kind, vendor_turn_id,
+               delivered_to_supervisor_at)
+            VALUES (%s, %s, %s, %s, 'stop', %s, CASE %s::text
+                WHEN 'delivered' THEN now() + interval '1 second'
+                WHEN 'marker' THEN now() END)
+        """).format(ident),
+            (uuid.uuid7(), producer, worker, edge, turn, delivered),
+        )
+    conn.commit()
+    assert schema.apply_migrations(conn, schema=name) == [3]
+    assert schema.apply_migrations(conn, schema=name) == []
+    rows = conn.execute(
+        psycopg.sql.SQL("""
+        SELECT producer_key, wake_suppressed, delivered_to_supervisor_at IS NOT NULL
+        FROM {}.events ORDER BY producer_key
+    """).format(ident)
+    ).fetchall()
+    assert rows == [
+        ("ack", False, True),
+        ("duplicate", True, True),
+        ("early", True, False),
+        ("first", False, False),
+        ("helper", True, True),
+        ("later", False, True),
+        ("marked", True, True),
+        ("pending", False, False),
+        ("second", True, False),
+    ]
 
 
 @pytest.mark.live
@@ -536,187 +782,3 @@ def test_live_postgres_throwaway_schema_constraints(postgres_schema) -> None:
     _assert_postgres_store_roundtrip(
         dsn, test_schema, app_role=schema.ROLE_APP if has_app_role else None
     )
-
-
-@pytest.fixture(params=["memory", pytest.param("postgres", marks=pytest.mark.live)])
-def wake_pair(request):
-    from types import SimpleNamespace
-
-    from denubis_supervision.service import (
-        InMemoryStore,
-        PostgresStore,
-        SupervisionService,
-    )
-
-    if request.param == "postgres":
-        _, _, dsn, name, role = request.getfixturevalue("postgres_schema")
-        if role:
-            dsn += f" options='-c role={schema.ROLE_APP}'"
-        store = PostgresStore(dsn, schema_name=name)
-    else:
-        store = InMemoryStore()
-
-    class Inbox:
-        ok = True
-
-        def __init__(self):
-            self.calls = []
-
-        def wake(self, presence, *, pointer):
-            self.calls.append(pointer)
-            return SimpleNamespace(ok=self.ok)
-
-    inbox = Inbox()
-    svc = SupervisionService(store, adapters={"agy": inbox}, sync_push_wake=True)
-    svc.start_daemon_epoch()
-
-    def register(i, harness, endpoint):
-        return svc.register_presence(
-            harness=harness,
-            project_realpath="/repo",
-            tmux_server_pid=1000,
-            tmux_window="@1",
-            tmux_pane=f"%{i}",
-            pid=2000 + i,
-            endpoint_kind=endpoint,
-            endpoint_addr=f"fake-{i}",
-        )["presence_id"]
-
-    sup = register(1, "agy", "agy_agentapi")
-    worker = register(2, "codex", "codex_rpc")
-    inst = svc.start_supervisor_instance(sup, granted_by="test")
-    edge = svc.bind_edge(inst["instance_id"], worker, mandate="execute")["edge_id"]
-
-    def dispatch(turn=None):
-        row = svc.create_dispatch(
-            edge, mandate="execute", subject="work", prompt_text="work", deliver=False
-        )
-        if turn:
-            svc.settle_dispatch(row["dispatch_id"], "confirmed", vendor_turn_id=turn)
-        return row["dispatch_id"]
-
-    def stop(source, turn="T"):
-        return svc.record_event(
-            producer_key=f"{source}:{worker}:stop:{turn}",
-            kind="stop",
-            presence_id=worker,
-            vendor_turn_id=turn,
-        )
-
-    return svc, inbox, edge, sup, dispatch, stop
-
-
-def _emit_stops(order, stop):
-    from concurrent.futures import ThreadPoolExecutor
-    from threading import Barrier
-
-    sources = ["adapter", "codex"]
-    if order == "codex":
-        sources.reverse()
-    if order == "together":
-        barrier = Barrier(2)
-
-        def emit(source):
-            barrier.wait()
-            return stop(source)
-
-        with ThreadPoolExecutor(2) as pool:
-            events = list(pool.map(emit, sources))
-    else:
-        events = [stop(source) for source in sources]
-    return events
-
-
-@pytest.mark.parametrize("order", ["adapter", "codex", "together", "failed"])
-def test_one_stop_wake(wake_pair, order):
-    from denubis_supervision.protocol import Request
-
-    svc, inbox, edge, sup, dispatch, stop = wake_pair
-    dispatch("T")
-    dispatch("U")
-    inbox.ok = order != "failed"
-    events = _emit_stops(order, stop)
-    assert len(inbox.calls) == 1
-    first = next(e for e in events if e["wake_pointer"] == inbox.calls[0])
-    if order != "together":
-        assert first == events[0]
-    for method in ("tail_edge", "inspect_edge"):
-        response = svc.handle_request(Request(method=method, params={"edge_id": edge}))
-        assert response.ok and response.result
-        assert {e["event_id"] for e in response.result["events"]} == {
-            e["event_id"] for e in events
-        }
-    assert svc.wait_event(edge_id=edge, timeout=0, after_event_id=first["event_id"])[
-        "timed_out"
-    ]
-    for i in range(2):
-        pending = svc.record_event(
-            producer_key=f"sup:{i}", kind="stop", presence_id=sup
-        )
-        assert pending.get("pending_wake") == (
-            inbox.calls[0] if i == 0 and not inbox.ok else None
-        )
-    assert svc.wait_event(edge_id=edge, timeout=0)["timed_out"]
-
-
-def test_helper_stop_wake(wake_pair):
-    from denubis_supervision.protocol import Request
-
-    svc, inbox, edge, sup, dispatch, stop = wake_pair
-    dispatch("T")
-    parent = stop("adapter")
-    child = stop("adapter", "child")
-    assert inbox.calls == [parent["wake_pointer"]]
-    result = svc.handle_request(
-        Request(method="tail_edge", params={"edge_id": edge})
-    ).result
-    assert result and child["event_id"] in {e["event_id"] for e in result["events"]}
-    assert svc.wait_event(edge_id=edge, timeout=0, after_event_id=parent["event_id"])[
-        "timed_out"
-    ]
-    assert "pending_wake" not in svc.record_event(
-        producer_key="sup", kind="stop", presence_id=sup
-    )
-    hook = stop("codex", "child")
-    assert inbox.calls == [parent["wake_pointer"], hook["wake_pointer"]]
-
-
-@pytest.mark.parametrize("state", ["none", "inflight", "overtaken", "uncertain"])
-def test_unknown_stop_wakes(wake_pair, state):
-    svc, inbox, _, _, dispatch, stop = wake_pair
-    if state != "none":
-        pending = dispatch()
-        if state == "uncertain":
-            svc.settle_dispatch(pending, "uncertain")
-        if state in {"overtaken", "uncertain"}:
-            dispatch("U")
-    event = stop("adapter")
-    assert inbox.calls == [event["wake_pointer"]]
-    if state in {"inflight", "overtaken"}:
-        svc.settle_dispatch(pending, "confirmed", vendor_turn_id="T")
-
-
-@pytest.mark.parametrize("kind,turn", [("stop", None), ("stop", ""), ("error", "T")])
-def test_independent_wakes(wake_pair, kind, turn):
-    svc, inbox, edge, _, dispatch, _ = wake_pair
-    dispatch("U")
-    worker = svc.store.get_edge(edge)["supervisee_presence_id"]
-    if turn == "":
-        with pytest.raises(ValueError, match="unsafe wake pointer token for turn_id"):
-            svc.record_event(
-                producer_key="adapter:empty",
-                kind=kind,
-                presence_id=worker,
-                vendor_turn_id=turn,
-            )
-        return
-    events = [
-        svc.record_event(
-            producer_key=f"{source}:{worker}:{kind}:{turn}",
-            kind=kind,
-            presence_id=worker,
-            vendor_turn_id=turn,
-        )
-        for source in ("adapter", "codex")
-    ]
-    assert inbox.calls == [e["wake_pointer"] for e in events]

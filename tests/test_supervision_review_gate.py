@@ -20,6 +20,7 @@ from denubis_supervision.adapters.codex import (
 )
 from denubis_supervision.protocol import ErrorCode, ProtocolError
 from denubis_supervision.service import InMemoryStore, SupervisionService
+from supervision_fake_tmux import FakeTmux
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 _CODEX_HOOK_SCRIPT = (
@@ -38,7 +39,9 @@ def _setup_pair(
     supervisee_harness: str = "codex",
     project_root: str = "/workspace/repo",
 ) -> tuple[SupervisionService, dict[str, Any], dict[str, Any], dict[str, Any]]:
-    service = SupervisionService(InMemoryStore())
+    service = SupervisionService(
+        InMemoryStore(), tmux=FakeTmux(1001, {"%1": ("@1", 2001), "%2": ("@1", 2002)})
+    )
     sup = service.register_presence(
         harness=supervisor_harness,
         project_realpath=project_root,

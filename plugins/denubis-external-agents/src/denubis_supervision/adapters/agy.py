@@ -11,6 +11,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -71,13 +72,16 @@ class AgyPendingToolCall:
     effective_decision: str
     rewritten_args: dict[str, Any] | None = None
     target_path: str | None = None
+    approver_output: dict[str, Any] | None = None
     state: str = "open"
     escalated_to_human: bool = False
+    opened: float = field(default_factory=time.monotonic)
     cleared: threading.Event = field(default_factory=threading.Event)
 
     def to_summary(self) -> dict[str, Any]:
         return {
             "request_id": self.tool_call_id,
+            "age_seconds": time.monotonic() - self.opened,
             "tool_call_id": self.tool_call_id,
             "presence_id": self.presence_id,
             "edge_id": self.edge_id,
@@ -85,6 +89,11 @@ class AgyPendingToolCall:
             "tool_name": self.tool_name,
             "tool_args": dict(self.tool_args),
             "effective_decision": self.effective_decision,
+            **(
+                {"approver_output": self.approver_output}
+                if self.approver_output is not None
+                else {}
+            ),
             "rewritten_args": (
                 dict(self.rewritten_args) if self.rewritten_args is not None else None
             ),
@@ -113,6 +122,7 @@ class AgyApprovalCoordinator:
         effective_decision: str,
         rewritten_args: Mapping[str, Any] | None = None,
         target_path: str | None = None,
+        approver_output: dict[str, Any] | None = None,
     ) -> AgyPendingToolCall:
         entry = AgyPendingToolCall(
             tool_call_id=tool_call_id,
@@ -124,6 +134,7 @@ class AgyApprovalCoordinator:
             effective_decision=effective_decision,
             rewritten_args=dict(rewritten_args) if rewritten_args else None,
             target_path=target_path,
+            approver_output=approver_output,
         )
         with self._lock:
             self._calls[tool_call_id] = entry
@@ -331,6 +342,7 @@ class AgyAdapter:
         plugin_root: Path | None = None,
         socket_path: Path | None = None,
         settlement_timeout: float = 2.0,
+        guarded_decision_sender: Callable[[str, str], None] | None = None,
     ) -> None:
         self._secret_store = secret_store
         self._tmux_runner = tmux_runner or _default_tmux_runner
@@ -340,6 +352,9 @@ class AgyAdapter:
         self._plugin_root = plugin_root or _default_plugin_root()
         self._socket_path = socket_path
         self._settlement_timeout = settlement_timeout
+        self._send_guarded_decision = guarded_decision_sender or partial(
+            send_guarded_agy_decision, runner=self._tmux_runner
+        )
 
     @property
     def approval_coordinator(self) -> AgyApprovalCoordinator:
@@ -495,6 +510,9 @@ class AgyAdapter:
             status="ok",
             payload={"conversation_id": conv_id, "metadata": _parse_json_output(raw)},
         )
+
+    def recorded_requests(self, presence: dict[str, Any]) -> list[dict[str, Any]]:
+        return self._approvals.list_open(presence_id=presence["presence_id"])
 
     def pending_approvals(self, presence: dict[str, Any]) -> AdapterResult:
         """Return currently open PreToolUse approval calls for this agy presence."""
@@ -652,9 +670,7 @@ class AgyAdapter:
                 try:
                     applied = self._approvals.apply_to_current(
                         call,
-                        lambda: send_guarded_agy_decision(
-                            call.pane_id, "accept", runner=self._tmux_runner
-                        ),
+                        lambda: self._send_guarded_decision(call.pane_id, "accept"),
                     )
                 except InputGuardError:
                     return False
@@ -706,6 +722,7 @@ class AgyAdapter:
             mandate_err = _validate_approval_mandate(
                 approval_mandate,
                 target_path=call.target_path,
+                edge_id=call.edge_id,
                 now=datetime.now(UTC),
             )
             if mandate_err is not None:
@@ -748,9 +765,7 @@ class AgyAdapter:
                 raise InputGuardError("agy approval occurrence was replaced")
             if not self._approvals.apply_to_current(
                 call,
-                lambda: send_guarded_agy_decision(
-                    pane_id, decision, runner=self._tmux_runner
-                ),
+                lambda: self._send_guarded_decision(pane_id, decision),
             ):
                 raise InputGuardError("agy approval occurrence was replaced or cleared")
         except InputGuardError as exc:

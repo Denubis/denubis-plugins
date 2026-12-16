@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import pytest
+from supervision_fake_tmux import FakeTmux
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -40,7 +41,8 @@ from denubis_supervision.adapters.codex import (
     resolve_model,
     strip_question_tools,
 )
-from denubis_supervision.protocol import ErrorCode
+from denubis_supervision.process_owner import ProcessOwner
+from denubis_supervision.protocol import ErrorCode, Request
 from denubis_supervision.service import InMemoryStore, SupervisionService
 from denubis_supervision.tmux import TmuxController, TmuxError
 
@@ -138,6 +140,7 @@ class FakeCodexAppServer:
         self.config: dict[str, Any] = {"config": {"projects": None}, "layers": []}
         self.items: dict[str, list[dict[str, Any]]] = {}
         self.pending_on_resume: dict[str, list[dict[str, Any]]] = {}
+        self.pushed_requests: list[dict[str, Any]] = []
         self.compact_mode: str = "contextCompaction"
         self.post_approval_message: str = "POST_APPROVAL_OK"
         self.post_approval_delay: float = 0.0
@@ -161,6 +164,8 @@ class FakeCodexAppServer:
         """Push an asynchronous notification or serverRequest to subscribed clients."""
         with self.lock:
             conns = list(self._subscribed_conns.get(thread_id, []))
+            if "id" in msg:
+                self.pushed_requests.append(msg)
         sent = 0
         for conn in conns:
             try:
@@ -295,10 +300,15 @@ class FakeCodexAppServer:
         _ws_server_send_json(conn, {"id": req_id, "result": self.config})
 
     def _find_pending_thread(self, req_id: Any) -> str:
-        for tid, reqs in self.pending_on_resume.items():
-            for req in reqs:
-                if req.get("id") == req_id:
-                    return tid
+        # Codex resolves a request on the thread that raised it.
+        with self.lock:
+            pushed = list(self.pushed_requests)
+        replayed = [
+            (tid, req) for tid, reqs in self.pending_on_resume.items() for req in reqs
+        ]
+        for tid, req in (*replayed, *((None, req) for req in pushed)):
+            if "id" in req and req["id"] == req_id:
+                return str(req.get("params", {}).get("threadId") or tid)
         return next(iter(self.threads), "thr-unknown")
 
     def _rpc_initialize(
@@ -366,7 +376,9 @@ class FakeCodexAppServer:
             },
         )
         for pending in self.pending_on_resume.get(tid, []):
-            _ws_server_send_json(conn, pending)
+            # Codex 0.177.1 replays only the resumed thread's own open requests.
+            if pending.get("params", {}).get("threadId", tid) == tid:
+                _ws_server_send_json(conn, pending)
         if tid in self.token_usage_on_resume:
             _ws_server_send_json(
                 conn,
@@ -531,6 +543,119 @@ def test_codex_adapter_conforms_to_protocol() -> None:
     assert Capability.APPROVE in adapter.capabilities
     assert Capability.COMPACT in adapter.capabilities
     assert Capability.STEER in adapter.capabilities
+
+
+def _bind_codex_rpc_edge(
+    service: SupervisionService, server: FakeCodexAppServer, *, codex_supervisor: bool
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    presences = []
+    for pane, is_codex in enumerate((codex_supervisor, not codex_supervisor), start=1):
+        presences.append(
+            service.register_presence(
+                harness="codex" if is_codex else "claude",
+                project_realpath="/workspace/repo",
+                tmux_server_pid=100,
+                tmux_window="@1",
+                tmux_pane=f"%{pane}",
+                pid=200 + pane,
+                vendor_session_id="rpc-thread" if is_codex else None,
+                endpoint_kind="codex_rpc" if is_codex else "none",
+                endpoint_addr=str(server.socket_path) if is_codex else None,
+            )
+        )
+    supervisor, worker = presences
+    instance = service.start_supervisor_instance(
+        supervisor["presence_id"], granted_by="human"
+    )
+    return (
+        service.bind_edge(
+            instance["instance_id"], worker["presence_id"], mandate="execute"
+        ),
+        supervisor if codex_supervisor else worker,
+    )
+
+
+def test_tail_edge_returns_recent_codex_items_in_conversation_order(
+    fake_server: FakeCodexAppServer,
+) -> None:
+    fake_server.items["rpc-thread"] = [
+        {"id": "older", "type": "agentMessage", "text": "older item"},
+        {
+            "item": {
+                "id": "user",
+                "type": "userMessage",
+                "content": [{"text": "Question"}],
+            }
+        },
+        {"id": "agent", "type": "agentMessage", "text": "Answer"},
+    ]
+    service = SupervisionService(
+        InMemoryStore(),
+        tmux=FakeTmux(100, {"%1": ("@1", 201), "%2": ("@1", 202)}),
+        adapters={"codex": CodexAdapter()},
+    )
+    edge, _ = _bind_codex_rpc_edge(service, fake_server, codex_supervisor=False)
+    reply = service.handle_request(
+        Request(method="tail_edge", params={"edge_id": edge["edge_id"], "limit": 2})
+    )
+    assert reply.ok and reply.result is not None
+    assert reply.result["items"] == [
+        {"id": "user", "type": "userMessage", "text": "Question"},
+        {"id": "agent", "type": "agentMessage", "text": "Answer"},
+    ]
+    [call] = [
+        item
+        for item in fake_server.received
+        if item.get("method") == "thread/items/list"
+    ]
+    assert call["params"] == {
+        "threadId": "rpc-thread",
+        "limit": 2,
+        "sortDirection": "desc",
+    }
+
+
+def test_worker_event_wakes_codex_supervisor_with_the_event_pointer(
+    fake_server: FakeCodexAppServer,
+) -> None:
+    fake_server.threads["rpc-thread"] = {
+        "id": "rpc-thread",
+        "status": {"type": "idle"},
+        "turns": [],
+        "hasRollout": False,
+    }
+    store = InMemoryStore()
+    adapter = CodexAdapter()
+    service = SupervisionService(
+        store,
+        tmux=FakeTmux(100, {"%1": ("@1", 201), "%2": ("@1", 202)}),
+        adapters={"codex": adapter},
+        sync_push_wake=True,
+    )
+    edge, supervisor = _bind_codex_rpc_edge(service, fake_server, codex_supervisor=True)
+    params = {
+        "producer_key": "worker-completion",
+        "kind": "completion",
+        "presence_id": edge["supervisee_presence_id"],
+        "edge_id": edge["edge_id"],
+        "payload_json": {"summary": "Worker prose must not become a wake instruction"},
+    }
+    try:
+        reply = service.handle_request(Request(method="record_event", params=params))
+        assert reply.ok and reply.result is not None
+        repeated = service.handle_request(Request(method="record_event", params=params))
+        assert repeated.ok and repeated.result and repeated.result["deduplicated"]
+        [call] = [
+            item for item in fake_server.received if item.get("method") == "turn/start"
+        ]
+        assert call["params"]["threadId"] == "rpc-thread"
+        assert call["params"]["input"] == [
+            {"type": "text", "text": reply.result["wake_pointer"]}
+        ]
+        stored = store.get_event_by_producer_key("worker-completion")
+        assert stored is not None and stored["delivered_to_supervisor_at"] is not None
+    finally:
+        assert adapter.retire(supervisor, kill_pane=False).ok
 
 
 def test_socket_parent_dir_enforces_0700(tmp_path: Path) -> None:
@@ -1337,14 +1462,17 @@ def test_pending_approvals_returns_live_server_requests(
     res = adapter.pending_approvals(_presence(fake_server, "thr-pend"))
     assert res.ok, res
     assert res.status == "ok"
+    # Resuming the worker replays only the worker's own open request.
     assert res.payload["pending"] == [
         {
+            "thread_id": "thr-pend",
             "request_id": 42,
             "method": "item/commandExecution/requestApproval",
             "command": "pytest -q",
             "cwd": "/repo/work",
             "reason": "run unit tests",
-        }
+            "lineage": "worker",
+        },
     ]
 
     # Also resolves thread_id automatically when vendor_session_id is missing.
@@ -1352,8 +1480,9 @@ def test_pending_approvals_returns_live_server_requests(
     no_tid["vendor_session_id"] = None
     auto_res = adapter.pending_approvals(no_tid)
     assert auto_res.ok, auto_res
-    assert len(auto_res.payload["pending"]) == 1
-    assert auto_res.payload["pending"][0]["request_id"] == 42
+    assert [(r["request_id"], r["lineage"]) for r in auto_res.payload["pending"]] == [
+        (42, "worker"),
+    ]
 
 
 def _wait_for_subscriber(
@@ -1369,14 +1498,13 @@ def _wait_for_subscriber(
 
 @pytest.mark.parametrize("fault", ["timeout", "eof"])
 def test_watcher_finishes_slow_frame_and_recovers_after_disconnect(
-    fake_server: FakeCodexAppServer, monkeypatch: pytest.MonkeyPatch, fault: str
+    fake_server: FakeCodexAppServer, fault: str
 ) -> None:
-    monkeypatch.setattr("denubis_supervision.adapters.codex._WATCH_FRAME_TIMEOUT", 0.6)
     thread_id = "slow-frame"
     fake_server.threads[thread_id] = {"id": thread_id, "hasRollout": True}
     events: queue.Queue[dict[str, Any]] = queue.Queue()
     watcher = CodexSocketWatcher(
-        fake_server.socket_path, thread_id, on_event=events.put
+        fake_server.socket_path, thread_id, on_event=events.put, frame_timeout=0.6
     )
     watcher.start()
     try:
@@ -1487,6 +1615,9 @@ def test_codex_socket_watcher_async_approval_events_and_retire(
     pend_res = adapter.pending_approvals(presence)
     assert pend_res.ok and len(pend_res.payload["pending"]) == 1
     assert pend_res.payload["pending"][0]["command"] == "pytest -q"
+    [detail] = adapter.pending_for_listing(presence).payload["pending"]
+    assert detail["age_seconds"] >= 0
+    assert "accept" in detail["params"]["availableDecisions"]
 
     approve_res = adapter.approve(
         presence,
@@ -1505,19 +1636,29 @@ def test_codex_socket_watcher_async_approval_events_and_retire(
     assert approve_res.payload["post_approval_message"] == "WATCHER_APPROVED_OK"
     assert adapter.pending_approvals(presence).payload["pending"] == []
 
+    fake_server.push_to_subscribers("thr-watch", {"method": "thread/started"})
+    fake_server.push_to_subscribers(
+        "thr-watch",
+        {
+            "method": "thread/started",
+            "params": {"thread": {"id": "helper", "parentThreadId": "thr-watch"}},
+        },
+    )
     fake_server.push_to_subscribers(
         "thr-watch",
         {
             "method": "turn/completed",
             "params": {
-                "threadId": "thr-watch",
+                "threadId": "helper",
                 "turn": {"id": "turn-1", "status": "completed"},
             },
         },
     )
     assert stop_evt.wait(timeout=2.0), "turn/completed callback not fired"
     stop_ev = next(ev for ev in events if ev["kind"] == "stop")
-    assert (stop_ev["thread_id"], stop_ev["vendor_turn_id"]) == ("thr-watch", "turn-1")
+    assert (stop_ev["thread_id"], stop_ev["vendor_turn_id"]) == ("helper", "turn-1")
+    assert stop_ev["payload"]["thread_id"] == "helper"
+    assert stop_ev["payload"]["parent_thread_id"] == "thr-watch"
 
     assert adapter.retire(presence).ok
     assert killed_panes == [presence["tmux_pane"]]
@@ -1532,17 +1673,24 @@ def test_app_server_launch_sets_trust_for_canonical_cwd_only(
     cwd = tmp_path / "linked"
     cwd.symlink_to(real_cwd, target_is_directory=True)
     sock_path = tmp_path / "server.sock"
-    sock_path.touch()
-    calls: list[list[str]] = []
-    process = object()
-
-    def popen(argv: list[str], **_kwargs: Any) -> object:
-        calls.append(argv)
-        return process
-
-    monkeypatch.setattr(subprocess, "Popen", popen)
-    assert _default_launch_app_server(sock_path, cwd=str(cwd)) is process
-    (argv,) = calls
+    recorded = tmp_path / "argv.json"
+    codex = tmp_path / "codex"
+    codex.write_text(
+        f"#!{sys.executable}\n"
+        "import json, pathlib, sys, time\n"
+        f"pathlib.Path({str(recorded)!r}).write_text(json.dumps(sys.argv))\n"
+        "pathlib.Path(sys.argv[3].removeprefix('unix://')).touch()\n"
+        "time.sleep(30)\n"
+    )
+    codex.chmod(0o700)
+    monkeypatch.setenv("PATH", str(tmp_path), prepend=os.pathsep)
+    owner = ProcessOwner()
+    process = _default_launch_app_server(sock_path, cwd=str(cwd), owner=owner)
+    try:
+        argv = json.loads(recorded.read_text())
+    finally:
+        owner.stop(process)
+    argv[0] = Path(argv[0]).name
     assert argv[:4] == ["codex", "app-server", "--listen", f"unix://{sock_path}"]
     assert argv[4] == "-c"
     assert tomllib.loads(argv[5]) == {
@@ -1651,7 +1799,11 @@ def test_codex_inspect_reports_structured_startup_blocker(
 ) -> None:
     fake_server.account["account"] = None
     adapter = CodexAdapter(tmux=TmuxController(runner=lambda _: "%5\t0\n"))
-    service = SupervisionService(InMemoryStore(), adapters={"codex": adapter})
+    service = SupervisionService(
+        InMemoryStore(),
+        tmux=FakeTmux(100, {"%5": ("@1", 105)}),
+        adapters={"codex": adapter},
+    )
     worker = service.register_presence(
         harness="codex",
         project_realpath="/workspace/repo",
@@ -1683,20 +1835,80 @@ def test_codex_spawn_reports_pane_exit_and_preserves_supplied_socket(
         catalogue_loader=lambda: {"models": [{"slug": "gpt-6.2-sol"}]},
         runtime_dir=fake_server.socket_path.parent / "runtime",
     )
-    with subprocess.Popen(
-        [sys.executable, "-c", "import time; time.sleep(30)"]
-    ) as proc:
+    owner = ProcessOwner(fake_server.socket_path.parent / "owners")
+    proc = owner.start(["sleep", "30"], kind="test")
+    try:
         if previously_owned:
             adapter._server_procs[str(fake_server.socket_path)] = proc
-        try:
-            result = adapter.spawn(
-                "@1", cwd="/workspace/repo", socket_path=fake_server.socket_path
-            )
-            assert not result.ok
-            assert result.status == "pane_exited"
-            assert result.payload["startup_blocker"] == "pane_exited"
-            assert fake_server.socket_path.is_socket()
-            assert proc.poll() is None
-        finally:
-            if proc.poll() is None:
-                proc.terminate()
+        result = adapter.spawn(
+            "@1", cwd="/workspace/repo", socket_path=fake_server.socket_path
+        )
+        assert not result.ok
+        assert result.status == "pane_exited"
+        assert result.payload["startup_blocker"] == "pane_exited"
+        assert fake_server.socket_path.is_socket()
+        assert not proc.exited()
+    finally:
+        owner.stop(proc)
+
+
+def test_failed_app_server_stop_keeps_the_socket(tmp_path: Path) -> None:
+    endpoint = tmp_path / "app.sock"
+    endpoint.touch()
+
+    def refusing_termination(_pgid: int, _signum: int) -> None:
+        raise PermissionError("test group termination refused")
+
+    owner = ProcessOwner(tmp_path / "owners")
+    adapter = CodexAdapter(
+        tmux=TmuxController(runner=lambda _command: ""),
+        catalogue_loader=lambda: {"models": [{"slug": "gpt-6.2-sol"}]},
+        process_owner=owner,
+    )
+    proc = owner.start(["sleep", "30"], kind="test", sockets=(endpoint,))
+    try:
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(os, "killpg", refusing_termination)
+            result = adapter.retire({"endpoint_addr": str(endpoint)}, kill_pane=False)
+        assert not result.ok
+        assert "test group termination refused" in (result.message or "")
+        assert endpoint.exists()
+        assert proc.path.is_file()
+    finally:
+        owner.stop(proc)
+
+
+def test_listing_does_not_retarget_watcher(fake_server: FakeCodexAppServer) -> None:
+    events: list[dict[str, Any]] = []
+    adapter = CodexAdapter(on_event=events.append, settle_seconds=0.05)
+    for tid in ("worker", "other"):
+        fake_server.threads[tid] = {
+            "id": tid,
+            "status": {"type": "idle"},
+            "turns": [{"id": "t", "status": "completed"}],
+            "hasRollout": True,
+        }
+    fake_server.pending_on_resume["other"] = [
+        {
+            "id": 42,
+            "method": "item/commandExecution/requestApproval",
+            "params": {"threadId": "other", "command": "pwd"},
+        }
+    ]
+    try:
+        result = adapter.send(
+            _presence(fake_server, "worker"),
+            dispatch_id="start",
+            prompt_text="hello",
+            mandate="execute",
+        )
+        assert result.ok, result
+        listing = adapter.pending_for_listing(_presence(fake_server, "other"))
+        assert listing.ok, listing
+        original = _presence(fake_server, "worker")
+        original["vendor_session_id"] = None
+        assert adapter.pending_approvals(original).payload["thread_id"] == "worker"
+        assert [r["request_id"] for r in listing.payload["pending"]] == [42]
+        assert not [e for e in events if e.get("thread_id") == "other"]
+    finally:
+        adapter.close_watchers()

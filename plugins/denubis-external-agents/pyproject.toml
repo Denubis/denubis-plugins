@@ -1,6 +1,6 @@
 [project]
 name = "denubis-supervision"
-version = "0.25.2"
+version = "0.26.0"
 description = "Any-to-any tmux supervision loop core library, schema, service, and CLI"
 requires-python = ">=3.14"
 dependencies = []
@@ -13,6 +13,7 @@ daemon = [
 [project.scripts]
 supervision-ctl = "denubis_supervision.cli:main"
 supervision-daemon = "denubis_supervision.daemon:main"
+supervision-migrate = "denubis_supervision.migrate:main"
 supervision-mcp = "denubis_supervision.mcp_server:main"
 codexw = "denubis_supervision.codexw:main"
 

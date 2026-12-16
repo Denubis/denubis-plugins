@@ -1,0 +1,2312 @@
+{
+  "cli_verbs": {
+    "approve": {
+      "arguments": [
+        {
+          "choices": null,
+          "default": null,
+          "dest": "mandate_id",
+          "option_strings": [
+            "--mandate-id"
+          ],
+          "required": true
+        },
+        {
+          "choices": null,
+          "default": null,
+          "dest": "edge_id",
+          "option_strings": [
+            "--edge-id"
+          ],
+          "required": true
+        },
+        {
+          "choices": null,
+          "default": null,
+          "dest": "request_id",
+          "option_strings": [
+            "--request-id"
+          ],
+          "required": true
+        },
+        {
+          "choices": null,
+          "default": null,
+          "dest": "tool_name",
+          "option_strings": [
+            "--tool-name"
+          ],
+          "required": true
+        },
+        {
+          "choices": null,
+          "default": null,
+          "dest": "request_summary",
+          "option_strings": [
+            "--request-summary"
+          ],
+          "required": true
+        },
+        {
+          "choices": [
+            "accept",
+            "decline",
+            "escalate"
+          ],
+          "default": null,
+          "dest": "decision",
+          "option_strings": [
+            "--decision"
+          ],
+          "required": true
+        },
+        {
+          "choices": null,
+          "default": null,
+          "dest": "reason",
+          "option_strings": [
+            "--reason"
+          ],
+          "required": true
+        },
+        {
+          "choices": null,
+          "default": null,
+          "dest": "vendor_request_id",
+          "option_strings": [
+            "--vendor-request-id"
+          ],
+          "required": false
+        }
+      ],
+      "parameter_keys": [
+        "decision",
+        "edge_id",
+        "mandate_id",
+        "one_line_reason",
+        "request_id",
+        "request_summary",
+        "tool_name",
+        "vendor_request_id"
+      ],
+      "rpc": "record_approval"
+    },
+    "bind": {
+      "arguments": [
+        {
+          "choices": null,
+          "default": null,
+          "dest": "instance_id",
+          "option_strings": [
+            "--instance-id"
+          ],
+          "required": false
+        },
+        {
+          "choices": null,
+          "default": null,
+          "dest": "supervisee_presence_id",
+          "option_strings": [
+            "--supervisee-presence-id"
+          ],
+          "required": false
+        },
+        {
+          "choices": null,
+          "default": null,
+          "dest": "supervisee_pane",
+          "option_strings": [
+            "--supervisee-pane"
+          ],
+          "required": false
+        },
+        {
+          "choices": null,
+          "default": null,
+          "dest": "mandate",
+          "option_strings": [
+            "--mandate"
+          ],
+          "required": true
+        },
+        {
+          "choices": null,
+          "default": null,
+          "dest": "allowed_scope",
+          "option_strings": [
+            "--allowed-scope"
+          ],
+          "required": false
+        },
+        {
+          "choices": null,
+          "default": null,
+          "dest": "approval_task_statement",
+          "option_strings": [
+            "--approval-task-statement"
+          ],
+          "required": false
+        },
+        {
+          "choices": null,
+          "default": null,
+          "dest": "approval_cwd_root",
+          "option_strings": [
+            "--approval-cwd-root"
+          ],
+          "required": false
+        },
+        {
+          "choices": null,
+          "default": null,
+          "dest": "approval_expires_at",
+          "option_strings": [
+            "--approval-expires-at"
+          ],
+          "required": false
+        },
+        {
+          "choices": null,
+          "default": null,
+          "dest": "approval_granted_by",
+          "option_strings": [
+            "--approval-granted-by"
+          ],
+          "required": false
+        }
+      ],
+      "parameter_keys": [
+        "allowed_scope",
+        "instance_id",
+        "mandate",
+        "supervisee_pane",
+        "supervisee_presence_id"
+      ],
+      "rpc": "bind_edge"
+    },
+    "compact": {
+      "arguments": [
+        {
+          "choices": null,
+          "default": null,
+          "dest": "edge_id",
+          "option_strings": [
+            "--edge-id"
+          ],
+          "required": true
+        }
+      ],
+      "parameter_keys": [
+        "edge_id"
+      ],
+      "rpc": "compact_edge"
+    },
+    "doctor": {
+      "arguments": [
+        {
+          "choices": null,
+          "default": false,
+          "dest": "repair",
+          "option_strings": [
+            "--repair"
+          ],
+          "required": false
+        }
+      ],
+      "parameter_keys": [
+        "repair"
+      ],
+      "rpc": "doctor"
+    },
+    "inspect": {
+      "arguments": [
+        {
+          "choices": null,
+          "default": null,
+          "dest": "edge_id",
+          "option_strings": [
+            "--edge-id"
+          ],
+          "required": true
+        },
+        {
+          "choices": null,
+          "default": 20,
+          "dest": "limit",
+          "option_strings": [
+            "--limit"
+          ],
+          "required": false
+        }
+      ],
+      "parameter_keys": [
+        "edge_id",
+        "limit"
+      ],
+      "rpc": "inspect_edge"
+    },
+    "interrupt": {
+      "arguments": [
+        {
+          "choices": null,
+          "default": null,
+          "dest": "edge_id",
+          "option_strings": [
+            "--edge-id"
+          ],
+          "required": true
+        }
+      ],
+      "parameter_keys": [
+        "edge_id"
+      ],
+      "rpc": "interrupt_edge"
+    },
+    "new": {
+      "arguments": [
+        {
+          "choices": null,
+          "default": null,
+          "dest": "edge_id",
+          "option_strings": [
+            "--edge-id"
+          ],
+          "required": true
+        },
+        {
+          "choices": null,
+          "default": null,
+          "dest": "cwd",
+          "option_strings": [
+            "--cwd"
+          ],
+          "required": true
+        },
+        {
+          "choices": null,
+          "default": null,
+          "dest": "model",
+          "option_strings": [
+            "--model"
+          ],
+          "required": false
+        },
+        {
+          "choices": null,
+          "default": null,
+          "dest": "effort",
+          "option_strings": [
+            "--effort"
+          ],
+          "required": false
+        }
+      ],
+      "parameter_keys": [
+        "cwd",
+        "edge_id",
+        "effort",
+        "model"
+      ],
+      "rpc": "new_session"
+    },
+    "ping": {
+      "arguments": [],
+      "parameter_keys": [],
+      "rpc": "ping"
+    },
+    "register": {
+      "arguments": [
+        {
+          "choices": [
+            "agy",
+            "claude",
+            "codex"
+          ],
+          "default": null,
+          "dest": "harness",
+          "option_strings": [
+            "--harness"
+          ],
+          "required": false
+        },
+        {
+          "choices": null,
+          "default": null,
+          "dest": "cwd",
+          "option_strings": [
+            "--cwd"
+          ],
+          "required": false
+        },
+        {
+          "choices": null,
+          "default": null,
+          "dest": "pane",
+          "option_strings": [
+            "--pane"
+          ],
+          "required": false
+        },
+        {
+          "choices": null,
+          "default": null,
+          "dest": "endpoint_kind",
+          "option_strings": [
+            "--endpoint-kind"
+          ],
+          "required": false
+        },
+        {
+          "choices": null,
+          "default": null,
+          "dest": "endpoint_addr",
+          "option_strings": [
+            "--endpoint-addr"
+          ],
+          "required": false
+        },
+        {
+          "choices": null,
+          "default": null,
+          "dest": "vendor_session_id",
+          "option_strings": [
+            "--vendor-session-id"
+          ],
+          "required": false
+        }
+      ],
+      "parameter_keys": [
+        "endpoint_addr",
+        "endpoint_kind",
+        "harness",
+        "pid",
+        "project_realpath",
+        "tmux_pane",
+        "tmux_server_pid",
+        "tmux_window",
+        "vendor_session_id"
+      ],
+      "rpc": "register_presence"
+    },
+    "retire": {
+      "arguments": [
+        {
+          "choices": null,
+          "default": null,
+          "dest": "edge_id",
+          "option_strings": [
+            "--edge-id"
+          ],
+          "required": true
+        },
+        {
+          "choices": null,
+          "default": false,
+          "dest": "no_kill_pane",
+          "option_strings": [
+            "--no-kill-pane"
+          ],
+          "required": false
+        },
+        {
+          "choices": null,
+          "default": "human_retired",
+          "dest": "reason",
+          "option_strings": [
+            "--reason"
+          ],
+          "required": false
+        }
+      ],
+      "parameter_keys": [
+        "edge_id",
+        "kill_pane",
+        "reason"
+      ],
+      "rpc": "retire_edge"
+    },
+    "return": {
+      "arguments": [
+        {
+          "choices": null,
+          "default": null,
+          "dest": "dispatch_id",
+          "option_strings": [
+            "--dispatch-id"
+          ],
+          "required": true
+        },
+        {
+          "choices": null,
+          "default": null,
+          "dest": "summary",
+          "option_strings": [
+            "--summary"
+          ],
+          "required": true
+        },
+        {
+          "choices": null,
+          "default": null,
+          "dest": "artifact_manifest_sha256",
+          "option_strings": [
+            "--artifact-manifest-sha256"
+          ],
+          "required": true
+        },
+        {
+          "choices": null,
+          "default": [],
+          "dest": "artifact_ref",
+          "option_strings": [
+            "--artifact-ref"
+          ],
+          "required": false
+        },
+        {
+          "choices": null,
+          "default": null,
+          "dest": "findings_json",
+          "option_strings": [
+            "--findings-json"
+          ],
+          "required": false
+        }
+      ],
+      "parameter_keys": [
+        "artifact_manifest_sha256",
+        "artifact_refs",
+        "dispatch_id",
+        "summary"
+      ],
+      "rpc": "record_return"
+    },
+    "review": {
+      "arguments": [
+        {
+          "choices": null,
+          "default": null,
+          "dest": "return_id",
+          "option_strings": [
+            "--return-id"
+          ],
+          "required": true
+        },
+        {
+          "choices": null,
+          "default": null,
+          "dest": "artifact_manifest_sha256",
+          "option_strings": [
+            "--artifact-manifest-sha256"
+          ],
+          "required": true
+        },
+        {
+          "choices": null,
+          "default": null,
+          "dest": "disposition",
+          "option_strings": [
+            "--disposition"
+          ],
+          "required": true
+        },
+        {
+          "choices": null,
+          "default": null,
+          "dest": "demonstrated_gap",
+          "option_strings": [
+            "--demonstrated-gap"
+          ],
+          "required": false
+        }
+      ],
+      "parameter_keys": [
+        "artifact_manifest_sha256",
+        "demonstrated_gap",
+        "disposition",
+        "return_id"
+      ],
+      "rpc": "review_return"
+    },
+    "review-pass": {
+      "arguments": [
+        {
+          "choices": null,
+          "default": null,
+          "dest": "target_harness",
+          "option_strings": [
+            "--target-harness"
+          ],
+          "required": true
+        },
+        {
+          "choices": null,
+          "default": null,
+          "dest": "target_model",
+          "option_strings": [
+            "--target-model"
+          ],
+          "required": false
+        },
+        {
+          "choices": [
+            "low",
+            "medium",
+            "high",
+            "xhigh"
+          ],
+          "default": null,
+          "dest": "effort",
+          "option_strings": [
+            "--effort"
+          ],
+          "required": false
+        },
+        {
+          "choices": null,
+          "default": null,
+          "dest": "prompt",
+          "option_strings": [
+            "--prompt"
+          ],
+          "required": true
+        },
+        {
+          "choices": null,
+          "default": null,
+          "dest": "cwd",
+          "option_strings": [
+            "--cwd"
+          ],
+          "required": false
+        },
+        {
+          "choices": null,
+          "default": [],
+          "dest": "path",
+          "option_strings": [
+            "--path",
+            "--include"
+          ],
+          "required": false
+        },
+        {
+          "choices": null,
+          "default": false,
+          "dest": "include_confirmed",
+          "option_strings": [
+            "--include-confirmed"
+          ],
+          "required": false
+        },
+        {
+          "choices": null,
+          "default": false,
+          "dest": "wait",
+          "option_strings": [
+            "--wait"
+          ],
+          "required": false
+        },
+        {
+          "choices": null,
+          "default": 1800.0,
+          "dest": "timeout",
+          "option_strings": [
+            "--timeout"
+          ],
+          "required": false
+        }
+      ],
+      "parameter_keys": [
+        "cwd",
+        "effort",
+        "include_confirmed",
+        "mandate",
+        "paths",
+        "prompt",
+        "target_harness",
+        "target_model",
+        "timeout",
+        "wait"
+      ],
+      "rpc": "review_pass"
+    },
+    "review-result": {
+      "arguments": [
+        {
+          "choices": null,
+          "default": null,
+          "dest": "dispatch_id",
+          "option_strings": [
+            "--dispatch-id"
+          ],
+          "required": false
+        },
+        {
+          "choices": null,
+          "default": null,
+          "dest": "edge_id",
+          "option_strings": [
+            "--edge-id"
+          ],
+          "required": false
+        },
+        {
+          "choices": null,
+          "default": null,
+          "dest": "pass_id",
+          "option_strings": [
+            "--pass-id"
+          ],
+          "required": false
+        }
+      ],
+      "parameter_keys": [
+        "dispatch_id",
+        "edge_id",
+        "pass_id"
+      ],
+      "rpc": "review_result"
+    },
+    "send": {
+      "arguments": [
+        {
+          "choices": null,
+          "default": null,
+          "dest": "edge_id",
+          "option_strings": [
+            "--edge-id"
+          ],
+          "required": true
+        },
+        {
+          "choices": null,
+          "default": null,
+          "dest": "mandate",
+          "option_strings": [
+            "--mandate"
+          ],
+          "required": true
+        },
+        {
+          "choices": null,
+          "default": null,
+          "dest": "subject",
+          "option_strings": [
+            "--subject"
+          ],
+          "required": true
+        },
+        {
+          "choices": null,
+          "default": null,
+          "dest": "prompt",
+          "option_strings": [
+            "--prompt"
+          ],
+          "required": true
+        }
+      ],
+      "parameter_keys": [
+        "edge_id",
+        "mandate",
+        "prompt_text",
+        "subject"
+      ],
+      "rpc": "create_dispatch"
+    },
+    "spawn": {
+      "arguments": [
+        {
+          "choices": [
+            "agy",
+            "claude",
+            "codex"
+          ],
+          "default": null,
+          "dest": "harness",
+          "option_strings": [
+            "--harness"
+          ],
+          "required": true
+        },
+        {
+          "choices": null,
+          "default": null,
+          "dest": "cwd",
+          "option_strings": [
+            "--cwd"
+          ],
+          "required": true
+        },
+        {
+          "choices": null,
+          "default": null,
+          "dest": "model",
+          "option_strings": [
+            "--model"
+          ],
+          "required": false
+        },
+        {
+          "choices": null,
+          "default": null,
+          "dest": "effort",
+          "option_strings": [
+            "--effort"
+          ],
+          "required": false
+        },
+        {
+          "choices": null,
+          "default": null,
+          "dest": "sandbox",
+          "option_strings": [
+            "--sandbox"
+          ],
+          "required": false
+        },
+        {
+          "choices": null,
+          "default": null,
+          "dest": "target_window",
+          "option_strings": [
+            "--target-window"
+          ],
+          "required": false
+        },
+        {
+          "choices": null,
+          "default": [],
+          "dest": "extra_arg",
+          "option_strings": [
+            "--extra-arg"
+          ],
+          "required": false
+        },
+        {
+          "choices": null,
+          "default": false,
+          "dest": "allow_agy_auto",
+          "option_strings": [
+            "--allow-agy-auto"
+          ],
+          "required": false
+        }
+      ],
+      "parameter_keys": [
+        "allow_agy_auto",
+        "cwd",
+        "effort",
+        "extra_args",
+        "harness",
+        "model",
+        "sandbox",
+        "target_window"
+      ],
+      "rpc": "spawn_worker"
+    },
+    "status": {
+      "arguments": [],
+      "parameter_keys": [],
+      "rpc": "status"
+    },
+    "steer": {
+      "arguments": [
+        {
+          "choices": null,
+          "default": null,
+          "dest": "edge_id",
+          "option_strings": [
+            "--edge-id"
+          ],
+          "required": true
+        },
+        {
+          "choices": null,
+          "default": null,
+          "dest": "message",
+          "option_strings": [
+            "--message"
+          ],
+          "required": true
+        }
+      ],
+      "parameter_keys": [
+        "edge_id",
+        "message"
+      ],
+      "rpc": "steer_edge"
+    },
+    "tail": {
+      "arguments": [
+        {
+          "choices": null,
+          "default": null,
+          "dest": "edge_id",
+          "option_strings": [
+            "--edge-id"
+          ],
+          "required": true
+        },
+        {
+          "choices": null,
+          "default": 20,
+          "dest": "limit",
+          "option_strings": [
+            "--limit"
+          ],
+          "required": false
+        }
+      ],
+      "parameter_keys": [
+        "edge_id",
+        "limit"
+      ],
+      "rpc": "tail_edge"
+    },
+    "wait": {
+      "arguments": [
+        {
+          "choices": null,
+          "default": null,
+          "dest": "edge_id",
+          "option_strings": [
+            "--edge-id"
+          ],
+          "required": true
+        },
+        {
+          "choices": null,
+          "default": true,
+          "dest": "once",
+          "option_strings": [
+            "--once"
+          ],
+          "required": false
+        },
+        {
+          "choices": null,
+          "default": 300.0,
+          "dest": "timeout",
+          "option_strings": [
+            "--timeout"
+          ],
+          "required": false
+        },
+        {
+          "choices": null,
+          "default": null,
+          "dest": "after_event_id",
+          "option_strings": [
+            "--after-event-id"
+          ],
+          "required": false
+        }
+      ],
+      "parameter_keys": [
+        "after_event_id",
+        "edge_id",
+        "timeout"
+      ],
+      "rpc": "wait_event"
+    },
+    "workers": {
+      "arguments": [],
+      "parameter_keys": [],
+      "rpc": "list_workers"
+    }
+  },
+  "lost_sight_pointer": "[supervision] event=event edge=edge kind=lost_sight",
+  "mcp_tools": {
+    "supervision_approve": {
+      "input_schema": {
+        "properties": {
+          "decision": {
+            "type": "string"
+          },
+          "edge_id": {
+            "type": "string"
+          },
+          "mandate_id": {
+            "type": "string"
+          },
+          "one_line_reason": {
+            "type": "string"
+          },
+          "post_approval_message": {
+            "type": "string"
+          },
+          "request_id": {
+            "type": "string"
+          },
+          "request_summary": {
+            "type": "string"
+          },
+          "tool_name": {
+            "type": "string"
+          },
+          "vendor_request_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "mandate_id",
+          "edge_id",
+          "request_id",
+          "tool_name",
+          "request_summary",
+          "decision",
+          "one_line_reason"
+        ],
+        "type": "object"
+      },
+      "rpc": "record_approval"
+    },
+    "supervision_bind": {
+      "input_schema": {
+        "properties": {
+          "allowed_scope": {
+            "type": "string"
+          },
+          "approval_mandate": {
+            "properties": {
+              "cwd_root": {
+                "type": "string"
+              },
+              "expires_at": {
+                "type": "string"
+              },
+              "task_statement": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "task_statement",
+              "cwd_root",
+              "expires_at"
+            ],
+            "type": "object"
+          },
+          "instance_id": {
+            "type": "string"
+          },
+          "mandate": {
+            "type": "string"
+          },
+          "supervisee_pane": {
+            "type": "string"
+          },
+          "supervisee_presence_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "mandate"
+        ],
+        "type": "object"
+      },
+      "rpc": "bind_edge"
+    },
+    "supervision_compact": {
+      "input_schema": {
+        "properties": {
+          "edge_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "edge_id"
+        ],
+        "type": "object"
+      },
+      "rpc": "compact_edge"
+    },
+    "supervision_doctor": {
+      "input_schema": {
+        "properties": {
+          "repair": {
+            "default": false,
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "rpc": "doctor"
+    },
+    "supervision_inspect": {
+      "input_schema": {
+        "properties": {
+          "edge_id": {
+            "type": "string"
+          },
+          "limit": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "edge_id"
+        ],
+        "type": "object"
+      },
+      "rpc": "inspect_edge"
+    },
+    "supervision_interrupt": {
+      "input_schema": {
+        "properties": {
+          "edge_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "edge_id"
+        ],
+        "type": "object"
+      },
+      "rpc": "interrupt_edge"
+    },
+    "supervision_new": {
+      "input_schema": {
+        "properties": {
+          "cwd": {
+            "type": "string"
+          },
+          "edge_id": {
+            "type": "string"
+          },
+          "effort": {
+            "type": "string"
+          },
+          "model": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "edge_id",
+          "cwd"
+        ],
+        "type": "object"
+      },
+      "rpc": "new_session"
+    },
+    "supervision_retire": {
+      "input_schema": {
+        "properties": {
+          "edge_id": {
+            "type": "string"
+          },
+          "kill_pane": {
+            "default": true,
+            "type": "boolean"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "edge_id"
+        ],
+        "type": "object"
+      },
+      "rpc": "retire_edge"
+    },
+    "supervision_return": {
+      "input_schema": {
+        "properties": {
+          "artifact_manifest_sha256": {
+            "type": "string"
+          },
+          "artifact_refs": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "dispatch_id": {
+            "type": "string"
+          },
+          "findings": {
+            "items": {
+              "properties": {
+                "line": {
+                  "type": "integer"
+                },
+                "path": {
+                  "type": "string"
+                },
+                "quote": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "path",
+                "line",
+                "quote"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "summary": {
+            "type": "string"
+          },
+          "vendor_turn_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "dispatch_id",
+          "summary",
+          "artifact_manifest_sha256"
+        ],
+        "type": "object"
+      },
+      "rpc": "record_return"
+    },
+    "supervision_review": {
+      "input_schema": {
+        "properties": {
+          "artifact_manifest_sha256": {
+            "type": "string"
+          },
+          "demonstrated_gap": {
+            "type": "string"
+          },
+          "disposition": {
+            "type": "string"
+          },
+          "return_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "return_id",
+          "artifact_manifest_sha256",
+          "disposition"
+        ],
+        "type": "object"
+      },
+      "rpc": "review_return"
+    },
+    "supervision_review_pass": {
+      "input_schema": {
+        "properties": {
+          "cwd": {
+            "type": "string"
+          },
+          "effort": {
+            "enum": [
+              "low",
+              "medium",
+              "high",
+              "xhigh"
+            ],
+            "type": "string"
+          },
+          "include_confirmed": {
+            "type": "boolean"
+          },
+          "mandate": {
+            "default": "review",
+            "type": "string"
+          },
+          "paths": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "prompt": {
+            "type": "string"
+          },
+          "supervisor_harness": {
+            "enum": [
+              "claude",
+              "codex",
+              "agy"
+            ],
+            "type": "string"
+          },
+          "target_harness": {
+            "type": "string"
+          },
+          "target_model": {
+            "type": "string"
+          },
+          "timeout": {
+            "default": 1800.0,
+            "exclusiveMinimum": 0,
+            "type": "number"
+          },
+          "wait": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "target_harness",
+          "prompt"
+        ],
+        "type": "object"
+      },
+      "rpc": "review_pass"
+    },
+    "supervision_review_result": {
+      "input_schema": {
+        "properties": {
+          "dispatch_id": {
+            "type": "string"
+          },
+          "edge_id": {
+            "type": "string"
+          },
+          "pass_id": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "rpc": "review_result"
+    },
+    "supervision_send": {
+      "input_schema": {
+        "properties": {
+          "edge_id": {
+            "type": "string"
+          },
+          "mandate": {
+            "type": "string"
+          },
+          "prompt_text": {
+            "type": "string"
+          },
+          "subject": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "edge_id",
+          "mandate",
+          "subject",
+          "prompt_text"
+        ],
+        "type": "object"
+      },
+      "rpc": "create_dispatch"
+    },
+    "supervision_spawn": {
+      "input_schema": {
+        "properties": {
+          "cwd": {
+            "type": "string"
+          },
+          "effort": {
+            "type": "string"
+          },
+          "harness": {
+            "type": "string"
+          },
+          "model": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "harness",
+          "cwd"
+        ],
+        "type": "object"
+      },
+      "rpc": "spawn_worker"
+    },
+    "supervision_status": {
+      "input_schema": {
+        "properties": {},
+        "type": "object"
+      },
+      "rpc": "status"
+    },
+    "supervision_steer": {
+      "input_schema": {
+        "properties": {
+          "edge_id": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "edge_id",
+          "message"
+        ],
+        "type": "object"
+      },
+      "rpc": "steer_edge"
+    },
+    "supervision_tail": {
+      "input_schema": {
+        "properties": {
+          "edge_id": {
+            "type": "string"
+          },
+          "limit": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "edge_id"
+        ],
+        "type": "object"
+      },
+      "rpc": "tail_edge"
+    },
+    "supervision_workers": {
+      "input_schema": {
+        "properties": {},
+        "type": "object"
+      },
+      "rpc": "list_workers"
+    }
+  },
+  "rpc": {
+    "caller_parameter_routing": [
+      {
+        "kept": [],
+        "stripped": [
+          "caller_cwd",
+          "caller_endpoint_addr",
+          "caller_endpoint_kind",
+          "caller_harness",
+          "caller_tmux_pane",
+          "caller_vendor_session_id",
+          "tmux_pane",
+          "vendor_session_id"
+        ],
+        "verbs": [
+          "compact_edge",
+          "create_dispatch",
+          "doctor",
+          "grant_approval_mandate",
+          "human_answer_agy_approval",
+          "inspect_edge",
+          "interrupt_edge",
+          "list_pending_agy_approvals",
+          "list_workers",
+          "new_session",
+          "ping",
+          "reconcile_live_panes",
+          "record_approval",
+          "record_return",
+          "replay_dispatch",
+          "restart_daemon",
+          "restart_supervisor",
+          "retire_edge",
+          "retire_held_permission",
+          "review_pass",
+          "review_result",
+          "review_return",
+          "settle_dispatch",
+          "start_supervisor",
+          "status",
+          "steer_edge",
+          "tail_edge",
+          "wait_event"
+        ]
+      },
+      {
+        "kept": [
+          "caller_harness",
+          "tmux_pane",
+          "vendor_session_id"
+        ],
+        "stripped": [
+          "caller_cwd",
+          "caller_endpoint_addr",
+          "caller_endpoint_kind",
+          "caller_tmux_pane",
+          "caller_vendor_session_id"
+        ],
+        "verbs": [
+          "bind_edge",
+          "hold_permission_request",
+          "record_event",
+          "register_presence",
+          "report_agy_post_tool_use",
+          "report_agy_pre_tool_use",
+          "spawn_worker"
+        ]
+      }
+    ],
+    "caller_parameters": [
+      {
+        "default": null,
+        "name": "caller_cwd",
+        "required": false
+      },
+      {
+        "default": null,
+        "name": "caller_endpoint_addr",
+        "required": false
+      },
+      {
+        "default": null,
+        "name": "caller_endpoint_kind",
+        "required": false
+      },
+      {
+        "default": null,
+        "name": "caller_harness",
+        "required": false
+      },
+      {
+        "default": null,
+        "name": "caller_tmux_pane",
+        "required": false
+      },
+      {
+        "default": null,
+        "name": "caller_vendor_session_id",
+        "required": false
+      },
+      {
+        "default": null,
+        "name": "tmux_pane",
+        "required": false
+      },
+      {
+        "default": null,
+        "name": "vendor_session_id",
+        "required": false
+      }
+    ],
+    "verbs": {
+      "bind_edge": [
+        {
+          "default": null,
+          "name": "allowed_scope",
+          "required": false
+        },
+        {
+          "default": null,
+          "name": "approval_cwd_root",
+          "required": false
+        },
+        {
+          "default": null,
+          "name": "approval_expires_at",
+          "required": false
+        },
+        {
+          "default": null,
+          "name": "approval_granted_by",
+          "required": false
+        },
+        {
+          "default": null,
+          "name": "approval_mandate",
+          "required": false
+        },
+        {
+          "default": null,
+          "name": "approval_task_statement",
+          "required": false
+        },
+        {
+          "default": null,
+          "name": "caller_harness",
+          "required": false
+        },
+        {
+          "default": null,
+          "name": "instance_id",
+          "required": false
+        },
+        {
+          "name": "mandate",
+          "required": true
+        },
+        {
+          "default": null,
+          "name": "supervisee_pane",
+          "required": false
+        },
+        {
+          "default": null,
+          "name": "supervisee_presence_id",
+          "required": false
+        },
+        {
+          "default": null,
+          "name": "tmux_pane",
+          "required": false
+        },
+        {
+          "default": null,
+          "name": "vendor_session_id",
+          "required": false
+        },
+        {
+          "name": "vendor_session_id",
+          "required": true
+        }
+      ],
+      "compact_edge": [
+        {
+          "name": "edge_id",
+          "required": true
+        }
+      ],
+      "create_dispatch": [
+        {
+          "default": true,
+          "name": "deliver",
+          "required": false
+        },
+        {
+          "default": "intended",
+          "name": "delivery_state",
+          "required": false
+        },
+        {
+          "name": "edge_id",
+          "required": true
+        },
+        {
+          "name": "mandate",
+          "required": true
+        },
+        {
+          "default": null,
+          "name": "predecessor_dispatch_id",
+          "required": false
+        },
+        {
+          "name": "prompt_text",
+          "required": true
+        },
+        {
+          "name": "subject",
+          "required": true
+        },
+        {
+          "default": null,
+          "name": "vendor_turn_id",
+          "required": false
+        }
+      ],
+      "doctor": [
+        {
+          "default": false,
+          "name": "repair",
+          "required": false
+        }
+      ],
+      "grant_approval_mandate": [
+        {
+          "name": "cwd_root",
+          "required": true
+        },
+        {
+          "name": "edge_id",
+          "required": true
+        },
+        {
+          "name": "expires_at",
+          "required": true
+        },
+        {
+          "name": "granted_by",
+          "required": true
+        },
+        {
+          "name": "task_statement",
+          "required": true
+        }
+      ],
+      "hold_permission_request": [
+        {
+          "default": null,
+          "name": "edge_id",
+          "required": false
+        },
+        {
+          "default": 280.0,
+          "name": "hold_timeout",
+          "required": false
+        },
+        {
+          "default": null,
+          "name": "payload_json",
+          "required": false
+        },
+        {
+          "default": null,
+          "name": "presence_id",
+          "required": false
+        },
+        {
+          "name": "producer_key",
+          "required": true
+        },
+        {
+          "default": null,
+          "name": "tmux_pane",
+          "required": false
+        },
+        {
+          "default": null,
+          "name": "tool_input",
+          "required": false
+        },
+        {
+          "name": "tool_name",
+          "required": true
+        },
+        {
+          "default": null,
+          "name": "vendor_session_id",
+          "required": false
+        }
+      ],
+      "human_answer_agy_approval": [
+        {
+          "name": "decision",
+          "required": true
+        },
+        {
+          "default": "call.edge_id",
+          "default_is_expression": true,
+          "name": "edge_id",
+          "required": false
+        },
+        {
+          "default": "call.presence_id",
+          "default_is_expression": true,
+          "name": "presence_id",
+          "required": false
+        },
+        {
+          "name": "tool_call_id",
+          "required": true
+        }
+      ],
+      "inspect_edge": [
+        {
+          "name": "edge_id",
+          "required": true
+        },
+        {
+          "default": 20,
+          "name": "limit",
+          "required": false
+        }
+      ],
+      "interrupt_edge": [
+        {
+          "name": "edge_id",
+          "required": true
+        }
+      ],
+      "list_pending_agy_approvals": [
+        {
+          "default": null,
+          "name": "edge_id",
+          "required": false
+        },
+        {
+          "default": false,
+          "name": "escalated_only",
+          "required": false
+        },
+        {
+          "default": null,
+          "name": "presence_id",
+          "required": false
+        }
+      ],
+      "list_workers": [],
+      "new_session": [
+        {
+          "name": "cwd",
+          "required": true
+        },
+        {
+          "name": "edge_id",
+          "required": true
+        },
+        {
+          "default": null,
+          "name": "effort",
+          "required": false
+        },
+        {
+          "default": null,
+          "name": "model",
+          "required": false
+        }
+      ],
+      "ping": [],
+      "reconcile_live_panes": [],
+      "record_approval": [
+        {
+          "name": "decision",
+          "required": true
+        },
+        {
+          "name": "edge_id",
+          "required": true
+        },
+        {
+          "name": "mandate_id",
+          "required": true
+        },
+        {
+          "name": "one_line_reason",
+          "required": true
+        },
+        {
+          "default": null,
+          "name": "post_approval_message",
+          "required": false
+        },
+        {
+          "name": "request_id",
+          "required": true
+        },
+        {
+          "name": "request_summary",
+          "required": true
+        },
+        {
+          "name": "tool_name",
+          "required": true
+        },
+        {
+          "default": null,
+          "name": "vendor_request_id",
+          "required": false
+        }
+      ],
+      "record_event": [
+        {
+          "default": null,
+          "name": "edge_id",
+          "required": false
+        },
+        {
+          "name": "kind",
+          "required": true
+        },
+        {
+          "default": null,
+          "name": "payload_json",
+          "required": false
+        },
+        {
+          "default": null,
+          "name": "presence_id",
+          "required": false
+        },
+        {
+          "name": "producer_key",
+          "required": true
+        },
+        {
+          "default": true,
+          "name": "schedule_wake",
+          "required": false
+        },
+        {
+          "default": null,
+          "name": "tmux_pane",
+          "required": false
+        },
+        {
+          "default": null,
+          "name": "vendor_session_id",
+          "required": false
+        },
+        {
+          "default": null,
+          "name": "vendor_turn_id",
+          "required": false
+        }
+      ],
+      "record_return": [
+        {
+          "name": "artifact_manifest_sha256",
+          "required": true
+        },
+        {
+          "default": null,
+          "name": "artifact_refs",
+          "required": false
+        },
+        {
+          "name": "dispatch_id",
+          "required": true
+        },
+        {
+          "default": null,
+          "name": "findings",
+          "required": false
+        },
+        {
+          "name": "summary",
+          "required": true
+        },
+        {
+          "default": null,
+          "name": "vendor_turn_id",
+          "required": false
+        }
+      ],
+      "register_presence": [
+        {
+          "default": null,
+          "name": "address",
+          "required": false
+        },
+        {
+          "default": null,
+          "name": "capabilities",
+          "required": false
+        },
+        {
+          "default": null,
+          "name": "endpoint_addr",
+          "required": false
+        },
+        {
+          "default": "none",
+          "name": "endpoint_kind",
+          "required": false
+        },
+        {
+          "name": "harness",
+          "required": true
+        },
+        {
+          "name": "pid",
+          "required": true
+        },
+        {
+          "default": 0,
+          "name": "proc_start",
+          "required": false
+        },
+        {
+          "name": "project_realpath",
+          "required": true
+        },
+        {
+          "name": "tmux_pane",
+          "required": true
+        },
+        {
+          "name": "tmux_server_pid",
+          "required": true
+        },
+        {
+          "name": "tmux_window",
+          "required": true
+        },
+        {
+          "default": null,
+          "name": "vendor_session_id",
+          "required": false
+        }
+      ],
+      "replay_dispatch": [
+        {
+          "name": "dispatch_id",
+          "required": true
+        }
+      ],
+      "report_agy_post_tool_use": [
+        {
+          "default": null,
+          "name": "conversation_id",
+          "required": false
+        },
+        {
+          "default": null,
+          "name": "presence_id",
+          "required": false
+        },
+        {
+          "default": null,
+          "name": "tmux_pane",
+          "required": false
+        },
+        {
+          "default": null,
+          "name": "tool_call_id",
+          "required": false
+        }
+      ],
+      "report_agy_pre_tool_use": [
+        {
+          "default": null,
+          "name": "approver_output",
+          "required": false
+        },
+        {
+          "default": null,
+          "name": "conversation_id",
+          "required": false
+        },
+        {
+          "name": "effective_decision",
+          "required": true
+        },
+        {
+          "default": 3.0,
+          "name": "poll_timeout",
+          "required": false
+        },
+        {
+          "default": null,
+          "name": "presence_id",
+          "required": false
+        },
+        {
+          "default": null,
+          "name": "rewritten_args",
+          "required": false
+        },
+        {
+          "default": null,
+          "name": "tmux_pane",
+          "required": false
+        },
+        {
+          "default": null,
+          "name": "tool_args",
+          "required": false
+        },
+        {
+          "name": "tool_call_id",
+          "required": true
+        },
+        {
+          "name": "tool_name",
+          "required": true
+        },
+        {
+          "default": true,
+          "name": "wait_for_dialog",
+          "required": false
+        }
+      ],
+      "restart_daemon": [],
+      "restart_supervisor": [
+        {
+          "name": "supervisor_presence_id",
+          "required": true
+        }
+      ],
+      "retire_edge": [
+        {
+          "name": "edge_id",
+          "required": true
+        },
+        {
+          "default": true,
+          "name": "kill_pane",
+          "required": false
+        },
+        {
+          "default": null,
+          "name": "reason",
+          "required": false
+        }
+      ],
+      "retire_held_permission": [
+        {
+          "default": "running",
+          "name": "claude_state",
+          "required": false
+        },
+        {
+          "default": null,
+          "name": "presence_id",
+          "required": false
+        },
+        {
+          "default": null,
+          "name": "request_id",
+          "required": false
+        }
+      ],
+      "review_pass": [
+        {
+          "default": null,
+          "name": "cwd",
+          "required": false
+        },
+        {
+          "default": null,
+          "name": "effort",
+          "required": false
+        },
+        {
+          "default": false,
+          "name": "include_confirmed",
+          "required": false
+        },
+        {
+          "default": null,
+          "name": "model",
+          "required": false
+        },
+        {
+          "default": null,
+          "name": "paths",
+          "required": false
+        },
+        {
+          "default": "",
+          "name": "prompt",
+          "required": false
+        },
+        {
+          "name": "reviewer_harness",
+          "required": true
+        },
+        {
+          "default": null,
+          "name": "supervisor_harness",
+          "required": false
+        },
+        {
+          "default": null,
+          "name": "target_harness",
+          "required": false
+        },
+        {
+          "default": null,
+          "name": "target_model",
+          "required": false
+        },
+        {
+          "default": null,
+          "name": "target_window",
+          "required": false
+        },
+        {
+          "default": "DEFAULT_REVIEW_TIMEOUT",
+          "default_is_expression": true,
+          "name": "timeout",
+          "required": false
+        },
+        {
+          "default": false,
+          "name": "wait",
+          "required": false
+        }
+      ],
+      "review_result": [
+        {
+          "default": null,
+          "name": "dispatch_id",
+          "required": false
+        },
+        {
+          "default": null,
+          "name": "edge_id",
+          "required": false
+        },
+        {
+          "default": null,
+          "name": "pass_id",
+          "required": false
+        }
+      ],
+      "review_return": [
+        {
+          "name": "artifact_manifest_sha256",
+          "required": true
+        },
+        {
+          "default": null,
+          "name": "demonstrated_gap",
+          "required": false
+        },
+        {
+          "name": "disposition",
+          "required": true
+        },
+        {
+          "default": null,
+          "name": "open_questions_root",
+          "required": false
+        },
+        {
+          "name": "return_id",
+          "required": true
+        },
+        {
+          "default": null,
+          "name": "review_cap",
+          "required": false
+        },
+        {
+          "default": null,
+          "name": "verify_root",
+          "required": false
+        }
+      ],
+      "settle_dispatch": [
+        {
+          "name": "delivery_state",
+          "required": true
+        },
+        {
+          "name": "dispatch_id",
+          "required": true
+        },
+        {
+          "default": null,
+          "name": "vendor_turn_id",
+          "required": false
+        }
+      ],
+      "spawn_worker": [
+        {
+          "default": false,
+          "name": "allow_agy_auto",
+          "required": false
+        },
+        {
+          "default": null,
+          "name": "caller_harness",
+          "required": false
+        },
+        {
+          "name": "cwd",
+          "required": true
+        },
+        {
+          "default": null,
+          "name": "effort",
+          "required": false
+        },
+        {
+          "name": "env",
+          "required": false
+        },
+        {
+          "name": "env",
+          "required": true
+        },
+        {
+          "default": null,
+          "name": "extra_args",
+          "required": false
+        },
+        {
+          "name": "extra_args",
+          "required": false
+        },
+        {
+          "name": "extra_args",
+          "required": true
+        },
+        {
+          "name": "harness",
+          "required": true
+        },
+        {
+          "default": null,
+          "name": "model",
+          "required": false
+        },
+        {
+          "name": "sandbox",
+          "required": false
+        },
+        {
+          "name": "sandbox",
+          "required": true
+        },
+        {
+          "name": "socket_path",
+          "required": false
+        },
+        {
+          "name": "socket_path",
+          "required": true
+        },
+        {
+          "default": null,
+          "name": "target_window",
+          "required": false
+        },
+        {
+          "default": null,
+          "name": "tmux_pane",
+          "required": false
+        },
+        {
+          "default": null,
+          "name": "vendor_session_id",
+          "required": false
+        },
+        {
+          "name": "vendor_session_id",
+          "required": true
+        }
+      ],
+      "start_supervisor": [
+        {
+          "name": "granted_by",
+          "required": true
+        },
+        {
+          "name": "supervisor_presence_id",
+          "required": true
+        }
+      ],
+      "status": [],
+      "steer_edge": [
+        {
+          "name": "edge_id",
+          "required": true
+        },
+        {
+          "name": "message",
+          "required": true
+        }
+      ],
+      "tail_edge": [
+        {
+          "name": "edge_id",
+          "required": true
+        },
+        {
+          "default": 20,
+          "name": "limit",
+          "required": false
+        }
+      ],
+      "wait_event": [
+        {
+          "default": null,
+          "name": "after_event_id",
+          "required": false
+        },
+        {
+          "name": "edge_id",
+          "required": true
+        },
+        {
+          "default": 300.0,
+          "name": "timeout",
+          "required": false
+        }
+      ]
+    }
+  },
+  "wake_pointer_with_siblings": "[supervision] event=event edge=edge kind=stop turn=turn siblings_waiting=1"
+}

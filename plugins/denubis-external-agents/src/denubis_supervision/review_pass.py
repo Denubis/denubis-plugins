@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import math
 import os
@@ -11,9 +12,21 @@ import tempfile
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Protocol
 
-from denubis_supervision.tmux import TmuxController, TmuxError, scrub_antigravity_env
+from denubis_supervision.process_owner import (
+    OWNER_SUFFIX,
+    ProcessCleanupError,
+    ProcessOwner,
+    read_owner_record,
+    stop_recorded_group,
+)
+from denubis_supervision.tmux import (
+    TmuxController,
+    TmuxError,
+    TmuxPaneGone,
+    scrub_antigravity_env,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
@@ -62,6 +75,28 @@ _BOUND_REVIEW_SCHEMA = json.dumps(
             },
         },
     }
+)
+# tmux parents this leader and reaps it. The reviewer and tee inherit its group.
+# Keep the pane and its output available until the daemon durably records the result.
+_BOUND_REVIEW_LAUNCH = (
+    "trap 'exit 0' TERM HUP\n"
+    'output="$1"; shift\n'
+    "for ((i=0; i<300; i++)); do\n"
+    '  [ -f "$output/ready" ] && break; sleep 0.1\n'
+    "done\n"
+    '[ -f "$output/ready" ] || exit 124\n'
+    'stderr_pipe="$output/stderr.pipe"\n'
+    'mkfifo "$stderr_pipe" || exit\n'
+    'tee "$output/stderr" <"$stderr_pipe" >&2 &\n'
+    "stderr_tee=$!\n"
+    '"$@" </dev/null 2>"$stderr_pipe" | tee "$output/stdout"\n'
+    "review_status=${PIPESTATUS[0]}\n"
+    'wait "$stderr_tee"\n'
+    'printf "%s\\n" "$review_status" >"$output/status.pending" && '
+    'mv "$output/status.pending" "$output/status"\n'
+    "for ((i=0; i<3300; i++)); do\n"
+    '  [ -f "$output/finished" ] && exit 0; sleep 0.1\n'
+    "done\n"
 )
 
 
@@ -578,53 +613,119 @@ def _default_execute_review(
     model: str | None = None,
     effort: str | None = None,
     timeout: float = DEFAULT_REVIEW_TIMEOUT,
+    process_owner: ProcessOwner | None = None,
 ) -> dict[str, Any]:
     if not prompt.strip():
         raise ReviewPassError("review-pass requires a non-empty prompt")
-    env = scrub_antigravity_env(os.environ)
-    with tempfile.TemporaryDirectory(prefix="denubis-review-out-") as out_dir:
-        out_file = Path(out_dir) / "output.txt"
-        argv = _build_review_exec_argv(
+    out_dir = Path(tempfile.mkdtemp(prefix="denubis-review-out-"))
+    owner = process_owner if process_owner is not None else ProcessOwner()
+    try:
+        output = _execute_owned_review(
             reviewer_harness,
             staging_dir,
             prompt,
+            out_dir,
             model=model,
             effort=effort,
-            out_file=out_file,
+            timeout=timeout,
+            owner=owner,
         )
-        cwd = str(staging_dir) if reviewer_harness in {"claude", "agy"} else None
+    except ProcessCleanupError as exc:
+        raise ReviewPassError(f"reviewer cleanup failed: {exc}") from exc
+    except BaseException:
+        shutil.rmtree(out_dir, ignore_errors=True)
+        raise
+    shutil.rmtree(out_dir)
+    return output
+
+
+def _execute_owned_review(
+    harness: str,
+    staging: Path,
+    prompt: str,
+    output: Path,
+    *,
+    model: str | None,
+    effort: str | None,
+    timeout: float,
+    owner: ProcessOwner,
+) -> dict[str, Any]:
+    out_file = output / "output.txt"
+    argv = _build_review_exec_argv(
+        harness,
+        staging,
+        prompt,
+        model=model,
+        effort=effort,
+        out_file=out_file,
+    )
+    cwd = staging if harness in {"claude", "agy"} else None
+    return _run_review_group(
+        argv,
+        cwd,
+        output,
+        owner,
+        timeout=timeout,
+    )
+
+
+def _run_review_group(
+    argv: Sequence[str],
+    cwd: Path | None,
+    output: Path,
+    owner: ProcessOwner,
+    *,
+    timeout: float,
+) -> dict[str, Any]:
+    stdout = output / "stdout"
+    stderr = output / "stderr"
+    with stdout.open("wb") as result, stderr.open("wb") as errors:
+        child = owner.start(
+            argv,
+            kind="reviewer",
+            cwd=cwd,
+            env=scrub_antigravity_env(os.environ),
+            # Only this daemon can collect the result, even if the caller survives.
+            record_path=output / "review.owner.json",
+            stdout=result,
+            stderr=errors,
+        )
         try:
-            proc = subprocess.run(
-                argv,
-                capture_output=True,
-                text=True,
-                check=False,
-                env=env,
-                timeout=timeout,
-                cwd=cwd,
-            )
+            status = owner.wait(child, timeout)
         except subprocess.TimeoutExpired:
+            owner.stop(child)
             return {
                 "text": "",
                 "returncode": 124,
                 "stderr": f"reviewer timed out after {timeout}s",
             }
-        text = (proc.stdout or "").strip()
-        if reviewer_harness == "codex" and out_file.is_file():
-            file_text = out_file.read_text(encoding="utf-8", errors="replace").strip()
-            if file_text:
-                text = file_text
-        return {
-            "text": text,
-            "returncode": proc.returncode,
-            "stderr": (proc.stderr or "")[:2000],
-        }
+        except ProcessCleanupError:
+            raise
+        except BaseException:
+            owner.stop(child)
+            raise
+    text = stdout.read_text(errors="replace").strip()
+    out_file = output / "output.txt"
+    if argv[0] == "codex" and out_file.is_file():
+        text = out_file.read_text(errors="replace").strip() or text
+    return {
+        "text": text,
+        "returncode": status,
+        "stderr": stderr.read_text(errors="replace")[:2000],
+    }
+
+
+class ReviewClock(Protocol):
+    def monotonic(self) -> float: ...
+    def sleep(self, seconds: float, /) -> None: ...
 
 
 @dataclass(frozen=True)
 class BoundReviewer:
     pane_id: str
     output_dir: Path
+    clock: ReviewClock = field(default=time, kw_only=True, repr=False, compare=False)
+    owner_record: Path | None = None
 
     def release(self) -> None:
         (self.output_dir / "ready").touch()
@@ -633,18 +734,29 @@ class BoundReviewer:
         self, tmux: TmuxController, *, timeout: float = DEFAULT_REVIEW_TIMEOUT
     ) -> dict[str, Any]:
         status = self.output_dir / "status"
-        deadline = time.monotonic() + timeout
+        deadline = self.clock.monotonic() + timeout
         poll_interval = min(0.1, timeout / 2)
-        while time.monotonic() < deadline:
+        while self.clock.monotonic() < deadline:
             if status.is_file():
                 break
             try:
                 tmux.query_pane(self.pane_id)
-            except TmuxError as exc:
-                raise TmuxError("reviewer pane exited without a return") from exc
-            time.sleep(max(0.0, min(poll_interval, deadline - time.monotonic())))
+            except TmuxPaneGone as exc:
+                if status.is_file():
+                    break
+                raise TmuxPaneGone("reviewer pane exited without a return") from exc
+            except TmuxError:
+                # The pane may still write the result while tmux cannot be reached.
+                if status.is_file():
+                    break
+            self.clock.sleep(
+                max(0.0, min(poll_interval, deadline - self.clock.monotonic()))
+            )
         else:
             raise ReviewPassError("reviewer timed out without a return")
+        return self._read_result(status)
+
+    def _read_result(self, status: Path) -> dict[str, Any]:
         output = self.output_dir / "output.txt"
         stdout = output if output.is_file() else self.output_dir / "stdout"
         text = stdout.read_text(errors="replace").strip()
@@ -692,11 +804,13 @@ def spawn_bound_reviewer(
     *,
     model: str | None,
     effort: str | None,
+    process_owner: ProcessOwner,
 ) -> BoundReviewer:
     # Keep the control files outside the reviewer's staged workspace.
     output = Path(
         tempfile.mkdtemp(prefix="denubis-review-output-", dir=staging_dir.parent)
     )
+    pane: str | None = None
     try:
         argv = _build_review_exec_argv(
             harness,
@@ -715,29 +829,55 @@ def spawn_bound_reviewer(
                 "--json-schema",
                 _BOUND_REVIEW_SCHEMA,
             ]
-        # The result marker is atomic. Keep the pane alive until the daemon has
-        # committed the return and can retire the exact worker it registered.
-        script = (
-            'output="$1"; shift\n'
-            "for ((i=0; i<300; i++)); do\n"
-            '  [ -f "$output/ready" ] && break; sleep 0.1\n'
-            "done\n"
-            '[ -f "$output/ready" ] || exit 124\n'
-            '"$@" >"$output/stdout" 2>"$output/stderr"\n'
-            'printf "%s\\n" "$?" >"$output/status.pending"\n'
-            'mv "$output/status.pending" "$output/status"\n'
-            "exec sleep 330\n"
-        )
         pane = tmux.split_window(
             window,
             str(staging_dir),
-            ("bash", "-c", script, "bound-review", str(output), *argv),
+            ("bash", "-c", _BOUND_REVIEW_LAUNCH, "bound-review", str(output), *argv),
             harness=harness,
+            exec_in_pane=True,
+        )
+        member = tmux.query_pane(pane)
+        record = process_owner.record_external_group(
+            member.pane_pid,
+            kind="bound_reviewer",
+            record_path=_bound_group_path(output),
         )
     except BaseException:
+        if pane is not None:
+            # The ready marker does not exist, so no reviewer has been launched.
+            with contextlib.suppress(TmuxError, OSError):
+                tmux.kill_pane(pane)
         shutil.rmtree(output, ignore_errors=True)
         raise
-    return BoundReviewer(pane, output)
+    return BoundReviewer(pane, output, owner_record=record)
+
+
+def _bound_group_path(output: Path) -> Path:
+    return output / (output.name + OWNER_SUFFIX)
+
+
+def stop_bound_reviewer(
+    owner: ProcessOwner,
+    output: Path,
+    *,
+    close_confirmed: Callable[[], None] | None = None,
+) -> None:
+    """Let the pane exit after a durable result or stop it under the reader rule."""
+    record = owner.external_group_path(_bound_group_path(output))
+    owner.cancel_registration(record)
+    if (
+        close_confirmed
+        and record.exists()
+        and read_owner_record(record).start_time is None
+    ):
+        close_confirmed()
+        stop_recorded_group(record, exit_grace=0.5)
+        return
+    if (output / "status").is_file():
+        (output / "finished").touch()
+        stop_recorded_group(record, exit_grace=0.5)
+    else:
+        stop_recorded_group(record)
 
 
 def _is_non_empty_content(value: Any) -> bool:
@@ -831,6 +971,7 @@ def run_review_pass(
     bind_edge: Callable[[str, str], str] | None = None,
     retire_edge: Callable[[str, str], None] | None = None,
     execute_review: Callable[[str, Path, str | None], dict[str, Any]] | None = None,
+    process_owner: ProcessOwner | None = None,
 ) -> ReviewPassResult:
     """Run an ephemeral cross-model review pass with guaranteed teardown."""
     if supervisor_harness == reviewer_harness:
@@ -879,6 +1020,7 @@ def run_review_pass(
                 model=model,
                 effort=effort,
                 timeout=timeout,
+                process_owner=process_owner,
             )
         ok, review_output, provenance = _evaluate_review_output(
             output, staging_dir, locator_map=locator_map

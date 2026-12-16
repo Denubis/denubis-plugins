@@ -5,23 +5,38 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import importlib
+import importlib.metadata
 import inspect
 import json
+import logging
 import os
 import re
 import secrets
 import shutil
+import subprocess
+import sys
 import tempfile
 import threading
 import time
 import uuid
 from collections.abc import Mapping
+from concurrent.futures import Future, wait
+from contextvars import ContextVar
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, LiteralString, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
+from weakref import WeakValueDictionary
 
 from denubis_supervision import schema
 from denubis_supervision.adapters.base import Capability
+from denubis_supervision.adapters.claude import _approval_mandate_error_reason
+from denubis_supervision.adapters.codex import (
+    _check_affirmable,
+    _parse_vendor_request_id,
+)
+from denubis_supervision.process_owner import ProcessCleanupError, ProcessOwner
 from denubis_supervision.protocol import ErrorCode, ProtocolError, Request, Response
 from denubis_supervision.review_gate import (
     append_ac13_open_question,
@@ -39,22 +54,38 @@ from denubis_supervision.review_pass import (
     run_review_pass,
     spawn_bound_reviewer,
     stage_review_tree_with_map,
+    stop_bound_reviewer,
 )
 from denubis_supervision.tmux import (
     PaneMembership,
     SpawnPolicyError,
     TmuxController,
     TmuxError,
+    TmuxPaneGone,
     validate_spawn_args,
 )
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
+    from typing import LiteralString
 
 _BASE32_ALPHABET = "abcdefghijklmnopqrstuvwxyz234567"
+_LOGGER = logging.getLogger(__name__)
 _SAFE_TOKEN_RE = re.compile(r"^[A-Za-z0-9_.:@%-]+$")
 _REVIEW_ONLY_TOOLS = frozenset(
     {"supervision_return", "record_return", "record_event", "register_presence"}
+)
+_READ_ONLY_RPCS = frozenset(
+    {
+        "list_workers",
+        "inspect_edge",
+        "list_pending_agy_approvals",
+        "ping",
+        "review_result",
+        "status",
+        "tail_edge",
+        "wait_event",
+    }
 )
 _CALLER_METADATA_METHODS = frozenset(
     {
@@ -110,17 +141,11 @@ def _normalize_value(value: Any) -> Any:
 
 def _normalize_row(row: Mapping[str, Any]) -> dict[str, Any]:
     """Normalize Postgres UUID and datetime columns to JSON-safe strings."""
-    return {key: _normalize_value(value) for key, value in row.items()}
-
-
-def _suppressed_stop(event: Mapping[str, Any]) -> bool:
-    """A stop marked delivered at receipt stays in history even for cursor waits."""
-    return (
-        event["kind"] == "stop"
-        and bool(event.get("vendor_turn_id"))
-        and event.get("received_at") is not None
-        and event.get("delivered_to_supervisor_at") == event["received_at"]
-    )
+    return {
+        key: _normalize_value(value)
+        for key, value in row.items()
+        if key != "wake_suppressed"
+    }
 
 
 def _now_iso() -> str:
@@ -140,12 +165,19 @@ def generate_address() -> str:
     return f"ag-{suffix}"
 
 
+def _pointer_kind(event: Mapping[str, Any]) -> str:
+    if event["kind"] == "error" and event["producer_key"].startswith("lost_sight:"):
+        return "lost_sight"
+    return str(event["kind"])
+
+
 def format_wake_pointer(
     *,
     event_id: str,
     edge_id: str,
     kind: str,
     turn_id: str | None = None,
+    siblings_waiting: int = 0,
 ) -> str:
     """Format a fixed, prose-free wake pointer (AC-10)."""
     for name, value in (
@@ -155,7 +187,7 @@ def format_wake_pointer(
     ):
         if not value or not _SAFE_TOKEN_RE.fullmatch(value):
             raise ValueError(f"unsafe wake pointer token for {name}: {value!r}")
-    if kind not in schema.EVENT_KINDS:
+    if kind != "lost_sight" and kind not in schema.EVENT_KINDS:
         raise ValueError(f"unknown event kind: {kind!r}")
     parts = [
         "[supervision]",
@@ -163,15 +195,33 @@ def format_wake_pointer(
         f"edge={edge_id}",
         f"kind={kind}",
     ]
-    if turn_id is not None:
+    if turn_id is not None and not (kind == "stop" and turn_id == ""):
         if not _SAFE_TOKEN_RE.fullmatch(turn_id):
             raise ValueError(f"unsafe wake pointer token for turn_id: {turn_id!r}")
         parts.append(f"turn={turn_id}")
+    if siblings_waiting:
+        parts.append(f"siblings_waiting={siblings_waiting:d}")
     return " ".join(parts)
+
+
+def _stop_key(event: Mapping[str, Any]) -> tuple[str, str, str] | None:
+    if event["kind"] == "stop" and event.get("edge_id") and event.get("vendor_turn_id"):
+        return event["presence_id"], event["edge_id"], event["vendor_turn_id"]
+    return None
+
+
+@dataclass(frozen=True)
+class _Sibling:
+    edge_id: str
+    worker: dict[str, Any]
+    pending_wake: bool
 
 
 class SupervisionStore(Protocol):
     """Storage boundary implemented by InMemoryStore and PostgresStore."""
+
+    def effective_role(self) -> str | None: ...
+    def wake_pending(self, event_id: str) -> bool: ...
 
     def create_participant(self, address: str, harness: str) -> dict[str, Any]: ...
     def get_participant(self, address: str) -> dict[str, Any] | None: ...
@@ -180,8 +230,10 @@ class SupervisionStore(Protocol):
     def find_active_presence(
         self,
         *,
+        presence_id: str | None = None,
         vendor_session_id: str | None = None,
         tmux_pane: str | None = None,
+        tmux_server_pid: int | None = None,
     ) -> dict[str, Any] | None: ...
     def list_active_presences(self) -> list[dict[str, Any]]: ...
     def update_presence_vendor_session_id(
@@ -220,14 +272,18 @@ class SupervisionStore(Protocol):
     def retire_edge(
         self, edge_id: str, retired_at: str, reason: str
     ) -> dict[str, Any] | None: ...
+    def sibling_workers(self, edge_id: str) -> list[_Sibling]: ...
+
     def list_active_edges(self) -> list[dict[str, Any]]: ...
     def list_active_edges_for_supervisee(
         self, supervisee_presence_id: str
     ) -> list[dict[str, Any]]: ...
-    def create_approval_mandate(self, record: dict[str, Any]) -> dict[str, Any]: ...
+    def create_approval_mandate(
+        self, record: dict[str, Any], *, replace: bool = False
+    ) -> dict[str, Any]: ...
     def get_approval_mandate(self, mandate_id: str) -> dict[str, Any] | None: ...
     def list_active_approval_mandates_for_edge(
-        self, edge_id: str
+        self, edge_id: str, *, include_revoked: bool = False
     ) -> list[dict[str, Any]]: ...
     def create_approval_audit(self, record: dict[str, Any]) -> dict[str, Any]: ...
     def create_dispatch(self, record: dict[str, Any]) -> dict[str, Any]: ...
@@ -255,14 +311,16 @@ class SupervisionStore(Protocol):
         demonstrated_gap: str | None,
     ) -> dict[str, Any]: ...
     def get_event_by_producer_key(self, producer_key: str) -> dict[str, Any] | None: ...
-    def suppress_stop_wake(
-        self, presence_id: str, edge_id: str, turn: str, *, adapter: bool
-    ) -> bool: ...
     def create_event_or_get(
         self, record: dict[str, Any]
     ) -> tuple[dict[str, Any], bool]: ...
     def list_events_for_edge(
-        self, edge_id: str, *, limit: int = 20
+        self,
+        edge_id: str,
+        *,
+        limit: int | None = 20,
+        wake_only: bool = False,
+        permission_turn: str | None = None,
     ) -> list[dict[str, Any]]: ...
     def pop_undelivered_event_for_supervisor(
         self,
@@ -288,7 +346,12 @@ class InMemoryStore:
         self.dispatches: dict[str, dict[str, Any]] = {}
         self.returns: dict[str, dict[str, Any]] = {}
         self.events: dict[str, dict[str, Any]] = {}
+        self._silent_events: set[str] = set()
+        self._stop_owners: dict[tuple[str, str, str], str] = {}
         self._events_by_key: dict[str, str] = {}
+
+    def effective_role(self) -> None:
+        return None
 
     def create_participant(self, address: str, harness: str) -> dict[str, Any]:
         with self._lock:
@@ -308,6 +371,13 @@ class InMemoryStore:
 
     def create_presence(self, record: dict[str, Any]) -> dict[str, Any]:
         with self._lock:
+            for old in self.presences.values():
+                if (
+                    old["ended_at"] is None
+                    and old["tmux_server_pid"] == record["tmux_server_pid"]
+                    and old["tmux_pane"] == record["tmux_pane"]
+                ):
+                    old["ended_at"] = record["seen_at"]
             self.presences[record["presence_id"]] = dict(record)
             return dict(record)
 
@@ -319,29 +389,53 @@ class InMemoryStore:
     def find_active_presence(
         self,
         *,
+        presence_id: str | None = None,
         vendor_session_id: str | None = None,
         tmux_pane: str | None = None,
+        tmux_server_pid: int | None = None,
     ) -> dict[str, Any] | None:
-        with self._lock:
-            for rec in reversed(list(self.presences.values())):
-                if rec.get("ended_at") is not None:
-                    continue
-                if (
-                    vendor_session_id
-                    and rec.get("vendor_session_id") == vendor_session_id
-                ):
-                    return dict(rec)
-                if tmux_pane and rec.get("tmux_pane") == tmux_pane:
-                    return dict(rec)
-            return None
+        active = self.list_active_presences()
+        if presence_id:
+            exact = next(
+                (row for row in active if row["presence_id"] == presence_id), None
+            )
+            if exact is not None:
+                return exact
+        if vendor_session_id:
+            exact = next(
+                (
+                    row
+                    for row in active
+                    if row["vendor_session_id"] == vendor_session_id
+                ),
+                None,
+            )
+            if exact is not None:
+                return exact
+        return next(
+            (
+                row
+                for row in active
+                if (row["tmux_pane"], row["tmux_server_pid"])
+                == (tmux_pane, tmux_server_pid)
+            ),
+            None,
+        )
 
     def list_active_presences(self) -> list[dict[str, Any]]:
         with self._lock:
-            return [
-                dict(rec)
-                for rec in self.presences.values()
-                if rec.get("ended_at") is None
-            ]
+            return sorted(
+                (
+                    dict(rec)
+                    for rec in self.presences.values()
+                    if rec.get("ended_at") is None
+                ),
+                key=lambda rec: (
+                    datetime.fromisoformat(rec["seen_at"]),
+                    rec["presence_id"],
+                ),
+                reverse=True,
+            )
 
     def update_presence_vendor_session_id(
         self, presence_id: str, vendor_session_id: str
@@ -350,6 +444,7 @@ class InMemoryStore:
             rec = self.presences.get(presence_id)
             if rec is not None:
                 rec["vendor_session_id"] = vendor_session_id
+                rec["seen_at"] = _now_iso()
 
     def find_matching_presence_for_upsert(
         self,
@@ -423,11 +518,18 @@ class InMemoryStore:
 
     def list_active_supervisor_instances(self) -> list[dict[str, Any]]:
         with self._lock:
-            return [
-                dict(rec)
-                for rec in self.instances.values()
-                if rec.get("ended_at") is None
-            ]
+            return sorted(
+                (
+                    dict(rec)
+                    for rec in self.instances.values()
+                    if rec.get("ended_at") is None
+                ),
+                key=lambda rec: (
+                    datetime.fromisoformat(rec["started_at"]),
+                    rec["instance_id"],
+                ),
+                reverse=True,
+            )
 
     def get_max_daemon_epoch(self) -> int:
         with self._lock:
@@ -491,13 +593,46 @@ class InMemoryStore:
                 rec["retire_reason"] = reason
             return dict(rec)
 
+    def sibling_workers(self, edge_id: str) -> list[_Sibling]:
+        with self._lock:
+            source = self.edges.get(edge_id)
+            if not source:
+                return []
+            pending = {
+                event["edge_id"]
+                for event in self.events.values()
+                if event["kind"] == "permission_request"
+                and event["delivered_to_supervisor_at"] is None
+                and self._owns_wake(event)
+            }
+            return [
+                _Sibling(
+                    sibling["edge_id"], dict(worker), sibling["edge_id"] in pending
+                )
+                for sibling in self.edges.values()
+                if sibling["instance_id"] == source["instance_id"]
+                and sibling["edge_id"] != edge_id
+                and sibling["retired_at"] is None
+                and (worker := self.presences[sibling["supervisee_presence_id"]])[
+                    "ended_at"
+                ]
+                is None
+            ]
+
     def list_active_edges(self) -> list[dict[str, Any]]:
         with self._lock:
-            return [
-                dict(edge)
-                for edge in self.edges.values()
-                if edge.get("retired_at") is None
-            ]
+            return sorted(
+                (
+                    dict(edge)
+                    for edge in self.edges.values()
+                    if edge.get("retired_at") is None
+                ),
+                key=lambda edge: (
+                    datetime.fromisoformat(edge["created_at"]),
+                    edge["edge_id"],
+                ),
+                reverse=True,
+            )
 
     def list_active_edges_for_supervisee(
         self, supervisee_presence_id: str
@@ -515,8 +650,16 @@ class InMemoryStore:
         )
         return active
 
-    def create_approval_mandate(self, record: dict[str, Any]) -> dict[str, Any]:
+    def create_approval_mandate(
+        self, record: dict[str, Any], *, replace: bool = False
+    ) -> dict[str, Any]:
         with self._lock:
+            if replace:
+                for old in self.mandates.values():
+                    if old["edge_id"] == record["edge_id"] and not old.get(
+                        "revoked_at"
+                    ):
+                        old["revoked_at"] = _now_iso()
             self.mandates[record["mandate_id"]] = dict(record)
             return dict(record)
 
@@ -526,13 +669,14 @@ class InMemoryStore:
             return dict(rec) if rec is not None else None
 
     def list_active_approval_mandates_for_edge(
-        self, edge_id: str
+        self, edge_id: str, *, include_revoked: bool = False
     ) -> list[dict[str, Any]]:
         with self._lock:
             return [
                 dict(rec)
                 for rec in self.mandates.values()
-                if rec.get("edge_id") == edge_id and rec.get("revoked_at") is None
+                if rec.get("edge_id") == edge_id
+                and (include_revoked or rec.get("revoked_at") is None)
             ]
 
     def create_approval_audit(self, record: dict[str, Any]) -> dict[str, Any]:
@@ -621,8 +765,8 @@ class InMemoryStore:
 
     def end_review_presence(self, presence_id: str, ended_at: str) -> None:
         with self._lock:
-            record = self.presences[presence_id]
-            if record.get("ended_at") is None:
+            record = self.presences.get(presence_id)
+            if record is not None and record.get("ended_at") is None:
                 record["ended_at"] = ended_at
 
     def update_return_review(
@@ -648,28 +792,20 @@ class InMemoryStore:
                 return None
             return dict(self.events[event_id])
 
-    def suppress_stop_wake(
-        self, presence_id: str, edge_id: str, turn: str, *, adapter: bool
-    ) -> bool:
-        with self._lock:
-            if any(
-                ev["kind"] == "stop"
-                and ev["presence_id"] == presence_id
-                and ev.get("edge_id") == edge_id
-                and ev.get("vendor_turn_id") == turn
-                and not _suppressed_stop(ev)
-                for ev in self.events.values()
-            ):
-                return True
-            if not adapter:
-                return False
-            rows = [d for d in self.dispatches.values() if d["edge_id"] == edge_id]
-            return bool(rows) and all(
-                d.get("settled_at")
-                and d.get("vendor_turn_id")
-                and d["vendor_turn_id"] != turn
-                for d in rows
-            )
+    def _helper_stop(self, producer: str, key: tuple[str, str, str]) -> bool:
+        presence, edge, turn = key
+        if (
+            not producer.startswith("adapter:")
+            or self.presences.get(presence, {}).get("harness") != "codex"
+        ):
+            return False
+        rows = [row for row in self.dispatches.values() if row["edge_id"] == edge]
+        return bool(rows) and all(
+            row.get("settled_at")
+            and row.get("vendor_turn_id")
+            and row["vendor_turn_id"] != turn
+            for row in rows
+        )
 
     def create_event_or_get(
         self, record: dict[str, Any]
@@ -678,18 +814,47 @@ class InMemoryStore:
             existing_id = self._events_by_key.get(record["producer_key"])
             if existing_id is not None:
                 return dict(self.events[existing_id]), False
+            if (key := _stop_key(record)) and not self._helper_stop(
+                record["producer_key"], key
+            ):
+                self._stop_owners.setdefault(key, record["event_id"])
+            record = dict(record)
+            if record.pop("wake_suppressed", False):
+                self._silent_events.add(record["event_id"])
             self.events[record["event_id"]] = dict(record)
             self._events_by_key[record["producer_key"]] = record["event_id"]
             return dict(record), True
 
     def list_events_for_edge(
-        self, edge_id: str, *, limit: int = 20
+        self,
+        edge_id: str,
+        *,
+        limit: int | None = 20,
+        wake_only: bool = False,
+        permission_turn: str | None = None,
     ) -> list[dict[str, Any]]:
         with self._lock:
             matched = [
-                dict(ev) for ev in self.events.values() if ev.get("edge_id") == edge_id
+                dict(ev)
+                for ev in self.events.values()
+                if ev.get("edge_id") == edge_id
+                and (
+                    permission_turn is None
+                    or (
+                        ev["kind"] == "permission_request"
+                        and (
+                            ev.get("vendor_turn_id")
+                            or ev["payload_json"].get("turn_id")
+                        )
+                        == permission_turn
+                    )
+                )
+                and (not wake_only or self._owns_wake(ev))
             ]
-            return matched[-limit:]
+            matched.sort(
+                key=lambda row: (row["received_at"], row["event_id"]), reverse=True
+            )
+            return matched[:limit]
 
     def pop_undelivered_event_for_supervisor(
         self,
@@ -714,16 +879,36 @@ class InMemoryStore:
                     and ev.get("presence_id") != supervisor_presence_id
                     and ev.get("kind") != "session_start"
                     and ev.get("delivered_to_supervisor_at") is None
+                    and self._owns_wake(ev)
                     and ev.get("event_id") not in excluded
                 ):
                     ev["delivered_to_supervisor_at"] = delivered_at
                     return dict(ev)
             return None
 
+    def _owns_wake(self, event: Mapping[str, Any]) -> bool:
+        if event["event_id"] in self._silent_events:
+            return False
+        key = _stop_key(event)
+        return key is None or self._stop_owners.get(key) == event["event_id"]
+
+    def wake_pending(self, event_id: str) -> bool:
+        with self._lock:
+            ev = self.events.get(event_id)
+            return (
+                ev is not None
+                and self._owns_wake(ev)
+                and ev.get("delivered_to_supervisor_at") is None
+            )
+
     def claim_event_for_supervisor(self, event_id: str, delivered_at: str) -> bool:
         with self._lock:
             ev = self.events.get(event_id)
-            if ev is None or ev.get("delivered_to_supervisor_at") is not None:
+            if (
+                ev is None
+                or not self._owns_wake(ev)
+                or ev.get("delivered_to_supervisor_at") is not None
+            ):
                 return False
             ev["delivered_to_supervisor_at"] = delivered_at
             return True
@@ -742,6 +927,10 @@ class PostgresStore:
 
     def _q(self, template: LiteralString) -> Any:
         return self._sql.SQL(template).format(s=self._schema_id)
+
+    def effective_role(self) -> str:
+        with self._connect() as conn:
+            return str(conn.execute("SELECT current_user").fetchone()["current_user"])
 
     def _connect(self) -> Any:
         return self._psycopg.Connection[dict[str, Any]].connect(
@@ -789,30 +978,42 @@ class PostgresStore:
         )
 
     def create_presence(self, record: dict[str, Any]) -> dict[str, Any]:
-        self._execute(
-            self._q(
-                "INSERT INTO {s}.participant_presence ("
-                "presence_id, address, harness, vendor_session_id, project_realpath, "
-                "tmux_server_pid, tmux_window, tmux_pane, pid, proc_start, "
-                "endpoint_kind, endpoint_addr, capabilities"
-                ") VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb)"
-            ),
-            (
-                record["presence_id"],
-                record["address"],
-                record["harness"],
-                record.get("vendor_session_id"),
-                record["project_realpath"],
-                record["tmux_server_pid"],
-                record["tmux_window"],
-                record["tmux_pane"],
-                record["pid"],
-                record.get("proc_start", 0),
-                record["endpoint_kind"],
-                record.get("endpoint_addr"),
-                json.dumps(record.get("capabilities", [])),
-            ),
-        )
+        pane = (record["tmux_server_pid"], record["tmux_pane"])
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute("SELECT pg_advisory_xact_lock(%s, hashtext(%s))", pane)
+            cur.execute(
+                self._q(
+                    "UPDATE {s}.participant_presence SET ended_at = now() "
+                    "WHERE tmux_server_pid = %s AND tmux_pane = %s AND ended_at IS NULL"
+                ),
+                pane,
+            )
+            cur.execute(
+                self._q(
+                    "INSERT INTO {s}.participant_presence ("
+                    "presence_id, address, harness, vendor_session_id, "
+                    "project_realpath, "
+                    "tmux_server_pid, tmux_window, tmux_pane, pid, proc_start, "
+                    "endpoint_kind, endpoint_addr, capabilities"
+                    ") VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, "
+                    "%s::jsonb)"
+                ),
+                (
+                    record["presence_id"],
+                    record["address"],
+                    record["harness"],
+                    record.get("vendor_session_id"),
+                    record["project_realpath"],
+                    record["tmux_server_pid"],
+                    record["tmux_window"],
+                    record["tmux_pane"],
+                    record["pid"],
+                    record.get("proc_start", 0),
+                    record["endpoint_kind"],
+                    record.get("endpoint_addr"),
+                    json.dumps(record.get("capabilities", [])),
+                ),
+            )
         return dict(record)
 
     def get_presence(self, presence_id: str) -> dict[str, Any] | None:
@@ -829,20 +1030,29 @@ class PostgresStore:
     def find_active_presence(
         self,
         *,
+        presence_id: str | None = None,
         vendor_session_id: str | None = None,
         tmux_pane: str | None = None,
+        tmux_server_pid: int | None = None,
     ) -> dict[str, Any] | None:
-        if not vendor_session_id and not tmux_pane:
-            return None
         return self._fetch_one(
             self._q(
                 "SELECT * FROM {s}.participant_presence "
                 "WHERE ended_at IS NULL AND ("
-                "(%s::text IS NOT NULL AND vendor_session_id = %s) OR "
-                "(%s::text IS NOT NULL AND tmux_pane = %s)"
-                ") ORDER BY seen_at DESC LIMIT 1"
+                "presence_id::text = %s OR vendor_session_id = %s OR "
+                "(tmux_pane = %s AND tmux_server_pid = %s)"
+                ") ORDER BY CASE WHEN presence_id::text = %s THEN 0 "
+                "WHEN vendor_session_id = %s THEN 1 ELSE 2 END, "
+                "seen_at DESC, presence_id DESC LIMIT 1"
             ),
-            (vendor_session_id, vendor_session_id, tmux_pane, tmux_pane),
+            (
+                presence_id or None,
+                vendor_session_id or None,
+                tmux_pane or None,
+                tmux_server_pid,
+                presence_id or None,
+                vendor_session_id or None,
+            ),
         )
 
     def list_active_presences(self) -> list[dict[str, Any]]:
@@ -850,7 +1060,7 @@ class PostgresStore:
             cur.execute(
                 self._q(
                     "SELECT * FROM {s}.participant_presence "
-                    "WHERE ended_at IS NULL ORDER BY seen_at DESC"
+                    "WHERE ended_at IS NULL ORDER BY seen_at DESC, presence_id DESC"
                 )
             )
             return [_normalize_row(row) for row in cur.fetchall()]
@@ -882,7 +1092,7 @@ class PostgresStore:
                 "WHERE ended_at IS NULL "
                 "AND harness = %s AND tmux_server_pid = %s "
                 "AND tmux_window = %s AND tmux_pane = %s "
-                "AND (%s::text IS NULL OR vendor_session_id IS NULL "
+                "AND (%s::text IS NULL OR NULLIF(vendor_session_id, '') IS NULL "
                 "OR vendor_session_id = %s) "
                 "ORDER BY seen_at DESC LIMIT 1"
             ),
@@ -891,8 +1101,8 @@ class PostgresStore:
                 tmux_server_pid,
                 tmux_window,
                 tmux_pane,
-                vendor_session_id,
-                vendor_session_id,
+                vendor_session_id or None,
+                vendor_session_id or None,
             ),
         )
 
@@ -922,9 +1132,9 @@ class PostgresStore:
                 "WHERE presence_id = %s RETURNING *"
             ),
             (
-                vendor_session_id,
+                vendor_session_id or None,
                 eff_kind,
-                endpoint_addr,
+                endpoint_addr or None,
                 eff_pid,
                 eff_caps,
                 seen_at,
@@ -1069,6 +1279,31 @@ class PostgresStore:
             (retired_at, reason, edge_id),
         )
 
+    def sibling_workers(self, edge_id: str) -> list[_Sibling]:
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                self._q(
+                    "SELECT p.*, sibling.edge_id, EXISTS ("
+                    "SELECT 1 FROM {s}.events e "
+                    "WHERE e.edge_id = sibling.edge_id "
+                    "AND e.kind = 'permission_request' "
+                    "AND NOT e.wake_suppressed AND e.delivered_to_supervisor_at IS NULL"
+                    ") AS pending_wake FROM {s}.supervision_edges source "
+                    "JOIN {s}.supervision_edges sibling USING (instance_id) "
+                    "JOIN {s}.participant_presence p "
+                    "ON p.presence_id = sibling.supervisee_presence_id "
+                    "WHERE source.edge_id = %s AND sibling.edge_id <> source.edge_id "
+                    "AND sibling.retired_at IS NULL AND p.ended_at IS NULL"
+                ),
+                (edge_id,),
+            )
+            workers = []
+            for row in cur.fetchall():
+                pending = row.pop("pending_wake")
+                sibling = str(row.pop("edge_id"))
+                workers.append(_Sibling(sibling, _normalize_row(row), pending))
+            return workers
+
     def list_active_edges(self) -> list[dict[str, Any]]:
         with self._connect() as conn, conn.cursor() as cur:
             cur.execute(
@@ -1093,25 +1328,37 @@ class PostgresStore:
             )
             return [_normalize_row(row) for row in cur.fetchall()]
 
-    def create_approval_mandate(self, record: dict[str, Any]) -> dict[str, Any]:
-        self._execute(
-            self._q(
-                "INSERT INTO {s}.approval_mandates ("
-                "mandate_id, edge_id, supervisor_harness, supervisee_harness, "
-                "task_statement, cwd_root, expires_at, granted_by"
-                ") VALUES (%s, %s, %s, %s, %s, %s, %s, %s)"
-            ),
-            (
-                record["mandate_id"],
-                record["edge_id"],
-                record["supervisor_harness"],
-                record["supervisee_harness"],
-                record["task_statement"],
-                record["cwd_root"],
-                record["expires_at"],
-                record["granted_by"],
-            ),
-        )
+    def create_approval_mandate(
+        self, record: dict[str, Any], *, replace: bool = False
+    ) -> dict[str, Any]:
+        with self._connect() as conn, conn.cursor() as cur:
+            if replace:
+                cur.execute(
+                    self._q(
+                        "UPDATE {s}.approval_mandates SET revoked_at = now() "
+                        "WHERE edge_id = %s AND revoked_at IS NULL"
+                    ),
+                    (record["edge_id"],),
+                )
+            cur.execute(
+                self._q(
+                    "INSERT INTO {s}.approval_mandates ("
+                    "mandate_id, edge_id, supervisor_harness, supervisee_harness, "
+                    "task_statement, cwd_root, expires_at, granted_by, revoked_at"
+                    ") VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)"
+                ),
+                (
+                    record["mandate_id"],
+                    record["edge_id"],
+                    record["supervisor_harness"],
+                    record["supervisee_harness"],
+                    record["task_statement"],
+                    record["cwd_root"],
+                    record["expires_at"],
+                    record["granted_by"],
+                    record.get("revoked_at"),
+                ),
+            )
         return dict(record)
 
     def get_approval_mandate(self, mandate_id: str) -> dict[str, Any] | None:
@@ -1121,15 +1368,15 @@ class PostgresStore:
         )
 
     def list_active_approval_mandates_for_edge(
-        self, edge_id: str
+        self, edge_id: str, *, include_revoked: bool = False
     ) -> list[dict[str, Any]]:
         with self._connect() as conn, conn.cursor() as cur:
             cur.execute(
                 self._q(
                     "SELECT * FROM {s}.approval_mandates "
-                    "WHERE edge_id = %s AND revoked_at IS NULL"
+                    "WHERE edge_id = %s AND (%s OR revoked_at IS NULL)"
                 ),
-                (edge_id,),
+                (edge_id, include_revoked),
             )
             return [_normalize_row(row) for row in cur.fetchall()]
 
@@ -1317,24 +1564,6 @@ class PostgresStore:
             (producer_key,),
         )
 
-    def suppress_stop_wake(
-        self, presence_id: str, edge_id: str, turn: str, *, adapter: bool
-    ) -> bool:
-        row = self._fetch_one(
-            self._q(
-                "SELECT EXISTS (SELECT 1 FROM {s}.events "
-                "WHERE presence_id = %s AND edge_id = %s AND kind = 'stop' "
-                "AND vendor_turn_id = %s "
-                "AND delivered_to_supervisor_at IS DISTINCT FROM received_at) "
-                "OR (%s AND (SELECT bool_and(settled_at IS NOT NULL "
-                "AND vendor_turn_id IS NOT NULL AND vendor_turn_id <> '' "
-                "AND vendor_turn_id <> %s) FROM {s}.dispatches WHERE edge_id = %s)) "
-                "AS suppressed"
-            ),
-            (presence_id, edge_id, turn, adapter, turn, edge_id),
-        )
-        return bool(row and row["suppressed"])
-
     def create_event_or_get(
         self, record: dict[str, Any]
     ) -> tuple[dict[str, Any], bool]:
@@ -1356,14 +1585,50 @@ class PostgresStore:
                 )
             return _normalize_row(existing), False
 
+    def _suppress_stop(self, cursor: Any, record: dict[str, Any]) -> bool:
+        key = _stop_key(record)
+        if key is None:
+            return False
+        # Serialise competing inserts before taking the next READ COMMITTED snapshot.
+        cursor.execute(
+            self._q(
+                "SELECT edge_id FROM {s}.supervision_edges "
+                "WHERE edge_id = %s FOR NO KEY UPDATE"
+            ),
+            (record["edge_id"],),
+        )
+        cursor.execute(
+            self._q(
+                "SELECT 1 FROM {s}.events WHERE presence_id = %s AND edge_id = %s "
+                "AND vendor_turn_id = %s AND kind = 'stop' AND NOT wake_suppressed"
+            ),
+            key,
+        )
+        if cursor.fetchone() is not None:
+            return True
+        if not record["producer_key"].startswith("adapter:"):
+            return False
+        presence, edge, turn = key
+        # No dispatches gives NULL, so a turn without evidence still wakes.
+        cursor.execute(
+            self._q(
+                "SELECT 1 FROM {s}.participant_presence WHERE presence_id = %s "
+                "AND harness = 'codex' AND (SELECT bool_and(settled_at IS NOT NULL "
+                "AND vendor_turn_id IS NOT NULL AND vendor_turn_id <> '' "
+                "AND vendor_turn_id <> %s) FROM {s}.dispatches WHERE edge_id = %s)"
+            ),
+            (presence, turn, edge),
+        )
+        return cursor.fetchone() is not None
+
     def _insert_event(self, cursor: Any, record: dict[str, Any]) -> Any:
         cursor.execute(
             self._q(
                 "INSERT INTO {s}.events ("
                 "event_id, producer_key, presence_id, edge_id, kind, "
-                "vendor_turn_id, payload_json, delivered_to_supervisor_at"
-                ") VALUES (%s, %s, %s, %s, %s, %s, %s::jsonb, "
-                "CASE WHEN %s THEN now() ELSE %s::timestamptz END) "
+                "vendor_turn_id, payload_json, delivered_to_supervisor_at, "
+                "wake_suppressed"
+                ") VALUES (%s, %s, %s, %s, %s, %s, %s::jsonb, %s, %s) "
                 "ON CONFLICT (producer_key) DO NOTHING RETURNING *"
             ),
             (
@@ -1374,22 +1639,31 @@ class PostgresStore:
                 record["kind"],
                 record.get("vendor_turn_id"),
                 json.dumps(record.get("payload_json", {})),
-                _suppressed_stop(record),
                 record.get("delivered_to_supervisor_at"),
+                record.get("wake_suppressed", False)
+                or self._suppress_stop(cursor, record),
             ),
         )
         return cursor.fetchone()
 
     def list_events_for_edge(
-        self, edge_id: str, *, limit: int = 20
+        self,
+        edge_id: str,
+        *,
+        limit: int | None = 20,
+        wake_only: bool = False,
+        permission_turn: str | None = None,
     ) -> list[dict[str, Any]]:
         with self._connect() as conn, conn.cursor() as cur:
             cur.execute(
                 self._q(
                     "SELECT * FROM {s}.events WHERE edge_id = %s "
-                    "ORDER BY received_at DESC LIMIT %s"
+                    "AND (%s::text IS NULL OR (kind='permission_request' "
+                    "AND COALESCE(vendor_turn_id,payload_json->>'turn_id')=%s)) "
+                    "AND (NOT %s OR NOT wake_suppressed) "
+                    "ORDER BY received_at DESC, event_id DESC LIMIT %s"
                 ),
-                (edge_id, limit),
+                (edge_id, permission_turn, permission_turn, wake_only, limit),
             )
             return [_normalize_row(row) for row in cur.fetchall()]
 
@@ -1412,6 +1686,7 @@ class PostgresStore:
                     "AND se.retired_at IS NULL "
                     "AND e.presence_id <> %s "
                     "AND e.kind <> 'session_start' "
+                    "AND NOT e.wake_suppressed "
                     "AND e.delivered_to_supervisor_at IS NULL "
                     "AND NOT (e.event_id::text = ANY(%s::text[])) "
                     "ORDER BY e.received_at ASC LIMIT 1 FOR UPDATE SKIP LOCKED"
@@ -1428,11 +1703,24 @@ class PostgresStore:
             conn.commit()
             return _normalize_row(row) if row is not None else None
 
+    def wake_pending(self, event_id: str) -> bool:
+        return (
+            self._fetch_one(
+                self._q(
+                    "SELECT event_id FROM {s}.events WHERE event_id = %s "
+                    "AND NOT wake_suppressed AND delivered_to_supervisor_at IS NULL"
+                ),
+                (event_id,),
+            )
+            is not None
+        )
+
     def claim_event_for_supervisor(self, event_id: str, delivered_at: str) -> bool:
         row = self._execute_returning_one(
             self._q(
                 "UPDATE {s}.events SET delivered_to_supervisor_at = %s "
-                "WHERE event_id = %s AND delivered_to_supervisor_at IS NULL "
+                "WHERE event_id = %s AND NOT wake_suppressed "
+                "AND delivered_to_supervisor_at IS NULL "
                 "RETURNING event_id"
             ),
             (delivered_at, event_id),
@@ -1495,13 +1783,6 @@ def _requires_keyword_param(fn: Any, name: str) -> bool:
     return param is not None and param.default is inspect.Parameter.empty
 
 
-def _safe_query_tmux_pane(pane_id: str) -> PaneMembership | None:
-    try:
-        return TmuxController().query_pane(pane_id)
-    except TmuxError, OSError:
-        return None
-
-
 def _safe_adapter_query(
     fn: Any, presence: dict[str, Any], **kwargs: Any
 ) -> tuple[bool, dict[str, Any], str | None]:
@@ -1538,6 +1819,123 @@ def _extract_target_path(tool_input: Mapping[str, Any] | None) -> str | None:
         if isinstance(val, str) and val.strip():
             return val.strip()
     return None
+
+
+def _inactive_reason(mandate: Mapping[str, Any]) -> str | None:
+    if mandate["revoked_at"] is not None:
+        return "revoked"
+    if _parse_dt(mandate["expires_at"]) <= datetime.now(UTC):
+        return "expired"
+    return None
+
+
+def _grant_status(grants: list[dict[str, Any]]) -> dict[str, Any]:
+    if not grants:
+        return {"state": "none"}
+    for grant in grants:
+        if _inactive_reason(grant) is None:
+            return {
+                "state": "live",
+                "expires_at": grant["expires_at"],
+                "cwd_root": grant["cwd_root"],
+            }
+    return {
+        "state": "expired"
+        if any(g["revoked_at"] is None for g in grants)
+        else "revoked"
+    }
+
+
+def _request_summary(req: dict[str, Any], harness: str) -> Any:
+    return (
+        {
+            key: req[key]
+            for key in ("tool_name", "tool_args", "rewritten_args", "target_path")
+            if key in req
+        }
+        if harness in {"agy", "claude"}
+        else req.get("command") or req.get("tool_name") or req.get("method")
+    )
+
+
+def _match_descriptions(
+    requests: list[dict[str, Any]], events: list[dict[str, Any]], session: str
+) -> None:
+    """Display only a solitary hook description on a solitary offer in this turn."""
+    if len(requests) != 1:
+        return
+    hooks = [
+        e["payload_json"]
+        for e in events
+        if e["producer_key"].startswith("codex:")
+        and e["payload_json"].get("session_id") == session
+    ]
+    offers = [
+        e["payload_json"] for e in events if e["producer_key"].startswith("offer:")
+    ]
+    if (
+        len(hooks) != 1
+        or len(offers) != 1
+        or offers[0]["request_id"] != requests[0]["request_id"]
+    ):
+        return
+    tool = hooks[0].get("tool_input")
+    description = tool.get("description") if isinstance(tool, dict) else None
+    if isinstance(description, str) and description.strip():
+        requests[0]["description"] = description
+
+
+_CODEX_SHOWN = ("description", "thread_id", "lineage", "target_paths")
+
+
+def _describe_request(
+    req: dict[str, Any], grants: list[dict[str, Any]], harness: str
+) -> dict[str, Any]:
+    result = {
+        "request_id": req["request_id"],
+        "summary": _request_summary(req, harness),
+        "age_seconds": req.get("age_seconds"),
+        "can_answer": False,
+    }
+    if harness == "codex":
+        result.update({key: req[key] for key in _CODEX_SHOWN if key in req})
+        if req.get("not_visible"):
+            return dict(result, reason=req["not_visible"])
+        if req.get("escalate_to_human"):
+            return dict(result, reason="pass to human")
+    if harness == "agy" and "approver_output" in req:
+        result["approver_output"] = req["approver_output"]
+    return result | _grant_answer(req, grants, harness)
+
+
+def _grant_answer(
+    req: dict[str, Any], grants: list[dict[str, Any]], harness: str
+) -> dict[str, Any]:
+    """Say whether a grant covers the request, or the strongest reason not."""
+    reasons = set()
+    for grant in grants:
+        if reason := _inactive_reason(grant):
+            reasons.add(reason)
+            continue
+        refusal = _approval_mandate_error_reason(
+            grant, target_path=req.get("target_path"), now=datetime.now(UTC)
+        )
+        if harness == "codex" and not refusal:
+            refusal = _check_affirmable(
+                req, grant["cwd_root"], changes=req.get("changes", [])
+            )
+        if not refusal:
+            return {
+                "can_answer": True,
+                "reason": "covered",
+                "mandate_id": grant["mandate_id"],
+            }
+        reasons.add("outside rails")
+    reason = next(
+        (r for r in ("outside rails", "expired", "revoked") if r in reasons),
+        "no mandate",
+    )
+    return {"reason": reason}
 
 
 def _mandate_covers_path(
@@ -1622,6 +2020,58 @@ def _validate_approval_mandate_fields(
     return exp_dt
 
 
+def _login_shell_error(shell: str) -> str | None:
+    if not shell:
+        return "SHELL is unset"
+    try:
+        result = subprocess.run(
+            [shell, "-l", "-c", "true"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            text=True,
+            errors="replace",
+            timeout=5,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return str(exc)
+    if result.returncode or result.stderr:
+        return f"exit {result.returncode}, stderr={result.stderr!r}"
+    return None
+
+
+def _presence_status(presence: Mapping[str, Any], tmux: TmuxController) -> str:
+    pane = str(presence["tmux_pane"])
+    server = presence["tmux_server_pid"]
+    try:
+        membership = tmux.query_pane(pane)
+    except TmuxPaneGone as exc:
+        if exc.server_gone or (exc.server_pid is not None and exc.server_pid != server):
+            return "dead-server"
+        return "dead-pane"
+    except (OSError, TmuxError) as exc:
+        raise ProtocolError(
+            ErrorCode.SERVICE_UNAVAILABLE,
+            f"tmux could not observe pane {pane!r}: {exc}",
+        ) from exc
+    if membership.server_pid != server:
+        return "dead-server"
+    return "live" if membership.matches_presence(presence) else "identity-mismatch"
+
+
+@dataclass
+class _PaneChanges:
+    ended: dict[str, None] = field(default_factory=dict)
+    retired: dict[str, None] = field(default_factory=dict)
+
+
+# Edge retirement can expire other panes recursively on this request.
+_pane_changes: ContextVar[_PaneChanges | None] = ContextVar(
+    "pane_changes", default=None
+)
+
+
 class SupervisionService:
     """Domain service governing presence, edges, mandates, dispatches, and reviews."""
 
@@ -1636,6 +2086,9 @@ class SupervisionService:
         permission_coordinator: Any | None = None,
         claude_state_checker: Callable[[Mapping[str, Any]], str | None] | None = None,
         sync_push_wake: bool = False,
+        tmux: TmuxController | None = None,
+        bound_reviewer_spawner: Callable[..., BoundReviewer] = spawn_bound_reviewer,
+        review_staging_root: Path | None = None,
     ) -> None:
         self.store = store
         self.daemon_epoch = daemon_epoch
@@ -1645,8 +2098,23 @@ class SupervisionService:
         self.permission_coordinator = permission_coordinator
         self.claude_state_checker = claude_state_checker
         self._sync_push_wake = sync_push_wake
+        self._tmux = tmux if tmux is not None else TmuxController()
+        self._bound_reviewer_spawner = bound_reviewer_spawner
+        self._process_owner = ProcessOwner()
+        self._review_staging_root = review_staging_root
+        self._sibling_slots = threading.BoundedSemaphore(8)
+        self._binding_guard = threading.Lock()
+        self._binding_locks: WeakValueDictionary[str, threading.Lock] = (
+            WeakValueDictionary()
+        )
         self._event_cond = threading.Condition()
+        self._presence_lock = threading.Lock()
         self._wake_lock = threading.Lock()
+        self._outages: dict[str, str] = {}
+        self._unwatched_outages: set[str] = set()
+        self._permission_locks: WeakValueDictionary[str, threading.Lock] = (
+            WeakValueDictionary()
+        )
         self._wake_in_flight: set[str] = set()
         self._stale_endpoints: dict[str, str] = {}
         self._wake_failures: list[dict[str, Any]] = []
@@ -1655,6 +2123,9 @@ class SupervisionService:
         self._review_results: dict[str, dict[str, Any]] = {}
         self._verified_disk_manifests: dict[str, tuple[str, list[str]]] = {}
         self._wire_adapter_callbacks()
+
+    def set_process_owner(self, owner: ProcessOwner) -> None:
+        self._process_owner = owner
 
     def _wire_adapter_callbacks(self) -> None:
         for adapter in self.adapters.values():
@@ -1678,7 +2149,7 @@ class SupervisionService:
         return None
 
     def _has_push_wake_endpoint(self, presence: Mapping[str, Any] | None) -> bool:
-        if presence is None:
+        if presence is None or presence.get("ended_at") is not None:
             return False
         presence_id = str(presence.get("presence_id") or "")
         if presence_id in self._stale_endpoints:
@@ -1734,10 +2205,16 @@ class SupervisionService:
         edge = self.store.get_edge(str(edge_id))
         if edge is None or (
             edge.get("retired_at") is not None
-            and stored.get("producer_key") != f"bound-review:end:{edge_id}"
+            and stored.get("producer_key")
+            not in {f"bound-review:end:{edge_id}", f"pane_gone:{edge_id}"}
         ):
             return None
-        sup_presence = self.store.get_presence(str(edge["supervisor_presence_id"]))
+        try:
+            sup_presence = self._live_presence(str(edge["supervisor_presence_id"]))
+        except ProtocolError as exc:
+            if exc.code != ErrorCode.SERVICE_UNAVAILABLE:
+                raise
+            return None
         if not self._has_push_wake_endpoint(sup_presence) or sup_presence is None:
             return None
         return event_id, str(wake_pointer), sup_presence
@@ -1750,10 +2227,24 @@ class SupervisionService:
         event_id, wake_pointer, sup_presence = target
         sup_presence_id = str(sup_presence["presence_id"])
         with self._wake_lock:
-            if event_id in self._wake_in_flight:
+            if event_id in self._wake_in_flight or (
+                (
+                    _stop_key(stored)
+                    or _pointer_kind(stored) in {"permission_request", "lost_sight"}
+                )
+                and not self.store.wake_pending(event_id)
+            ):
                 return False
             self._wake_in_flight.add(event_id)
         try:
+            if stored["kind"] in _WAIT_EVENT_KINDS:
+                wake_pointer = format_wake_pointer(
+                    event_id=event_id,
+                    edge_id=str(stored["edge_id"]),
+                    kind=_pointer_kind(stored),
+                    turn_id=stored.get("vendor_turn_id"),
+                    siblings_waiting=self._siblings_waiting(str(stored["edge_id"])),
+                )
             sup_adapter = self.adapters[str(sup_presence["harness"])]
             try:
                 res = sup_adapter.wake(sup_presence, pointer=wake_pointer)
@@ -1780,6 +2271,13 @@ class SupervisionService:
             target=self._push_wake_for_event, args=(dict(stored),), daemon=True
         ).start()
 
+    def _is_helper_thread(
+        self, presence: Mapping[str, Any], event: Mapping[str, Any]
+    ) -> bool:
+        adapter = self.adapters.get(str(presence["harness"]))
+        check = getattr(adapter, "is_helper_thread", None)
+        return bool(check and check(presence, event.get("thread_id")))
+
     def _on_adapter_event(self, event: dict[str, Any]) -> None:
         """Record an asynchronous adapter event and best-effort wake the supervisor."""
         kind = str(event.get("kind") or "")
@@ -1789,6 +2287,9 @@ class SupervisionService:
         if presence is None:
             return
         presence_id = str(presence["presence_id"])
+        if kind == "permission_request" and presence["harness"] == "codex":
+            self._offer_pending(presence)
+            return
         vendor_req = event.get("vendor_request_id")
         vendor_turn = event.get("vendor_turn_id")
         unique = (
@@ -1798,6 +2299,17 @@ class SupervisionService:
         raw_payload = event.get("payload")
         payload = dict(raw_payload) if isinstance(raw_payload, Mapping) else {}
         try:
+            if kind == "stop" and self._is_helper_thread(presence, event):
+                # A proven helper's turn ending is history, not the worker stopping.
+                self._record_resolved_event(
+                    producer_key=producer_key,
+                    kind=kind,
+                    resolved_presence=presence_id,
+                    vendor_turn_id=str(vendor_turn) if vendor_turn else None,
+                    payload_json=dict(payload, lineage="helper"),
+                    silent=True,
+                )
+                return
             stored = self.record_event(
                 producer_key=producer_key,
                 presence_id=presence_id,
@@ -1810,12 +2322,104 @@ class SupervisionService:
             return
         self._push_wake_for_event(stored)
 
+    def check_environment(self) -> dict[str, Any]:
+        path = os.environ.get("PATH", "")
+        tools = {
+            name: shutil.which(name, path=path)
+            for name in ("tmux", "codex", "claude", "agy", "uv")
+        }
+        failures = [
+            f"{name} not found on PATH"
+            for name, target in tools.items()
+            if target is None
+        ]
+        shell = os.environ.get("SHELL", "")
+        error = _login_shell_error(shell)
+        if error:
+            failures.append(f"login shell: {error}")
+        role = None
+        try:
+            role = self.store.effective_role()
+        except Exception as exc:
+            failures.append(f"SELECT current_user: {exc}")
+        return {
+            "PATH": path,
+            "executable": sys.executable,
+            "role": role,
+            "tools": tools,
+            "shell": shell,
+            "login_shell_ok": error is None,
+            "failures": failures,
+        }
+
+    def _scan_presences(
+        self, ctrl: TmuxController, *, repair: bool, skip_unavailable: bool
+    ) -> dict[str, list[dict[str, Any]]]:
+        servers: dict[str, list[dict[str, Any]]] = {}
+        for presence in self.store.list_active_presences():
+            row = {
+                key: presence[key]
+                for key in ("presence_id", "harness", "tmux_pane", "tmux_window", "pid")
+            }
+            try:
+                status = _presence_status(presence, ctrl)
+            except ProtocolError as exc:
+                if not skip_unavailable or exc.code != ErrorCode.SERVICE_UNAVAILABLE:
+                    raise
+                row.update(observed=False, error=exc.message)
+            else:
+                if repair and status != "live":
+                    self._expire_presence(presence, ctrl)
+                    continue
+                row.update(observed=True, status=status)
+            servers.setdefault(str(presence["tmux_server_pid"]), []).append(row)
+        return servers
+
+    def _process_presence_active(self, presence_id: str) -> bool:
+        # A bound reviewer can register during the inventory.
+        row = self.store.get_presence(presence_id)
+        return row is not None and row["ended_at"] is None
+
+    def sweep_processes(self) -> list[str]:
+        return self._process_owner.sweep(self._process_presence_active)
+
+    def doctor(self, *, repair: bool = False) -> dict[str, Any]:
+        if not isinstance(repair, bool):
+            raise ProtocolError(ErrorCode.INVALID_REQUEST, "repair must be a boolean")
+        environment = self.check_environment()
+        changes = _PaneChanges()
+        with _pane_changes.set(changes):
+            servers = self._scan_presences(
+                self._tmux, repair=repair, skip_unavailable=True
+            )
+        errors = self.sweep_processes() if repair else []
+        processes = self._process_owner.diagnostics(self._process_presence_active)
+        in_progress = processes.pop("in_progress")
+        healthy = all(
+            row.get("status") == "live" for rows in servers.values() for row in rows
+        )
+        return {
+            "ok": healthy
+            and not (errors or environment["failures"] or any(processes.values())),
+            "daemon_epoch": self.daemon_epoch,
+            "version": importlib.metadata.version("denubis-supervision"),
+            "package_path": str(Path(__file__).resolve().parent),
+            "environment": environment,
+            "servers": servers,
+            "cleanup_errors": errors,
+            "ended_presences": list(changes.ended),
+            "retired_edges": list(changes.retired),
+            "in_progress": in_progress,
+            **processes,
+        }
+
     def start_daemon_epoch(self) -> int:
         """Advance daemon_epoch past stored max and expire pre-restart edges."""
         with self._bound_review_lock:
             self.daemon_epoch = self.store.get_max_daemon_epoch() + 1
             self._expire_bound_reviews()
             self.store.retire_all_instances_and_edges(_now_iso(), "daemon_restart")
+        self.reconcile_live_panes(skip_unavailable=True)
         return self.daemon_epoch
 
     def restart_daemon(self) -> int:
@@ -1831,23 +2435,54 @@ class SupervisionService:
         return self.daemon_epoch
 
     @staticmethod
-    def _fill_missing_tmux_identity(
-        tmux_server_pid: int, tmux_window: str, tmux_pane: str, pid: int
-    ) -> tuple[int, str, int]:
-        if tmux_server_pid > 0 and tmux_window and pid > 0:
-            return tmux_server_pid, tmux_window, pid
-        membership = _safe_query_tmux_pane(tmux_pane) if tmux_pane else None
-        fallback_pid = max(os.getppid(), 1)
-        resolved_server = (
-            tmux_server_pid
-            if tmux_server_pid > 0
-            else (membership.server_pid if membership else fallback_pid)
-        )
-        resolved_window = tmux_window or (membership.window_id if membership else "@0")
-        resolved_pid = (
-            pid if pid > 0 else (membership.pane_pid if membership else fallback_pid)
-        )
-        return resolved_server, resolved_window, resolved_pid
+    def _observe_tmux_pane(pane: str, tmux: TmuxController) -> PaneMembership | None:
+        try:
+            return tmux.query_pane(pane)
+        except TmuxPaneGone:
+            return None
+        except (OSError, TmuxError) as exc:
+            raise ProtocolError(
+                ErrorCode.SERVICE_UNAVAILABLE,
+                f"tmux could not observe pane {pane!r}: {exc}",
+            ) from exc
+
+    def _require_tmux_pane(self, pane: str) -> PaneMembership:
+        membership = self._observe_tmux_pane(pane, self._tmux)
+        if membership is None:
+            raise ProtocolError(
+                ErrorCode.SERVICE_UNAVAILABLE, f"tmux has no pane {pane!r}"
+            )
+        return membership
+
+    def _presence_confirmed(
+        self, presence: Mapping[str, Any], tmux: TmuxController
+    ) -> bool:
+        return _presence_status(presence, tmux) == "live"
+
+    def _live_presence(
+        self, presence_id: str, *, allow_unverified: bool = False
+    ) -> dict[str, Any] | None:
+        presence = self.store.get_presence(presence_id)
+        if presence is None or presence["ended_at"] is not None:
+            return None
+        try:
+            confirmed = self._presence_confirmed(presence, self._tmux)
+        except ProtocolError as exc:
+            if not allow_unverified or exc.code != ErrorCode.SERVICE_UNAVAILABLE:
+                raise
+            return presence
+        if confirmed:
+            return presence
+        self._expire_presence(presence, self._tmux)
+        return None
+
+    def _require_live_presence(
+        self, presence_id: str, *, allow_unverified: bool = False
+    ) -> dict[str, Any]:
+        presence = self._live_presence(presence_id, allow_unverified=allow_unverified)
+        if presence is None:
+            raise ProtocolError(ErrorCode.NOT_FOUND, f"no live presence: {presence_id}")
+        return presence
 
     def register_presence(
         self,
@@ -1866,6 +2501,33 @@ class SupervisionService:
         capabilities: list[str] | None = None,
     ) -> dict[str, Any]:
         """Register or refresh a live pane-backed participant presence."""
+        # Keep accepting the three wire fields; the daemon observes them itself.
+        del tmux_server_pid, tmux_window, pid
+        return self._register_observed_presence(
+            harness=harness,
+            project_realpath=project_realpath,
+            tmux_pane=tmux_pane,
+            endpoint_kind=endpoint_kind,
+            endpoint_addr=endpoint_addr,
+            vendor_session_id=vendor_session_id,
+            address=address,
+            proc_start=proc_start,
+            capabilities=capabilities,
+        )
+
+    def _register_observed_presence(
+        self,
+        *,
+        harness: str,
+        project_realpath: str,
+        tmux_pane: str,
+        endpoint_kind: str = "none",
+        endpoint_addr: str | None = None,
+        vendor_session_id: str | None = None,
+        address: str | None = None,
+        proc_start: int = 0,
+        capabilities: list[str] | None = None,
+    ) -> dict[str, Any]:
         if harness not in schema.HARNESSES:
             raise ProtocolError(
                 ErrorCode.INVALID_REQUEST, f"invalid harness: {harness}"
@@ -1874,53 +2536,17 @@ class SupervisionService:
             raise ProtocolError(
                 ErrorCode.INVALID_REQUEST, f"invalid endpoint_kind: {endpoint_kind}"
             )
-        tmux_server_pid, tmux_window, pid = self._fill_missing_tmux_identity(
-            tmux_server_pid, tmux_window, tmux_pane, pid
-        )
-        existing = self.store.find_matching_presence_for_upsert(
-            harness=harness,
-            tmux_server_pid=tmux_server_pid,
-            tmux_window=tmux_window,
-            tmux_pane=tmux_pane,
-            vendor_session_id=vendor_session_id,
-        )
-        if existing is not None:
-            updated = self.store.update_presence(
-                str(existing["presence_id"]),
-                vendor_session_id=vendor_session_id,
-                endpoint_kind=endpoint_kind,
-                endpoint_addr=endpoint_addr,
-                pid=pid,
-                capabilities=list(capabilities) if capabilities else None,
-                seen_at=_now_iso(),
-            )
-            with self._wake_lock:
-                self._stale_endpoints.pop(str(updated["presence_id"]), None)
-            return updated
-        if vendor_session_id:
-            self._retire_replaced_supervisor_in_pane(
-                harness=harness,
-                tmux_server_pid=tmux_server_pid,
-                tmux_window=tmux_window,
-                tmux_pane=tmux_pane,
-                new_vendor_session_id=vendor_session_id,
-            )
-        if address is None:
-            address = generate_address()
-            self.store.create_participant(address, harness)
-        elif self.store.get_participant(address) is None:
-            self.store.create_participant(address, harness)
-
+        membership = self._require_tmux_pane(tmux_pane)
         record = {
             "presence_id": str(uuid.uuid7()),
             "address": address,
             "harness": harness,
             "vendor_session_id": vendor_session_id,
             "project_realpath": project_realpath,
-            "tmux_server_pid": tmux_server_pid,
-            "tmux_window": tmux_window,
-            "tmux_pane": tmux_pane,
-            "pid": pid,
+            "tmux_server_pid": membership.server_pid,
+            "tmux_window": membership.window_id,
+            "tmux_pane": membership.pane_id,
+            "pid": membership.pane_pid,
             "proc_start": proc_start,
             "endpoint_kind": endpoint_kind,
             "endpoint_addr": endpoint_addr,
@@ -1928,45 +2554,75 @@ class SupervisionService:
             "seen_at": _now_iso(),
             "ended_at": None,
         }
-        return self.store.create_presence(record)
+        with self._presence_lock:
+            registered, previous = self._upsert_observed_presence(record)
+        record_owner = getattr(
+            self.adapters.get(harness), "record_presence_owner", None
+        )
+        if callable(record_owner) and registered["endpoint_addr"]:
+            presence_id = str(registered["presence_id"])
+            try:
+                record_owner(registered["endpoint_addr"], presence_id)
+            except OSError as exc:
+                self.store.end_review_presence(presence_id, _now_iso())
+                raise ProtocolError(
+                    ErrorCode.SERVICE_UNAVAILABLE,
+                    f"could not record process owner: {exc}",
+                ) from exc
+        if previous is not None:
+            self._retire_replaced_presence(previous)
+        return registered
 
-    def _retire_replaced_supervisor_in_pane(
-        self,
-        *,
-        harness: str,
-        tmux_server_pid: int,
-        tmux_window: str,
-        tmux_pane: str,
-        new_vendor_session_id: str,
-    ) -> None:
-        """Retire prior supervisor when a new session starts in the same pane."""
-        active_sup_ids = {
-            str(inst["supervisor_presence_id"])
-            for inst in self.store.list_active_supervisor_instances()
-        }
-        for pres in self.store.list_active_presences():
-            pid = str(pres["presence_id"])
-            old_vid = pres.get("vendor_session_id")
-            if (
-                pid in active_sup_ids
-                and pres.get("harness") == harness
-                and pres.get("tmux_server_pid") == tmux_server_pid
-                and pres.get("tmux_window") == tmux_window
-                and pres.get("tmux_pane") == tmux_pane
-                and old_vid
-                and old_vid != new_vendor_session_id
-            ):
-                self.restart_supervisor(pid)
+    def _upsert_observed_presence(
+        self, record: dict[str, Any]
+    ) -> tuple[dict[str, Any], dict[str, Any] | None]:
+        existing = self.store.find_matching_presence_for_upsert(
+            harness=record["harness"],
+            tmux_server_pid=record["tmux_server_pid"],
+            tmux_window=record["tmux_window"],
+            tmux_pane=record["tmux_pane"],
+            vendor_session_id=record["vendor_session_id"],
+        )
+        if existing is not None and existing["pid"] == record["pid"]:
+            updated = self.store.update_presence(
+                str(existing["presence_id"]),
+                vendor_session_id=record["vendor_session_id"],
+                endpoint_kind=record["endpoint_kind"],
+                endpoint_addr=record["endpoint_addr"],
+                capabilities=record["capabilities"],
+                seen_at=record["seen_at"],
+            )
+            with self._wake_lock:
+                self._stale_endpoints.pop(str(updated["presence_id"]), None)
+            return updated, None
+        previous = self.store.find_active_presence(
+            tmux_server_pid=record["tmux_server_pid"], tmux_pane=record["tmux_pane"]
+        )
+        address = record["address"]
+        if address is None:
+            address = generate_address()
+            record["address"] = address
+        if self.store.get_participant(address) is None:
+            self.store.create_participant(address, record["harness"])
+        return self.store.create_presence(record), previous
+
+    def _retire_replaced_presence(self, previous: Mapping[str, Any]) -> None:
+        presence_id = str(previous["presence_id"])
+        self._restart_supervisor(presence_id)
+        for edge in self.store.list_active_edges_for_supervisee(presence_id):
+            self.store.retire_edge(str(edge["edge_id"]), _now_iso(), "pane_gone")
+        with self._event_cond:
+            self._event_cond.notify_all()
+        try:
+            self._process_owner.stop_presence(presence_id)
+        except ProcessCleanupError as exc:
+            raise ProtocolError(ErrorCode.SERVICE_UNAVAILABLE, str(exc)) from exc
 
     def start_supervisor_instance(
         self, supervisor_presence_id: str, *, granted_by: str
     ) -> dict[str, Any]:
         """Create a per-instance supervisor authority record in current epoch."""
-        presence = self.store.get_presence(supervisor_presence_id)
-        if presence is None:
-            raise ProtocolError(
-                ErrorCode.NOT_FOUND, f"presence not found: {supervisor_presence_id}"
-            )
+        presence = self._require_live_presence(supervisor_presence_id)
         if not granted_by.strip():
             raise ProtocolError(ErrorCode.INVALID_REQUEST, "granted_by is required")
         record = {
@@ -1984,11 +2640,25 @@ class SupervisionService:
 
     def restart_supervisor(self, supervisor_presence_id: str) -> dict[str, Any]:
         """Retire ONLY this supervisor's instances and edges (AC-11)."""
+        self._require_live_presence(supervisor_presence_id)
+        return self._restart_supervisor(supervisor_presence_id)
+
+    def _restart_supervisor(self, supervisor_presence_id: str) -> dict[str, Any]:
         with self._bound_review_lock:
+            affected = {
+                edge["supervisee_presence_id"]
+                for edge in self.store.list_active_edges()
+                if edge["supervisor_presence_id"] == supervisor_presence_id
+                and edge["supervisee_harness"] == "codex"
+            }
             reviewed = self._expire_bound_reviews(supervisor_presence_id)
             retired_instances, retired_edges = self.store.retire_supervisor_and_edges(
                 supervisor_presence_id, _now_iso(), "supervisor_restarted"
             )
+        for pid in affected:
+            worker = self.store.get_presence(pid)
+            if worker:
+                self._offer_pending(worker)
         with self._event_cond:
             self._event_cond.notify_all()
         return {
@@ -1997,7 +2667,9 @@ class SupervisionService:
             "retired_edges": len(reviewed) + retired_edges,
         }
 
-    def _require_active_instance(self, instance_id: str) -> dict[str, Any]:
+    def _require_active_instance(
+        self, instance_id: str, *, allow_unverified: bool = False
+    ) -> dict[str, Any]:
         inst = self.store.get_supervisor_instance(instance_id)
         if inst is None:
             raise ProtocolError(
@@ -2008,16 +2680,37 @@ class SupervisionService:
                 ErrorCode.EDGE_EXPIRED,
                 f"supervisor instance expired: {instance_id}",
             )
+        supervisor = self._live_presence(
+            str(inst["supervisor_presence_id"]), allow_unverified=allow_unverified
+        )
+        if supervisor is None:
+            raise ProtocolError(
+                ErrorCode.EDGE_EXPIRED, f"supervisor pane gone: {instance_id}"
+            )
         return inst
 
-    def _require_active_edge(self, edge_id: str) -> dict[str, Any]:
+    def _require_active_edge(
+        self, edge_id: str, *, allow_unverified: bool = False
+    ) -> dict[str, Any]:
         edge = self.store.get_edge(edge_id)
         if edge is None:
             raise ProtocolError(ErrorCode.NOT_FOUND, f"edge not found: {edge_id}")
         if edge["retired_at"] is not None:
             raise ProtocolError(ErrorCode.EDGE_EXPIRED, f"edge expired: {edge_id}")
-        self._require_active_instance(edge["instance_id"])
+        self._require_active_instance(
+            edge["instance_id"], allow_unverified=allow_unverified
+        )
+        worker = self._live_presence(
+            str(edge["supervisee_presence_id"]), allow_unverified=allow_unverified
+        )
+        if worker is None:
+            raise ProtocolError(ErrorCode.EDGE_EXPIRED, f"worker pane gone: {edge_id}")
         return edge
+
+    def _binding_lock(self, worker_id: str) -> threading.Lock:
+        """Order grant changes and live decisions for one worker only."""
+        with self._binding_guard:
+            return self._binding_locks.setdefault(worker_id, threading.Lock())
 
     def bind_edge(
         self,
@@ -2027,17 +2720,42 @@ class SupervisionService:
         mandate: str,
         allowed_scope: str | None = None,
     ) -> dict[str, Any]:
-        """Bind a live supervisee pane in the same tmux server and window."""
+        with self._binding_lock(supervisee_presence_id):
+            edge, _ = self._bind_or_reuse(
+                instance_id, supervisee_presence_id, mandate, allowed_scope
+            )
+        self._watch_binding(edge)
+        return edge
+
+    def _watch_binding(self, edge: dict[str, Any]) -> None:
+        if edge["supervisee_harness"] != "codex":
+            return
+        watch = getattr(self.adapters.get("codex"), "watch_bound_worker", None)
+        worker = self.store.get_presence(edge["supervisee_presence_id"])
+        if watch and worker and worker["endpoint_kind"] == "codex_rpc":
+            pid = worker["presence_id"]
+            if pid in self._outages or pid in self._unwatched_outages:
+                self.adapters["codex"].retry_permission_watch(
+                    worker, lambda ready: self._watch_result(worker, ready)
+                )
+            else:
+                watch(worker)
+            self._offer_pending(worker)
+
+    def _bind_or_reuse(
+        self,
+        instance_id: str,
+        supervisee_presence_id: str,
+        mandate: str,
+        allowed_scope: str | None,
+    ) -> tuple[dict[str, Any], bool]:
+        """Return the active binding and whether this call created it."""
         inst = self._require_active_instance(instance_id)
         if mandate not in schema.MANDATES:
             raise ProtocolError(
                 ErrorCode.INVALID_REQUEST, f"invalid mandate: {mandate}"
             )
-        worker = self.store.get_presence(supervisee_presence_id)
-        if worker is None:
-            raise ProtocolError(
-                ErrorCode.NOT_FOUND, f"supervisee not found: {supervisee_presence_id}"
-            )
+        worker = self._require_live_presence(supervisee_presence_id)
         if inst["supervisor_presence_id"] == supervisee_presence_id:
             raise ProtocolError(ErrorCode.REFUSED, "self-supervision is prohibited")
         if (
@@ -2048,6 +2766,15 @@ class SupervisionService:
                 ErrorCode.REFUSED,
                 "cross-window or cross-server supervision is prohibited",
             )
+        for existing in self.store.list_active_edges_for_supervisee(
+            supervisee_presence_id
+        ):
+            if (
+                existing["instance_id"],
+                existing["mandate"],
+                existing["allowed_scope"],
+            ) == (instance_id, mandate, allowed_scope):
+                return existing, False
         record = {
             "edge_id": str(uuid.uuid7()),
             "instance_id": instance_id,
@@ -2063,7 +2790,7 @@ class SupervisionService:
             "retired_at": None,
             "retire_reason": None,
         }
-        return self.store.create_edge(record)
+        return self.store.create_edge(record), True
 
     def grant_approval_mandate(
         self,
@@ -2074,7 +2801,28 @@ class SupervisionService:
         expires_at: datetime | str,
         granted_by: str,
     ) -> dict[str, Any]:
-        """Grant a cross-family, narrow-scope approval mandate (ADR 0011/0013/0022)."""
+        edge = self._require_active_edge(edge_id)
+        with self._binding_lock(edge["supervisee_presence_id"]):
+            return self._grant(
+                edge_id,
+                task_statement=task_statement,
+                cwd_root=cwd_root,
+                expires_at=expires_at,
+                granted_by=granted_by,
+                replace=False,
+            )
+
+    def _grant(
+        self,
+        edge_id: str,
+        *,
+        task_statement: str,
+        cwd_root: str,
+        expires_at: datetime | str,
+        granted_by: str,
+        replace: bool,
+    ) -> dict[str, Any]:
+        """Validate and persist a cross-family grant (ADR 0011/0013/0022)."""
         edge = self._require_active_edge(edge_id)
         exp_dt = _validate_approval_mandate_fields(
             supervisor_harness=str(edge["supervisor_harness"]),
@@ -2094,7 +2842,69 @@ class SupervisionService:
             "granted_by": granted_by,
             "revoked_at": None,
         }
-        return self.store.create_approval_mandate(record)
+        return self.store.create_approval_mandate(record, replace=replace)
+
+    @staticmethod
+    def _offer_key(worker: Mapping[str, Any], req: Mapping[str, Any], edge: str) -> str:
+        identity = [
+            worker["presence_id"],
+            worker.get("vendor_session_id"),
+            req.get("thread_id"),
+            req["request_id"],
+            req.get("item_id"),
+            edge,
+        ]
+        return "offer:" + json.dumps(identity, separators=(",", ":"))
+
+    def _codex_permission_edge(
+        self, worker: Mapping[str, Any], req: Mapping[str, Any]
+    ) -> str | None:
+        active = self.store.list_active_edges_for_supervisee(worker["presence_id"])
+        for binding in active:
+            edge = str(binding["edge_id"])
+            if self.store.get_event_by_producer_key(self._offer_key(worker, req, edge)):
+                return edge
+        return str(active[0]["edge_id"]) if active else None
+
+    def _codex_decision_edge(self, pid: str, vendor_id: int | str) -> str | None:
+        worker = self.store.get_presence(pid)
+        if not worker:
+            return None
+        recorded = getattr(self.adapters.get("codex"), "recorded_requests", None)
+        pending = recorded(worker) if recorded else []
+        req = next((r for r in pending if r["request_id"] == vendor_id), None)
+        if req is None:
+            if recorded and len(self.store.list_active_edges_for_supervisee(pid)) > 1:
+                raise ProtocolError(
+                    ErrorCode.MANDATE_VIOLATION,
+                    "Cannot verify the owning edge. Reconnect with inspect or tail.",
+                )
+            req = {"request_id": vendor_id}
+        return self._codex_permission_edge(worker, req)
+
+    def _approval_request_edge(
+        self, edge: Mapping[str, Any], request_id: str, vendor_request_id: str | None
+    ) -> str | None:
+        harness = edge["supervisee_harness"]
+        if harness == "codex":
+            vendor_id = _parse_vendor_request_id(
+                vendor_request_id if vendor_request_id is not None else request_id
+            )
+            return self._codex_decision_edge(edge["supervisee_presence_id"], vendor_id)
+        if harness == "claude":
+            held = (
+                self.permission_coordinator.get(request_id)
+                if self.permission_coordinator
+                else None
+            )
+            return held.edge_id if held else None
+        coordinator = getattr(self.adapters.get(harness), "approval_coordinator", None)
+        if coordinator is None:
+            return None
+        call = coordinator.get(vendor_request_id or request_id) or coordinator.get(
+            request_id
+        )
+        return call.edge_id if call else None
 
     def _execute_live_approval(
         self,
@@ -2116,12 +2926,7 @@ class SupervisionService:
                 ErrorCode.UNSUPPORTED_CAPABILITY,
                 f"approve unsupported for harness: {edge['supervisee_harness']}",
             )
-        presence = self.store.get_presence(str(edge["supervisee_presence_id"]))
-        if presence is None:
-            raise ProtocolError(
-                ErrorCode.NOT_FOUND,
-                f"supervisee presence not found: {edge['supervisee_presence_id']}",
-            )
+        presence = self._require_live_presence(str(edge["supervisee_presence_id"]))
         res = adapter.approve(
             presence,
             request_id=request_id,
@@ -2164,27 +2969,36 @@ class SupervisionService:
             raise ProtocolError(
                 ErrorCode.MANDATE_VIOLATION, "one_line_reason is required"
             )
-        mandate = self.store.get_approval_mandate(mandate_id)
-        if mandate is None or mandate["edge_id"] != edge_id:
-            raise ProtocolError(
-                ErrorCode.MANDATE_VIOLATION, "approval mandate does not match edge"
+        with self._binding_lock(edge["supervisee_presence_id"]):
+            mandate = self.store.get_approval_mandate(mandate_id)
+            if mandate is None or mandate["edge_id"] != edge_id:
+                raise ProtocolError(
+                    ErrorCode.MANDATE_VIOLATION, "approval mandate does not match edge"
+                )
+            inactive = _inactive_reason(mandate)
+            if inactive:
+                message = (
+                    "approval mandate is revoked"
+                    if inactive == "revoked"
+                    else "approval mandate has expired"
+                )
+                raise ProtocolError(ErrorCode.MANDATE_VIOLATION, message)
+            owner_edge = self._approval_request_edge(
+                edge, request_id, vendor_request_id
             )
-        if mandate["revoked_at"] is not None:
-            raise ProtocolError(
-                ErrorCode.MANDATE_VIOLATION, "approval mandate is revoked"
+            if owner_edge is not None and owner_edge != edge_id:
+                raise ProtocolError(
+                    ErrorCode.MANDATE_VIOLATION,
+                    "approval request belongs to another edge",
+                )
+            post_approval_message = self._execute_live_approval(
+                edge=edge,
+                mandate=mandate,
+                request_id=request_id,
+                vendor_request_id=vendor_request_id,
+                decision=decision,
+                post_approval_message=post_approval_message,
             )
-        if _parse_dt(mandate["expires_at"]) <= datetime.now(UTC):
-            raise ProtocolError(
-                ErrorCode.MANDATE_VIOLATION, "approval mandate has expired"
-            )
-        post_approval_message = self._execute_live_approval(
-            edge=edge,
-            mandate=mandate,
-            request_id=request_id,
-            vendor_request_id=vendor_request_id,
-            decision=decision,
-            post_approval_message=post_approval_message,
-        )
         audit_request_id, audit_vendor_id = _normalize_audit_request_ids(
             edge_id, request_id, vendor_request_id
         )
@@ -2271,7 +3085,7 @@ class SupervisionService:
         adapter = self.adapters.get(str(edge["supervisee_harness"]))
         if adapter is None:
             return dispatch
-        presence = self.store.get_presence(str(edge["supervisee_presence_id"]))
+        presence = self._live_presence(str(edge["supervisee_presence_id"]))
         if presence is None or not str(presence.get("endpoint_addr") or "").strip():
             return dispatch
         result = adapter.send(
@@ -2550,14 +3364,42 @@ class SupervisionService:
         presence_id: str | None,
         vendor_session_id: str | None = None,
         tmux_pane: str | None = None,
+        *,
+        allow_unverified: bool = False,
     ) -> str | None:
         if presence_id:
-            return presence_id
+            presence = self._require_live_presence(
+                presence_id, allow_unverified=allow_unverified
+            )
+            return str(presence["presence_id"])
+        if vendor_session_id:
+            session = self.store.find_active_presence(
+                vendor_session_id=vendor_session_id
+            )
+            if session is not None:
+                row = self._live_presence(
+                    str(session["presence_id"]), allow_unverified=allow_unverified
+                )
+                return str(row["presence_id"]) if row is not None else None
+        try:
+            membership = (
+                self._observe_tmux_pane(tmux_pane, self._tmux) if tmux_pane else None
+            )
+        except ProtocolError as exc:
+            if not allow_unverified or exc.code != ErrorCode.SERVICE_UNAVAILABLE:
+                raise
+            membership = None
+        if membership is None:
+            return None
         found = self.store.find_active_presence(
-            vendor_session_id=vendor_session_id,
-            tmux_pane=tmux_pane,
+            tmux_pane=membership.pane_id, tmux_server_pid=membership.server_pid
         )
-        return str(found["presence_id"]) if found is not None else None
+        if found is None:
+            return None
+        if not membership.matches_presence(found):
+            self._expire_presence(found, self._tmux)
+            return None
+        return str(found["presence_id"])
 
     def record_event(
         self,
@@ -2573,7 +3415,9 @@ class SupervisionService:
         schedule_wake: bool = True,
     ) -> dict[str, Any]:
         """Record a deduplicated event and return a prose-free wake pointer."""
-        if producer_key.startswith("bound-review:"):
+        if producer_key.startswith(
+            ("bound-review:", "pane_gone:", "offer:", "lost_sight:")
+        ):
             raise ProtocolError(ErrorCode.REFUSED, "reserved review event producer key")
         if kind not in schema.EVENT_KINDS:
             raise ProtocolError(
@@ -2587,6 +3431,106 @@ class SupervisionService:
                 ErrorCode.INVALID_REQUEST,
                 "presence_id could not be resolved from hook payload",
             )
+        return self._record_resolved_event(
+            producer_key=producer_key,
+            kind=kind,
+            resolved_presence=resolved_presence,
+            edge_id=edge_id,
+            vendor_turn_id=vendor_turn_id,
+            payload_json=payload_json,
+            schedule_wake=schedule_wake,
+        )
+
+    def _permission_lock(self, pid: str) -> threading.Lock:
+        with self._binding_guard:
+            return self._permission_locks.setdefault(pid, threading.Lock())
+
+    def _offer_pending(self, worker: dict[str, Any]) -> None:
+        pid = worker["presence_id"]
+        snapshot = getattr(self.adapters.get("codex"), "pending_snapshot", None)
+        if not snapshot:
+            return
+        offers = []
+        with self._permission_lock(pid), snapshot(worker) as pending:
+            for req in pending:
+                edge = self._codex_permission_edge(worker, req)
+                if not edge:
+                    continue
+                stored = self._record_resolved_event(
+                    producer_key=self._offer_key(worker, req, edge),
+                    kind="permission_request",
+                    resolved_presence=pid,
+                    edge_id=edge,
+                    payload_json=req,
+                    vendor_turn_id=req.get("turn_id"),
+                    schedule_wake=False,
+                )
+                if not stored["deduplicated"]:
+                    offers.append(stored)
+        for offer in offers:
+            self._schedule_push_wake(offer)
+
+    def _watch_result(self, worker: dict[str, Any], ready: bool) -> bool:
+        """Record one reconnect attempt; return whether to keep watching.
+
+        An outage seen while the worker has no active edge is not watched
+        until a binding resumes it, so nothing polls the store meanwhile.
+        """
+        pid = worker["presence_id"]
+        with self._permission_lock(pid):
+            if ready:
+                self._outages.pop(pid, None)
+                self._unwatched_outages.discard(pid)
+                return False
+            if pid in self._outages:
+                return True
+            edge = self._resolve_active_edge_for_supervisee(pid)
+            if not edge:
+                self._unwatched_outages.add(pid)
+                return False
+            self._unwatched_outages.discard(pid)
+            key = f"lost_sight:{pid}:{uuid.uuid7()}"
+            warning = self._record_resolved_event(
+                producer_key=key,
+                kind="error",
+                resolved_presence=pid,
+                edge_id=edge,
+                payload_json={"lost_sight": True},
+                schedule_wake=False,
+            )
+            self._outages[pid] = key
+        self._schedule_push_wake(warning)
+        return True
+
+    def _record_hook_evidence(self, record: dict[str, Any]) -> None:
+        worker = self.store.get_presence(record["presence_id"])
+        if not worker or worker["harness"] != "codex":
+            return
+        key = record["producer_key"]
+        turn = record["vendor_turn_id"]
+        session = worker.get("vendor_session_id")
+        if turn and key == f"codex:{session}:permission_request:{turn}":
+            # A turn without individual hook IDs can contain several approvals.
+            record["producer_key"] = f"{key}:{record['event_id']}"
+        if worker["endpoint_kind"] == "codex_rpc" and worker.get("endpoint_addr"):
+            record["wake_suppressed"] = True
+            retry = getattr(self.adapters.get("codex"), "retry_permission_watch", None)
+            if retry:
+                retry(worker, lambda ready: self._watch_result(worker, ready))
+
+    def _record_resolved_event(
+        self,
+        *,
+        producer_key: str,
+        kind: str,
+        resolved_presence: str,
+        edge_id: str | None = None,
+        vendor_turn_id: str | None = None,
+        payload_json: dict[str, Any] | None = None,
+        schedule_wake: bool = True,
+        silent: bool = False,
+    ) -> dict[str, Any]:
+        """Store an event; a `silent` one is history only and never wakes."""
         resolved_edge_in = edge_id
         if resolved_edge_in is None:
             resolved_edge_in = self._resolve_active_edge_for_supervisee(
@@ -2605,29 +3549,27 @@ class SupervisionService:
             "received_at": _now_iso(),
             "delivered_to_supervisor_at": None,
         }
-        if kind == "stop" and resolved_edge_in and vendor_turn_id:
-            # Delivery at receipt marks a history-only stop. Decide before insertion
-            # so neither wait nor the pending pop can see a transient wake.
-            adapter = producer_key.startswith("adapter:")
-            worker = self.store.get_presence(resolved_presence) if adapter else None
-            with self._wake_lock:
-                if self.store.suppress_stop_wake(
-                    resolved_presence,
-                    resolved_edge_in,
-                    vendor_turn_id,
-                    adapter=worker is not None and worker["harness"] == "codex",
-                ):
-                    record["delivered_to_supervisor_at"] = record["received_at"]
-                stored, created = self.store.create_event_or_get(record)
-        else:
-            stored, created = self.store.create_event_or_get(record)
+        if kind == "permission_request" and producer_key.startswith("codex:"):
+            self._record_hook_evidence(record)
+            if record.get("wake_suppressed"):
+                schedule_wake = False
+        if kind in {"completion", "error"} and producer_key.startswith("claude:"):
+            # A Claude worker's hook reports each tool call. It settles a held
+            # request but is not the worker finishing, so it wakes no one.
+            record["wake_suppressed"] = True
+            schedule_wake = False
+        if silent:
+            record["wake_suppressed"] = True
+        stored, created = self.store.create_event_or_get(record)
         stored["deduplicated"] = not created
+        if silent:
+            return stored
         resolved_edge = stored.get("edge_id")
         if resolved_edge is not None:
             stored["wake_pointer"] = format_wake_pointer(
                 event_id=str(stored["event_id"]),
                 edge_id=str(resolved_edge),
-                kind=str(stored["kind"]),
+                kind=_pointer_kind(stored),
                 turn_id=stored.get("vendor_turn_id"),
             )
         self._post_record_event_side_effects(
@@ -2651,8 +3593,9 @@ class SupervisionService:
         return format_wake_pointer(
             event_id=str(undelivered["event_id"]),
             edge_id=str(undelivered["edge_id"]),
-            kind=str(undelivered["kind"]),
+            kind=_pointer_kind(undelivered),
             turn_id=undelivered.get("vendor_turn_id"),
+            siblings_waiting=self._siblings_waiting(str(undelivered["edge_id"])),
         )
 
     def _post_record_event_side_effects(
@@ -2665,7 +3608,7 @@ class SupervisionService:
         created: bool,
         schedule_wake: bool = True,
     ) -> None:
-        if kind in {"completion", "error", "stop"} and (
+        if _pointer_kind(stored) in {"completion", "error", "stop"} and (
             self.permission_coordinator is not None
         ):
             self.permission_coordinator.retire_on_native_answer(
@@ -2688,12 +3631,11 @@ class SupervisionService:
     def _find_matching_wait_event(
         self, edge_id: str, after_event_id: str | None
     ) -> dict[str, Any] | None:
-        events = self.store.list_events_for_edge(edge_id, limit=50)
+        events = self.store.list_events_for_edge(edge_id, limit=50, wake_only=True)
         matched = [
             ev
             for ev in events
             if ev.get("kind") in _WAIT_EVENT_KINDS
-            and not _suppressed_stop(ev)
             and (
                 str(ev["event_id"]) > after_event_id
                 if after_event_id is not None
@@ -2714,34 +3656,44 @@ class SupervisionService:
     ) -> dict[str, Any]:
         """Block one-shot until a wake-worthy event arrives or timeout expires."""
         deadline = time.monotonic() + max(0.0, float(timeout))
+        if self._bound_review_start(edge_id) is None:
+            self._require_active_edge(edge_id, allow_unverified=True)
         with self._event_cond:
             while True:
                 if self._bound_review_start(edge_id) is None:
-                    self._require_active_edge(edge_id)
                     matched = self._find_matching_wait_event(edge_id, after_event_id)
+                    edge = self.store.get_edge(edge_id)
+                    if edge is None or (
+                        edge["retired_at"] is not None and matched is None
+                    ):
+                        raise ProtocolError(
+                            ErrorCode.EDGE_EXPIRED, f"edge expired: {edge_id}"
+                        )
                 else:
                     matched = self._matching_bound_review_event(edge_id, after_event_id)
                 if matched is not None:
-                    event_id = str(matched["event_id"])
-                    kind = str(matched["kind"])
-                    turn_id = matched.get("vendor_turn_id")
-                    return {
-                        "timed_out": False,
-                        "event_id": event_id,
-                        "edge_id": edge_id,
-                        "kind": kind,
-                        "vendor_turn_id": turn_id,
-                        "wake_pointer": format_wake_pointer(
-                            event_id=event_id,
-                            edge_id=edge_id,
-                            kind=kind,
-                            turn_id=turn_id,
-                        ),
-                    }
+                    break
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     return {"timed_out": True, "edge_id": edge_id}
                 self._event_cond.wait(timeout=remaining)
+        event_id = str(matched["event_id"])
+        kind = _pointer_kind(matched)
+        turn_id = matched.get("vendor_turn_id")
+        return {
+            "timed_out": False,
+            "event_id": event_id,
+            "edge_id": edge_id,
+            "kind": kind,
+            "vendor_turn_id": turn_id,
+            "wake_pointer": format_wake_pointer(
+                event_id=event_id,
+                edge_id=edge_id,
+                kind=kind,
+                turn_id=turn_id,
+                siblings_waiting=self._siblings_waiting(edge_id),
+            ),
+        }
 
     def check_mcp_permission(
         self, caller_presence_id: str | None, tool_name: str
@@ -2785,19 +3737,14 @@ class SupervisionService:
         self, edge_id: str
     ) -> tuple[dict[str, Any], dict[str, Any], Any]:
         edge = self._require_active_edge(edge_id)
-        presence = self.store.get_presence(edge["supervisee_presence_id"])
-        if presence is None:
-            raise ProtocolError(
-                ErrorCode.NOT_FOUND,
-                f"supervisee presence not found: {edge['supervisee_presence_id']}",
-            )
+        presence = self._require_live_presence(str(edge["supervisee_presence_id"]))
         adapter = self._require_adapter(str(presence["harness"]))
         return edge, presence, adapter
 
     def _caller_presence(self, caller_presence_id: str | None) -> dict[str, Any] | None:
         if caller_presence_id is None:
             return None
-        return self.store.get_presence(caller_presence_id)
+        return self._require_live_presence(caller_presence_id)
 
     def _ensure_supervisor_presence(
         self,
@@ -2814,18 +3761,10 @@ class SupervisionService:
             return None
         raw_harness = str(params.get("caller_harness") or "agy")
         harness = raw_harness if raw_harness in schema.HARNESSES else "agy"
-        membership = _safe_query_tmux_pane(str(tmux_pane))
-        return self.register_presence(
+        return self._register_observed_presence(
             harness=harness,
             project_realpath=default_cwd,
-            tmux_server_pid=membership.server_pid if membership else 0,
-            tmux_window=(
-                membership.window_id
-                if membership
-                else str(params.get("target_window") or "")
-            ),
             tmux_pane=str(tmux_pane),
-            pid=membership.pane_pid if membership else os.getpid(),
             vendor_session_id=(
                 str(params["vendor_session_id"])
                 if params.get("vendor_session_id")
@@ -2854,23 +3793,9 @@ class SupervisionService:
         cwd: str,
         pane_id: str,
         socket_path: Path | str | None,
-        caller: Mapping[str, Any] | None,
-        target_window: str,
         adapter: Any = None,
         vendor_session_id: str | None = None,
     ) -> dict[str, Any]:
-        membership = _safe_query_tmux_pane(pane_id)
-        server_pid = (
-            membership.server_pid
-            if membership is not None
-            else (int(caller["tmux_server_pid"]) if caller is not None else 0)
-        )
-        window_id = (
-            membership.window_id
-            if membership is not None
-            else (str(caller["tmux_window"]) if caller is not None else target_window)
-        )
-        pane_pid = membership.pane_pid if membership is not None else 0
         endpoint_addr = (
             str(socket_path) if harness == "codex" and socket_path is not None else None
         )
@@ -2878,13 +3803,10 @@ class SupervisionService:
         capabilities = sorted(
             c.value if hasattr(c, "value") else str(c) for c in raw_caps
         )
-        return self.register_presence(
+        return self._register_observed_presence(
             harness=harness,
             project_realpath=cwd,
-            tmux_server_pid=server_pid,
-            tmux_window=window_id,
             tmux_pane=pane_id,
-            pid=pane_pid,
             endpoint_kind=_HARNESS_ENDPOINT_KIND.get(harness, "none"),
             endpoint_addr=endpoint_addr,
             vendor_session_id=vendor_session_id,
@@ -2968,9 +3890,20 @@ class SupervisionService:
                 spawn_kwargs=spawn_kwargs,
                 caller=caller,
                 instance=instance,
-                target_window=target_window,
                 adapter=adapter,
             )
+            if (
+                caller
+                and result_dict.get("pane_id")
+                and target_window == caller["tmux_window"]
+            ):
+                try:
+                    if self._presence_confirmed(caller, self._tmux):
+                        self._tmux.layout_workers(
+                            target_window, caller["tmux_pane"], result_dict["pane_id"]
+                        )
+                except (ProtocolError, TmuxError, OSError) as exc:
+                    _LOGGER.warning("worker layout failed: %s", exc)
         return result_dict
 
     def _attach_spawn_presence(
@@ -2983,7 +3916,6 @@ class SupervisionService:
         spawn_kwargs: Mapping[str, Any],
         caller: Mapping[str, Any] | None,
         instance: Mapping[str, Any] | None,
-        target_window: str,
         adapter: Any = None,
     ) -> None:
         raw_payload = result_dict.get("payload")
@@ -2993,16 +3925,27 @@ class SupervisionService:
         raw_thread_id = payload.get("thread_id")
         vendor_session_id = str(raw_thread_id) if raw_thread_id else None
         if pane_id:
-            worker = self._register_spawned_worker(
-                harness=harness,
-                cwd=cwd,
-                pane_id=str(pane_id),
-                socket_path=socket_path,
-                caller=caller,
-                target_window=target_window,
-                adapter=adapter,
-                vendor_session_id=vendor_session_id,
-            )
+            try:
+                worker = self._register_spawned_worker(
+                    harness=harness,
+                    cwd=cwd,
+                    pane_id=str(pane_id),
+                    socket_path=socket_path,
+                    adapter=adapter,
+                    vendor_session_id=vendor_session_id,
+                )
+            except ProtocolError as exc:
+                cleanup_errors = self._retire_supervisee_runtime(
+                    {
+                        "harness": harness,
+                        "tmux_pane": str(pane_id),
+                        "endpoint_addr": socket_path,
+                    },
+                    kill_pane=True,
+                )
+                if cleanup_errors:
+                    exc.details["cleanup_errors"] = cleanup_errors
+                raise
             result_dict["pane_id"] = str(pane_id)
             result_dict["supervisee_presence_id"] = str(worker["presence_id"])
         if socket_path is not None:
@@ -3030,11 +3973,7 @@ class SupervisionService:
         mandate_spec: Mapping[str, Any],
     ) -> None:
         inst = self._require_active_instance(instance_id)
-        worker = self.store.get_presence(supervisee_id)
-        if worker is None:
-            raise ProtocolError(
-                ErrorCode.NOT_FOUND, f"supervisee not found: {supervisee_id}"
-            )
+        worker = self._require_live_presence(supervisee_id)
         _validate_approval_mandate_fields(
             supervisor_harness=str(inst["supervisor_harness"]),
             supervisee_harness=str(worker["harness"]),
@@ -3050,20 +3989,12 @@ class SupervisionService:
         caller_presence_id: str | None = None,
     ) -> dict[str, Any]:
         supervisee_id = params.get("supervisee_presence_id")
-        if not supervisee_id:
-            pane = params.get("supervisee_pane")
-            if not pane:
-                raise ProtocolError(
-                    ErrorCode.INVALID_REQUEST,
-                    "supervisee_presence_id or supervisee_pane is required",
-                )
-            found = self.store.find_active_presence(tmux_pane=str(pane))
-            if found is None:
-                raise ProtocolError(
-                    ErrorCode.NOT_FOUND,
-                    f"no active presence found for pane: {pane}",
-                )
-            supervisee_id = str(found["presence_id"])
+        pane = params.get("supervisee_pane")
+        if not supervisee_id and not pane:
+            raise ProtocolError(
+                ErrorCode.INVALID_REQUEST,
+                "supervisee_presence_id or supervisee_pane is required",
+            )
         instance_id = params.get("instance_id")
         if not instance_id:
             caller = self._ensure_supervisor_presence(
@@ -3076,33 +4007,47 @@ class SupervisionService:
                 )
             inst = self._ensure_supervisor_instance(str(caller["presence_id"]))
             instance_id = str(inst["instance_id"])
+        if not supervisee_id:
+            instance = self._require_active_instance(str(instance_id))
+            found = self.store.find_active_presence(
+                tmux_pane=str(pane), tmux_server_pid=instance["tmux_server_pid"]
+            )
+            if found is None:
+                raise ProtocolError(
+                    ErrorCode.NOT_FOUND, f"no active presence found for pane: {pane}"
+                )
+            supervisee_id = str(found["presence_id"])
         mandate_spec = _extract_approval_mandate_spec(params)
         if mandate_spec is not None:
             self._prevalidate_bind_approval_mandate(
                 str(instance_id), str(supervisee_id), mandate_spec
             )
-        edge = self.bind_edge(
-            str(instance_id),
-            str(supervisee_id),
-            mandate=str(params["mandate"]),
-            allowed_scope=params.get("allowed_scope"),
-        )
-        if mandate_spec is not None:
-            try:
-                mandate_row = self.grant_approval_mandate(
-                    str(edge["edge_id"]),
-                    task_statement=mandate_spec["task_statement"],
-                    cwd_root=mandate_spec["cwd_root"],
-                    expires_at=mandate_spec["expires_at"],
-                    granted_by=mandate_spec["granted_by"],
-                )
-            except Exception:
-                self.store.retire_edge(
-                    str(edge["edge_id"]), _now_iso(), "bind_mandate_failed"
-                )
-                raise
-            edge["approval_mandate"] = mandate_row
+        with self._binding_lock(str(supervisee_id)):
+            edge, created = self._bind_or_reuse(
+                str(instance_id),
+                str(supervisee_id),
+                str(params["mandate"]),
+                params.get("allowed_scope"),
+            )
+            if mandate_spec is not None:
+                self._attach_grant(edge, created, mandate_spec)
+        self._watch_binding(edge)
         return edge
+
+    def _attach_grant(
+        self, edge: dict[str, Any], created: bool, spec: dict[str, Any]
+    ) -> None:
+        edge_id = edge["edge_id"]
+        try:
+            old = self.store.list_active_approval_mandates_for_edge(edge_id)
+            edge["replaced_live_mandate"] = any(
+                _inactive_reason(g) is None for g in old
+            )
+            edge["approval_mandate"] = self._grant(edge_id, replace=True, **spec)
+        except Exception:
+            if created:
+                self.store.retire_edge(edge_id, _now_iso(), "bind_mandate_failed")
+            raise
 
     def _handle_new_session(self, params: dict[str, Any]) -> dict[str, Any]:
         _edge, presence, adapter = self._require_edge_and_supervisee(params["edge_id"])
@@ -3166,10 +4111,36 @@ class SupervisionService:
         pane_id = presence.get("tmux_pane")
         if kill_pane and isinstance(pane_id, str) and pane_id:
             try:
-                TmuxController().kill_pane(pane_id)
+                self._tmux.kill_pane(pane_id)
             except (TmuxError, OSError) as exc:
                 return [f"kill_pane {pane_id} failed: {exc}"]
         return []
+
+    def _confirm_retiring_pane(
+        self, presence: Mapping[str, Any] | None, edge_id: str
+    ) -> bool:
+        if presence is None or presence["ended_at"] is not None:
+            return False
+        if self._presence_confirmed(presence, self._tmux):
+            return True
+        self._expire_presence(presence, self._tmux, keep_edge=edge_id)
+        return False
+
+    def _end_presence_after_pane_close(self, presence: Mapping[str, Any]) -> list[str]:
+        try:
+            confirmed = self._presence_confirmed(presence, self._tmux)
+        except ProtocolError as exc:
+            if exc.code != ErrorCode.SERVICE_UNAVAILABLE:
+                raise
+            return [exc.message]
+        if not confirmed:
+            self.store.end_review_presence(str(presence["presence_id"]), _now_iso())
+        return []
+
+    def _record_edge_retirement(self, edge_id: str, reason: str) -> None:
+        self.store.retire_edge(edge_id, _now_iso(), reason)
+        with self._event_cond:
+            self._event_cond.notify_all()
 
     def retire_edge(
         self,
@@ -3186,22 +4157,24 @@ class SupervisionService:
             self._bound_review_start(edge_id) if edge["mandate"] == "review" else None
         )
         if start is not None:
-            self._finish_bound_review(
+            cleanup_errors = self._finish_bound_review(
                 start,
                 self._failed_bound_review(
                     "crash" if reason == "pane_gone" else "refused", reason
                 ),
             )
-            return {
-                "ok": True,
+            result = {
+                "ok": not cleanup_errors,
                 "edge_id": edge_id,
                 "retired": True,
                 "pane_id": start["payload_json"]["review"]["pane_id"],
             }
-        self.store.retire_edge(edge_id, _now_iso(), reason)
-        with self._event_cond:
-            self._event_cond.notify_all()
+            if cleanup_errors:
+                result["cleanup_errors"] = cleanup_errors
+            return result
         presence = self.store.get_presence(str(edge["supervisee_presence_id"]))
+        confirmed = self._confirm_retiring_pane(presence, edge_id)
+        self._record_edge_retirement(edge_id, reason)
         pane_id = (
             str(presence["tmux_pane"])
             if presence is not None and presence.get("tmux_pane")
@@ -3211,6 +4184,7 @@ class SupervisionService:
             str(edge["supervisee_presence_id"])
         )
         if remaining:
+            self._watch_binding(remaining[0])
             return {
                 "ok": True,
                 "edge_id": edge_id,
@@ -3218,7 +4192,12 @@ class SupervisionService:
                 "pane_id": pane_id,
                 "runtime_retained": True,
             }
-        cleanup_errors = self._retire_supervisee_runtime(presence, kill_pane=kill_pane)
+        closing_pane = kill_pane and confirmed
+        cleanup_errors = self._retire_supervisee_runtime(
+            presence, kill_pane=closing_pane
+        )
+        if closing_pane and presence is not None:
+            cleanup_errors.extend(self._end_presence_after_pane_close(presence))
         result: dict[str, Any] = {
             "ok": len(cleanup_errors) == 0,
             "edge_id": edge_id,
@@ -3309,6 +4288,7 @@ class SupervisionService:
             edge_id=resolved_edge,
             tool_name=tool_name,
             target_path=target_path,
+            tool_args=tool_input,
         )
         ev_payload = {
             **dict(payload_json or {}),
@@ -3324,7 +4304,7 @@ class SupervisionService:
             kind="permission_request",
             payload_json=ev_payload,
         )
-        presence = self.store.get_presence(resolved_presence) or {}
+        presence = self._require_live_presence(resolved_presence)
         self._await_held_permission(
             entry,
             presence=presence,
@@ -3392,6 +4372,7 @@ class SupervisionService:
         conversation_id: str | None = None,
         tmux_pane: str | None = None,
         presence_id: str | None = None,
+        approver_output: dict[str, Any] | None = None,
         wait_for_dialog: bool = True,
         poll_timeout: float = 3.0,
     ) -> dict[str, Any]:
@@ -3408,7 +4389,7 @@ class SupervisionService:
             return {"bound": False, "action": "noop"}
         if effective_decision == "deny":
             return {"bound": True, "action": "denied_by_approver"}
-        presence = self.store.get_presence(resolved_presence) or {}
+        presence = self._require_live_presence(resolved_presence)
         pane_id = str(tmux_pane or presence.get("tmux_pane") or "")
         args_map = dict(tool_args or {})
         target_path = _extract_target_path(rewritten_args or args_map)
@@ -3421,6 +4402,7 @@ class SupervisionService:
             tool_args=args_map,
             effective_decision=effective_decision,
             rewritten_args=rewritten_args,
+            approver_output=approver_output,
             target_path=target_path,
         )
         if effective_decision == "allow":
@@ -3507,10 +4489,7 @@ class SupervisionService:
             or params.get("edge_id", call.edge_id) != call.edge_id
         ):
             raise ProtocolError(ErrorCode.REFUSED, "agy escalation no longer matches")
-        presence = self.store.get_presence(call.presence_id) or {
-            "presence_id": call.presence_id,
-            "tmux_pane": call.pane_id,
-        }
+        presence = self._require_live_presence(call.presence_id)
         res = agy_adapter.approve(
             presence,
             request_id=tool_call_id,
@@ -3550,7 +4529,13 @@ class SupervisionService:
             return None
         end = self._matching_bound_review_event(edge_id)
         if end is not None:
-            return dict(end["payload_json"])
+            result = dict(end["payload_json"])
+            cleanup = self.store.get_event_by_producer_key(
+                f"bound-review:cleanup:{edge_id}"
+            )
+            if cleanup is not None:
+                result["cleanup_errors"] = cleanup["payload_json"]["cleanup_errors"]
+            return result
         return dict(start["payload_json"]["review"])
 
     def get_review_result(
@@ -3596,45 +4581,78 @@ class SupervisionService:
             },
         }
 
-    def _cleanup_bound_review(self, start: Mapping[str, Any]) -> None:
+    def _close_review_pane(self, worker: Mapping[str, Any]) -> None:
+        tmux = self._tmux
+        if self._presence_confirmed(worker, tmux):
+            try:
+                tmux.kill_pane(str(worker["tmux_pane"]))
+            except TmuxError:
+                # A pane may finish between the identity check and kill.
+                if self._presence_confirmed(worker, tmux):
+                    raise
+
+    def _cleanup_bound_review(self, start: Mapping[str, Any]) -> list[str]:
         worker_id = str(start["presence_id"])
         worker = self.store.get_presence(worker_id)
         if worker is None:
-            return
-        tmux = TmuxController()
-        try:
-            member = tmux.query_pane(str(worker["tmux_pane"]))
-        except TmuxError, OSError:
-            member = None
-        if member is not None and (
-            member.server_pid,
-            member.window_id,
-            member.pane_pid,
-        ) == (worker["tmux_server_pid"], worker["tmux_window"], worker["pid"]):
-            try:
-                tmux.kill_pane(member.pane_id)
-            except TmuxError:
-                # A pane may finish between the identity check and kill.
-                if self._pane_alive(tmux, member.pane_id):
-                    raise
+            return []
         payload = start["payload_json"]
         parent = Path(worker["project_realpath"]).parent
-        for raw, prefix in (
-            (payload["review"]["staging_dir"], "denubis-review-"),
-            (payload["output_dir"], "denubis-review-output-"),
-        ):
-            path = Path(raw)
-            if path.parent == parent and path.name.startswith(prefix):
-                shutil.rmtree(path, ignore_errors=True)
+        output = Path(payload["output_dir"])
+        staging = Path(payload["review"]["staging_dir"])
+        cleanup_errors: list[str] = []
+        try:
+            output_matches = output.parent == parent and output.name.startswith(
+                "denubis-review-output-"
+            )
+            if payload.get("owns_pane_group"):
+                if not output_matches:
+                    raise ProcessCleanupError(
+                        f"invalid bound reviewer output: {output}"
+                    )
+                stop_bound_reviewer(
+                    self._process_owner,
+                    output,
+                    close_confirmed=lambda: self._close_review_pane(worker),
+                )
+            else:
+                self._close_review_pane(worker)
+        except (ProcessCleanupError, ProtocolError, TmuxError, OSError) as exc:
+            cleanup_errors.append(str(exc))
+        else:
+            if output_matches:
+                shutil.rmtree(output, ignore_errors=True)
+            if staging.parent == parent and staging.name.startswith("denubis-review-"):
+                shutil.rmtree(staging, ignore_errors=True)
         now = _now_iso()
+        edge_id = str(start["edge_id"])
+        if cleanup_errors:
+            self.store.create_event_or_get(
+                {
+                    "event_id": str(uuid.uuid7()),
+                    "producer_key": f"bound-review:cleanup:{edge_id}",
+                    "presence_id": worker_id,
+                    "edge_id": edge_id,
+                    "kind": "error",
+                    "payload_json": {"cleanup_errors": cleanup_errors},
+                    "observed_at": now,
+                    "received_at": now,
+                    "delivered_to_supervisor_at": now,
+                }
+            )
         self.store.end_review_presence(worker_id, now)
-        self.store.retire_edge(str(start["edge_id"]), now, "review_pass_finished")
+        self.store.retire_edge(edge_id, now, "review_pass_finished")
+        if changes := _pane_changes.get():
+            if worker["ended_at"] is None:
+                changes.ended[worker_id] = None
+            changes.retired[edge_id] = None
         with self._event_cond:
             self._event_cond.notify_all()
+        return cleanup_errors
 
     def _finish_bound_review(
         self, start: Mapping[str, Any], outcome: Mapping[str, Any], *, wake: bool = True
-    ) -> None:
+    ) -> list[str]:
         with self._bound_review_lock:
             stored = dict(start["payload_json"]["review"])
             stored.update(outcome)
@@ -3673,12 +4691,17 @@ class SupervisionService:
                 "delivered_to_supervisor_at": None,
             }
             created = self.store.finish_review_event(event, returned)
-            self._cleanup_bound_review(start)
+            cleanup_errors = self._cleanup_bound_review(start)
+        for error in cleanup_errors:
+            _LOGGER.warning("bound review %s cleanup: %s", edge_id, error)
         if created and wake:
             event["wake_pointer"] = format_wake_pointer(
-                event_id=event_id, edge_id=edge_id, kind=event["kind"]
+                event_id=event_id,
+                edge_id=edge_id,
+                kind=event["kind"],
             )
             self._push_wake_for_event(event)
+        return cleanup_errors
 
     def _expire_bound_reviews(
         self, supervisor_presence_id: str | None = None
@@ -3713,7 +4736,7 @@ class SupervisionService:
         staging = Path(initial["staging_dir"])
         try:
             reviewer.release()
-            raw = reviewer.wait(TmuxController(), timeout=timeout)
+            raw = reviewer.wait(self._tmux, timeout=timeout)
             ok, output, provenance = _evaluate_review_output(
                 raw, staging, locator_map=initial["locator_map"]
             )
@@ -3760,7 +4783,7 @@ class SupervisionService:
             )
         if not prompt.strip():
             raise ReviewPassError("review-pass requires a non-empty prompt")
-        tmux = TmuxController()
+        tmux = self._tmux
         try:
             owner = tmux.query_pane(str(caller["tmux_pane"]))
         except (TmuxError, OSError) as exc:
@@ -3779,6 +4802,7 @@ class SupervisionService:
             source_root,
             include=include,
             include_confirmed=include_confirmed,
+            staging_parent=self._review_staging_root,
         )
         staging = staging.resolve()
         review_prompt = (
@@ -3794,7 +4818,7 @@ class SupervisionService:
         worker = None
         edge = None
         try:
-            reviewer = spawn_bound_reviewer(
+            reviewer = self._bound_reviewer_spawner(
                 tmux,
                 str(caller["tmux_window"]),
                 reviewer_harness,
@@ -3802,6 +4826,7 @@ class SupervisionService:
                 review_prompt,
                 model=model,
                 effort=effort,
+                process_owner=self._process_owner,
             )
             member = tmux.query_pane(reviewer.pane_id)
             instance = self._ensure_supervisor_instance(str(caller["presence_id"]))
@@ -3813,6 +4838,12 @@ class SupervisionService:
                 tmux_pane=member.pane_id,
                 pid=member.pane_pid,
             )
+            if reviewer.owner_record is not None:
+                self._process_owner.set_external_presence(
+                    reviewer.owner_record,
+                    str(worker["presence_id"]),
+                    pid=member.pane_pid,
+                )
             edge = self.bind_edge(
                 str(instance["instance_id"]),
                 str(worker["presence_id"]),
@@ -3856,15 +4887,12 @@ class SupervisionService:
                     "payload_json": {
                         "review": initial,
                         "output_dir": str(reviewer.output_dir.resolve()),
+                        "owns_pane_group": reviewer.owner_record is not None,
                     },
                 }
             )
         except BaseException:
-            if reviewer is not None:
-                with contextlib.suppress(TmuxError, OSError):
-                    tmux.kill_pane(reviewer.pane_id)
-                shutil.rmtree(reviewer.output_dir, ignore_errors=True)
-            shutil.rmtree(staging, ignore_errors=True)
+            self._cleanup_unstarted_review(reviewer, staging)
             if worker is not None:
                 self.store.end_review_presence(str(worker["presence_id"]), _now_iso())
             if edge is not None:
@@ -3873,6 +4901,21 @@ class SupervisionService:
                 )
             raise
         return self._launch_bound_review(start, reviewer, timeout=timeout)
+
+    def _cleanup_unstarted_review(
+        self, reviewer: BoundReviewer | None, staging: Path
+    ) -> None:
+        if reviewer is not None:
+            try:
+                if reviewer.owner_record is not None:
+                    stop_bound_reviewer(self._process_owner, reviewer.output_dir)
+                else:
+                    self._tmux.kill_pane(reviewer.pane_id)
+            except (ProcessCleanupError, TmuxError, OSError) as exc:
+                _LOGGER.warning("bound review %s cleanup: %s", reviewer.pane_id, exc)
+                return
+            shutil.rmtree(reviewer.output_dir, ignore_errors=True)
+        shutil.rmtree(staging, ignore_errors=True)
 
     def _launch_bound_review(
         self, start: dict[str, Any], reviewer: BoundReviewer, *, timeout: float
@@ -3919,6 +4962,7 @@ class SupervisionService:
                 model=model,
                 effort=effort,
                 timeout=timeout,
+                process_owner=self._process_owner,
             )
             ok, review_output, provenance = _evaluate_review_output(
                 output, staging_dir, locator_map=locator_map
@@ -3968,7 +5012,7 @@ class SupervisionService:
             shutil.rmtree(staging_dir, ignore_errors=True)
         self._store_review_result(serialized)
         if supervisor_presence_id is not None:
-            sup_presence = self.store.get_presence(supervisor_presence_id)
+            sup_presence = self._live_presence(supervisor_presence_id)
             if self._has_push_wake_endpoint(sup_presence) and sup_presence is not None:
                 pointer = format_wake_pointer(
                     event_id=pass_id,
@@ -4002,7 +5046,10 @@ class SupervisionService:
         if not prompt.strip():
             raise ReviewPassError("review-pass requires a non-empty prompt")
         staging_dir, locator_map = stage_review_tree_with_map(
-            source_root, include=include, include_confirmed=include_confirmed
+            source_root,
+            include=include,
+            include_confirmed=include_confirmed,
+            staging_parent=self._review_staging_root,
         )
         pass_id = str(uuid.uuid7())
         edge_id = str(uuid.uuid7())
@@ -4106,7 +5153,11 @@ class SupervisionService:
                     ),
                     timeout=timeout,
                 )
-            runner = self.review_pass_runner or run_review_pass
+            runner = self.review_pass_runner or partial(
+                run_review_pass,
+                staging_parent=self._review_staging_root,
+                process_owner=self._process_owner,
+            )
             result = runner(
                 supervisor_harness=supervisor_harness,
                 reviewer_harness=reviewer_harness,
@@ -4131,59 +5182,94 @@ class SupervisionService:
         return serialized
 
     def reconcile_live_panes(
-        self, *, tmux: TmuxController | None = None
+        self, *, tmux: TmuxController | None = None, skip_unavailable: bool = False
     ) -> dict[str, Any]:
-        """Detect vanished supervisor/worker panes and retire only affected edges."""
-        ctrl = tmux or TmuxController()
-        retired_edges: list[str] = []
-        for edge in self.store.list_active_edges():
-            edge_id = str(edge["edge_id"])
-            sup = self.store.get_presence(str(edge["supervisor_presence_id"]))
-            wrk = self.store.get_presence(str(edge["supervisee_presence_id"]))
-            sup_gone = sup is not None and not self._pane_alive(
-                ctrl, sup.get("tmux_pane")
+        """End presences with confirmed pane loss or identity mismatch."""
+        changes = _PaneChanges()
+        with _pane_changes.set(changes):
+            self._scan_presences(
+                tmux or self._tmux, repair=True, skip_unavailable=skip_unavailable
             )
-            wrk_gone = wrk is not None and not self._pane_alive(
-                ctrl, wrk.get("tmux_pane")
-            )
-            if not (sup_gone or wrk_gone):
-                continue
-            self.retire_edge(edge_id, kill_pane=False, reason="pane_gone")
-            retired_edges.append(edge_id)
-            if (
-                wrk_gone
-                and wrk is not None
-                and not sup_gone
-                and self._bound_review_start(edge_id) is None
-            ):
-                with contextlib.suppress(Exception):
-                    self.record_event(
-                        producer_key=f"pane_gone:{edge_id}",
-                        presence_id=str(wrk["presence_id"]),
-                        edge_id=edge_id,
-                        kind="crash",
-                        payload_json={"reason": "pane_gone"},
-                    )
-        return {"retired_edges": retired_edges}
+        return {"retired_edges": list(changes.retired)}
 
-    @staticmethod
-    def _pane_alive(ctrl: TmuxController, pane_id: Any) -> bool:
-        if not isinstance(pane_id, str) or not pane_id:
-            return True
-        try:
-            ctrl.query_pane(pane_id)
-        except TmuxError, OSError:
-            return False
-        return True
-
-    def _dispatch_rpc(
+    def _expire_presence(
         self,
-        method: str,
-        params: dict[str, Any],
+        presence: Mapping[str, Any],
+        tmux: TmuxController,
         *,
-        caller_presence_id: str | None = None,
-    ) -> dict[str, Any]:
-        handlers: dict[str, Any] = {
+        keep_edge: str | None = None,
+    ) -> None:
+        presence_id = str(presence["presence_id"])
+        with self._presence_lock:
+            current = self.store.get_presence(presence_id)
+            if current is None or current["ended_at"] is not None:
+                return
+            self.store.end_review_presence(presence_id, _now_iso())
+            edges = [
+                edge
+                for edge in self.store.list_active_edges()
+                if edge["edge_id"] != keep_edge
+                and presence_id
+                in (edge["supervisee_presence_id"], edge["supervisor_presence_id"])
+            ]
+        for edge in edges:
+            self._retire_vanished_pane(edge, presence_id, tmux)
+        if changes := _pane_changes.get():
+            changes.ended[presence_id] = None
+            changes.retired.update(
+                dict.fromkeys(str(edge["edge_id"]) for edge in edges)
+            )
+
+    def _retire_vanished_pane(
+        self, edge: Mapping[str, Any], presence_id: str, tmux: TmuxController
+    ) -> None:
+        edge_id = str(edge["edge_id"])
+        try:
+            self.retire_edge(edge_id, kill_pane=False, reason="pane_gone")
+        except ProtocolError as exc:
+            if exc.code != ErrorCode.SERVICE_UNAVAILABLE:
+                raise
+            # The binding is already stale even when the other pane is unobservable.
+            self._record_edge_retirement(edge_id, "pane_gone")
+        if (
+            edge["supervisee_presence_id"] == presence_id
+            and self._bound_review_start(edge_id) is None
+        ):
+            self._record_pane_gone_crash(edge, tmux)
+
+    def _record_pane_gone_crash(
+        self, edge: Mapping[str, Any], tmux: TmuxController
+    ) -> None:
+        supervisor = self.store.get_presence(str(edge["supervisor_presence_id"]))
+        if supervisor is None or supervisor["ended_at"] is not None:
+            return
+        schedule_wake = True
+        try:
+            if not self._presence_confirmed(supervisor, tmux):
+                return
+        except ProtocolError as exc:
+            if exc.code != ErrorCode.SERVICE_UNAVAILABLE:
+                raise
+            schedule_wake = False
+        edge_id = str(edge["edge_id"])
+        self._record_resolved_event(
+            producer_key=f"pane_gone:{edge_id}",
+            resolved_presence=str(edge["supervisee_presence_id"]),
+            edge_id=edge_id,
+            kind="crash",
+            payload_json={"reason": "pane_gone"},
+            schedule_wake=schedule_wake,
+        )
+
+    @property
+    def rpc_verbs(self) -> tuple[str, ...]:
+        """Return the verbs accepted by the request dispatcher."""
+        return tuple(self._rpc_handlers(None))
+
+    def _rpc_handlers(
+        self, caller_presence_id: str | None
+    ) -> dict[str, Callable[[dict[str, Any]], dict[str, Any]]]:
+        return {
             "ping": lambda _p: {"daemon_epoch": self.daemon_epoch, "status": "ok"},
             "status": lambda _p: {
                 "daemon_epoch": self.daemon_epoch,
@@ -4220,6 +5306,8 @@ class SupervisionService:
             "human_answer_agy_approval": self._handle_human_answer_agy_approval,
             "wait_event": lambda p: self.wait_event(**p),
             "tail_edge": self._handle_tail_edge,
+            "doctor": lambda p: self.doctor(**p),
+            "list_workers": lambda _p: self.list_workers(caller_presence_id),
             "inspect_edge": self._handle_inspect_edge,
             "spawn_worker": lambda p: self._handle_spawn_worker(
                 p, caller_presence_id=caller_presence_id
@@ -4233,7 +5321,15 @@ class SupervisionService:
                 p, caller_presence_id=caller_presence_id
             ),
         }
-        handler = handlers.get(method)
+
+    def _dispatch_rpc(
+        self,
+        method: str,
+        params: dict[str, Any],
+        *,
+        caller_presence_id: str | None = None,
+    ) -> dict[str, Any]:
+        handler = self._rpc_handlers(caller_presence_id).get(method)
         if handler is None:
             raise ProtocolError(ErrorCode.INVALID_REQUEST, f"unknown method: {method}")
         return handler(params)
@@ -4245,7 +5341,12 @@ class SupervisionService:
         adapter = self.adapters.get(harness)
         if adapter is None:
             return None
-        presence = self.store.get_presence(str(edge["supervisee_presence_id"]))
+        try:
+            presence = self._live_presence(str(edge["supervisee_presence_id"]))
+        except ProtocolError as exc:
+            if exc.code != ErrorCode.SERVICE_UNAVAILABLE:
+                raise
+            return None
         if presence is None:
             return None
         if str(presence.get("endpoint_addr") or "").strip() or (
@@ -4254,6 +5355,61 @@ class SupervisionService:
             return adapter, presence
         return None
 
+    def _with_descriptions(
+        self,
+        edge: Mapping[str, Any],
+        worker: Mapping[str, Any],
+        pending: list[dict[str, Any]],
+    ) -> list[dict[str, Any]]:
+        if worker["harness"] != "codex":
+            return pending
+        session = worker.get("vendor_session_id")
+        if not session:
+            return pending
+        result = [dict(req) for req in pending]
+        owned = [
+            req
+            for req in result
+            if req.get("turn_id")
+            and req.get("thread_id") == session
+            and self._request_on_edge(req, worker, edge["edge_id"])
+        ]
+        for turn in {r["turn_id"] for r in owned}:
+            events = self.store.list_events_for_edge(
+                edge["edge_id"], limit=None, permission_turn=turn
+            )
+            observed = [e for e in events if e["presence_id"] == worker["presence_id"]]
+            _match_descriptions(
+                [r for r in owned if r["turn_id"] == turn], observed, session
+            )
+        return result
+
+    def _pending_details(
+        self, adapter: Any, presence: dict[str, Any], edge: Mapping[str, Any]
+    ) -> dict[str, Any]:
+        if presence["presence_id"] in self._outages:
+            adapter.watch_bound_worker(presence)
+            if not adapter.has_live_subscription(presence):
+                return {"lost_sight": True, "pending_approvals": []}
+            self._watch_result(presence, True)
+        query = getattr(adapter, "pending_approvals", None)
+        if not callable(query):
+            return {}
+        ok, payload, error = _safe_adapter_query(query, presence)
+        if not ok:
+            return {"live_error": error} if error else {}
+        return {
+            "pending_approvals": self._with_descriptions(
+                edge,
+                presence,
+                [
+                    req
+                    for req in payload.get("pending", [])
+                    if self._request_on_edge(req, presence, edge["edge_id"])
+                ],
+            )
+        }
+
     def _query_live_supervisee(self, edge: Mapping[str, Any]) -> dict[str, Any]:
         live = self._live_supervisee(edge, include_agy_startup=True)
         if live is None:
@@ -4261,13 +5417,9 @@ class SupervisionService:
         adapter, presence = live
         extra: dict[str, Any] = {}
         errors: list[str] = []
-        pending_fn = getattr(adapter, "pending_approvals", None)
-        if callable(pending_fn):
-            ok, payload, err = _safe_adapter_query(pending_fn, presence)
-            if ok:
-                extra["pending_approvals"] = list(payload.get("pending", []))
-            elif err:
-                errors.append(err)
+        extra.update(self._pending_details(adapter, presence, edge))
+        if "live_error" in extra:
+            errors.append(extra["live_error"])
         check_fn = getattr(adapter, "check_presence", None)
         if callable(check_fn):
             ok, payload, err = _safe_adapter_query(check_fn, presence)
@@ -4280,6 +5432,182 @@ class SupervisionService:
         if errors:
             extra["live_error"] = "; ".join(errors)
         return extra
+
+    def _request_on_edge(
+        self, req: dict[str, Any], worker: Mapping[str, Any], edge_id: str
+    ) -> bool:
+        if worker["harness"] == "codex":
+            return self._codex_permission_edge(worker, req) == edge_id
+        return req.get("edge_id", edge_id) == edge_id
+
+    def _worker_pending(
+        self, worker: dict[str, Any], adapter: Any
+    ) -> tuple[list[dict[str, Any]], str | None]:
+        try:
+            if not self._presence_confirmed(worker, self._tmux):
+                return [], "worker pane missing or replaced"
+        except ProtocolError as exc:
+            return [], str(exc)
+        query = getattr(adapter, "pending_for_listing", None) or getattr(
+            adapter, "pending_approvals", None
+        )
+        if query is None:
+            return [], "pending approvals unavailable"
+        _, payload, error = _safe_adapter_query(query, worker)
+        return payload.get("pending", []), error
+
+    def _worker_row(self, edge: dict[str, Any]) -> dict[str, Any]:
+        worker = self.store.get_presence(edge["supervisee_presence_id"]) or {}
+        harness = edge["supervisee_harness"]
+        edge_id = edge["edge_id"]
+        grants = self.store.list_active_approval_mandates_for_edge(
+            edge_id, include_revoked=True
+        )
+        row: dict[str, Any] = {
+            "approval_mandate": _grant_status(grants),
+            "edge_id": edge_id,
+            "instance_id": edge["instance_id"],
+            "pane": worker.get("tmux_pane"),
+            "harness": harness,
+            "thread_id": worker.get("vendor_session_id"),
+            "requests": [],
+            "state": "unknown",
+        }
+        if not worker or worker["ended_at"]:
+            return dict(row, error="worker presence unavailable")
+        events = self.store.list_events_for_edge(edge_id, limit=20)
+        row["last_stop"] = next(
+            (
+                e["payload_json"]
+                for e in events
+                if e["kind"] == "stop"
+                and e["payload_json"].get("thread_id")
+                and e["payload_json"].get("lineage") != "helper"
+            ),
+            None,
+        )
+        adapter = self.adapters.get(harness)
+        if worker["presence_id"] in self._outages:
+            return dict(row, state="lost_sight")
+        pending, error = self._worker_pending(worker, adapter)
+        if error:
+            return dict(row, error=error)
+        if pending and harness == "codex":
+            row["state"] = "waiting"
+        pending = [
+            req for req in pending if self._request_on_edge(req, worker, edge_id)
+        ]
+        if pending:
+            pending = self._with_descriptions(edge, worker, pending)
+            return dict(
+                row,
+                state="waiting",
+                requests=[_describe_request(req, grants, harness) for req in pending],
+            )
+        return (
+            row
+            if row["state"] == "waiting"
+            else self._worker_status(row, adapter, worker)
+        )
+
+    @staticmethod
+    def _worker_status(
+        row: dict[str, Any], adapter: Any, worker: dict[str, Any]
+    ) -> dict[str, Any]:
+        _, info, error = _safe_adapter_query(
+            getattr(adapter, "check_presence", None), worker
+        )
+        if error:
+            return dict(row, error=error)
+        if "waitingOnApproval" in info.get("active_flags", []):
+            return dict(row, state="waiting", error="approval details unavailable")
+        state = {"active": "running", "idle": "idle"}.get(info.get("thread_status"))
+        if state:
+            return dict(row, state=state)
+        return dict(row, error="adapter did not report running or idle")
+
+    def list_workers(self, caller: str | None) -> dict[str, Any]:
+        if not caller:
+            raise ProtocolError(ErrorCode.REFUSED, "registered supervisor required")
+        instances = {
+            i["instance_id"]
+            for i in self.store.list_active_supervisor_instances()
+            if i["supervisor_presence_id"] == caller
+            and int(i["daemon_epoch"]) == self.daemon_epoch
+        }
+        return {
+            "instance_id": next(iter(instances)) if len(instances) == 1 else None,
+            "workers": [
+                self._worker_row(edge)
+                for edge in self.store.list_active_edges()
+                if edge["instance_id"] in instances
+            ],
+        }
+
+    def _siblings_waiting(self, edge_id: str) -> int:
+        deadline = time.monotonic() + 0.2
+        unknown = []
+        recorded = 0
+        for sibling in self.store.sibling_workers(edge_id):
+            worker = sibling.worker
+            adapter = self.adapters.get(worker["harness"])
+            pending = getattr(adapter, "recorded_requests", None)
+            if sibling.pending_wake or (
+                pending
+                and any(
+                    self._request_on_edge(req, worker, sibling.edge_id)
+                    for req in pending(worker)
+                )
+            ):
+                recorded += 1
+            else:
+                unknown.append(sibling)
+        return recorded + self._probe_unknown_siblings(unknown, deadline)
+
+    def _probe_unknown_siblings(self, workers: list[_Sibling], deadline: float) -> int:
+        probes: list[Future[bool]] = []
+        for sibling in workers:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or not self._sibling_slots.acquire(timeout=remaining):
+                break
+            probe: Future[bool] = Future()
+            try:
+                threading.Thread(
+                    target=self._probe_sibling, args=(sibling, probe), daemon=True
+                ).start()
+            except RuntimeError:
+                self._sibling_slots.release()
+                break
+            probes.append(probe)
+        done, _ = wait(probes, timeout=max(0, deadline - time.monotonic()))
+        return sum(f.result() for f in done)
+
+    def _probe_sibling(self, sibling: _Sibling, result: Future[bool]) -> None:
+        try:
+            result.set_result(self._sibling_waiting(sibling))
+        except Exception:
+            _LOGGER.exception("Sibling state unknown for edge %s", sibling.edge_id)
+            result.set_result(False)
+        finally:
+            self._sibling_slots.release()
+
+    def _sibling_waiting(self, sibling: _Sibling) -> bool:
+        worker = sibling.worker
+        harness = worker["harness"]
+        adapter = self.adapters.get(harness)
+        pending, error = self._worker_pending(worker, adapter)
+        if error or pending or harness != "codex":
+            return not error and any(
+                self._request_on_edge(req, worker, sibling.edge_id) for req in pending
+            )
+        # A status flag alone cannot identify one of several bindings.
+        bindings = self.store.list_active_edges_for_supervisee(worker["presence_id"])
+        return (
+            len(bindings) == 1
+            and bindings[0]["edge_id"] == sibling.edge_id
+            and self._worker_status({"state": "unknown"}, adapter, worker)["state"]
+            == "waiting"
+        )
 
     def _handle_inspect_edge(self, params: dict[str, Any]) -> dict[str, Any]:
         edge_id = params["edge_id"]
@@ -4311,13 +5639,19 @@ class SupervisionService:
     def _handle_tail_edge(self, params: dict[str, Any]) -> dict[str, Any]:
         edge_id = params["edge_id"]
         limit = int(params.get("limit", 20))
-        edge = self._require_active_edge(edge_id)
+        edge = self._require_active_edge(edge_id, allow_unverified=True)
         result: dict[str, Any] = {
             "events": self.store.list_events_for_edge(edge_id, limit=limit)
         }
+        if edge["supervisee_harness"] == "agy":
+            result["pending_approvals"] = self._handle_list_pending_agy_approvals(
+                {"edge_id": edge_id}
+            )["pending"]
         live = self._live_supervisee(edge)
         if live is not None:
             adapter, presence = live
+            if edge["supervisee_harness"] == "codex":
+                result.update(self._pending_details(adapter, presence, edge))
             tail = getattr(adapter, "tail", None)
             if callable(tail):
                 ok, payload, error = _safe_adapter_query(tail, presence, limit=limit)
@@ -4328,54 +5662,83 @@ class SupervisionService:
                     result["live_error"] = error
         return result
 
-    def _resolve_caller_tmux(
-        self, params: Mapping[str, Any]
-    ) -> tuple[int, str, str, int]:
-        pane = params.get("caller_tmux_pane")
-        pane_str = str(pane) if isinstance(pane, str) and pane else ""
-        membership = _safe_query_tmux_pane(pane_str) if pane_str else None
-        fallback_pid = max(os.getppid(), 1)
-        raw_pid = params.get("caller_pid")
-        pid = (
-            int(raw_pid)
-            if isinstance(raw_pid, int) and raw_pid > 0
-            else (membership.pane_pid if membership else fallback_pid)
+    def _diagnostic_caller(self, request: Request) -> str | None:
+        if request.caller_presence_id:
+            return request.caller_presence_id
+        params = request.params
+        session = params.get("caller_vendor_session_id") or params.get(
+            "vendor_session_id"
         )
-        return (
-            membership.server_pid if membership else fallback_pid,
-            membership.window_id if membership else "@0",
-            membership.pane_id if membership else (pane_str or "%0"),
-            pid,
+        pane = params.get("caller_tmux_pane") or params.get("tmux_pane")
+        if session:
+            presence = self.store.find_active_presence(vendor_session_id=session)
+            if presence:
+                return str(presence["presence_id"])
+        if not pane:
+            return None
+        try:
+            return self._listing_caller(None, params)
+        except ProtocolError as exc:
+            if exc.code != ErrorCode.SERVICE_UNAVAILABLE:
+                raise
+            return None
+
+    def _listing_caller(
+        self, caller: str | None, params: Mapping[str, Any]
+    ) -> str | None:
+        pane = params.get("caller_tmux_pane") or params.get("tmux_pane")
+        session = params.get("caller_vendor_session_id") or params.get(
+            "vendor_session_id"
         )
+        presence = None
+        if caller:
+            presence = self.store.get_presence(caller)
+        elif session:
+            presence = self.store.find_active_presence(vendor_session_id=str(session))
+        if not caller and presence is None and pane:
+            observed = self._require_tmux_pane(str(pane))
+            presence = self.store.find_active_presence(
+                tmux_pane=str(pane), tmux_server_pid=observed.server_pid
+            )
+        if (
+            presence
+            and not presence["ended_at"]
+            and self._presence_confirmed(presence, self._tmux)
+        ):
+            return str(presence["presence_id"])
+        return None
 
     def _auto_upsert_caller_presence(
-        self, params: Mapping[str, Any], caller_presence_id: str | None
+        self,
+        params: Mapping[str, Any],
+        caller_presence_id: str | None,
     ) -> str | None:
         harness = params.get("caller_harness")
         pane = params.get("caller_tmux_pane")
         vendor_id = params.get("caller_vendor_session_id")
         endpoint_addr = params.get("caller_endpoint_addr")
-        if not any((pane, vendor_id, endpoint_addr)):
-            return caller_presence_id
         if not isinstance(harness, str) or harness not in schema.HARNESSES:
             return caller_presence_id
-        server_pid, window_id, final_pane, pid = self._resolve_caller_tmux(params)
+        if not isinstance(pane, str) and not any((vendor_id, endpoint_addr)):
+            return caller_presence_id
         endpoint_kind = str(
             params.get("caller_endpoint_kind")
             or _HARNESS_ENDPOINT_KIND.get(harness, "none")
         )
         cwd = str(params.get("caller_cwd") or ".")
-        upserted = self.register_presence(
-            harness=harness,
-            project_realpath=os.path.realpath(cwd) if cwd != "." else ".",
-            tmux_server_pid=server_pid,
-            tmux_window=window_id,
-            tmux_pane=final_pane,
-            pid=pid,
-            endpoint_kind=endpoint_kind,
-            endpoint_addr=str(endpoint_addr) if endpoint_addr else None,
-            vendor_session_id=str(vendor_id) if vendor_id else None,
-        )
+        try:
+            upserted = self._register_observed_presence(
+                harness=harness,
+                project_realpath=os.path.realpath(cwd) if cwd != "." else ".",
+                tmux_pane=pane if isinstance(pane, str) else "",
+                endpoint_kind=endpoint_kind,
+                endpoint_addr=str(endpoint_addr) if endpoint_addr else None,
+                vendor_session_id=str(vendor_id) if vendor_id else None,
+            )
+        except ProtocolError as exc:
+            if exc.code != ErrorCode.SERVICE_UNAVAILABLE:
+                raise
+            return caller_presence_id
         return str(upserted["presence_id"])
 
     def handle_request_with_context(
@@ -4384,27 +5747,41 @@ class SupervisionService:
         """Handle one decoded Request and return (Response, resolved_presence_id)."""
         caller_id: str | None = None
         try:
-            caller_id = self._auto_upsert_caller_presence(
-                request.params, request.caller_presence_id
-            )
-            caller_id = self._resolve_presence_id(
-                caller_id,
-                vendor_session_id=request.params.get("vendor_session_id"),
-                tmux_pane=request.params.get("tmux_pane"),
-            )
-            self.check_mcp_permission(caller_id, request.method)
-            if request.method in _CALLER_METADATA_METHODS:
-                dispatch_params = {
-                    key: value
-                    for key, value in request.params.items()
-                    if key not in _AUTO_CALLER_KEYS
-                }
+            if request.method == "doctor":
+                caller_id = self._diagnostic_caller(request)
+            elif request.method == "list_workers":
+                caller_id = self._listing_caller(
+                    request.caller_presence_id, request.params
+                )
             else:
-                dispatch_params = {
-                    key: value
-                    for key, value in request.params.items()
-                    if key not in _CALLER_METADATA_KEYS
-                }
+                caller_id = self._auto_upsert_caller_presence(
+                    request.params,
+                    request.caller_presence_id,
+                )
+                caller_id = self._resolve_presence_id(
+                    caller_id,
+                    vendor_session_id=request.params.get("vendor_session_id"),
+                    tmux_pane=request.params.get("tmux_pane"),
+                    allow_unverified=request.method in _READ_ONLY_RPCS,
+                )
+            self.check_mcp_permission(caller_id, request.method)
+            excluded = (
+                _AUTO_CALLER_KEYS
+                if request.method in _CALLER_METADATA_METHODS
+                else _CALLER_METADATA_KEYS
+            )
+            dispatch_params = {
+                key: value
+                for key, value in request.params.items()
+                if key not in excluded
+            }
+            pane = request.params.get("caller_tmux_pane")
+            if (
+                pane
+                and caller_id is None
+                and request.method in {"spawn_worker", "bind_edge"}
+            ):
+                dispatch_params.setdefault("tmux_pane", pane)
             result = self._dispatch_rpc(
                 request.method,
                 dispatch_params,

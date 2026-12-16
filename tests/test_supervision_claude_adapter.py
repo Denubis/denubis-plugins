@@ -26,7 +26,8 @@ from denubis_supervision.adapters.claude import (
 from denubis_supervision.daemon import SupervisionDaemon
 from denubis_supervision.protocol import ErrorCode
 from denubis_supervision.service import InMemoryStore, SupervisionService
-from denubis_supervision.tmux import TmuxController
+from denubis_supervision.tmux import PaneMembership, TmuxController
+from supervision_fake_tmux import FakeTmux, fake_tmux_path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 CLAUDE_HOOK_SCRIPT = (
@@ -450,7 +451,7 @@ def test_claude_hook_session_start_registers_presence_end_to_end(
 ) -> None:
     """SessionStart registers presence on live SupervisionDaemon without pre-setup."""
     store = InMemoryStore()
-    service = SupervisionService(store)
+    service = SupervisionService(store, tmux=FakeTmux(4242, {"%12": ("@7", 2012)}))
     sock_path = tmp_path / "hub.sock"
     daemon = SupervisionDaemon(sock_path, service)
     thread = threading.Thread(target=daemon.serve_forever, daemon=True)
@@ -468,8 +469,9 @@ def test_claude_hook_session_start_registers_presence_end_to_end(
                 "CLAUDE_CODE_SESSION_ID": "stale-env-session-wrong",
                 "CLAUDE_CODE_MESSAGING_SOCKET": "/tmp/claude-inbox-real.sock",
                 "TMUX_PANE": "%12",
-                "DENUBIS_SUPERVISION_TMUX_SERVER_PID": "4242",
-                "DENUBIS_SUPERVISION_TMUX_WINDOW": "@7",
+                "PATH": fake_tmux_path(
+                    tmp_path, PaneMembership(4242, "$1", "@7", "%12", 2012)
+                ),
             },
         )
         assert proc.returncode == 0
@@ -497,7 +499,9 @@ def test_end_to_end_live_wake_pull_mandate_guard_and_mcp_epicycle(
     from denubis_supervision.mcp_server import SupervisionMCPServer
 
     store = InMemoryStore()
-    service = SupervisionService(store)
+    service = SupervisionService(
+        store, tmux=FakeTmux(1000, {"%1": ("@1", 2001), "%2": ("@1", 2002)})
+    )
     sup = service.register_presence(
         harness="claude",
         vendor_session_id="sup-sess-1",
