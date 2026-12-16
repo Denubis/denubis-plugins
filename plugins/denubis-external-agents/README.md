@@ -60,7 +60,7 @@ uv tool install --force ./plugins/denubis-external-agents
 uv tool install --force "./plugins/denubis-external-agents[daemon]"
 ```
 
-This puts `supervision-ctl`, `supervision-daemon`, `supervision-mcp`, and `codexw` on `PATH` (`~/.local/bin/`). If `supervision-ctl` is not on `PATH`, `agy` can still fall back to the bundled stdlib-only script:
+This puts `supervision-ctl`, `supervision-daemon`, `supervision-migrate`, `supervision-mcp`, and `codexw` on `PATH` (`~/.local/bin/`). If `supervision-ctl` is not on `PATH`, `agy` can still fall back to the bundled stdlib-only script:
 
 ```bash
 uv run --script --python ">=3.14" --no-project ~/.gemini/config/plugins/denubis-external-agents/scripts/supervision_ctl.py ping
@@ -68,18 +68,29 @@ uv run --script --python ">=3.14" --no-project ~/.gemini/config/plugins/denubis-
 
 ### 3. Provision PostgreSQL `agent_record` and apply migrations
 
-`supervision-daemon` fails closed on startup unless PostgreSQL is reachable and the `agent_record` tables (`participant_presence`, etc.) exist.
+On first setup, create the database with `createdb agent_record`. For both
+setup and upgrades, stop the daemon and run the following command **inside
+the tmux server that owns the worker panes**. Run from the root of the
+plugins checkout so uv includes the daemon dependencies.
 
-Create the database (and optionally the three least-privilege roles `agent_record_owner`, `agent_record_app`, and `agent_record_reader` from `denubis_supervision.schema.build_roles_ddl()`), then apply migrations:
-
-```bash
-createdb agent_record
-DENUBIS_SUPERVISION_DSN="postgresql:///agent_record" \
-  uv run --project plugins/denubis-external-agents --extra daemon \
-  python -c "import os; from denubis_supervision.schema import apply_migrations; print(apply_migrations(os.environ['DENUBIS_SUPERVISION_DSN']))"
+```fish
+uv run --frozen --all-packages --all-extras supervision-migrate --dsn "dbname=agent_record"
 ```
 
-Pass `apply_grants=True` to `apply_migrations(...)` when provisioning with the dedicated roles.
+The command checks tmux on every run. Migration 2 compares active presences
+with live panes, ends unconfirmed rows and older duplicates, and enforces one
+active presence per pane. Check the reported rows and versions before restarting.
+Running the command again skips applied versions. The daemon checks the exact
+version set at startup and never migrates automatically. If the record is newer,
+install matching software before restarting.
+
+The daemon and migration command default to schema `public`. For a different database or schema,
+use the same database and `--schema` as the daemon with an operator login.
+The login must be able to assume the existing tables’ owner. Conflicting owners
+stop the upgrade. Fresh records use `agent_record_owner` when present, otherwise
+the connected user. If all three optional roles already exist, fresh setup
+grants the app and reader permissions to `agent_record_app` and
+`agent_record_reader`. The command creates no roles. Upgrades retain existing grants.
 
 ### 4. Start `supervision-daemon`
 
@@ -247,19 +258,7 @@ the lead's context naming the teammate, pane, session id, model and cwd. Forward
 offers are remembered in `@ysk_forwarded` on the lead's pane. This is the interim
 carrier until the messaging record exists; it writes nothing of its own.
 
-## Supervision daemon: migrating the record
-
-Stop the daemon before migrating. From inside tmux, run this command in the plugins
-checkout with the schema name substituted for `<schema>`.
-
-```fish
-uv run --frozen --all-packages --all-extras supervision-migrate --dsn "dbname=agent_record" --schema <schema>
-```
-
-The command connects as `agent_record_owner` and requires a reachable tmux server.
-It lists each ended presence with its reason and reports which migration versions
-it applied. Migration 2 ends unconfirmed rows and older duplicate active rows, then
-enforces one active presence per pane on each tmux server.
+## Supervision daemon
 
 ### Claude tool calls
 
@@ -304,11 +303,14 @@ recording delivery can repeat a pointer. Use the event ID to recognise retries.
 ### Check supervision health
 
 Run `supervision-ctl doctor` for a read-only report. If the daemon does not answer,
-the command names the socket and exits non-zero. Otherwise inspect `result.ok` in
-the JSON response. The command exits zero only when all checks pass. The MCP tool
+the command names the socket and exits non-zero. Read the startup refusal on
+daemon stderr or, for the permission-queue user service, run
+`journalctl --user -u permission-queue-supervision-daemon.service -n 50`.
+For missing migrations follow the setup and upgrade command in step 3.
+Otherwise inspect `result.ok` in the JSON response. The command exits zero only when all checks pass. The MCP tool
 `supervision_doctor` returns the same report and sets `isError` on failure.
 
-- Compare `daemon_epoch`, `version` and `package_path` with the deployment you expect.
+- Compare `daemon_epoch`, `version`, `database_versions` and `package_path` with the deployment you expect.
   `environment` shows the daemon's Python executable, PATH, effective database role,
   login shell check and paths for tmux, codex, claude, agy and uv. Startup writes
   each environment failure once to standard error and continues serving. Correct

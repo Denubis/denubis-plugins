@@ -220,6 +220,7 @@ class _Sibling:
 class SupervisionStore(Protocol):
     """Storage boundary implemented by InMemoryStore and PostgresStore."""
 
+    def database_versions(self) -> list[int] | None: ...
     def effective_role(self) -> str | None: ...
     def wake_pending(self, event_id: str) -> bool: ...
 
@@ -349,6 +350,9 @@ class InMemoryStore:
         self._silent_events: set[str] = set()
         self._stop_owners: dict[tuple[str, str, str], str] = {}
         self._events_by_key: dict[str, str] = {}
+
+    def database_versions(self) -> None:
+        return None
 
     def effective_role(self) -> None:
         return None
@@ -917,7 +921,7 @@ class InMemoryStore:
 class PostgresStore:
     """Postgres SupervisionStore backed by agent_record (lazy-imports psycopg)."""
 
-    def __init__(self, dsn: str, *, schema_name: str = "public") -> None:
+    def __init__(self, dsn: str, *, schema_name: str = schema.DEFAULT_SCHEMA) -> None:
         self._dsn = dsn
         self._schema = schema._validate_identifier(schema_name)
         self._psycopg = importlib.import_module("psycopg")
@@ -1022,8 +1026,63 @@ class PostgresStore:
             (presence_id,),
         )
 
+    def database_versions(self) -> list[int]:
+        try:
+            with self._connect() as conn, conn.cursor() as cur:
+                cur.execute(
+                    self._q(
+                        "SELECT version FROM {s}.schema_migrations ORDER BY version"
+                    )
+                )
+                return [row["version"] for row in cur.fetchall()]
+        except self._psycopg.errors.UndefinedTable:
+            return []
+
+    def _migration_instructions(self) -> str:
+        conninfo = importlib.import_module("psycopg.conninfo")
+        params = conninfo.conninfo_to_dict(self._dsn)
+        # Only copy connection routing and transport settings into the journal.
+        # In particular, the daemon's options may force the restricted app role.
+        public = (
+            "dbname",
+            "host",
+            "hostaddr",
+            "port",
+            "user",
+            "service",
+            "sslmode",
+            "sslrootcert",
+            "sslcert",
+            "gssencmode",
+            "channel_binding",
+            "target_session_attrs",
+            "connect_timeout",
+            "load_balance_hosts",
+        )
+        target = conninfo.make_conninfo(
+            **{k: str(params[k]) for k in public if params.get(k) is not None}
+        )
+        # libpq quoting and the shell's double quotes are separate layers.
+        quoted = target.translate(str.maketrans({c: "\\" + c for c in '\\"$`'}))
+        notice = (
+            "Password omitted. "
+            if "password" in params or "sslpassword" in params
+            else ""
+        )
+        return (
+            f"{notice}Run inside tmux from the plugins checkout: "
+            "uv run --frozen --all-packages --all-extras "
+            f'supervision-migrate --dsn "{quoted}" --schema {self._schema}'
+        )
+
     def ping_database(self) -> None:
         """Fail closed unless PostgreSQL is reachable and core schema is migrated."""
+        missing = schema.missing_versions(self._schema, set(self.database_versions()))
+        if missing:
+            raise schema.SchemaVersionError(
+                f"Schema {self._schema} is missing migrations {missing}. "
+                f"Stop the daemon. {self._migration_instructions()}"
+            )
         with self._connect() as conn, conn.cursor() as cur:
             cur.execute(self._q("SELECT 1 FROM {s}.participant_presence LIMIT 0"))
 
@@ -2403,6 +2462,7 @@ class SupervisionService:
             and not (errors or environment["failures"] or any(processes.values())),
             "daemon_epoch": self.daemon_epoch,
             "version": importlib.metadata.version("denubis-supervision"),
+            "database_versions": self.store.database_versions(),
             "package_path": str(Path(__file__).resolve().parent),
             "environment": environment,
             "servers": servers,

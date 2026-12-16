@@ -102,10 +102,15 @@ class SupervisionClient:
                 sock.shutdown(socket.SHUT_WR)
                 raw = _read_ndjson_line(sock, response_limit)
         except OSError as exc:
+            message = f"supervision-daemon unavailable at {self.socket_path}: {exc}"
+            if isinstance(exc, (FileNotFoundError, ConnectionRefusedError)):
+                message += (
+                    ". Check daemon stderr or, for the permission-queue user service, "
+                    "run journalctl --user -u "
+                    "permission-queue-supervision-daemon.service -n 50"
+                )
             return Response.failure(
-                req.request_id,
-                ErrorCode.SERVICE_UNAVAILABLE,
-                f"supervision-daemon unavailable at {self.socket_path}: {exc}",
+                req.request_id, ErrorCode.SERVICE_UNAVAILABLE, message
             )
         if not raw:
             return Response.failure(

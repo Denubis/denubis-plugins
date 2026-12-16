@@ -13,6 +13,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
 DB_NAME = "agent_record"
+DEFAULT_SCHEMA = "public"
 ROLE_OWNER = "agent_record_owner"
 ROLE_APP = "agent_record_app"
 ROLE_READER = "agent_record_reader"
@@ -101,7 +102,7 @@ def build_roles_ddl(
     return "\n".join(["DO $$", "BEGIN", *blocks, "END", "$$;"])
 
 
-def build_schema_ddl(schema: str = "public") -> str:
+def build_schema_ddl(schema: str = DEFAULT_SCHEMA) -> str:
     """Build declarative DDL for agent_record tables, FKs, and CHECK constraints."""
     s = _validate_identifier(schema)
     harnesses = _sql_in(HARNESSES)
@@ -325,7 +326,7 @@ CREATE INDEX IF NOT EXISTS idx_returns_dispatch
 
 
 def build_grants_ddl(
-    schema: str = "public",
+    schema: str = DEFAULT_SCHEMA,
     *,
     app_role: str = ROLE_APP,
     reader_role: str = ROLE_READER,
@@ -360,7 +361,11 @@ def build_grants_ddl(
             f"UPDATE (delivered_to_supervisor_at) "
             f"ON {s}.events TO {app};"
         ),
-        f"GRANT SELECT ON ALL TABLES IN SCHEMA {s} TO {reader};",
+        *[
+            f"GRANT SELECT ON {s}.{table} TO {reader};"
+            for table in TABLES
+            if table != "schema_migrations"
+        ],
     ]
     return "\n".join(lines)
 
@@ -478,10 +483,24 @@ MIGRATIONS: tuple[Migration, ...] = (
 )
 
 
+class SchemaVersionError(RuntimeError):
+    """The installed daemon cannot use the selected record."""
+
+
+def missing_versions(name: str, applied: set[int]) -> list[int]:
+    required = {m.version for m in MIGRATIONS}
+    if unknown := applied - required:
+        raise SchemaVersionError(
+            f"Schema {name} has newer or unrecognised migrations {sorted(unknown)}. "
+            "Install matching supervision software before starting the daemon."
+        )
+    return sorted(required - applied)
+
+
 def apply_migrations(
     conn_or_dsn: Any,
     *,
-    schema: str = "public",
+    schema: str = DEFAULT_SCHEMA,
     apply_grants: bool = False,
     observe: Callable[[str], PaneMembership] = query_pane,
     through_version: int | None = None,
@@ -520,11 +539,12 @@ def apply_migrations(
                 )
             )
             existing = {row[0] for row in cur.fetchall()}
+            pending = missing_versions(s, existing)
 
             for migration in MIGRATIONS:
                 if through_version is not None and migration.version > through_version:
                     break
-                if migration.version in existing:
+                if migration.version not in pending:
                     continue
                 ended.extend(migration.apply(cur, s, observe))
                 cur.execute(

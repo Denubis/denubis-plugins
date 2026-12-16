@@ -30,6 +30,7 @@ from denubis_supervision.protocol import (
     decode_request,
     encode_message,
 )
+from denubis_supervision.schema import DEFAULT_SCHEMA
 from denubis_supervision.service import (
     InMemoryStore,
     PostgresStore,
@@ -363,8 +364,8 @@ def main(
     )
     parser.add_argument(
         "--schema",
-        default="public",
-        help="Postgres schema name (default: public)",
+        default=DEFAULT_SCHEMA,
+        help="Postgres schema name (default: %(default)s)",
     )
     parser.add_argument(
         "--in-memory",
