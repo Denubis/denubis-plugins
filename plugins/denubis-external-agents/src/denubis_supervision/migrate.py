@@ -20,29 +20,31 @@ def _report_ended(row: PresenceEnd) -> None:
     print(f"Ended presence {row.presence_id} ({row.reason})")
 
 
-def _prepare_owner(conn: Any, name: str) -> bool:
+def _prepare_owner(conn: Any, name: str) -> frozenset[str]:
     """Select the record owner for this transaction and identify fresh role setup."""
     roles = [schema.ROLE_OWNER, schema.ROLE_APP, schema.ROLE_READER]
-    current, owners, available = conn.execute(
+    current, owners, available, can_create = conn.execute(
         """
         SELECT current_user,
                ARRAY(SELECT DISTINCT tableowner::text FROM pg_catalog.pg_tables
                      WHERE schemaname = %s AND tablename = ANY(%s)),
                ARRAY(SELECT rolname::text FROM pg_catalog.pg_roles
-                     WHERE rolname = ANY(%s))
+                     WHERE rolname = ANY(%s)),
+               (SELECT has_schema_privilege(oid, %s, 'CREATE')
+                  FROM pg_catalog.pg_roles WHERE rolname = %s)
         """,
-        (name, list(schema.TABLES), roles),
+        (name, list(schema.TABLES), roles, name, schema.ROLE_OWNER),
     ).fetchone()
     if len(owners) > 1:
         raise ValueError(f"Schema {name} has conflicting record owners: {owners}")
-    owner = schema.ROLE_OWNER if schema.ROLE_OWNER in available else current
+    owner = schema.ROLE_OWNER if can_create else current
     if owners:
         owner = owners[0]
     if owner != current:
         sql = importlib.import_module("psycopg.sql")
         conn.execute(sql.SQL("SET LOCAL ROLE {}").format(sql.Identifier(owner)))
     # Existing relations keep their own ACLs. Only provision a new record.
-    return not owners and set(roles).issubset(available)
+    return frozenset() if owners else frozenset(available) - {schema.ROLE_OWNER}
 
 
 def main(argv: Sequence[str] | None = None) -> int:

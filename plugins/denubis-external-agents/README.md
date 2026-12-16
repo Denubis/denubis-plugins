@@ -87,10 +87,11 @@ install matching software before restarting.
 The daemon and migration command default to schema `public`. For a different database or schema,
 use the same database and `--schema` as the daemon with an operator login.
 The login must be able to assume the existing tables’ owner. Conflicting owners
-stop the upgrade. Fresh records use `agent_record_owner` when present, otherwise
-the connected user. If all three optional roles already exist, fresh setup
-grants the app and reader permissions to `agent_record_app` and
-`agent_record_reader`. The command creates no roles. Upgrades retain existing grants.
+stop the upgrade. Fresh records use `agent_record_owner` only if it
+exists and has CREATE on the selected schema. Otherwise the connected user
+creates the tables. Fresh setup grants each of `agent_record_app` and
+`agent_record_reader` its permissions if the role exists. The command creates no roles.
+Upgrades retain existing grants.
 
 ### 4. Start `supervision-daemon`
 

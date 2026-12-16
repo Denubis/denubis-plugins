@@ -5,7 +5,7 @@ from __future__ import annotations
 import importlib
 import re
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from denubis_supervision.tmux import PaneMembership, TmuxPaneGone, query_pane
 
@@ -330,6 +330,7 @@ def build_grants_ddl(
     *,
     app_role: str = ROLE_APP,
     reader_role: str = ROLE_READER,
+    grantees: frozenset[str] | Literal[True] = True,
 ) -> str:
     """Return role grant DDL separating app and reader roles per ADR 0026."""
     s = _validate_identifier(schema)
@@ -343,30 +344,40 @@ def build_grants_ddl(
         "approval_mandates",
         "returns",
     )
+    selected = [role for role in (app, reader) if grantees is True or role in grantees]
+    if not selected:
+        return ""
+    recipients = ", ".join(selected)
     lines = [
-        f"GRANT USAGE ON SCHEMA {s} TO {app}, {reader};",
-        f"GRANT SELECT ON {s}.schema_migrations TO {app}, {reader};",
-        *[
-            f"GRANT SELECT, INSERT, UPDATE ON {s}.{table} TO {app};"
-            for table in mutable_tables
-        ],
-        f"GRANT SELECT, INSERT ON {s}.approval_audit TO {app};",
-        (
-            f"GRANT SELECT, INSERT, "
-            f"UPDATE (delivery_state, settled_at, vendor_turn_id) "
-            f"ON {s}.dispatches TO {app};"
-        ),
-        (
-            f"GRANT SELECT, INSERT, "
-            f"UPDATE (delivered_to_supervisor_at) "
-            f"ON {s}.events TO {app};"
-        ),
-        *[
+        f"GRANT USAGE ON SCHEMA {s} TO {recipients};",
+        f"GRANT SELECT ON {s}.schema_migrations TO {recipients};",
+    ]
+    if app in selected:
+        lines.extend(
+            [
+                *[
+                    f"GRANT SELECT, INSERT, UPDATE ON {s}.{table} TO {app};"
+                    for table in mutable_tables
+                ],
+                f"GRANT SELECT, INSERT ON {s}.approval_audit TO {app};",
+                (
+                    f"GRANT SELECT, INSERT, "
+                    f"UPDATE (delivery_state, settled_at, vendor_turn_id) "
+                    f"ON {s}.dispatches TO {app};"
+                ),
+                (
+                    f"GRANT SELECT, INSERT, "
+                    f"UPDATE (delivered_to_supervisor_at) "
+                    f"ON {s}.events TO {app};"
+                ),
+            ]
+        )
+    if reader in selected:
+        lines.extend(
             f"GRANT SELECT ON {s}.{table} TO {reader};"
             for table in TABLES
             if table != "schema_migrations"
-        ],
-    ]
+        )
     return "\n".join(lines)
 
 
@@ -501,7 +512,7 @@ def apply_migrations(
     conn_or_dsn: Any,
     *,
     schema: str = DEFAULT_SCHEMA,
-    apply_grants: bool = False,
+    apply_grants: bool | frozenset[str] = False,
     observe: Callable[[str], PaneMembership] = query_pane,
     through_version: int | None = None,
     report_ended: Callable[[PresenceEnd], None] | None = None,
@@ -556,7 +567,7 @@ def apply_migrations(
                 )
                 applied.append(migration.version)
             if apply_grants:
-                cur.execute(build_grants_ddl(s).encode("ascii"))
+                cur.execute(build_grants_ddl(s, grantees=apply_grants).encode("ascii"))
         conn.commit()
     except Exception:
         conn.rollback()
