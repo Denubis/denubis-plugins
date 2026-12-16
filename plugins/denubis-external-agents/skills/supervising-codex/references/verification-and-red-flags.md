@@ -72,5 +72,7 @@ in frozen snapshots are load-bearing; never edit them.
   compact or respawn (`supervision_new`) unless the human explicitly rules otherwise.
 - "I'll run `compact` on Claude." Claude refuses direct `compact` (`unsupported_capability`,
   `context = "unknown"`); send a handover prompt or respawn with `supervision_new`.
-- "I'll approve `agy` remotely." Antigravity refuses `Capability.APPROVE`; only the human
-  answers native `agy` prompts.
+- "I'll approve `agy` remotely without a mandate or by sending keys." Remote `agy` approvals
+  require an active cross-family mandate and execute only through `supervision-daemon`'s
+  server-side 6-field `input_guard` bridge over `PreToolUse`/`PostToolUse` intake; out-of-scope
+  or unmandated prompts escalate to the human.

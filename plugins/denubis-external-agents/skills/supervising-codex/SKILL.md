@@ -46,10 +46,11 @@ Before starting a supervision loop in a target repository:
 
 ## Control surface: `supervision-ctl` and MCP tools
 
-- **Antigravity (`agy`):** Call `supervision-ctl` directly via `run_command` inside
-  Standard Sandbox Mode (zero prompts; automatically upserts `ANTIGRAVITY_*` / `TMUX_PANE`
-  and daemon RAM-only CSRF on every call so idle wakes arrive automatically without
-  remembering any wait command):
+- **Antigravity (`agy`):** Intentionally ships **no** `mcp_config.json` — do not expect
+  or report a missing supervision MCP server. Call `supervision-ctl` directly via
+  `run_command` inside Standard Sandbox Mode (zero prompts; automatically upserts
+  `ANTIGRAVITY_*` / `TMUX_PANE` and daemon RAM-only CSRF on every call so idle wakes
+  arrive automatically without remembering any wait command):
   ```bash
   supervision-ctl <verb> [args...]
   ```
@@ -60,6 +61,10 @@ Before starting a supervision loop in a target repository:
   ```bash
   uv run --script --python ">=3.14" --no-project <plugin-root>/scripts/supervision_ctl.py <verb> [args...]
   ```
+  Run `supervision-ctl ping` first from inside `tmux`. If `TMUX_PANE` is unset or `ping`
+  returns `service_unavailable`, stop and report the missing machine prerequisite
+  (`tmux`, `supervision-daemon`, or `agent_record` PostgreSQL; see
+  `plugins/denubis-external-agents/README.md`) instead of improvising raw tmux commands.
 - **Codex (`codexw` / Codex):** Hand-opened Codex supervisors launch via `codexw`
   (attaching a private `0700` `app-server` for automatic idle wakes) and may use either
   `supervision_*` MCP tools or `supervision-ctl`.
@@ -81,7 +86,7 @@ Before starting a supervision loop in a target repository:
 | Record return | `supervision_return` | `supervision-ctl return` | Record a worker's structured return (and review findings) |
 | Review return | `supervision_review` | `supervision-ctl review` | Record `accepted`, `changes_requested`, or `halted` disposition |
 | Cross-model review | `supervision_review_pass` | `supervision-ctl review-pass` | Start an async read-only cross-harness review pass |
-| Read review result | *(via inspect)* | `supervision-ctl review-result` | Read durable verified findings even after pane teardown |
+| Read review result | `supervision_review_result` | `supervision-ctl review-result` | Read durable verified findings even after pane teardown |
 | Single-action approve | `supervision_approve` | `supervision-ctl approve` | Execute single-action `accept`/`decline`/`escalate` under mandate |
 | Retire edge | `supervision_retire` | `supervision-ctl retire` | Retire edge, stop watcher/server, and clean up pane |
 | Manual fallback wait | *(fallback only)* | `supervision-ctl wait --once` | Only needed when `send` reports `wake_delivery: manual_wait_required` |
@@ -110,7 +115,7 @@ executes directly → supervisor goes idle.**
    Re-dispatching while an unreviewed return is pending is mechanically refused, and
    `changes_requested` requires concrete mismatch evidence; on the 3rd valid rejection in
    a lineage, the daemon durably sets `halted`, logs an open-question ticket in
-   `.notes/project_open-questions.md`, and notifies the supervisor pane.
+   `.notes/project_open-questions.md`, and returns `escalation_notice` in the `review` response.
 5. **Hygiene & teardown.** Reset (`new`) or compact (`codex`/`agy`) before the next
    independent task. On `claude`, direct `compact` is refused (`context = "unknown"`);
    send a handover prompt and respawn with `new`. Call `retire` when finished.
@@ -129,8 +134,8 @@ Use `review-pass` for an asynchronous ephemeral proposer/verifier split (`mandat
 - **Mechanical read-only spawn flags:**
   - `codex`: `-s read-only`
   - `claude`: `--disallowed-tools Bash,BashOutput,KillShell,Write,Edit,NotebookEdit,Task,Agent,AskUserQuestion`
-  - `agy`: `--add-dir <staging> --settings '{"permissions":{"deny":["write_file(*)","edit_file(*)"]}}'`
-    plus read-only shell command boundary allowing only `register`/`return`.
+  - `agy`: `--add-dir <staging> --settings '{"permissions":{"deny":["write_file(*)","edit_file(*)","command(*)","run_command(*)"]}}'`
+    (denying file edits and shell execution; bound reviews collect structured JSON from stdout).
 - **Strict quote provenance:** verifies exact claimed `path`, `line`, and verbatim `quote`
   via `grep -nF` against staged bytes before teardown (`verified`, `no_findings`, or
   `unverified`).

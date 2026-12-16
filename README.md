@@ -144,6 +144,15 @@ preservation, but the verified Antigravity install leaves those commands unloade
 no command-to-skill conversion is provided. Codex metadata and Claude hook
 registrations are copied unchanged; Antigravity loads only its supported components.
 
+The installer does not remove previously renamed plugins; if an older install still has
+`denubis-extending-claude`, run `agy plugin uninstall denubis-extending-claude`.
+
+`denubis-external-agents` intentionally omits `mcp_config.json` on Antigravity and uses
+`supervision-ctl` over `/tmp/denubis-supervision-<uid>/hub.sock` instead. See the
+[external-agents setup guide](plugins/denubis-external-agents/README.md) for installing
+`supervision-ctl`, provisioning `agent_record` PostgreSQL, and starting
+`supervision-daemon` on a new machine.
+
 ## Requirements
 
 - Git for repository and worktree operations.

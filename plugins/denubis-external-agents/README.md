@@ -1,13 +1,116 @@
 # denubis-external-agents
 
-Tooling for driving a second model as a subordinate: two worktree launchers and the
-Codex supervision monitor.
+Any-to-any tmux supervision (`denubis-supervision`) across **Antigravity (`agy`)**,
+**Claude Code (`claude`)**, and **Codex (`codex`)**, plus cross-model peer review,
+Fable consultation, and the Ponytail worktree launchers.
 
-| Script | What it does |
+## Components
+
+| Component | What it does |
 |---|---|
+| `supervision-ctl` | Stdlib-only JSON CLI over `/tmp/denubis-supervision-<uid>/hub.sock` (primary `agy` transport; also works from Claude and Codex) |
+| `supervision-daemon` | Reusable Unix-socket NDJSON supervision hub backed by PostgreSQL (`agent_record`) and RAM-only `agy` CSRF tokens (`[daemon]` extra) |
+| `supervision-mcp` | Stdio MCP server exposing `supervision_*` tools to Claude Code (`.mcp.json`) and Codex (`codex-mcp.json`) |
+| `codexw` | Hand-launched Codex supervisor wrapper attaching a private `0700` `codex app-server` socket for automatic idle wakes |
+| `scripts/supervision_ctl.py` | Stdlib-only PEP 723 wrapper for running `supervision-ctl` from a read-only plugin install without creating a `.venv` |
+| `scripts/agy_hook.py` | Antigravity plugin-root `hooks.json` handler (`SessionStart`, `PostToolUse`, `Stop`) |
+| `scripts/agy_approver_intake.py` | Optional pass-through wrapper around `agy_approver.py` reporting `PreToolUse`/`PostToolUse` decisions to `supervision-daemon` |
 | `scripts/claude-ponytail` | Reuses the caller checkout or selects a worktree and launches Claude with audited Ponytail loaded for that session |
 | `scripts/codex-ponytail` | Reuses the caller checkout or selects a worktree and launches **isolated** Codex with audited Ponytail installed |
-| `scripts/codex_supervisor.py` | Watches a joined Codex pane and drives it; see the `supervising-codex` skill |
+| `scripts/codex_supervisor.py` | Legacy single-harness Codex monitor retained for backwards compatibility |
+
+## How each harness connects
+
+| Harness | Control surface | Hooks | Notes |
+|---|---|---|---|
+| **Antigravity (`agy`)** | `supervision-ctl` over `/tmp/denubis-supervision-<uid>/hub.sock` | Plugin-root `hooks.json` (`scripts/agy_hook.py`) | **Intentionally ships no `mcp_config.json`** (ADR 2026-12-06, enforced by `tests/test_antigravity_plugins.py`). Calling `supervision-ctl` inside Standard Sandbox Mode avoids `agy` MCP permission loops and auto-registers `ANTIGRAVITY_*` / `TMUX_PANE` on every call. |
+| **Claude Code (`claude`)** | `.mcp.json` (`supervision-mcp --harness claude`) or `supervision-ctl` | `hooks/claude-hooks.json` (`hooks/supervision-claude.py`) | Held `PermissionRequest` hook supports single-action remote approval. |
+| **Codex (`codex`)** | `codex-mcp.json` (`supervision-mcp --harness codex`) or `supervision-ctl` | `hooks/codex-hooks.json` (`hooks/supervision-codex.py`) | Spawned Codex workers are driven via `codex app-server` over a private Unix socket; hand-opened Codex supervisors launch with `codexw` for idle wakes. |
+
+## Machine setup: supervising Codex from Antigravity (`agy`)
+
+Complete these steps once on a machine before telling `agy` to supervise a Codex (or Claude/`agy`) worker:
+
+### 1. Install the Antigravity plugins
+
+From the `brian-ed3d-plugins` checkout, prepare the repository environment (needed because the projection helper uses PyYAML via `uv run --no-sync`), then validate and install the plugins:
+
+```bash
+uv sync
+scripts/install_antigravity_plugins.sh
+```
+
+This validates and installs all 11 skill-bearing plugins (including `denubis-external-agents`). Hook-only `denubis-hook-*` plugins are intentionally excluded from Antigravity. If upgrading an older install that still has `denubis-extending-claude`, remove the stale directory once:
+
+```bash
+agy plugin uninstall denubis-extending-claude
+```
+
+Start a new `agy` session after installing. Do **not** expect an MCP server entry for `denubis-external-agents` in Antigravity — none is shipped by design.
+
+### 2. Install the `denubis-supervision` CLI tools (non-editable)
+
+Install from the plugin directory without `--editable` (an editable `.pth` points back into `brian-ed3d-plugins`, which fails inside other repositories' sandboxes):
+
+```bash
+# Client tools only (if permission-queue runs the daemon on this box):
+uv tool install --force ./plugins/denubis-external-agents
+
+# Standalone machine (includes psycopg[binary] for running supervision-daemon directly):
+uv tool install --force "./plugins/denubis-external-agents[daemon]"
+```
+
+This puts `supervision-ctl`, `supervision-daemon`, `supervision-mcp`, and `codexw` on `PATH` (`~/.local/bin/`). If `supervision-ctl` is not on `PATH`, `agy` can still fall back to the bundled stdlib-only script:
+
+```bash
+uv run --script --python ">=3.14" --no-project ~/.gemini/config/plugins/denubis-external-agents/scripts/supervision_ctl.py ping
+```
+
+### 3. Provision PostgreSQL `agent_record` and apply migrations
+
+`supervision-daemon` fails closed on startup unless PostgreSQL is reachable and the `agent_record` tables (`participant_presence`, etc.) exist.
+
+Create the database (and optionally the three least-privilege roles `agent_record_owner`, `agent_record_app`, and `agent_record_reader` from `denubis_supervision.schema.build_roles_ddl()`), then apply migrations:
+
+```bash
+createdb agent_record
+DENUBIS_SUPERVISION_DSN="postgresql:///agent_record" \
+  uv run --project plugins/denubis-external-agents --extra daemon \
+  python -c "import os; from denubis_supervision.schema import apply_migrations; print(apply_migrations(os.environ['DENUBIS_SUPERVISION_DSN']))"
+```
+
+Pass `apply_grants=True` to `apply_migrations(...)` when provisioning with the dedicated roles.
+
+### 4. Start `supervision-daemon`
+
+Run the daemon on the default user-private Unix socket (`/tmp/denubis-supervision-<uid>/hub.sock`, `0700` directory / `0600` socket; override with `--socket` or `DENUBIS_SUPERVISION_SOCKET`):
+
+```bash
+supervision-daemon --dsn "postgresql:///agent_record"
+```
+
+`supervision-daemon` reads `--dsn`, `DENUBIS_SUPERVISION_DSN`, or `AGENT_RECORD_DSN` (`--in-memory` is for isolated tests only). If you run `permission-queue` on the machine, use its daemon service instead so only one process holds the socket lock.
+
+### 5. Run `agy` inside `tmux` with `codex` on `PATH`
+
+Supervision binds panes in the **same tmux window** (`tmux split-window -h`), so start `agy` inside `tmux` (`TMUX_PANE` set) with `codex` installed and authenticated on `PATH`.
+
+- **Spawned Codex workers** need only `codex` on `PATH` — the daemon launches a private `codex app-server` automatically. Install `denubis-external-agents@denubis-plugins` in Codex only if you also want Codex hooks/MCP or hand-opened Codex supervisors (`codexw`).
+- **Supervised `agy` workers (optional):** if supervising another `agy` pane and using `~/.claude/hooks/approver/agy_approver.py`, invoke it through `scripts/agy_approver_intake.py` (configurable via `--approver-python`/`--approver-script` or `DENUBIS_AGY_APPROVER_PYTHON`/`DENUBIS_AGY_APPROVER_SCRIPT`) so `PreToolUse`/`PostToolUse` decisions reach the daemon.
+- **Target repository layout:** the `supervising-codex` skill expects an untracked, gitignored `codex-prompts/` directory, a tracked ADR register (`docs/decisions/` or `docs/architecture/decisions/`), and `.notes/project_open-questions.md`.
+
+### 6. Verify before supervising
+
+Inside your `tmux` session, check that the daemon responds:
+
+```bash
+supervision-ctl ping
+supervision-ctl status
+```
+
+Both should return `"ok": true`. Once `ping` succeeds, open `agy` in that tmux window and ask it to supervise Codex (using the `supervising-codex` skill).
+
+## Ponytail worktree launchers
 
 Both launchers run the selected CLI in the current terminal. Their first argument selects
 the branch. If that is the branch checked out where the command was invoked, the launcher
