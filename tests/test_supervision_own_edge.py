@@ -1,5 +1,6 @@
 """Approval routing through two bindings of the same worker."""
 
+import json
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from functools import partial
@@ -207,6 +208,17 @@ def _check_request(rpc, sup, h, other, owner, *, covered):
     assert wake["timed_out"] == (h == "agy" and not covered)
     if not wake["timed_out"]:
         assert "siblings_waiting" not in wake["wake_pointer"]
+        body = json.loads(wake["wake_pointer"].split(" request=", 1)[1])
+        assert body["can_answer"] == covered
+        if covered:
+            grant = owner["approval_mandate"]
+            assert body["mandate_id"] == grant["mandate_id"]
+            assert body["task_statement"] == grant["task_statement"]
+        if h == "agy":
+            assert body["approver_output"] == OUTPUT
+            assert body["worker"]["tool_input"]["Path"] == body["target_path"]
+        if h == "claude":
+            assert body["worker"]["tool_input"]["file_path"] == body["target_path"]
         assert rpc("wait_event", edge_id=b, timeout=0, after_event_id=wake["event_id"])[
             "timed_out"
         ]
@@ -220,6 +232,8 @@ def _check_request(rpc, sup, h, other, owner, *, covered):
             assert pending["approver_output"] == OUTPUT
             assert not rpc(method, edge_id=a)["pending_approvals"]
     rid = str(req["request_id"])
+    if not wake["timed_out"]:
+        assert body["request_id"] == rid
 
     def answer(binding, ok, decision="accept"):
         return rpc(

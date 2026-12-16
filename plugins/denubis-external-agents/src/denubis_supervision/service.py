@@ -10,7 +10,6 @@ import inspect
 import json
 import logging
 import os
-import re
 import secrets
 import shutil
 import subprocess
@@ -64,6 +63,14 @@ from denubis_supervision.tmux import (
     TmuxPaneGone,
     validate_spawn_args,
 )
+from denubis_supervision.wake import (
+    ERROR_WAKE_KINDS,
+    PERMISSION_KINDS,
+    format_wake_pointer,
+    grant_fields,
+    listing_request,
+    permission_details,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -71,7 +78,6 @@ if TYPE_CHECKING:
 
 _BASE32_ALPHABET = "abcdefghijklmnopqrstuvwxyz234567"
 _LOGGER = logging.getLogger(__name__)
-_SAFE_TOKEN_RE = re.compile(r"^[A-Za-z0-9_.:@%-]+$")
 _REVIEW_ONLY_TOOLS = frozenset(
     {"supervision_return", "record_return", "record_event", "register_presence"}
 )
@@ -166,42 +172,11 @@ def generate_address() -> str:
 
 
 def _pointer_kind(event: Mapping[str, Any]) -> str:
-    if event["kind"] == "error" and event["producer_key"].startswith("lost_sight:"):
-        return "lost_sight"
+    if event["kind"] == "error":
+        prefix, separator, _ = event["producer_key"].partition(":")
+        if separator and prefix in ERROR_WAKE_KINDS:
+            return prefix
     return str(event["kind"])
-
-
-def format_wake_pointer(
-    *,
-    event_id: str,
-    edge_id: str,
-    kind: str,
-    turn_id: str | None = None,
-    siblings_waiting: int = 0,
-) -> str:
-    """Format a fixed, prose-free wake pointer (AC-10)."""
-    for name, value in (
-        ("event_id", event_id),
-        ("edge_id", edge_id),
-        ("kind", kind),
-    ):
-        if not value or not _SAFE_TOKEN_RE.fullmatch(value):
-            raise ValueError(f"unsafe wake pointer token for {name}: {value!r}")
-    if kind != "lost_sight" and kind not in schema.EVENT_KINDS:
-        raise ValueError(f"unknown event kind: {kind!r}")
-    parts = [
-        "[supervision]",
-        f"event={event_id}",
-        f"edge={edge_id}",
-        f"kind={kind}",
-    ]
-    if turn_id is not None and not (kind == "stop" and turn_id == ""):
-        if not _SAFE_TOKEN_RE.fullmatch(turn_id):
-            raise ValueError(f"unsafe wake pointer token for turn_id: {turn_id!r}")
-        parts.append(f"turn={turn_id}")
-    if siblings_waiting:
-        parts.append(f"siblings_waiting={siblings_waiting:d}")
-    return " ".join(parts)
 
 
 def _stop_key(event: Mapping[str, Any]) -> tuple[str, str, str] | None:
@@ -1846,18 +1821,6 @@ def _grant_status(grants: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
-def _request_summary(req: dict[str, Any], harness: str) -> Any:
-    return (
-        {
-            key: req[key]
-            for key in ("tool_name", "tool_args", "rewritten_args", "target_path")
-            if key in req
-        }
-        if harness in {"agy", "claude"}
-        else req.get("command") or req.get("tool_name") or req.get("method")
-    )
-
-
 def _match_descriptions(
     requests: list[dict[str, Any]], events: list[dict[str, Any]], session: str
 ) -> None:
@@ -1885,33 +1848,13 @@ def _match_descriptions(
         requests[0]["description"] = description
 
 
-_CODEX_SHOWN = ("description", "thread_id", "lineage", "target_paths")
-
-
-def _describe_request(
+def _request_answer(
     req: dict[str, Any], grants: list[dict[str, Any]], harness: str
 ) -> dict[str, Any]:
-    result = {
-        "request_id": req["request_id"],
-        "summary": _request_summary(req, harness),
-        "age_seconds": req.get("age_seconds"),
-        "can_answer": False,
-    }
-    if harness == "codex":
-        result.update({key: req[key] for key in _CODEX_SHOWN if key in req})
-        if req.get("not_visible"):
-            return dict(result, reason=req["not_visible"])
-        if req.get("escalate_to_human"):
-            return dict(result, reason="pass to human")
-    if harness == "agy" and "approver_output" in req:
-        result["approver_output"] = req["approver_output"]
-    return result | _grant_answer(req, grants, harness)
-
-
-def _grant_answer(
-    req: dict[str, Any], grants: list[dict[str, Any]], harness: str
-) -> dict[str, Any]:
-    """Say whether a grant covers the request, or the strongest reason not."""
+    if req.get("not_visible"):
+        return {"can_answer": False, "reason": req["not_visible"]}
+    if req.get("escalate_to_human"):
+        return {"can_answer": False, "reason": "pass to human"}
     reasons = set()
     for grant in grants:
         if reason := _inactive_reason(grant):
@@ -1935,7 +1878,7 @@ def _grant_answer(
         (r for r in ("outside rails", "expired", "revoked") if r in reasons),
         "no mandate",
     )
-    return {"reason": reason}
+    return {"can_answer": False, "reason": reason}
 
 
 def _mandate_covers_path(
@@ -2190,13 +2133,11 @@ class SupervisionService:
 
     def _resolve_push_target(
         self, stored: Mapping[str, Any]
-    ) -> tuple[str, str, dict[str, Any]] | None:
-        wake_pointer = stored.get("wake_pointer")
+    ) -> tuple[str, dict[str, Any]] | None:
         edge_id = stored.get("edge_id")
         event_id = str(stored.get("event_id") or "")
         if (
-            not wake_pointer
-            or not edge_id
+            not edge_id
             or not event_id
             or stored.get("deduplicated")
             or stored.get("delivered_to_supervisor_at") is not None
@@ -2217,34 +2158,36 @@ class SupervisionService:
             return None
         if not self._has_push_wake_endpoint(sup_presence) or sup_presence is None:
             return None
-        return event_id, str(wake_pointer), sup_presence
+        return event_id, sup_presence
+
+    def _reminder_edge_active(self, edge_id: str) -> bool:
+        edge = self.store.get_edge(edge_id)
+        return edge is not None and edge["retired_at"] is None
 
     def _push_wake_for_event(self, stored: Mapping[str, Any]) -> bool:
         """Atomically deliver one push wake; claims event only on ack."""
         target = self._resolve_push_target(stored)
         if target is None:
             return False
-        event_id, wake_pointer, sup_presence = target
+        event_id, sup_presence = target
         sup_presence_id = str(sup_presence["presence_id"])
         with self._wake_lock:
             if event_id in self._wake_in_flight or (
                 (
                     _stop_key(stored)
-                    or _pointer_kind(stored) in {"permission_request", "lost_sight"}
+                    or _pointer_kind(stored)
+                    in ERROR_WAKE_KINDS | {"permission_request"}
                 )
                 and not self.store.wake_pending(event_id)
             ):
                 return False
             self._wake_in_flight.add(event_id)
         try:
-            if stored["kind"] in _WAIT_EVENT_KINDS:
-                wake_pointer = format_wake_pointer(
-                    event_id=event_id,
-                    edge_id=str(stored["edge_id"]),
-                    kind=_pointer_kind(stored),
-                    turn_id=stored.get("vendor_turn_id"),
-                    siblings_waiting=self._siblings_waiting(str(stored["edge_id"])),
-                )
+            wake_pointer = self._event_wake(stored)
+            if _pointer_kind(stored) == "hold_ended" and not self._reminder_edge_active(
+                stored["edge_id"]
+            ):
+                return False
             sup_adapter = self.adapters[str(sup_presence["harness"])]
             try:
                 res = sup_adapter.wake(sup_presence, pointer=wake_pointer)
@@ -3414,9 +3357,14 @@ class SupervisionService:
         payload_json: dict[str, Any] | None = None,
         schedule_wake: bool = True,
     ) -> dict[str, Any]:
-        """Record a deduplicated event and return a prose-free wake pointer."""
+        """Record a deduplicated event and return its wake message."""
         if producer_key.startswith(
-            ("bound-review:", "pane_gone:", "offer:", "lost_sight:")
+            (
+                "bound-review:",
+                "pane_gone:",
+                "offer:",
+                *(kind + ":" for kind in ERROR_WAKE_KINDS),
+            )
         ):
             raise ProtocolError(ErrorCode.REFUSED, "reserved review event producer key")
         if kind not in schema.EVENT_KINDS:
@@ -3431,7 +3379,7 @@ class SupervisionService:
                 ErrorCode.INVALID_REQUEST,
                 "presence_id could not be resolved from hook payload",
             )
-        return self._record_resolved_event(
+        stored = self._record_resolved_event(
             producer_key=producer_key,
             kind=kind,
             resolved_presence=resolved_presence,
@@ -3440,6 +3388,10 @@ class SupervisionService:
             payload_json=payload_json,
             schedule_wake=schedule_wake,
         )
+
+        if stored.get("edge_id") is not None:
+            stored["wake_pointer"] = self._event_wake(stored, siblings=False)
+        return stored
 
     def _permission_lock(self, pid: str) -> threading.Lock:
         with self._binding_guard:
@@ -3565,13 +3517,6 @@ class SupervisionService:
         if silent:
             return stored
         resolved_edge = stored.get("edge_id")
-        if resolved_edge is not None:
-            stored["wake_pointer"] = format_wake_pointer(
-                event_id=str(stored["event_id"]),
-                edge_id=str(resolved_edge),
-                kind=_pointer_kind(stored),
-                turn_id=stored.get("vendor_turn_id"),
-            )
         self._post_record_event_side_effects(
             stored,
             kind=kind,
@@ -3582,6 +3527,107 @@ class SupervisionService:
         )
         return stored
 
+    def _event_wake(self, event: Mapping[str, Any], *, siblings: bool = True) -> str:
+        edge_id = str(event["edge_id"])
+        kind = _pointer_kind(event)
+        render = partial(
+            format_wake_pointer,
+            event_id=str(event["event_id"]),
+            edge_id=edge_id,
+            kind=kind,
+            turn_id=event.get("vendor_turn_id"),
+            siblings_waiting=self._siblings_waiting(edge_id) if siblings else 0,
+        )
+        if kind in PERMISSION_KINDS:
+            try:
+                return render(request=self._permission_details(event, edge_id))
+            except Exception:
+                _LOGGER.exception(
+                    "Permission details unavailable for %s", event["event_id"]
+                )
+        return render()
+
+    def _cached_offer(
+        self, worker: dict[str, Any], edge_id: str, producer_key: str
+    ) -> dict[str, Any] | None:
+        """Use only watcher memory, matching the same typed identity as publication."""
+        recorded = getattr(self.adapters.get("codex"), "recorded_requests", None)
+        if recorded:
+            for req in recorded(worker):
+                if self._offer_key(worker, req, edge_id) == producer_key:
+                    return req
+        return None
+
+    def _claude_hold_status(
+        self, request_id: str, pane: str, *, reminder: bool
+    ) -> dict[str, Any]:
+        # The original wake may still be queued when its hold ends.
+        coordinator = self.permission_coordinator
+        held = coordinator.get(request_id) if coordinator else None
+        if reminder or (held and held.state == "expired"):
+            return {
+                "can_answer": False,
+                "reason": (
+                    "Claude hold ended. Remote approval is unavailable. "
+                    "Ask the human to answer in the pane."
+                ),
+                "pane": pane,
+            }
+        if not held or held.state != "pending":
+            return {"can_answer": False, "reason": "no pending Claude hold"}
+        return {}
+
+    def _reminder_request(self, event: Mapping[str, Any]) -> dict[str, Any]:
+        """The original event owns the tool input, including large edits."""
+        key = event["producer_key"].removeprefix("hold_ended:")
+        source = self.store.get_event_by_producer_key(key)
+        reference = event["payload_json"]
+        if (
+            source
+            and source["payload_json"].get("request_id") == reference["request_id"]
+        ):
+            return source["payload_json"]
+        return reference
+
+    def _permission_details(
+        self, event: Mapping[str, Any], edge_id: str
+    ) -> dict[str, Any]:
+        reminder = _pointer_kind(event) == "hold_ended"
+        req = self._reminder_request(event) if reminder else event["payload_json"]
+        worker = self.store.get_presence(event["presence_id"])
+        if not worker or req.get("request_id") is None:
+            return permission_details(
+                req, {"can_answer": False, "reason": "no pending request id"}
+            )
+        harness = worker["harness"]
+        if harness == "codex":
+            if not event["producer_key"].startswith("offer:"):
+                return permission_details(
+                    req, {"can_answer": False, "reason": "hook evidence only"}
+                )
+            current = self._cached_offer(worker, edge_id, event["producer_key"])
+            [req] = self._with_descriptions(
+                {"edge_id": edge_id}, worker, [current or req]
+            )
+            if current is None:
+                return permission_details(
+                    req, {"can_answer": False, "reason": "request no longer visible"}
+                )
+        grants = self.store.list_active_approval_mandates_for_edge(
+            edge_id, include_revoked=True
+        )
+        answer = _request_answer(req, grants, harness)
+        if answer["can_answer"]:
+            grant = next(g for g in grants if g["mandate_id"] == answer["mandate_id"])
+            answer.update(grant_fields(grant))
+        if harness == "claude":
+            answer.update(
+                self._claude_hold_status(
+                    req["request_id"], worker["tmux_pane"], reminder=reminder
+                )
+            )
+        return permission_details(req, answer)
+
     def _pop_pending_wake_pointer(self, supervisor_presence_id: str) -> str | None:
         with self._wake_lock:
             in_flight = tuple(self._wake_in_flight)
@@ -3590,13 +3636,7 @@ class SupervisionService:
             )
         if undelivered is None or undelivered.get("edge_id") is None:
             return None
-        return format_wake_pointer(
-            event_id=str(undelivered["event_id"]),
-            edge_id=str(undelivered["edge_id"]),
-            kind=_pointer_kind(undelivered),
-            turn_id=undelivered.get("vendor_turn_id"),
-            siblings_waiting=self._siblings_waiting(str(undelivered["edge_id"])),
-        )
+        return self._event_wake(undelivered)
 
     def _post_record_event_side_effects(
         self,
@@ -3664,7 +3704,8 @@ class SupervisionService:
                     matched = self._find_matching_wait_event(edge_id, after_event_id)
                     edge = self.store.get_edge(edge_id)
                     if edge is None or (
-                        edge["retired_at"] is not None and matched is None
+                        edge["retired_at"] is not None
+                        and (matched is None or _pointer_kind(matched) == "hold_ended")
                     ):
                         raise ProtocolError(
                             ErrorCode.EDGE_EXPIRED, f"edge expired: {edge_id}"
@@ -3686,13 +3727,7 @@ class SupervisionService:
             "edge_id": edge_id,
             "kind": kind,
             "vendor_turn_id": turn_id,
-            "wake_pointer": format_wake_pointer(
-                event_id=event_id,
-                edge_id=edge_id,
-                kind=kind,
-                turn_id=turn_id,
-                siblings_waiting=self._siblings_waiting(edge_id),
-            ),
+            "wake_pointer": self._event_wake(matched),
         }
 
     def check_mcp_permission(
@@ -4311,6 +4346,18 @@ class SupervisionService:
             request_id=request_id,
             hold_timeout=hold_timeout,
         )
+        if (
+            presence["harness"] == "claude"
+            and self.permission_coordinator.expire(request_id)
+            and self._reminder_edge_active(resolved_edge)
+        ):
+            self._record_resolved_event(
+                producer_key=f"hold_ended:{producer_key}",
+                kind="error",
+                resolved_presence=resolved_presence,
+                edge_id=resolved_edge,
+                payload_json={"request_id": request_id},
+            )
         return {
             "held": True,
             "request_id": request_id,
@@ -4695,11 +4742,6 @@ class SupervisionService:
         for error in cleanup_errors:
             _LOGGER.warning("bound review %s cleanup: %s", edge_id, error)
         if created and wake:
-            event["wake_pointer"] = format_wake_pointer(
-                event_id=event_id,
-                edge_id=edge_id,
-                kind=event["kind"],
-            )
             self._push_wake_for_event(event)
         return cleanup_errors
 
@@ -5502,7 +5544,10 @@ class SupervisionService:
             return dict(
                 row,
                 state="waiting",
-                requests=[_describe_request(req, grants, harness) for req in pending],
+                requests=[
+                    listing_request(req, _request_answer(req, grants, harness), harness)
+                    for req in pending
+                ],
             )
         return (
             row
@@ -5634,6 +5679,9 @@ class SupervisionService:
             result["review_result"] = dict(stored_review)
         if edge.get("retired_at") is None:
             result.update(self._query_live_supervisee(edge))
+            grants = self.store.list_active_approval_mandates_for_edge(edge_id)
+            if grants:
+                result["approval_mandates"] = [grant_fields(g) for g in grants]
         return result
 
     def _handle_tail_edge(self, params: dict[str, Any]) -> dict[str, Any]:

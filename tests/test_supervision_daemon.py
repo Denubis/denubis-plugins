@@ -1440,10 +1440,17 @@ def test_wait_event_blocks_until_worker_event_and_times_out_cleanly(
         res1 = json.loads(raw_out)["result"]
         assert res1["timed_out"] is False and res1["kind"] == "permission_request"
         assert res1["edge_id"] == edge_id and res1["vendor_turn_id"] == "turn-perm-1"
-        assert res1["wake_pointer"] == (
+        header, body = res1["wake_pointer"].split(" request=", 1)
+        assert header == (
             f"[supervision] event={res1['event_id']} edge={edge_id} "
             "kind=permission_request turn=turn-perm-1"
         )
+
+        assert json.loads(body) == {
+            "can_answer": False,
+            "reason": "no pending request id",
+            "worker": {"tool_name": None},
+        }
 
         # 3. Subsequent wait with after_event_id blocks until next stop event
         first_event_id = str(res1["event_id"])

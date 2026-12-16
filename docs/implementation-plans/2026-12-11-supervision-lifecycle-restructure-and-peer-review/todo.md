@@ -10,6 +10,7 @@ Order and roles: "Current state and order of work" in the index.
 - [ ] **Step A, outcome 9** ([outcome-9](outcome-9-one-exchange-critical-supervision.md))
   - [x] Acceptance gate, prompt-relevance rule and red flags drafted in the skill.
   - [ ] Codex worker: permission wake carries the request; skill and README loop text.
+  - [ ] Same worker, second task: one reminder when a Claude request outlives its hold.
   - [ ] Coordinator: acceptance gate on the diff; fresh Opus checker.
   - [ ] Coordinator: decision record for both rulings, 0.27.0 metadata, combined and live
     checks.

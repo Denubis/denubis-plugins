@@ -48,6 +48,13 @@ is kept by requirement 2.
    `inspect`. Outcome 8 extends it.
 8. The skill, its references and the README describe the one-call loop. The skill's
    acceptance gate, prompt-relevance rule and red flags (coordinator's draft) are kept.
+9. A Claude worker's request still unanswered when its 280-second hold ends gets one
+   reminder wake, and never a second. It says the hold has ended, so `approve` can no
+   longer answer it, and names the pane where the human can. An answered, withdrawn or
+   cleared request gets none, and neither does a request whose edge has retired. A
+   missed request sat from 22:14 on 2026-12-16 until 07:24. Brian: "just one ping since
+   there's also  me just going to bed and the supervisor may be blocked, but... sure, one
+   ping?" (`sed -n '2724p' /home/brian/.claude/projects/-home-brian-people-Brian-brian-ed3d-plugins/e81260cb-320a-4fd6-8587-88e19943848f.jsonl`).
 
 ## Verification
 
@@ -59,8 +66,3 @@ is kept by requirement 2.
   `inspect`. Failure signal: any `inspect` between the wake and the answer.
 - permission-queue's suite against this tree: all pass.
 - The acceptance gate by the coordinator, then one fresh checker.
-
-## Known gap, not in scope
-
-A Claude worker's request is held for 280 seconds. After that the supervisor gets no
-reminder, so a missed request waits for the human (observed 2026-12-16, 22:14 to 07:24).

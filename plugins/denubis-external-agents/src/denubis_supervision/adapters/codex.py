@@ -2267,7 +2267,9 @@ class CodexAdapter:
         endpoint = presence.get("endpoint_addr")
         watcher = self._get_live_watcher(endpoint) if endpoint else None
         return (
-            watcher.list_pending(presence.get("vendor_session_id")) if watcher else []
+            watcher.list_pending(presence.get("vendor_session_id"), details=True)
+            if watcher
+            else []
         )
 
     def pending_approvals(
@@ -2475,7 +2477,7 @@ class CodexAdapter:
             sock.close()
 
     def wake(self, presence: dict[str, Any], *, pointer: str) -> AdapterResult:
-        """Wake an idle Codex supervisor using a fixed, prose-free pointer."""
+        """Wake an idle Codex supervisor with the supervision message."""
         return self.send(
             presence,
             dispatch_id="wake",

@@ -1912,3 +1912,43 @@ def test_listing_does_not_retarget_watcher(fake_server: FakeCodexAppServer) -> N
         assert not [e for e in events if e.get("thread_id") == "other"]
     finally:
         adapter.close_watchers()
+
+
+def test_codex_push_carries_unanswerable_hook(fake_server: FakeCodexAppServer) -> None:
+    fake_server.threads["rpc-thread"] = {
+        "id": "rpc-thread",
+        "status": {"type": "idle"},
+        "turns": [],
+        "hasRollout": False,
+    }
+    adapter = CodexAdapter()
+    service = SupervisionService(
+        InMemoryStore(),
+        tmux=FakeTmux(100, {"%1": ("@1", 201), "%2": ("@1", 202)}),
+        adapters={"codex": adapter},
+        sync_push_wake=True,
+    )
+    edge, supervisor = _bind_codex_rpc_edge(service, fake_server, codex_supervisor=True)
+    try:
+        service.record_event(
+            producer_key="hook-only",
+            kind="permission_request",
+            presence_id=edge["supervisee_presence_id"],
+            edge_id=edge["edge_id"],
+            payload_json={
+                "tool_name": "Bash",
+                "reason": "covered",
+                "tool_input": {"can_answer": True, "mandate_id": "fake"},
+                "last_assistant_message": "private",
+            },
+        )
+        [call] = [m for m in fake_server.received if m.get("method") == "turn/start"]
+        text = call["params"]["input"][0]["text"]
+        assert "private" not in text
+        body = json.loads(text.split(" request=", 1)[1])
+        assert body["worker"]["reason"] == "covered"
+        assert body["worker"]["tool_input"]["mandate_id"] == "fake"
+        assert not body["can_answer"] and body["reason"] != "covered"
+        assert "mandate_id" not in body
+    finally:
+        assert adapter.retire(supervisor, kill_pane=False).ok

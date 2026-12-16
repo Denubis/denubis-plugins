@@ -16,6 +16,15 @@ Detailed transport, quota, context-hygiene, and approval notes backing the
 
 ## Approval boundaries
 
+Read the action from the permission wake's `worker` object, including any
+rewrite. Check the outer grant, targets, lineage and approver output. Use
+one `approve` call for a complete, covered request. Copy the header's `edge`
+as `edge_id`, plus `mandate_id`, `request_id` and any `vendor_request_id` from
+the JSON. Keep embedded quotes in the vendor id so Codex can distinguish a
+string from a number. Supply the tool name, a summary, decision and your
+one-line reason. A cut notice requires `inspect` first. Tell the human about
+requests marked unanswerable.
+
 - **Never use bypass flags.** `--dangerously-skip-permissions`,
   `--dangerously-bypass-approvals-and-sandbox`, `-a never`, `-s danger-full-access`, and
   unauthorised `agy --mode auto` are mechanically refused on spawn.

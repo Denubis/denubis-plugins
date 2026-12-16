@@ -8,6 +8,7 @@ from the supervised worker; any other thread's request goes to the human.
 
 from __future__ import annotations
 
+import json
 import socket
 import time
 from datetime import UTC, datetime, timedelta
@@ -586,3 +587,34 @@ def test_helper_request_hidden_by_a_reconnect_is_left_to_the_pane(
         _eventually(lambda: not case.pending())
     time.sleep(0.2)
     case.check(edge, 1)
+
+
+def test_helper_approved_from_push_alone(store, edge, fake_server, *, request):
+    case = _helper_case(store, edge, fake_server)
+    request.addfinalizer(case.adapter.close_watchers)
+    _grant(store, edge)
+    msg = _command(5, "child", "/tmp")
+    msg["id"] = "5"
+    msg["params"]["reason"] = "check the directory"
+    fake_server.push_to_subscribers("first", msg)
+    _eventually(lambda: case.sent)
+    [wake] = case.sent
+    header, payload = wake.split(" request=", 1)
+    body = json.loads(payload)
+    assert body["lineage"] == "helper" and body["thread_id"] == "child"
+    assert body["worker"]["reason"] == "check the directory"
+    assert body["can_answer"] and body["reason"] == "covered"
+    case.rpc(
+        "record_approval",
+        edge_id=header.split(" edge=")[1].split()[0],
+        mandate_id=body["mandate_id"],
+        request_id=body["request_id"],
+        vendor_request_id=body["vendor_request_id"],
+        decision="accept",
+        tool_name=body["worker"]["tool_name"],
+        request_summary=body["worker"]["command"],
+        one_line_reason="checks the task directory",
+    )
+    assert fake_server.client_responses == [
+        {"id": "5", "result": {"decision": "accept"}}
+    ]

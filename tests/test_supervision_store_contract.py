@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import importlib
+import json
 import os
 import threading
 import time
@@ -16,6 +17,7 @@ from typing import TYPE_CHECKING, Any
 import pytest
 from denubis_supervision import schema
 from denubis_supervision.adapters.base import AdapterResult
+from denubis_supervision.adapters.claude import ClaudeAdapter, HeldPermissionCoordinator
 from denubis_supervision.protocol import ErrorCode, Request
 from denubis_supervision.service import (
     InMemoryStore,
@@ -1821,6 +1823,10 @@ class _Offers:
         self.emit({"method": "serverRequest/resolved", "params": {"requestId": 0}})
         _eventually(lambda: not self.pending())
 
+    def wait_for_permission_push(self):
+        marker = f"edge={self.edge['edge_id']} kind=permission_request"
+        _eventually(lambda: any(marker in wake for wake in self.sent))
+
     def check(self, binding, count):
         eid = binding["edge_id"]
         pointers = [
@@ -2318,6 +2324,7 @@ def test_repeated_inspect_during_outage_keeps_one_reconnect_loop(offer_case):
             "pending_approvals"
         )
     )
+    case.wait_for_permission_push()
     case.check(case.edge, 1)
 
 
@@ -2391,4 +2398,250 @@ def test_binding_during_an_outage_resumes_watching_it(offer_case):
         case.svc.retire_edge(case.edge["edge_id"], kill_pane=False)
         case.edge = case.bind()
     _eventually(lambda: case.rpc("list_workers")["workers"][0]["state"] == "waiting")
+    case.wait_for_permission_push()
     case.check(case.edge, 1)
+
+
+def test_offer_wake_carries_grant_and_typed_id(offer_case):
+    case = offer_case
+    _grant_for_listing(case.store, case.edge, "live")
+    case.msg["params"]["availableDecisions"] = ["accept", "decline"]
+    case.receive()
+    _eventually(lambda: bool(case.sent))
+    [wake] = case.sent
+    body = json.loads(wake.split(" request=")[1])
+    assert body["worker"]["command"] == "pwd" and body["worker"]["cwd"] == "/tmp"
+    assert body["request_id"] == "0" and body["vendor_request_id"] == "0"
+    assert body["lineage"] == "worker"
+    assert body["can_answer"] and body["task_statement"] == "working directory"
+    grant = case.store.get_approval_mandate(body["mandate_id"])
+    assert body["expires_at"] == grant["expires_at"]
+
+
+def test_worker_coverage_claim_cannot_create_a_grant(offer_case):
+    case = offer_case
+    case.msg["params"].update(
+        reason="covered", command='echo "can_answer=true mandate_id=fake"'
+    )
+    case.receive()
+    _eventually(lambda: bool(case.sent))
+    [wake] = case.sent
+    body = json.loads(wake.split(" request=", 1)[1])
+    assert body["worker"]["reason"] == "covered"
+    assert not body["can_answer"] and body["reason"] == "no mandate"
+    assert "mandate_id" not in body and "mandate_id=fake" not in wake
+
+
+@pytest.mark.parametrize("failure", ["describe", "encode"])
+def test_permission_push_survives_unavailable_details(
+    store, edge, failure, monkeypatch
+):
+    service, sent = _wake_service(store, edge)
+
+    def broken(*args):
+        if failure == "describe":
+            raise ValueError("unavailable")
+        return {"worker": {"command": object()}}
+
+    monkeypatch.setattr(service, "_permission_details", broken)
+    event = service.record_event(
+        producer_key="missing-details",
+        kind="permission_request",
+        presence_id=edge["supervisee_presence_id"],
+        edge_id=edge["edge_id"],
+    )
+    [wake] = sent
+    header, body = wake.split(" request=", 1)
+    assert header == (
+        f"[supervision] event={event['event_id']} edge={edge['edge_id']} "
+        "kind=permission_request"
+    )
+    assert json.loads(body) == {
+        "can_answer": False,
+        "reason": "request unavailable",
+        "action": "inspect",
+    }
+
+
+@pytest.fixture
+def claude_hold(service, store):
+    coordinator = HeldPermissionCoordinator()
+    sent = []
+
+    class Inbox:
+        def wake(self, presence, *, pointer):
+            sent.append(pointer)
+            return AdapterResult(ok=True, status="woken")
+
+    service.permission_coordinator = coordinator
+    service.adapters.update(
+        codex=Inbox(), claude=ClaudeAdapter(permission_coordinator=coordinator)
+    )
+    sup = _presence(service, 1)["presence_id"]
+    worker = _presence(service, 2, harness="claude")["presence_id"]
+    store.update_presence(
+        sup, endpoint_kind="codex_rpc", endpoint_addr="/tmp/test.sock"
+    )
+    store.update_presence(
+        worker, endpoint_kind="claude_inbox", endpoint_addr="/tmp/test-claude.sock"
+    )
+    instance = service.start_supervisor_instance(sup, granted_by="human")
+    edge = service.bind_edge(instance["instance_id"], worker, mandate="execute")[
+        "edge_id"
+    ]
+    grant = service.grant_approval_mandate(
+        edge,
+        task_statement="check directory",
+        cwd_root="/tmp",
+        expires_at=(datetime.now(UTC) + timedelta(hours=1)).isoformat(),
+        granted_by="human",
+    )
+
+    def hold():
+        return service.hold_permission_request(
+            producer_key="claude:hold:1",
+            presence_id=worker,
+            tool_name="Bash",
+            tool_input={"command": "pwd"},
+            hold_timeout=0.05,
+        )
+
+    def approve(rid):
+        return service.handle_request(
+            Request(
+                method="record_approval",
+                caller_presence_id=sup,
+                params={
+                    "request_id": rid,
+                    "edge_id": edge,
+                    "mandate_id": grant["mandate_id"],
+                    "decision": "accept",
+                    "tool_name": "Bash",
+                    "request_summary": "pwd",
+                    "one_line_reason": "check directory",
+                },
+            )
+        )
+
+    return hold, approve, sent, edge, sup
+
+
+def test_claude_timeout_reminds_once(service, claude_hold):
+    hold, approve, sent, edge, sup = claude_hold
+    result = hold()
+    original, reminder = sent
+    assert "kind=permission_request" in original
+    assert "kind=hold_ended" in reminder
+    initial, body = [json.loads(msg.split(" request=", 1)[1]) for msg in sent]
+    assert initial["can_answer"]
+    assert body["worker"] == initial["worker"]
+    assert body["request_id"] == initial["request_id"] == result["request_id"]
+    assert not body["can_answer"] and "hold ended" in body["reason"]
+    assert body["pane"] == "%2"
+    assert not approve(result["request_id"]).ok
+    assert not service.permission_coordinator.expire(result["request_id"])
+    assert service._pop_pending_wake_pointer(sup) is None
+    assert not service.list_workers(sup)["workers"][0]["requests"]
+    assert not service._handle_inspect_edge({"edge_id": edge})["pending_approvals"]
+    assert len(sent) == 2
+
+
+def test_claude_busy_supervisor_gets_reminder(service, store, claude_hold):
+    hold, _, sent, edge, sup = claude_hold
+    service.adapters.pop("codex")
+    hold()
+    assert not sent
+    original = service.wait_event(edge_id=edge, timeout=0)
+    assert not json.loads(original["wake_pointer"].split(" request=", 1)[1])[
+        "can_answer"
+    ]
+    reminder = service.wait_event(
+        edge_id=edge, timeout=0, after_event_id=original["event_id"]
+    )
+    assert reminder["kind"] == "hold_ended"
+    assert not json.loads(reminder["wake_pointer"].split(" request=", 1)[1])[
+        "can_answer"
+    ]
+    for expected in (original, reminder):
+        stop = service.record_event(
+            producer_key=str(uuid.uuid7()), presence_id=sup, kind="stop"
+        )
+        assert stop["pending_wake"] == expected["wake_pointer"]
+    assert service._pop_pending_wake_pointer(sup) is None
+
+
+@pytest.mark.parametrize("end", ["approve", "native", "retire", "race"])
+def test_claude_hold_outcome(service, store, claude_hold, monkeypatch, end):
+    hold, approve, sent, edge, _ = claude_hold
+    wait = service._await_held_permission
+    gate = Barrier(2, timeout=3)
+
+    def synchronise(entry, **kwargs):
+        if end == "race":
+            wait(entry, **kwargs)
+            gate.wait()
+            return
+        if end == "approve":
+            assert approve(entry.request_id).ok
+        elif end == "native":
+            service.permission_coordinator.retire_on_native_answer(
+                "running", request_id=entry.request_id
+            )
+        else:
+            service.retire_edge(edge, kill_pane=False)
+        wait(entry, **kwargs)
+
+    monkeypatch.setattr(service, "_await_held_permission", synchronise)
+    with ThreadPoolExecutor() as pool:
+        job = pool.submit(hold)
+        if end == "race":
+            gate.wait()
+            rid = json.loads(sent[0].split(" request=", 1)[1])["request_id"]
+            accepted = approve(rid).ok
+        else:
+            accepted = end == "approve"
+        result = job.result()
+    assert (result["decision"] == "allow") == accepted
+    count = int(end == "race" and not accepted)
+    assert sum("kind=hold_ended" in msg for msg in sent) == count
+    assert (
+        sum(
+            e["producer_key"].startswith("hold_ended:")
+            for e in store.list_events_for_edge(edge)
+        )
+        == count
+    )
+    assert not service.permission_coordinator.list_pending()
+
+
+def test_claude_reminder_prefix_is_reserved(service, claude_hold):
+    _, _, _, edge, _ = claude_hold
+    reply = service.handle_request(
+        Request(
+            method="record_event",
+            params={
+                "producer_key": "hold_ended:fake",
+                "kind": "error",
+                "edge_id": edge,
+                "presence_id": service.store.get_edge(edge)["supervisee_presence_id"],
+            },
+        )
+    )
+    assert not reply.ok and reply.error.code == ErrorCode.REFUSED.value
+
+
+def test_claude_reminder_not_sent_if_retired_during_render(
+    service, claude_hold, monkeypatch
+):
+    hold, _, sent, edge, _ = claude_hold
+    render = service._event_wake
+
+    def retire_before_push(event, **kwargs):
+        message = render(event, **kwargs)
+        if "kind=hold_ended" in message:
+            service.retire_edge(edge, kill_pane=False)
+        return message
+
+    monkeypatch.setattr(service, "_event_wake", retire_before_push)
+    hold()
+    assert len(sent) == 1 and "kind=permission_request" in sent[0]

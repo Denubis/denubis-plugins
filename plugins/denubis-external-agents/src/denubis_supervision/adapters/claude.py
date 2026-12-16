@@ -297,6 +297,16 @@ class HeldPermissionCoordinator:
             entry.resolved.set()
             return entry
 
+    def expire(self, request_id: str) -> bool:
+        """Only the caller ending a still-pending hold may publish a reminder."""
+        with self._lock:
+            entry = self._requests.get(request_id)
+            if entry is None or entry.state != "pending":
+                return False
+            entry.state = "expired"
+            entry.resolved.set()
+            return True
+
     def retire_on_native_answer(
         self,
         claude_state: str | Mapping[str, Any],
