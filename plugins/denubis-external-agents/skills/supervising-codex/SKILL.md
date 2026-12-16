@@ -21,6 +21,12 @@ terminals (`capture-pane` is never exposed to models). When supervisor and worke
 same harness, describe the run as process separation, not an independent-model check;
 cross-model `review-pass` mechanically refuses same-harness runs.
 
+**Supervision is judgement, and approving prompts is its smallest part.** The supervisor
+keeps the work on the human's goal, the `todo` and `worklog` honest, and the codebase
+improving. A worker's "done" is a claim. Its tests can pass while the change is unfit:
+special cases piled up where one general rule was needed, or effort spent on a side
+problem. Work is accepted only through the [acceptance gate](#acceptance-gate-mandatory).
+
 **The supervisor is not a trusted party either.** Everything staged into a prompt is a
 claim for the worker to doubt and for reality to settle. See
 [verification-and-red-flags.md](references/verification-and-red-flags.md).
@@ -156,27 +162,55 @@ On every wake and before going idle, call `supervision_workers` (or
 counts other active edges of this instance with waiting permission requests, once
 per edge. Check all rows even when the count is absent.
 
-- For each waiting request, answer through `approve` if the grant covers it and
-  the task needs it. Otherwise tell the human immediately in chat which pane
+- For each waiting request, ask how the action serves the dispatched goal. Answer
+  through `approve` if the grant covers it and the task needs it. A safe command that
+  serves something else is a sign of drift: `decline` it and steer the worker back. Otherwise tell the human immediately in chat which pane
   needs which decision. Keep it outstanding and avoid workarounds while it is open.
 - Steering leaves the request open. List again after intervention to verify clearance.
   Report unreadable workers and inspect idle ones for a return or retirement.
 
 1. **Dispatch** (`send`) with one bounded task, explicit mandate, and acceptance checks.
+   Name the goal it serves, the plan and decision records that bind it, the `todo` and
+   `worklog` to maintain, and any refactor that belongs to the task.
 2. **Wait passively for push wake** (busy supervisors receive unclaimed wakes on `Stop`;
    idle supervisors receive push wakes automatically via `agentapi`, Claude inbox, or
    `codexw` RPC). Use `wait --once` only if `send` explicitly returned
    `wake_delivery: "manual_wait_required"`.
 3. **Record return** (`return`) and verify every load-bearing claim against the repository
-   (`grep -nF` for quotes, open cited paths, re-run checks).
+   (`grep -nF` for quotes, open cited paths, re-run checks). Then run the acceptance gate.
 4. **Record disposition** (`review`: `accepted`, `changes_requested`, or `halted`).
    Re-dispatching while an unreviewed return is pending is mechanically refused, and
-   `changes_requested` requires concrete mismatch evidence; on the 3rd valid rejection in
+   `changes_requested` requires concrete mismatch evidence, which a failed acceptance
+   question supplies; on the 3rd valid rejection in
    a lineage, the daemon durably sets `halted`, logs an open-question ticket in
    `.notes/project_open-questions.md`, and returns `escalation_notice` in the `review` response.
 5. **Hygiene & teardown.** Reset (`new`) or compact (`codex`/`agy`) before the next
    independent task. On `claude`, direct `compact` is refused (`context = "unknown"`);
    send a handover prompt and respawn with `new`. Call `retire` when finished.
+
+### Acceptance gate (mandatory)
+
+Before recording `accepted`, read the whole diff yourself, beside the goal, the plan and
+the decision records. Passing tests, hook exit codes and the worker's summary are inputs
+to this reading and never replace it. Accept only when every answer is yes:
+
+1. **Fit for purpose.** Does the result do what the human needs when used the way they
+   will use it? Exercise it through its real entry point, on real input.
+2. **Better code.** Is the change made in the place that owns the behaviour, as a general
+   rule? Look for hardcoded values, branches for one screen, file or case, copied logic,
+   dead scaffolding from earlier attempts, and patches stacked on patches. A refactor the
+   change needs is part of the change and is finished before acceptance.
+3. **On the goal.** Does each part of the diff serve the dispatched task? Several fixes
+   around one symptom, or growing machinery for a case nobody has seen, means the worker
+   is down a rabbit hole. Stop it and return to the goal.
+4. **Honest records.** Do the `todo` and `worklog` match the diff and the checks you ran,
+   with the next step, parked tangents and known gaps written down?
+
+For each no, record `changes_requested` with the file and line, the goal, plan item,
+decision or general rule it breaks, and what the code should do instead. Raise only flaws
+you can point to in the diff or its behaviour. If the same kind of flaw returns, stop and
+question the approach before sending another fix. In your report to the human, say what
+you read, what you exercised and what remains weak.
 
 ## Cross-model `review-pass`
 

@@ -57,6 +57,13 @@ in frozen snapshots are load-bearing; never edit them.
 
 - "The worker's self-review found nothing, so this is done." Self-review is input, not a
   gate; the verification pass still runs.
+- "The tests and hooks pass, so I'll accept it." Passing checks say nothing about whether
+  the code is general, finished or aimed at the goal. Read the diff and run the
+  acceptance gate in `SKILL.md`.
+- "It only special-cases this one screen, and we can generalise later." Leftover special
+  cases surface one at a time in later tasks. Have the refactor done before acceptance.
+- "I've answered every prompt, so the worker is supervised." Compare the recent work with
+  the goal and the `todo`, and steer it if they have parted.
 - "The pin is probably fine." Unresolved pins void claims. Open the file.
 - "I'll tidy the frozen snapshot." Frozen means byte-for-byte, forever.
 - "This decision is obvious, the worker can just pick." Record an adopted default or take

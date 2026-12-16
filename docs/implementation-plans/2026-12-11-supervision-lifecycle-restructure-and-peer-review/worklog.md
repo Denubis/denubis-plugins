@@ -1390,3 +1390,17 @@ source line that was read, and what it showed.
   longer wake its supervisor.
 - Not checked here: that migrations 2 and 3 are applied, and the `doctor` result (both
   as reported by that session).
+
+## 2026-12-17 — plan taken over; release 1 items closed
+
+- Brian closed the session that coordinated this plan and handed it to the session that
+  shipped 0.26.0 (`/home/brian/.claude/projects/-home-brian-people-Brian-brian-ed3d-plugins/e81260cb-320a-4fd6-8587-88e19943848f.jsonl`).
+- Checked on the live system: `schema_migrations` holds 1, 2 and 3 in schema `public`;
+  `supervision-ctl doctor` reports `ok: true`, version 0.26.0, no orphaned groups or
+  leftover sockets; the unit matches its template (`permission-queue-install-unit
+  --check`, exit 0). On the release commit the hook's full suite passed, the supervision
+  files with live cases gave 675 passed and no skips, and permission-queue gave 289
+  passed.
+- Release 1's rehearsal of `doctor` on copied rows was skipped, as Brian accepted in the
+  release go-ahead. Release 1's items are removed from `todo.md`.
+- Outcome 9 added; outcome 8 amended so that the wake carries the request.

@@ -3,6 +3,12 @@
 Part of [the plan](index.md). Draft for a separate release 1a, after release 1 is
 merged and verified live and before outcome 4 takes its wire baseline.
 
+> **Amended 2026-12-17.** The wake itself carries the request (outcome 9, on Brian's
+> words quoted there). Wherever this file says to leave `format_wake_pointer` or the wake
+> text "fixed and prose-free", add the approver's explanation to outcome 9's message
+> through its one formatter instead. "First read" means the wake. Locators at `1df9991c`
+> need re-checking against `main`.
+
 **Goal:** one wake for a delegated question. The first ordinary read shows the action,
 any rewrite and the approver’s own explanation together, or says why that explanation
 is unavailable. A consultation alone never makes a Codex prompt.

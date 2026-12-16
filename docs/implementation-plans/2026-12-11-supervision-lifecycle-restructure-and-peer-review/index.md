@@ -21,7 +21,8 @@
     [1](outcome-1-test-bedrock.md), [2](outcome-2-lifecycle-repair.md),
     [3](outcome-3-diagnostics-and-unit.md), [4](outcome-4-restructure.md),
     [5](outcome-5-review-transport.md), [6](outcome-6-external-peer-review-skill.md),
-    [7](outcome-7-question-zone-phone-repair.md);
+    [7](outcome-7-question-zone-phone-repair.md),
+    [8](outcome-8-approver-ask.md), [9](outcome-9-one-exchange-critical-supervision.md);
   - [todo.md](todo.md) for pending and blocked work;
   - [worklog.md](worklog.md) for completed work and evidence.
 - **How paths are written.** Paths are relative to the working root, with these
@@ -35,6 +36,37 @@
     `scripts/project_antigravity_plugin.py`.
   - **permission-queue paths** are named as such, and are relative to
     `/home/brian/people/Brian/permission-queue`.
+
+## Current state and order of work (2026-12-17)
+
+This section governs wherever the older text below differs from it.
+
+- **Shipped:** release 1 (outcomes 1–3), with Codex helper approvals, as
+  `denubis-external-agents` 0.26.0, `main` at `b41566db`.
+- **Order of the remaining work**, one implementer at a time:
+
+| Step | Outcome | Release | Branch | Starts after |
+|---|---|---|---|---|
+| A | [9](outcome-9-one-exchange-critical-supervision.md), one exchange per request and critical supervision | 0.27.0 | `supervision-critical-engagement` | Now |
+| B | [8](outcome-8-approver-ask.md), the approver's reason in the same message | Its own | `supervision-permission-ask` | A shipped, and Brian's review of the approver branch `codex-approver-report` |
+| C | [4](outcome-4-restructure.md), the code split | 2 | `supervision-restructure` | A shipped. If B still waits on Brian's review, C goes first |
+| D | [5](outcome-5-review-transport.md) then [6](outcome-6-external-peer-review-skill.md) | 3 | `external-peer-review` | C shipped |
+
+  Outcome 7 is built on `question-zone-phone-repair` and waits for Brian's phone check
+  and merge. It can land between any two steps.
+- **Roles.** Brian, 2026-12-17: "right, well, go... update the implementation plan and go
+  critically supervise codex doing the work please". One Codex worker implements, on
+  `gpt-6.3-astra` at `low` (his ruling of 2026-12-12 for this plan's Codex workers,
+  worklog). The coordinating session supervises, commits and owns this plan. Each
+  outcome still gets its fresh Opus checker.
+- **Acceptance of every outcome** goes through the acceptance gate in
+  `skills/supervising-codex/SKILL.md`: the coordinator reads the whole diff and answers
+  yes to fit for purpose, better code, on the goal, and honest records. No outcome adds
+  to `service.py` or `adapters/codex.py` what can live in a module of its own; step C
+  splits both.
+- **Where the plan lives.** Plan, `todo.md` and `worklog.md` are tracked, and edited only
+  by the coordinator on the current task branch. The main checkout stays clean, because
+  `plugin-refresh` refuses a checkout with any change or untracked file in it.
 
 ## Scope
 
