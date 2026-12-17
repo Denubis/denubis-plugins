@@ -1,5 +1,43 @@
 # Changelog
 
+## [denubis-external-agents] 0.26.1
+
+Makes the 0.26.0 database upgrade work on every machine, stops the daemon starting on a
+database that still needs it, and lets supervisors approve temporary files.
+
+**Upgrade:** Each machine has its own supervision database, and each one needs this once
+after 0.26.0 or 0.26.1 is pulled. Run these from the plugins checkout, inside the tmux
+server that holds your workers. The middle command is safe to repeat and prints
+`none pending` when there is nothing to do.
+
+```fish
+systemctl --user stop permission-queue-supervision-daemon.service
+uv run --frozen --all-packages --all-extras supervision-migrate --dsn "dbname=agent_record"
+systemctl --user start permission-queue-supervision-daemon.service
+```
+
+If the daemon runs without that service, stop and start it the way you normally do.
+`supervision-ctl doctor` should then report `"database_versions": [1, 2, 3]`.
+
+**Fixed:**
+- The daemon refuses to start on a database with missing or unknown migrations and prints
+  the command to run. 0.26.0 started and failed later.
+- `supervision-migrate` connects as you and works as the owner of the existing tables. It
+  no longer needs the optional `agent_record_owner` role.
+- First setup works where that role exists but your own login owns the new database.
+- A supervisor can approve a worker's access to temporary files (`/tmp` and the system
+  temporary directory) under any live grant. These were refused as outside the grant's
+  directory and passed to the human. A link that leads out of the temporary directory is
+  judged by where it leads.
+
+**Changed:**
+- `supervision-migrate` defaults to schema `public`. Setup and upgrades use the same
+  command.
+- `supervision_doctor` reports the database versions. When the daemon is down,
+  `supervision-ctl` names the log to read.
+- On a new database, the optional reader role can read only the supervision tables, not
+  everything in the schema.
+
 ## [denubis-external-agents] 0.26.0
 
 Supervision lifecycle repair. Supervisors see and answer every worker's requests,
