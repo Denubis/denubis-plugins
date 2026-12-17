@@ -1,4 +1,4 @@
-"""Registration requires a tmux observation at both ends of the RPC."""
+"""Registration requires the daemon to observe the caller's tmux pane."""
 
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ from denubis_supervision.daemon import SupervisionDaemon
 from denubis_supervision.protocol import ErrorCode, Request
 from denubis_supervision.service import InMemoryStore, SupervisionService
 from denubis_supervision.tmux import TmuxController, TmuxError
-from supervision_fake_tmux import fake_tmux_script
+from supervision_fake_tmux import FakeTmux, fake_tmux_script
 
 PLUGIN = Path(__file__).resolve().parents[1] / "plugins" / "denubis-external-agents"
 
@@ -509,26 +509,30 @@ def test_review_result_skips_unobservable_caller_upsert() -> None:
     assert store.list_active_presences() == []
 
 
-def test_cli_register_reports_unobservable_tmux(tmp_path: Path) -> None:
-    proc = subprocess.run(
-        [
-            sys.executable,
-            str(PLUGIN / "scripts/supervision_ctl.py"),
-            "--socket",
-            str(tmp_path / "unused.sock"),
-            "register",
-            "--pane",
-            "%1",
-        ],
-        env={"PATH": str(tmp_path)},
-        capture_output=True,
-        text=True,
-        check=False,
+def test_cli_register_without_client_tmux(tmp_path, monkeypatch, capsys):
+    from denubis_supervision import cli
+
+    service = SupervisionService(
+        InMemoryStore(), tmux=FakeTmux(100, {"%1": ("@1", 222)})
     )
-    assert proc.returncode == 1
-    response = json.loads(proc.stdout)
-    assert response["error"]["code"] == ErrorCode.SERVICE_UNAVAILABLE.value
-    assert "tmux" in response["error"]["message"]
+
+    def call(self, method, params, **kwargs):
+        return _request(service, method, **params)
+
+    monkeypatch.setattr(cli.SupervisionClient, "call", call)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setenv("TMUX", "/tmp/private,100,0")
+    monkeypatch.setenv("TMUX_PANE", "%1")
+    monkeypatch.setenv("ANTIGRAVITY_CONVERSATION_ID", "test-session")
+    monkeypatch.delenv("ANTIGRAVITY_CSRF_TOKEN", raising=False)
+    monkeypatch.delenv("ANTIGRAVITY_PROJECT_ID", raising=False)
+    assert cli.main(["register"]) == 0
+    registered = json.loads(capsys.readouterr().out)["result"]
+    assert registered["harness"] == "agy" and registered["pid"] == 222
+    assert cli.main(["register", "--pane", "%99"]) == 1
+    error = json.loads(capsys.readouterr().out)["error"]
+    assert error["code"] == ErrorCode.SERVICE_UNAVAILABLE.value
+    assert "no pane '%99'" in error["message"]
 
 
 def test_codexw_without_observable_tmux_exits_before_launch(tmp_path: Path) -> None:

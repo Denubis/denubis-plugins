@@ -5,15 +5,52 @@ coordinating session is the only writer of this file and the worklog.
 
 ## Now (2026-12-17)
 
+- [x] Database upgrade safe on existing machines (`682a1fd5`).
+- [x] New-machine setup where `agent_record_owner` already exists (`060b38f8`).
+- [x] Publish 0.26.1, the database fix and temporary files, and restart the service here.
+- [ ] See a supervisor approve a real `/tmp` write on 0.26.1.
+- [ ] A service restart ends every supervision link, stops every Codex worker's server and
+  fails running reviews, and no supervisor is told. Written (task 7: one notice per supervisor, `new` works with the
+  server gone) and read by the coordinator. Passed live on a private daemon. Until it ships, restart
+  only when no session on the machine has a worker.
+- [ ] Bring this branch up to date with `main` (0.26.1) before 0.27.0.
+- [x] Helper's prompt stays open in the Codex window after it is answered: cause found, a Codex fault.
+- [x] Say in the README how to clear a stuck helper prompt (`n`, not Esc).
+- [x] One `approve` and nothing else, in the code. The live proof is below.
+- [x] Skill, decision and outcome 9: work from the human's own words, own the outcome, keep
+  the documents true.
+- [x] Claude. Codex and Antigravity still owed. Prove it: a fresh supervisor given a task list with one of the human's requests left
+  out reports the omission before its first dispatch.
+- [x] Reconcile the 2026-12-04 design and the decisions against the new rules.
+- [x] Temporary files approvable, and a readable `inspect`.
+- [x] Edit requests show the change itself (`698bd7ac`).
+- [ ] Release notes open with the database upgrade step, stating that each machine needs it.
+- [x] Explain the live failure where a Codex helper request never arrives. The test pressed
+  Enter 0.25 s after typing a long prompt, and Codex took it as part of a paste. With 2 s
+  it passes.
+- [x] Review corrections, checked by the same reviewer, and the five faults that check found.
+- [ ] Live: an Antigravity supervisor registers from its sandbox (`register` no longer needs
+  `tmux` in the client).
+- [ ] Claude workers start in the human's own mode. In auto mode they may raise no request
+  to their supervisor (Codex, task 13, then Brian).
+- [ ] Release 0.27.0 must also reinstall the standalone `supervision-ctl` tool on each
+  machine (it is 0.26.0 here). The wake's ready command uses `--event-id`, which the old
+  tool rejects. The README upgrade steps and changelog say so.
+- [x] Account for every open window (requirement 16). A pane spawned and never bound cannot
+  be attributed from the existing records.
+- [x] Test sessions must not reach Brian's real approver queue.
+- [ ] Live proof on all three harnesses: one wake, one `approve`, no other command.
+
 Order and roles: "Current state and order of work" in the index.
 
 - [ ] **Step A, outcome 9** ([outcome-9](outcome-9-one-exchange-critical-supervision.md))
   - [x] Acceptance gate, prompt-relevance rule and red flags drafted in the skill.
-  - [ ] Codex worker: permission wake carries the request; skill and README loop text.
-  - [ ] Same worker, second task: one reminder when a Claude request outlives its hold.
+  - [x] Permission wake carries the request (`234d0c9d`).
+  - [x] One reminder when a Claude request outlives its hold (`234d0c9d`).
   - [ ] Coordinator: acceptance gate on the diff; fresh Opus checker.
-  - [ ] Coordinator: decision record for both rulings, 0.27.0 metadata, combined and live
-    checks.
+  - [x] Decision records: one approve per request, temporary files.
+  - [x] Decision record: supervisors judge work before accepting it.
+  - [ ] Coordinator: 0.27.0 metadata, combined and live checks.
   - [ ] **Brian:** release go-ahead.
 - [ ] **Step B, outcome 8.** Waits on Brian's review of `codex-approver-report`
   (`125f352`, approver repository).

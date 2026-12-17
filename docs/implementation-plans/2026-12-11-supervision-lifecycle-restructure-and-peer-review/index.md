@@ -43,6 +43,20 @@ This section governs wherever the older text below differs from it.
 
 - **Shipped:** release 1 (outcomes 1–3), with Codex helper approvals, as
   `denubis-external-agents` 0.26.0, `main` at `b41566db`.
+- **Shipped since:** 0.26.1, the database upgrade fix and temporary files, `main` at
+  `43075750`.
+- **Rules every outcome below keeps:**
+  - One permission request is one wake and one `approve`, with no other supervision
+    command ([decision](../../architecture/decisions/2026-12-17-bbs-one-approve-per-permission-request.md)).
+    `approve`'s result lists what else is waiting. This replaces the instruction, from
+    outcome 3, to check every worker after each wake.
+  - Temporary files are inside every live grant
+    ([decision](../../architecture/decisions/2026-12-17-bbs-temporary-files-are-inside-every-grant.md)).
+  - A supervisor owns the outcome, works from the human's own words, keeps the documents
+    true and judges work before accepting it
+    ([decision](../../architecture/decisions/2026-12-17-bbs-supervisors-judge-work-before-accepting-it.md)).
+  - A release that changes the database opens its notes with the upgrade steps, and the
+    upgrade is rehearsed on copies with and without the dedicated roles.
 - **Order of the remaining work**, one implementer at a time:
 
 | Step | Outcome | Release | Branch | Starts after |
@@ -388,6 +402,9 @@ them, which the coordinating session alone edits, one release at a time (Shared 
 | Release | Outcomes | Plugins released | Task branch |
 |---|---|---|---|
 | 1 | 1, 2, 3 | `denubis-external-agents` | `supervision-lifecycle-repair` in both repositories |
+| 0.26.1 | Database upgrade fix and temporary files | `denubis-external-agents` | `external-agents-0.26.1` |
+| 0.27.0 | 9 | `denubis-external-agents` | `supervision-critical-engagement` |
+| Its own | 8 | `denubis-external-agents` | `supervision-permission-ask` |
 | 2 | 4 | `denubis-external-agents` | `supervision-restructure` |
 | 3 | 5, 6 | `denubis-external-agents`, `denubis-academic` (the `paper-review` text) | `external-peer-review` |
 | 4 | 7 | `denubis-hook-question-zone`, 0.3.0 to 0.4.0 | `question-zone-phone-repair` |

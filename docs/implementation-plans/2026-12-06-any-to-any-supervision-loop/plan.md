@@ -29,8 +29,8 @@ Every design criterion (`AC-01`–`AC-13`) has one primary evidence owner:
 | `AC-07` (Claude `2.1.332` adapter, held `PermissionRequest`, `claude_state` retirement) | Outcome 4 (de-risked in Outcome 0) | Unit tests + live `2.1.332` smoke |
 | `AC-08` (Two-stop `execute`, plan gate, ephemeral read-only `review-pass`) | Outcome 2 (core/Codex), Outcome 4 (full 3-harness `review-pass`) | Behavioural tests + live `review-pass` smoke |
 | `AC-09` (`PermissionRequest` routing, outside-checkout scope check, `agy` visibility gate) | Outcome 2 (Codex), Outcome 4 (Claude), Outcome 0 (`agy` probe) | Behavioural tests + live outside-checkout probe |
-| `AC-10` (Fixed-pointer wake sanitisation — zero worker prose in wakes) | Outcome 1 (service) + Outcome 2 (live) | Automated injection-resistance tests |
-| `AC-11` (Independent supervisor restart isolation, no `uncertain` replay, bypass-flag refusal) | Outcome 1 | Automated service & spawn-guard tests |
+| `AC-10` (Fixed-pointer wake sanitisation — zero worker prose in wakes; superseded for permission requests by ADR 2026-12-17-bbs-one-approve-per-permission-request) | Outcome 1 (service) + Outcome 2 (live) | Automated injection-resistance tests |
+| `AC-11` (Independent supervisor restart isolation, daemon restart ending every link with one notice per affected surviving supervisor and same-pane recovery, no `uncertain` replay, bypass-flag refusal) | Outcome 1 | Automated service & spawn-guard tests |
 | `AC-12` (November evidence preservation, retirement, ADR repointing, `rg` + durable-record checks) | Outcome 4 | `rg` zero-hits check + `check_durable_records.py` |
 | `AC-13` (Epicycle `demonstrated_gap` requirement + `review_round` cap escalation) | Outcome 2 | Automated `supervision_review` tests |
 
@@ -100,7 +100,7 @@ None: operational probe evidence settles Phase 0.
 - First real consumer: `permission-queue` viewer + daemon wrapper, and `supervision-ctl` CLI against live local `supervision-daemon`.
 
 ### Work
-1. Write failing behavioural tests for: protocol versioning, `agent_record` DDL invariants (self-binding, cross-window/cross-tmux-server binding, same-family `approval_mandate`, missing `task_statement`, standing-grant decision refusal, `UNIQUE(producer_key)`), independent supervisor restart vs daemon restart (`AC-11`), non-replay of `uncertain` dispatches, bypass-flag refusal across all 3 harnesses (`AC-11`), fixed-pointer wake sanitisation (`AC-10`), and stdlib-only import without `psycopg`/`permission-queue` (`AC-01`).
+1. Write failing behavioural tests for: protocol versioning, `agent_record` DDL invariants (self-binding, cross-window/cross-tmux-server binding, same-family `approval_mandate`, missing `task_statement`, standing-grant decision refusal, `UNIQUE(producer_key)`), independent supervisor restart vs daemon restart (`AC-11`, every link expires on daemon restart, each affected surviving supervisor receives one notice by push or at Stop and can rebind from the same pane with fresh authority), non-replay of `uncertain` dispatches, bypass-flag refusal across all 3 harnesses (`AC-11`), fixed-pointer wake sanitisation (`AC-10`), and stdlib-only import without `psycopg`/`permission-queue` (`AC-01`).
 2. Implement `denubis_supervision` modules and `agent_record` migrations (declarative composite FKs + `CHECK`s; owner/app/reader roles per ADR 0026; `returns.artifact_manifest_sha256`; nullable `vendor_request_id` / `vendor_turn_id`; in-memory-only secret store in `daemon.py`).
 3. Cut over `permission-queue` to import `denubis_supervision.legacy_classifier` and wrap `denubis_supervision.daemon` with Brian's Postgres credentials and `$XDG_RUNTIME_DIR/denubis-supervision/hub.sock` (`0600`).
 

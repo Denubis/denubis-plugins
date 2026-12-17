@@ -18,6 +18,7 @@ import pytest
 from denubis_supervision import schema
 from denubis_supervision.adapters.base import AdapterResult
 from denubis_supervision.adapters.claude import ClaudeAdapter, HeldPermissionCoordinator
+from denubis_supervision.mcp_server import SupervisionMCPServer
 from denubis_supervision.protocol import ErrorCode, Request
 from denubis_supervision.service import (
     InMemoryStore,
@@ -756,6 +757,8 @@ def _assert_stop_history(
 
 
 class WorkerProbe:
+    cwd = "/tmp"
+
     def pending_snapshot(self, presence):
         return contextlib.nullcontext([{"request_id": 0}] if self.waiting else [])
 
@@ -770,7 +773,7 @@ class WorkerProbe:
             "method": "item/commandExecution/requestApproval",
             "params": {
                 "command": "pwd",
-                "cwd": "/tmp",
+                "cwd": self.cwd,
                 "availableDecisions": ["accept"],
             },
         }
@@ -806,6 +809,8 @@ class WorkerProbe:
 )
 def test_workers_listing(store: SupervisionStore, state: str) -> None:
     probe = WorkerProbe()
+    if state == "outside rails":
+        probe.cwd = "/workspace"
     probe.waiting = state not in {"active", "idle", "offline"}
     probe.status = state if not probe.waiting else "active"
     svc = SupervisionService(
@@ -2645,3 +2650,583 @@ def test_claude_reminder_not_sent_if_retired_during_render(
     monkeypatch.setattr(service, "_event_wake", retire_before_push)
     hold()
     assert len(sent) == 1 and "kind=permission_request" in sent[0]
+
+
+@pytest.mark.parametrize(
+    "scenario", ["other", "event", "empty", "failure", "large", "partial", "lost"]
+)
+def test_approval_returns_remaining_requests(store, scenario, monkeypatch):
+    coordinator = HeldPermissionCoordinator()
+    adapter = ClaudeAdapter(permission_coordinator=coordinator)
+    svc = SupervisionService(
+        store,
+        tmux=FakeTmux(100, {f"%{n}": ("@1", 200 + n) for n in range(1, 6)}),
+        adapters={"claude": adapter},
+    )
+    svc.permission_coordinator = coordinator
+
+    def bind(supervisor, pane, instance=None):
+        if instance is None:
+            sup = _presence(svc, supervisor)["presence_id"]
+            instance = svc.start_supervisor_instance(sup, granted_by="human")[
+                "instance_id"
+            ]
+        worker = _presence(svc, pane, harness="claude")["presence_id"]
+        edge = svc.bind_edge(instance, worker, mandate="execute")
+        grant = svc.grant_approval_mandate(
+            edge["edge_id"],
+            task_statement="measure",
+            cwd_root="/repo",
+            expires_at=datetime.now(UTC) + timedelta(hours=1),
+            granted_by="human",
+        )
+        rid = str(uuid.uuid7())
+        coordinator.register_pending(
+            rid,
+            presence_id=worker,
+            edge_id=edge["edge_id"],
+            tool_name="Write",
+            target_path="/tmp/a",
+            tool_args={"content": "x" * 50000 if scenario == "large" else "sample"},
+        )
+        svc.record_event(
+            producer_key=f"claude:hold:{rid}",
+            presence_id=worker,
+            edge_id=edge["edge_id"],
+            kind="permission_request",
+            payload_json={"request_id": rid, "tool_name": "Write"},
+        )
+        return edge, grant, rid
+
+    first, grant, rid = bind(1, 2)
+    bind(4, 5)
+    other, second, other_id = bind(1, 3, first["instance_id"])
+    if scenario == "empty":
+        coordinator.expire(other_id)
+    _break_read(svc, adapter, scenario, first, monkeypatch)
+    server = SupervisionMCPServer(caller_presence_id=first["supervisor_presence_id"])
+
+    def call(method, params, *, caller_presence_id, io_timeout):
+        assert method == "record_approval"
+        return svc.handle_request(
+            Request(method=method, params=params, caller_presence_id=caller_presence_id)
+        )
+
+    monkeypatch.setattr(server._client, "call", call)
+    result = _mcp_approve(server, first["edge_id"], grant["mandate_id"], rid, "Write")
+    if scenario in {"partial", "lost"}:
+        assert (
+            result["remaining_requests"]
+            and result["remaining_requests"][0]["request_id"] == other_id
+        )
+        [problem] = result["unreadable_workers"]
+        assert problem["edge_id"] == first["edge_id"]
+        assert problem["pane"] == "%2" and problem["reason"]
+    elif scenario == "other":
+        assert result["unreadable_workers"] == []
+    _check_remaining(server, result, scenario, other, second=second, other_id=other_id)
+
+
+def _break_read(svc, adapter, scenario, first, monkeypatch):
+    if scenario == "lost":
+        svc._outages[first["supervisee_presence_id"]] = "offline"
+    if scenario == "partial":
+        read = adapter.recorded_requests
+
+        def partial_read(worker):
+            if worker["tmux_pane"] == "%2":
+                raise OSError("unavailable")
+            return read(worker)
+
+        monkeypatch.setattr(adapter, "recorded_requests", partial_read)
+    if scenario == "failure":
+
+        def broken():
+            raise OSError("unavailable")
+
+        monkeypatch.setattr(svc.store, "list_active_edges", broken)
+
+
+def _mcp_approve(server, edge, grant, rid, tool, *, event=None):
+    identity = (
+        {"event_id": event}
+        if event
+        else {"request_id": rid, "tool_name": tool, "request_summary": "sample"}
+    )
+    response = server.handle_message(
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "supervision_approve",
+                "arguments": {
+                    "edge_id": edge,
+                    "mandate_id": grant,
+                    **identity,
+                    "decision": "accept",
+                    "one_line_reason": "measure",
+                },
+            },
+        }
+    )
+    assert not response["result"]["isError"], response
+    result = json.loads(response["result"]["content"][0]["text"])
+    assert result["decision"] == "accept"
+    return result
+
+
+def _check_remaining(server, result, scenario, other, *, second, other_id):
+    remaining = result["remaining_requests"]
+    if scenario == "failure":
+        assert remaining is None and result["remaining_requests_error"] == "unavailable"
+    elif scenario == "empty":
+        assert remaining == []
+    else:
+        [req] = remaining
+        assert req["edge_id"] == other["edge_id"] and req["request_id"] == other_id
+        assert req["event_id"]
+        if scenario != "large":
+            assert req["event_id"] in req["approve_command"]
+        assert req["can_answer"] and req["mandate_id"] == second["mandate_id"]
+        assert req["task_statement"] == "measure" and req["expires_at"]
+        content = req["worker"]["tool_input"]["content"]
+        if scenario == "large":
+            assert (
+                req["action"] == "inspect"
+                and len(content) + req["cut_characters"] == 50000
+            )
+        else:
+            assert content == "sample"
+            result = _mcp_approve(
+                server,
+                req["edge_id"],
+                req["mandate_id"],
+                req["request_id"],
+                req["worker"]["tool_name"],
+                event=req["event_id"] if scenario == "event" else None,
+            )
+            assert result["remaining_requests"] == []
+
+
+def test_unwatched_codex_hook_is_not_a_pending_queue(store, service, edge):
+    from denubis_supervision.adapters.codex import CodexAdapter
+
+    service.adapters["codex"] = CodexAdapter()
+    _grant_for_listing(store, edge, "covered")
+    [grant] = store.list_active_approval_mandates_for_edge(edge["edge_id"])
+    result = service.record_approval_decision(
+        grant["mandate_id"],
+        edge["edge_id"],
+        request_id="1",
+        tool_name="shell",
+        request_summary="pwd",
+        decision="escalate",
+        one_line_reason="needs the pane",
+    )
+    assert result["remaining_requests"] == []
+    [problem] = result["unreadable_workers"]
+    assert problem["edge_id"] == edge["edge_id"] and problem["pane"] == "%2"
+    assert "cannot list" in problem["reason"]
+
+
+def _bad_path_offer(svc, store, other):
+    class Pending:
+        def recorded_requests(self, worker):
+            return [
+                {
+                    "request_id": 1,
+                    "method": "item/commandExecution/requestApproval",
+                    "params": {
+                        "cwd": "/repo",
+                        "command": "cd ~- && ls",
+                        "availableDecisions": ["accept"],
+                    },
+                }
+            ]
+
+    svc.adapters["codex"] = Pending()
+    worker = store.get_presence(
+        store.get_edge(other["edge_id"])["supervisee_presence_id"]
+    )
+    [pending] = Pending().recorded_requests(worker)
+    svc._record_resolved_event(
+        producer_key=svc._offer_key(worker, pending, other["edge_id"]),
+        kind="permission_request",
+        resolved_presence=worker["presence_id"],
+        edge_id=other["edge_id"],
+        payload_json=pending,
+        schedule_wake=False,
+    )
+
+
+def _check_late_event(svc, sup, other, *, racing):
+    from unittest.mock import patch
+
+    edge = other["edge_id"]
+    rid = other["request_id"]
+    publish = {
+        "producer_key": f"claude:permission:{rid}",
+        "presence_id": svc.store.get_edge(edge)["supervisee_presence_id"],
+        "edge_id": edge,
+        "kind": "permission_request",
+        "payload_json": {"request_id": rid, "tool_name": "Bash"},
+    }
+    if racing:
+        insert = svc.store.create_event_or_get
+        checking, release = Event(), Event()
+
+        def delayed(record):
+            checking.set()
+            assert release.wait(3)
+            return insert(record)
+
+        with (
+            patch.object(svc.store, "create_event_or_get", delayed),
+            ThreadPoolExecutor(2) as pool,
+        ):
+            event = pool.submit(svc.record_event, **publish)
+            try:
+                assert checking.wait(1)
+                answer = pool.submit(svc.record_approval_decision, **other)
+                with pytest.raises(TimeoutError):
+                    answer.result(timeout=0.2)
+            finally:
+                release.set()
+            event.result()
+            answer.result()
+    else:
+        svc.record_approval_decision(**other)
+        svc.record_event(**publish)
+    assert svc._pop_pending_wake_pointer(sup) is None
+    assert svc.wait_event(edge_id=edge, timeout=0, after_event_id="0")["timed_out"]
+
+
+def _check_expired(svc, other, holds, request):
+    from unittest.mock import patch
+
+    from denubis_supervision.protocol import ProtocolError
+
+    grant = svc.store.get_approval_mandate(other["mandate_id"])
+    with (
+        patch.object(
+            svc.store,
+            "list_active_approval_mandates_for_edge",
+            return_value=[grant | {"expires_at": EARLIER}],
+        ),
+        pytest.raises(ProtocolError, match=r"^expired$"),
+    ):
+        svc.record_approval_decision(**other)
+    hold = holds.get(request["request_id"])
+    assert hold and hold.state == "pending"
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "list",
+        "stop",
+        "queued",
+        "replaced",
+        "gone",
+        "bad_path",
+        "expired",
+        "late",
+        "racing",
+    ],
+)
+def test_permission_followup(store, case):
+    from denubis_supervision.protocol import ProtocolError
+
+    holds = HeldPermissionCoordinator()
+    svc = SupervisionService(
+        store,
+        tmux=FakeTmux(100, {f"%{n}": ("@1", 200 + n) for n in range(1, 4)}),
+        adapters={"claude": ClaudeAdapter(permission_coordinator=holds)},
+    )
+    svc.permission_coordinator = holds
+    sup = _presence(svc, 1, harness="agy")["presence_id"]
+    inst = svc.start_supervisor_instance(sup, granted_by="human")["instance_id"]
+
+    def grant(edge, root="/repo"):
+        return svc._grant(
+            edge,
+            replace=True,
+            task_statement="test",
+            cwd_root=root,
+            expires_at=datetime.now(UTC) + timedelta(hours=1),
+            granted_by="human",
+        )["mandate_id"]
+
+    def bind(pane, harness):
+        worker = _presence(svc, pane, harness=harness)["presence_id"]
+        edge = svc.bind_edge(inst, worker, mandate="execute")["edge_id"]
+        args = {
+            "edge_id": edge,
+            "mandate_id": grant(edge),
+            "decision": "accept",
+            "one_line_reason": "check",
+        }
+        if harness == "claude":
+            rid = str(uuid.uuid7())
+            holds.register_pending(
+                rid,
+                presence_id=worker,
+                edge_id=edge,
+                tool_name="Bash",
+                tool_args={"command": "pwd"},
+            )
+            if pane == 3 and case in {"late", "racing"}:
+                args.update(request_id=rid, tool_name="Bash", request_summary="pwd")
+                return args
+            event = svc.record_event(
+                producer_key=f"claude:permission:{rid}",
+                presence_id=worker,
+                edge_id=edge,
+                kind="permission_request",
+                payload_json={
+                    "request_id": rid,
+                    "tool_name": "Bash",
+                    "target_path": "/repo/file",
+                },
+            )
+            args["event_id"] = event["event_id"]
+        return args
+
+    first = bind(2, "claude")
+    other = bind(3, "codex" if case == "bad_path" else "claude")
+    if case == "bad_path":
+        _bad_path_offer(svc, store, other)
+    [request] = svc.record_approval_decision(**first)["remaining_requests"]
+    edge = other["edge_id"]
+    if case in {"late", "racing"}:
+        _check_late_event(svc, sup, other, racing=case == "racing")
+    elif case == "bad_path":
+        assert request["reason"] == "outside rails"
+    elif case == "list":
+        assert (
+            other["event_id"] == request["event_id"]
+            and request["event_id"] in request["approve_command"]
+        )
+    elif case == "replaced":
+        replacement = grant(edge, "/elsewhere")
+        with pytest.raises(ProtocolError, match=f"replaced.*{replacement}"):
+            svc.record_approval_decision(**other)
+    elif case == "expired":
+        _check_expired(svc, other, holds, request)
+    elif case == "gone":
+        holds.expire(request["request_id"])
+        with pytest.raises(ProtocolError, match="no longer waiting"):
+            svc.record_approval_decision(**other)
+    elif case == "queued":
+        store.claim_event_for_supervisor(other["event_id"], EARLIER)
+        svc.record_approval_decision(**other)
+        with pytest.raises(ProtocolError, match=r"already answered.*accept.*nothing"):
+            svc.record_approval_decision(**other)
+    else:
+        svc.record_approval_decision(**other)
+        assert svc.wait_event(edge_id=edge, timeout=0)["timed_out"]
+        assert svc.wait_event(
+            edge_id=edge, timeout=0, after_event_id=first["event_id"]
+        )["timed_out"]
+        assert svc._pop_pending_wake_pointer(sup) is None
+
+
+@pytest.mark.parametrize(
+    ("params", "reason"),
+    [
+        ({"networkApprovalContext": {}}, "network"),
+        ({"availableDecisions": ["decline"]}, "single-action"),
+        ({"questions": [{"question": "Which file?"}]}, "human"),
+    ],
+)
+def test_permission_reason(params, reason):
+    from denubis_supervision.service import _request_answer
+    from denubis_supervision.wake import permission_details
+
+    method = (
+        "item/tool/requestUserInput"
+        if "questions" in params
+        else "item/commandExecution/requestApproval"
+    )
+    req = {
+        "method": method,
+        "params": {
+            "cwd": "/repo",
+            "command": "ls",
+            "availableDecisions": ["accept"],
+            **params,
+        },
+    }
+    grant = {
+        "revoked_at": None,
+        "expires_at": datetime.now(UTC) + timedelta(hours=1),
+        "task_statement": "test",
+        "cwd_root": "/repo",
+        "supervisor_harness": "claude",
+        "supervisee_harness": "codex",
+    }
+    details = permission_details(req, _request_answer(req, [grant], "codex"))
+    assert not details["can_answer"] and reason in details["reason"]
+    if "questions" in params:
+        assert details["worker"]["questions"] == params["questions"]
+
+
+@pytest.mark.parametrize(
+    ("name", "args"),
+    [("NotebookEdit", {"notebook_path": "/etc/x.ipynb"}), ("Bash", {"command": "pwd"})],
+)
+def test_claude_target(service, claude_hold, name, args):
+    _, _, sent, edge, _ = claude_hold
+    service.hold_permission_request(
+        producer_key="claude:permission:path",
+        presence_id=service.store.get_edge(edge)["supervisee_presence_id"],
+        tool_name=name,
+        tool_input=args,
+        payload_json={"cwd": "/etc" if name == "Bash" else "/tmp"},
+        hold_timeout=0.01,
+    )
+    assert json.loads(sent[0].split(" request=", 1)[1])["reason"] == "outside rails"
+
+
+def test_approve_event_schema():
+    from denubis_supervision.mcp_server import _TOOL_DEFINITIONS
+
+    spec = next(
+        t["inputSchema"]
+        for t in _TOOL_DEFINITIONS
+        if t["name"] == "supervision_approve"
+    )
+    assert "event_id" in spec["properties"] and "request_id" not in spec["required"]
+
+
+def test_unresolvable_worker_paths():
+    from denubis_supervision.adapters.base import is_within_cwd_root
+    from denubis_supervision.adapters.codex import _check_affirmable
+
+    assert not is_within_cwd_root("~-", "/repo")
+    request = {
+        "method": "item/fileChange/requestApproval",
+        "params": {"path": "~-/file", "cwd": "/repo", "availableDecisions": ["accept"]},
+    }
+    refusal = _check_affirmable(request, "/repo")
+    assert refusal and "outside" in refusal
+
+
+def test_queued_offer_does_not_borrow_later_answer(offer_case):
+    from denubis_supervision.protocol import ProtocolError
+
+    case = offer_case
+    _grant_for_listing(case.store, case.edge, "live")
+    case.msg["params"]["availableDecisions"] = ["accept", "decline"]
+    case.receive()
+    _eventually(lambda: case.sent)
+    case.resolve()
+    case.emit(dict(case.msg, params=dict(case.msg["params"], itemId="second")))
+    _eventually(lambda: len(case.sent) == 2)
+    first, second = [s.split("event=")[1].split()[0] for s in case.sent]
+    args = {
+        "edge_id": case.edge["edge_id"],
+        "mandate_id": json.loads(case.sent[1].split(" request=")[1])["mandate_id"],
+        "decision": "accept",
+        "one_line_reason": "test",
+    }
+    case.svc.record_approval_decision(**args, event_id=second)
+    with pytest.raises(ProtocolError, match="no longer waiting"):
+        case.svc.record_approval_decision(**args, event_id=first)
+
+
+def test_register_from_pane_alone(service):
+    params = {"harness": "agy", "project_realpath": "/tmp", "tmux_pane": "%1"}
+    for override in ({"tmux_pane": "%9"}, {"tmux_server_pid": 101}):
+        reply = service.handle_request(
+            Request(method="register_presence", params=params | override)
+        )
+        assert reply.error and reply.error.code == ErrorCode.SERVICE_UNAVAILABLE.value
+        assert not service.store.list_active_presences()
+    for override in ({}, {"tmux_server_pid": 100}):
+        row = service.register_presence(**params, **override)
+        assert (row["tmux_server_pid"], row["tmux_window"], row["pid"]) == (
+            100,
+            "@1",
+            201,
+        )
+
+
+def test_unlinked_after_clear(service):
+    owner = _presence(service, 1, harness="claude", session="before")["presence_id"]
+    worker = _presence(service, 2)["presence_id"]
+    instance = service.start_supervisor_instance(owner, granted_by="human")
+    service.bind_edge(instance["instance_id"], worker, mandate="execute")
+    after = _presence(service, 1, harness="claude", session="after")["presence_id"]
+    other = _presence(service, 1, harness="claude", server=101)["presence_id"]
+    assert after != owner
+    assert service.list_workers(other)["unlinked_panes"] == []
+    [left] = service.list_workers(after)["unlinked_panes"]
+    assert left["pane_id"] == "%2"
+
+
+def test_agy_eventless_requests(service):
+    from denubis_supervision.adapters.agy import AgyAdapter
+    from denubis_supervision.daemon import EphemeralSecretStore
+
+    service.adapters["agy"] = AgyAdapter(secret_store=EphemeralSecretStore())
+    owner = _presence(service, 1)["presence_id"]
+    worker = _presence(service, 2, harness="agy")["presence_id"]
+    instance = service.start_supervisor_instance(owner, granted_by="human")
+    edge = service.bind_edge(instance["instance_id"], worker, mandate="execute")
+    grant = service.grant_approval_mandate(
+        edge["edge_id"],
+        task_statement="t",
+        cwd_root="/repo",
+        expires_at=(datetime.now(UTC) + timedelta(hours=1)).isoformat(),
+        granted_by="human",
+    )
+    for rid, path in (
+        ("outside", "/etc/x"),
+        ("slow", "/repo/x"),
+        ("answer", "/repo/y"),
+    ):
+        service.report_agy_pre_tool_use(
+            tool_call_id=rid,
+            presence_id=worker,
+            tool_name="Write",
+            tool_args={"Path": path},
+            effective_decision="ask",
+            wait_for_dialog=rid == "slow",
+            poll_timeout=0,
+        )
+    result = service.record_approval_decision(
+        grant["mandate_id"],
+        edge["edge_id"],
+        request_id="answer",
+        tool_name="Write",
+        request_summary="y",
+        decision="escalate",
+        one_line_reason="ask",
+    )
+    requests = result["remaining_requests"]
+    assert {r["request_id"]: (r["can_answer"], r["reason"]) for r in requests} == {
+        "outside": (False, "outside rails"),
+        "slow": (True, "covered"),
+    }
+    assert all("approve_command" not in r and "event_id" not in r for r in requests)
+
+
+def test_hidden_helper_without_offer(service, edge, store):
+    from unittest.mock import Mock
+
+    worker = store.get_presence(edge["supervisee_presence_id"])
+    adapter = service.adapters["codex"] = Mock()
+    adapter.recorded_requests.return_value = [
+        {
+            "request_id": 5,
+            "method": "item/commandExecution/requestApproval",
+            "thread_id": "child",
+            "not_visible": "answer in pane",
+        }
+    ]
+    [item], error = service._waiting_on_edge(edge, worker, None)
+    assert not error and not item["can_answer"] and item["reason"] == "answer in pane"
+    assert item["request_id"] == item["vendor_request_id"] == "5"
+    assert "approve_command" not in item

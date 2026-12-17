@@ -1,6 +1,7 @@
 {
   "mcpServers": {
     "sup": {
+      "default_tools_approval_mode": "approve",
       "command": "/bin/sh",
       "args": [
         "-c",

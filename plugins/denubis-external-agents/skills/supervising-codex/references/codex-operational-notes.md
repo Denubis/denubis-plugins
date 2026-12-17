@@ -22,8 +22,12 @@ one `approve` call for a complete, covered request. Copy the header's `edge`
 as `edge_id`, plus `mandate_id`, `request_id` and any `vendor_request_id` from
 the JSON. Keep embedded quotes in the vendor id so Codex can distinguish a
 string from a number. Supply the tool name, a summary, decision and your
-one-line reason. A cut notice requires `inspect` first. Tell the human about
-requests marked unanswerable.
+one-line reason. For the CLI, fill in the outer `approve_command` when available.
+Use `inspect` only for cut data or a missing change. Tell the human about
+unanswerable requests. Decide the next request from `remaining_requests` in
+the latest result. Report `unreadable_workers` separately and continue with
+readable requests. Go idle when both lists are empty. Recover a null request
+list with `workers` while keeping the completed decision.
 
 - **Never use bypass flags.** `--dangerously-skip-permissions`,
   `--dangerously-bypass-approvals-and-sandbox`, `-a never`, `-s danger-full-access`, and

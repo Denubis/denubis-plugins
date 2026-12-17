@@ -1273,6 +1273,7 @@ def test_retire_edge_and_mcp_supervision_retire_invoke_adapter_retire(
     from denubis_supervision.mcp_server import SupervisionMCPServer
 
     retired_presences: list[dict[str, Any]] = []
+    panes = FakeTmux(777, {"%1": ("@5", 3001), "%2": ("@5", 3002)})
 
     class _RetiringCodexAdapter:
         harness = "codex"
@@ -1283,13 +1284,15 @@ def test_retire_edge_and_mcp_supervision_retire_invoke_adapter_retire(
             retired_presences.append(
                 {"presence": dict(presence), "kill_pane": kill_pane}
             )
+            if kill_pane:
+                panes.kill_pane(presence["tmux_pane"])
             return AdapterResult(ok=True, status="retired")
 
     sock_path = tmp_path / "run" / "retire.sock"
     store = InMemoryStore()
     service = SupervisionService(
         store,
-        tmux=FakeTmux(777, {"%1": ("@5", 3001), "%2": ("@5", 3002)}),
+        tmux=panes,
         adapters={"codex": _RetiringCodexAdapter()},
     )
     daemon = SupervisionDaemon(sock_path, service)
@@ -1331,6 +1334,8 @@ def test_retire_edge_and_mcp_supervision_retire_invoke_adapter_retire(
         assert retired_presences[0]["kill_pane"] is True
 
         # 2. Retire via CLI `retire --no-kill-pane`
+        assert "%2" not in panes.panes
+        panes.panes["%2"] = ("@5", 3002)
         _sup2, edge_id_2 = _register_pair_and_bind(client, str(tmp_path))
         rc = cli_main(
             [
@@ -1349,6 +1354,7 @@ def test_retire_edge_and_mcp_supervision_retire_invoke_adapter_retire(
         assert cli_out["ok"] is True
         assert cli_out["result"]["retired"] is True
         assert retired_presences[-1]["kill_pane"] is False
+        assert "%2" in panes.panes
     finally:
         daemon.shutdown()
         thread.join(timeout=2.0)

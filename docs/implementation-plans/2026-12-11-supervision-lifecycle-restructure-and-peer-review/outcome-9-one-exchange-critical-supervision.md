@@ -55,6 +55,33 @@ is kept by requirement 2.
    missed request sat from 22:14 on 2026-12-16 until 07:24. Brian: "just one ping since
    there's also  me just going to bed and the supervisor may be blocked, but... sure, one
    ping?" (`sed -n '2724p' /home/brian/.claude/projects/-home-brian-people-Brian-brian-ed3d-plugins/e81260cb-320a-4fd6-8587-88e19943848f.jsonl`).
+10. Answering takes one `approve` and no other supervision command. Its result lists this
+    supervisor's other waiting requests with the details and ids a wake carries. No
+    instruction asks for `workers` after a wake.
+11. An edit request carries the change itself, or says it is unavailable.
+12. Temporary files are inside every live grant, after symlinks are resolved.
+13. `supervision-ctl inspect` prints a short plain answer. `--json` gives the full record.
+14. The skill makes a supervisor work from the human's own words: read the original
+    discussion in full, list each thing asked for with its state, use anything a person
+    will use, and put what hurts the human most first. It does this before the first
+    dispatch, after a compaction and before choosing each next task. The acceptance gate
+    asks whether the work delivers what they described. Brian: "Why is this not part of
+    the supervision requirements?" (`sed -n '5344p' /home/brian/.claude/projects/-home-brian-people-Brian-brian-ed3d-plugins/e81260cb-320a-4fd6-8587-88e19943848f.jsonl`).
+15. The skill says the supervisor owns the outcome and lets nothing foolish and no gap
+    past. It sets the strategic and operational goals from the human's words, cross-checks
+    the conversation against the design, plan and `todo` in both directions, and says done
+    only when it believes the full thing asked for is delivered. It keeps both kinds of document true as things change: records of progress, and
+    descriptions of how things are (`sed -n '5645p;5741p' /home/brian/.claude/projects/-home-brian-people-Brian-brian-ed3d-plugins/e81260cb-320a-4fd6-8587-88e19943848f.jsonl`).
+16. A supervisor can account for every window it opened. `workers` also lists each worker
+    pane this supervisor opened that is still open without a live link, and `retire` says
+    so when the pane it was asked to close stays open. The skill has the supervisor check
+    that list after closing or replacing a worker. Brian: "if you are not aware of how
+    many windows you have, this is a supervision failure"
+    (`sed -n '7069p' /home/brian/.claude/projects/-home-brian-people-Brian-brian-ed3d-plugins/e81260cb-320a-4fd6-8587-88e19943848f.jsonl`).
+
+Decisions: [one approve per request](../../architecture/decisions/2026-12-17-bbs-one-approve-per-permission-request.md),
+[temporary files](../../architecture/decisions/2026-12-17-bbs-temporary-files-are-inside-every-grant.md),
+[judging work](../../architecture/decisions/2026-12-17-bbs-supervisors-judge-work-before-accepting-it.md).
 
 ## Verification
 
@@ -62,7 +89,11 @@ is kept by requirement 2.
   both stores.
 - `DENUBIS_LIVE_TESTS=1 PATH="/home/brian/people/Brian/permission-queue/.venv/bin:$PATH" uv run --frozen --all-packages --all-extras pytest -q tests/test_supervision_*.py`:
   exit 0 and no skips. The coordinator runs the live files once, at exit.
-- A live supervisor answers one real request from the wake with a single `approve` and no
-  `inspect`. Failure signal: any `inspect` between the wake and the answer.
+- A live supervisor on each harness (Codex, Claude, Antigravity) answers one real request
+  from the wake with a single `approve`. Failure signal: any other supervision command
+  between the wake and going idle.
 - permission-queue's suite against this tree: all pass.
+- Requirement 14: a fresh supervisor on each harness, given a task list that omits
+  something the human asked for in a recorded discussion, reports the omission before its
+  first dispatch. Failure signal: it dispatches the list's next item.
 - The acceptance gate by the coordinator, then one fresh checker.

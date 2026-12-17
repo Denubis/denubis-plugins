@@ -1,4 +1,4 @@
-"""supervision-ctl JSON CLI entry point (stdlib-only)."""
+"""supervision-ctl CLI entry point (stdlib-only)."""
 
 from __future__ import annotations
 
@@ -10,12 +10,11 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from denubis_supervision.client import SupervisionClient, default_socket_path
-from denubis_supervision.protocol import ErrorCode, Request, Response
+from denubis_supervision.inspection import format_inspection
 from denubis_supervision.review_pass import DEFAULT_REVIEW_TIMEOUT, parse_review_timeout
-from denubis_supervision.tmux import TmuxError, query_pane
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping, Sequence
+    from collections.abc import Mapping, Sequence
 
 
 def _add_session_parsers(sub: Any) -> None:
@@ -85,9 +84,12 @@ def _add_control_parsers(sub: Any) -> None:
     app_p = sub.add_parser("approve", help="Execute a single-action approval decision")
     app_p.add_argument("--mandate-id", required=True)
     app_p.add_argument("--edge-id", required=True)
-    app_p.add_argument("--request-id", required=True)
-    app_p.add_argument("--tool-name", required=True)
-    app_p.add_argument("--request-summary", required=True)
+    app_p.add_argument(
+        "--event-id", help="Resolve the request from its permission wake"
+    )
+    app_p.add_argument("--request-id")
+    app_p.add_argument("--tool-name")
+    app_p.add_argument("--request-summary")
     app_p.add_argument(
         "--decision", required=True, choices=("accept", "decline", "escalate")
     )
@@ -130,6 +132,9 @@ def _add_review_parsers(sub: Any) -> None:
 
     insp_p = sub.add_parser("inspect", help="Inspect an edge and recent events")
     insp_p.add_argument("--edge-id", required=True)
+    insp_p.add_argument(
+        "--json", action="store_true", help="Return the full RPC response"
+    )
     insp_p.add_argument("--limit", type=int, default=20)
 
     tail_p = sub.add_parser("tail", help="Tail recent events for an edge")
@@ -169,7 +174,7 @@ def _add_review_parsers(sub: Any) -> None:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="supervision-ctl",
-        description="One-shot JSON client for supervision-daemon",
+        description="One-shot client for supervision-daemon",
     )
     parser.add_argument(
         "--socket",
@@ -193,11 +198,6 @@ def build_parser() -> argparse.ArgumentParser:
     _add_control_parsers(sub)
     _add_review_parsers(sub)
     return parser
-
-
-def _query_tmux_identity(pane_id: str) -> tuple[int, str, str, int]:
-    pane = query_pane(pane_id)
-    return pane.server_pid, pane.window_id, pane.pane_id, pane.pane_pid
 
 
 def _discover_agy_env(env: Mapping[str, str]) -> dict[str, Any]:
@@ -259,12 +259,9 @@ def _discover_caller_env(env: Mapping[str, str]) -> dict[str, Any]:
 def _build_register_params(
     args: argparse.Namespace,
     env: Mapping[str, str],
-    query_tmux: Callable[[str], tuple[int, str, str, int]],
 ) -> dict[str, Any]:
     discovered = _discover_caller_env(env)
     harness = args.harness or discovered.get("caller_harness") or "agy"
-    pane_in = args.pane or discovered.get("caller_tmux_pane") or ""
-    server_pid, window_id, pane_id, pane_pid = query_tmux(pane_in)
     cwd = os.path.realpath(args.cwd or str(Path.cwd()))
     default_kind = {
         "agy": "agy_agentapi",
@@ -274,10 +271,7 @@ def _build_register_params(
     params: dict[str, Any] = {
         "harness": harness,
         "project_realpath": cwd,
-        "tmux_server_pid": server_pid,
-        "tmux_window": window_id,
-        "tmux_pane": pane_id,
-        "pid": pane_pid,
+        "tmux_pane": args.pane or discovered.get("caller_tmux_pane") or "",
         "endpoint_kind": args.endpoint_kind
         or discovered.get("caller_endpoint_kind")
         or default_kind,
@@ -285,6 +279,10 @@ def _build_register_params(
         "vendor_session_id": args.vendor_session_id
         or discovered.get("caller_vendor_session_id"),
     }
+    # TMUX is socket path, server PID and session number. Paths can contain commas.
+    tmux = env.get("TMUX", "").rsplit(",", 2)
+    if len(tmux) == 3 and tmux[1].isdecimal():
+        params["tmux_server_pid"] = int(tmux[1])
     if discovered.get("antigravity_csrf_token"):
         params["antigravity_csrf_token"] = discovered["antigravity_csrf_token"]
     if discovered.get("antigravity_project_id"):
@@ -327,15 +325,11 @@ def _build_return_params(args: argparse.Namespace) -> dict[str, Any]:
 def command_to_rpc(
     args: argparse.Namespace,
     env: Mapping[str, str] | None = None,
-    *,
-    query_tmux: Callable[[str], tuple[int, str, str, int]] = _query_tmux_identity,
 ) -> tuple[str, dict[str, Any]]:
     resolved_env = os.environ if env is None else env
     cmd = args.command
     if cmd == "register":
-        return "register_presence", _build_register_params(
-            args, resolved_env, query_tmux
-        )
+        return "register_presence", _build_register_params(args, resolved_env)
     if cmd == "bind":
         return "bind_edge", _build_bind_params(args)
     if cmd == "return":
@@ -388,6 +382,7 @@ def command_to_rpc(
         "approve": (
             "record_approval",
             {
+                "event_id": getattr(args, "event_id", None),
                 "mandate_id": getattr(args, "mandate_id", None),
                 "edge_id": getattr(args, "edge_id", None),
                 "request_id": getattr(args, "request_id", None),
@@ -412,6 +407,7 @@ def command_to_rpc(
         "inspect": (
             "inspect_edge",
             {
+                **({} if getattr(args, "json", False) else {"readable": True}),
                 "edge_id": getattr(args, "edge_id", None),
                 "limit": getattr(args, "limit", 20),
             },
@@ -484,19 +480,25 @@ def _io_timeout_for_method(method: str, params: dict[str, Any]) -> float | None:
     return None
 
 
+def _validate_approval(
+    parser: argparse.ArgumentParser, args: argparse.Namespace
+) -> None:
+    if (
+        args.command == "approve"
+        and not args.event_id
+        and not (args.request_id and args.tool_name and args.request_summary)
+    ):
+        parser.error(
+            "use --event-id or --request-id, --tool-name and --request-summary"
+        )
+
+
 def main(argv: Sequence[str] | None = None) -> int:
-    """Run supervision-ctl and print JSON output."""
+    """Run supervision-ctl and print the command result."""
     parser = build_parser()
     args = parser.parse_args(argv)
-    try:
-        method, params = command_to_rpc(args, os.environ)
-    except TmuxError as exc:
-        request = Request(method="register_presence")
-        response = Response.failure(
-            request.request_id, ErrorCode.SERVICE_UNAVAILABLE, f"tmux: {exc}"
-        )
-        sys.stdout.write(json.dumps(response.to_dict(), sort_keys=True) + "\n")
-        return 1
+    _validate_approval(parser, args)
+    method, params = command_to_rpc(args, os.environ)
     if not args.no_auto_caller and method != "register_presence":
         discovered = _discover_caller_env(os.environ)
         for key, value in discovered.items():
@@ -508,6 +510,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         caller_presence_id=args.caller_presence_id,
         io_timeout=_io_timeout_for_method(method, params),
     )
+    if response.ok and method == "inspect_edge" and not args.json:
+        sys.stdout.write(format_inspection(response.result or {}) + "\n")
+        return 0
     sys.stdout.write(json.dumps(response.to_dict(), sort_keys=True) + "\n")
     if response.ok and method == "doctor":
         return 0 if (response.result or {}).get("ok") else 1

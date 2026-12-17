@@ -23,7 +23,7 @@ if TYPE_CHECKING:
 DEFAULT_CONNECT_TIMEOUT = 0.4
 DEFAULT_IO_TIMEOUT = 5.0
 MAX_RESPONSE_BYTES = 1024 * 1024
-MAX_TAIL_RESPONSE_BYTES = 64 * 1024 * 1024
+MAX_LARGE_RESPONSE_BYTES = 64 * 1024 * 1024
 
 
 def default_socket_path(env: Mapping[str, str] | None = None) -> Path:
@@ -91,7 +91,9 @@ class SupervisionClient:
         payload = encode_message(req).encode("utf-8")
         read_timeout = self.io_timeout if io_timeout is None else io_timeout
         response_limit = (
-            MAX_TAIL_RESPONSE_BYTES if method == "tail_edge" else MAX_RESPONSE_BYTES
+            MAX_LARGE_RESPONSE_BYTES
+            if method in {"tail_edge", "inspect_edge", "record_approval"}
+            else MAX_RESPONSE_BYTES
         )
         try:
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:

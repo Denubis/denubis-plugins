@@ -2,6 +2,7 @@
 
 import json
 import re
+import shlex
 from datetime import datetime
 from typing import Any
 
@@ -11,7 +12,7 @@ from denubis_supervision import schema
 # (live transcript and trailing word check, 2026-12-17). Count escaped ASCII
 # bytes below that and agy's single Linux argument limit of 128 KiB.
 MAX_STOP_BLOCK_BYTES = 32_000
-ERROR_WAKE_KINDS = frozenset({"lost_sight", "hold_ended"})
+ERROR_WAKE_KINDS = frozenset({"lost_sight", "hold_ended", "daemon_restart"})
 PERMISSION_KINDS = frozenset({"permission_request", "hold_ended"})
 _SAFE_TOKEN_RE = re.compile(r"^[A-Za-z0-9_.:@%-]+$")
 
@@ -55,37 +56,76 @@ def format_wake_pointer(
             header + ' request={"can_answer":false,"reason":"request unavailable",'
             '"action":"inspect"}'
         )
-    return _permission_message(header, request)
+    return _permission_message(
+        header,
+        bounded_request(request, header=header, event_id=event_id, edge_id=edge_id),
+    )
 
 
-def _permission_message(header: str, request: dict[str, Any]) -> str:
-    def render(body: dict[str, Any]) -> str:
-        value = (
-            json.dumps(body, separators=(",", ":"))
-            .replace("=", r"\u003d")
-            .replace("[supervision]", r"\u005bsupervision]")
-        )
-        return f"{header} request={value}"
+def _permission_message(header: str, body: dict[str, Any]) -> str:
+    value = (
+        json.dumps(body, separators=(",", ":"))
+        .replace("=", r"\u003d")
+        .replace("[supervision]", r"\u005bsupervision]")
+    )
+    return f"{header} request={value}"
 
-    def fits(message: str) -> bool:
+
+def event_approval_command(edge_id: str, mandate_id: str, event_id: str) -> str:
+    return shlex.join(
+        [
+            "supervision-ctl",
+            "approve",
+            "--edge-id",
+            edge_id,
+            "--mandate-id",
+            mandate_id,
+            "--event-id",
+            event_id,
+            "--decision",
+            "",
+            "--reason",
+            "",
+        ]
+    )
+
+
+def bounded_request(
+    request: dict[str, Any], *, header: str = "", event_id: str = "", edge_id: str = ""
+) -> dict[str, Any]:
+    """Fit one permission to the Stop envelope, keeping the command optional."""
+
+    def fits(body: dict[str, Any]) -> bool:
+        message = _permission_message(header, body)
         return (
             len(json.dumps({"decision": "block", "reason": message}))
             <= MAX_STOP_BLOCK_BYTES
         )
 
-    full = render(request)
-    if fits(full):
-        return full
+    mandate = request.get("mandate_id")
+    if (
+        event_id
+        and request.get("can_answer")
+        and not request.get("action")
+        and mandate
+        and _SAFE_TOKEN_RE.fullmatch(mandate)
+    ):
+        command = event_approval_command(edge_id, mandate, event_id)
+        ready = request | {"approve_command": command}
+        if fits(ready):
+            return ready
+    if fits(request):
+        return request
 
     # The largest common cap that fits shortens the longest strings first.
     low, high = 0, MAX_STOP_BLOCK_BYTES
     while low < high:
         mid = (low + high + 1) // 2
-        if fits(render(_cap_worker(request, mid))):
+        if fits(_cap_worker(request, mid)):
             low = mid
         else:
             high = mid - 1
-    return render(_cap_worker(request, low))
+    return _cap_worker(request, low)
 
 
 def _cap_worker(request: dict[str, Any], limit: int) -> dict[str, Any]:
@@ -131,6 +171,8 @@ def permission_details(req: dict[str, Any], answer: dict[str, Any]) -> dict[str,
         worker["changes"] = req["changes"]
     if req.get("change_source") == "apply_patch":
         worker["patch"] = req["patch"]
+    if req.get("method") == "item/tool/requestUserInput":
+        worker["questions"] = req.get("params", {}).get("questions", [])
     worker["tool_name"] = req.get("tool_name") or req.get("method")
     if "tool_args" in req or "tool_input" in req:
         worker["tool_input"] = req.get("tool_args", req.get("tool_input"))

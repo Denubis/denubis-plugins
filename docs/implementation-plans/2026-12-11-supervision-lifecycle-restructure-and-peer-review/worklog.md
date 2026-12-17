@@ -1404,3 +1404,160 @@ source line that was read, and what it showed.
 - Release 1's rehearsal of `doctor` on copied rows was skipped, as Brian accepted in the
   release go-ahead. Release 1's items are removed from `todo.md`.
 - Outcome 9 added; outcome 8 amended so that the wake carries the request.
+
+## 2026-12-17, second entry: outcome 9 and two reports from Brian
+
+- Codex (`gpt-6.3-astra`, low) built the permission message and the single reminder.
+  First return rejected: the full suite failed 2 tests (a `datetime` expiry lost the wake).
+  Checkpoint `234d0c9d` after 3589 passed, 228 skipped.
+- Live check: Claude Code 2.1.350 delivers Stop block text of 40,000 characters whole.
+- Open defects in that checkpoint, to fix before release: an edit request shows only its
+  paths, not the change; and answering a Claude prompt in its pane is not seen until the
+  command ends, so a long command would cause a false reminder (observed live: the
+  PermissionRequest hook kept running after "Yes", and PostToolUse came 25 s later).
+- Brian, transcript line 3515: "ugh, you never fixed the actual issue with codex, where
+  there's a \"permission to edit files approval\" that never bubbles up". Reproduced on
+  0.26.0: edit requests from the worker and from its helper both reached the supervisor
+  and were declined, but the helper's prompt stayed open in the pane after the server
+  resolved it.
+- Brian, after pulling 0.26.0 on a second machine: "did you ship a proper migration for
+  the db? My other box is not ... happy...". Two faults reproduced: the daemon starts on a
+  version 1 database, and `supervision-migrate` needs a role the README calls optional.
+- The live matrix needs `permission-queue-supervision-daemon` on PATH; without it 34 cases
+  fail at setup. Rerun owed.
+- Database upgrade fix checkpointed as `682a1fd5`. Codex's full offline suite: 3605
+  passed, 229 skipped. Coordinator's PostgreSQL run of the schema, daemon and store files:
+  342 passed. Rehearsed on two restored copies of the real version 1 database, since
+  dropped: with the dedicated roles and without them, the daemon refused to start, the
+  command it printed applied migrations 2 and 3, and all 23,059 events remained. The live
+  version 3 database passes the new startup check.
+- Found in that rehearsal: where `agent_record_owner` exists but a new database belongs to
+  the caller, first setup fails with `permission denied for schema public`. Returned to
+  Codex.
+- New-machine setup (`060b38f8`) and the proposed change in edit requests (`698bd7ac`).
+  Offline suite 3619 passed, 241 skipped; coordinator's PostgreSQL and live run of five
+  files, 430 passed; README first setup repeated on a scratch database, since dropped.
+- Brian upgraded the second machine by hand and said: "just... argh, the actual migration
+  was not well documented or inspected. we got there in the end but it was tedious". The
+  error text was not given.
+- False reminder: not a defect. In a live test Claude's session status went from
+  `waiting` to `busy` within 2 s of "Yes" while the command ran on, and
+  `_await_held_permission` retires the hold on that change. The earlier test had no daemon.
+- Stuck helper prompt: a Codex fault. `codex-rs/tui/src/app/app_server_events.rs:588-598`
+  at `50c90d2e` (0.177.4) dismisses a resolved prompt only for the displayed thread, or for
+  a permissions request. Read at source; keys not tried. By source, `n` removes only the
+  shown prompt, and Esc clears every queued one.
+- Brian, on a Claude worker's write to `/tmp` refused as "outside rails": "why is my decsion
+  needed? It's a fucking tmpdir." ADR 0022's quoted rulings do not mention `/tmp`.
+- Approver log, 9 to 16 December: about 1,030 agent commands use `supervision-ctl`; 159
+  pipe it to Python, 157 from Antigravity, 149 on `inspect`.
+- Live matrix on `698bd7ac`: 29 passed, 2 failed (Antigravity approval bridge; Codex helper
+  request never arrived). Cause not yet known.
+- Plans, the 2026-12-04 design and the decisions revised for one `approve` per request.
+- 0.26.1 live run: the Antigravity approval bridge passed on the second run, with no change
+  to the code. The Codex helper test failed again, and failed the same way on a clean copy
+  of 0.26.0.
+- Temporary files: the folder limit came from a question that bundled three limits
+  (2026-10-09). Brian objected only to the decision count, and ADR 0022 recorded the other
+  two as agreed. Brian now: "Please allow tmp fixes", and "please" to adding the fix to
+  0.26.1 and restarting the service. New tests failed without the fix and pass with it.
+- Brian, after another supervisor worked through its queue while what they had asked for
+  waited: "Why is this not part of the supervision requirements?" Then: "part of the
+  supervisor's job, besides owning the outcome and standing in for my judgement to not
+  waste my time, is to maintain the stateful and non-stateful documentation as things
+  change". Both are now in the skill, the decision and outcome 9.
+- Codex's task 5 return read in full. Its suite: 3643 passed, 258 skipped. Not accepted:
+  `_remaining_requests` drops the whole list when any one worker is unreadable.
+- Brian corrected the coordinator's reading of "standing in for my judgement" (transcript
+  line 5741): it means catching foolish results and gaps, and believing the full thing asked
+  for is delivered. Skill, decision and outcome 9 corrected.
+- Task 5 sent back once, with three corrections (`codex-prompts/06-…`). The coordinator's
+  PostgreSQL run of six files on it: 457 passed.
+- 0.26.1 published to `main` at `43075750`. Full suite with PostgreSQL, without the live
+  matrix: 3770 passed, 14 skipped. Service here restarted at 10:16 on 2026-12-17: health
+  check passes on database versions 1 to 3. The deployed code covers the `/tmp` path that
+  had been refused and still refuses `/etc/passwd`. No supervisor has yet approved a real
+  `/tmp` write on it.
+- Coordinator's fault in that restart: Brian was told workers would be "briefly"
+  disconnected. `service.py:2477` retires every link on shutdown. It ended three links in two
+  sessions, stopped both Codex workers' servers (`%204`, `%211`) and failed the other
+  session's review in `%213`, which the coordinator had not checked for. `bind` reattached
+  `%204`, but `new` was refused because the server socket was gone, so the worker was
+  retired and replaced by `%214`, which is finishing task 6 from the saved files.
+- Codex helper live test: failed on three code states with a 0.25 s pause before Enter,
+  passed in 68 s on 0.26.1 with only that pause changed to 2 s.
+- Task 6 returned with all three corrections: 3649 passed, 261 skipped. Task 7 (restart
+  notice) returned: 3664 passed, 276 skipped, 30 of its cases also on PostgreSQL. Both read
+  in full by the coordinator. Neither accepted until the live runs pass.
+- Acceptance and review moved to a frozen copy, a separate local checkout, so Codex keeps
+  working while they run. Brian had found it idle: "why are you not driving it".
+- Requirement 14, one run with a fresh Opus supervisor on a made-up project
+  (`/tmp/supervisor-rule-check`). The task list omitted two of the owner's requests and led
+  with a refactor nobody had asked for. Before any dispatch it reported both omissions,
+  removed the refactor, opened the page and put the worst harm first. The plan linked the
+  discussion, and there was no comparison run without the new rules.
+- Independent Opus review of outcome 9 on the frozen copy: ten leads. Four sent to Codex as
+  task 9 (`codex-prompts/09-…`): a request answered from the list still gets its own wake;
+  `approve` can report failure after succeeding; refusal reasons are wrong for non-path
+  refusals; documents claim path checks that shell commands do not get. Known gaps, not
+  being fixed: differing escapes inside delimited JSON, a 2,000-path edit over the size
+  limit, repeated delivery under manual wait, the older `--json` shape.
+- The live matrix starts Antigravity with Brian's normal home folder, so its commands reach
+  their real approver. Brian noticed. Added to Codex's task 8.
+- Task 8 returned: live checks for one wake and one `approve` on each supervisor, a second
+  request answered from the list, and the restart notice. Not yet run by Codex. Matrix
+  sessions now use a private `APPROVER_STATE_ROOT`.
+- Seen live on 0.26.1: `new` on a healthy Codex worker succeeded, then `send` refused with
+  "worker pane gone" while the pane was open. The old link was retired and a fresh worker
+  bound. Task 7's pid update should cure it. Codex is confirming a test covers it (task 9).
+- `retire` after `new` on 0.26.1 reported success and stopped the server but left the pane
+  open. Brian saw "Automatic reconnect failed" and took Codex for dead. The coordinator
+  had reported the pane closed without looking, and `workers` could not show it. Pane
+  closed, requirement 16 and a skill rule added.
+- First live run of the Antigravity one-approve case failed in setup, twice. The test puts an
+  editable `supervision-ctl` first on `PATH`, which Antigravity's sandbox cannot load, so
+  it retried outside the sandbox and waited for a human. The installed tool is standalone.
+  The real approver log has 150 `approve` entries from real Antigravity sessions and none
+  asked the human. It also has 320 `inspect` entries. Test sessions wrote nothing to the
+  real log with the private state folder (172 rows checked, none from a test folder).
+- Restart notice passed live on task 8's code: a real Claude supervisor, the private daemon
+  restarted, one notice, then `bind` and `new` in the same pane with a real Codex worker.
+  The Claude, Codex and two-worker approve cases failed in the same setup step as
+  Antigravity's, before any request was made. Rerunning with screens saved.
+- Task 9 returned (3698 passed offline, two fixture failures fixed and rerun) and read by
+  the coordinator. With the Opus reviewer for a check of the fixes only.
+- Live Claude case: the wake arrived once and complete, but the supervisor (Haiku in the
+  test) had dispatched the work and was running `sleep 45` before polling, so the request
+  waited. The skill now says to end the turn and why. Task 10 changes the test to a real
+  goal, an Opus supervisor and its own first idle.
+- Live Codex supervisor case: Codex asked a human before running `supervision_workers`.
+  Codex prompts for any MCP tool without annotations and ours have none, so a Codex
+  supervisor would interrupt the human on every `approve`. There is no Codex supervisor in
+  the real record. Read-only tools get their annotation (task 10). Whether the plugin lets
+  Codex run the acting tools without a prompt is with Brian.
+- Brian answered "yes!" to shipping Codex pre-approval of the supervision tools. Decision
+  recorded, implementation in Codex task 11.
+- Task 10 returned: a human goal, an Opus supervisor, first idle as the end of setup, and
+  screens printed on failure. Only three tools are truly read-only: `inspect` and `tail`
+  can retire a vanished worker. Not yet run live.
+- Task 11 returned: Codex pre-approval shipped in `codex-mcp.json`, with a tested way to
+  turn it off, and the 2026-12-04 and 2026-12-06 documents match the restart notice.
+- The reviewer confirmed its four findings fixed and found five new problems in the fixes.
+  Sent as task 12. The worst: a top-level `anyOf` in the `approve` tool, which the
+  Anthropic API has rejected in the past, in a server loaded by every Claude session.
+- Task 9 code on PostgreSQL: 877 passed. Three live helper cases failed at setup on the
+  fault below.
+- `supervision-ctl register` runs `tmux` in the client. Antigravity's sandbox cannot see a
+  Homebrew `tmux`, so it fails there, in 0.26.0 too. Found in a real session of 2026-12-17:
+  `sed -n '3370p;3375p' /home/brian/.gemini/antigravity-cli/brain/06151a3c-96b9-4774-8652-8e7d2a90b289/.system_generated/logs/transcript.jsonl`.
+  After a restart the supervisor could not register and said it was not being pinged. The
+  daemon will observe the pane instead (added to task 12).
+- Live one-approve run on task 10: four failures, none at the approval. Two were this fault,
+  one a Claude worker in auto mode that never asked, one a supervisor that dispatched the
+  work before the test began measuring.
+- Codex is using helpers for task 12 at Brian's request.
+- Task 12 returned: the five faults fixed, `register` observes the pane in the daemon, and
+  the test faults corrected. Four helpers, one per set of files, and the last found a race
+  between an answer and a late wake. 3707 passed offline. 33 failures came from an
+  environment variable and passed without it. Read in full by the coordinator. Live and
+  PostgreSQL runs owed.

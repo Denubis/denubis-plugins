@@ -19,6 +19,7 @@ from denubis_supervision.adapters.base import (
     UNIVERSAL_CAPABILITIES,
     AdapterResult,
     Capability,
+    is_within_cwd_root,
     refused_unsupported,
 )
 from denubis_supervision.protocol import ErrorCode
@@ -58,16 +59,6 @@ def _default_tmux_runner(cmd: tuple[str, ...]) -> str:
         msg = completed.stderr.strip() or f"tmux exited {completed.returncode}"
         raise TmuxError(msg)
     return completed.stdout
-
-
-def _is_within_cwd_root(target_path: str, cwd_root: str) -> bool:
-    root = Path(cwd_root).expanduser().resolve()
-    target = Path(target_path).expanduser().resolve()
-    try:
-        target.relative_to(root)
-    except ValueError:
-        return False
-    return True
 
 
 def _parse_iso_dt(value: datetime | str) -> datetime:
@@ -172,7 +163,7 @@ def _approval_mandate_error_reason(
             reason = "approval_mandate is expired"
         elif target_path and (
             not isinstance(cwd_root, str)
-            or not _is_within_cwd_root(target_path, cwd_root)
+            or not is_within_cwd_root(target_path, cwd_root)
         ):
             reason = "requested path is outside approval_mandate cwd_root"
     return reason

@@ -481,6 +481,7 @@ def _mcp_contract(rpc_verbs: set[str]) -> dict[str, Any]:
     result = {
         tool["name"]: {
             "input_schema": tool["inputSchema"],
+            **({"annotations": tool["annotations"]} if "annotations" in tool else {}),
             "rpc": TOOL_TO_RPC[tool["name"]],
         }
         for tool in tools
@@ -505,10 +506,6 @@ def _minimal_argument(action: argparse.Action) -> list[str]:
     return [*args, *([value] * count)]
 
 
-def _tmux_identity(pane: str) -> tuple[int, str, str, int]:
-    return 100, "@1", pane or "%1", 200
-
-
 def _cli_contract(rpc_verbs: set[str]) -> dict[str, Any]:
     parser = build_parser()
     [commands] = [
@@ -526,7 +523,9 @@ def _cli_contract(rpc_verbs: set[str]) -> dict[str, Any]:
         parsed = parser.parse_args(
             [verb, *(arg for action in actions for arg in _minimal_argument(action))]
         )
-        rpc, params = command_to_rpc(parsed, {}, query_tmux=_tmux_identity)
+        rpc, params = command_to_rpc(
+            parsed, {"TMUX_PANE": "%1", "TMUX": "/tmp/private,100,0"}
+        )
         if rpc not in rpc_verbs:
             raise WireContractError(f"CLI {verb!r} dispatches unknown RPC verb {rpc!r}")
         result[verb] = {

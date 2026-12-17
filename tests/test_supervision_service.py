@@ -637,6 +637,8 @@ def test_retire_edge_retains_supervisee_runtime_while_another_edge_is_active() -
     class TrackingAdapter:
         def retire(self, presence: dict, *, kill_pane: bool = True) -> AdapterResult:
             retire_calls.append((str(presence["presence_id"]), kill_pane))
+            if kill_pane:
+                svc._tmux.kill_pane(presence["tmux_pane"])
             return AdapterResult(ok=True, status="retired")
 
     store = InMemoryStore()

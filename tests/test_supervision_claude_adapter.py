@@ -292,7 +292,7 @@ def test_claude_approve_single_action_mandate_checks_and_retire_on_native_answer
     cwd_root = tmp_path / "repo"
     cwd_root.mkdir()
     inside_file = cwd_root / "src" / "app.py"
-    outside_file = tmp_path / "other" / "secret.txt"
+    outside_file = Path("/elsewhere") / "secret.txt"
 
     coordinator = HeldPermissionCoordinator()
     adapter = ClaudeAdapter(permission_coordinator=coordinator)

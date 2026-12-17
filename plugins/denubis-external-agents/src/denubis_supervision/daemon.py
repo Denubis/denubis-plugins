@@ -280,15 +280,12 @@ class SupervisionDaemon:
         return response
 
     def serve_forever(self) -> None:
-        """Lock socket path, bump daemon epoch, bind 0600 socket, and serve."""
+        """Lock socket path, bind 0600 socket, bump daemon epoch, and serve."""
         _ensure_private_parent_dir(self.socket_path)
         lock_fd = _acquire_socket_lock(self.socket_path)
         bound_identity: tuple[int, int] | None = None
         try:
             _remove_stale_socket(self.socket_path)
-            self.service.start_daemon_epoch()
-            for error in self.service.sweep_processes():
-                print(f"supervision-daemon startup cleanup: {error}", file=sys.stderr)
             old_umask = os.umask(0o177)
             try:
                 self._server = _UnixNDJSONServer(
@@ -299,8 +296,13 @@ class SupervisionDaemon:
                 bound_identity = (st.st_dev, st.st_ino)
             finally:
                 os.umask(old_umask)
-            self._ready.set()
             try:
+                self.service.start_daemon_epoch()
+                for error in self.service.sweep_processes():
+                    print(
+                        f"supervision-daemon startup cleanup: {error}", file=sys.stderr
+                    )
+                self._ready.set()
                 self._server.serve_forever(poll_interval=0.1)
             finally:
                 self._server.server_close()

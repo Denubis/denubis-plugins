@@ -70,8 +70,19 @@ def _service(store, h, tmp_path, sent):
     ],
 )
 @pytest.mark.parametrize("covered", [True, False])
+@pytest.mark.parametrize("temp_target", [True, False])
 def test_own_edge(
-    store, fake_server, h, covered, tmp_path, *, tool, content, request, late_binding
+    store,
+    fake_server,
+    h,
+    covered,
+    tmp_path,
+    *,
+    tool,
+    content,
+    request,
+    late_binding,
+    temp_target,
 ):
     sent = []
     svc = _service(store, h, tmp_path, sent)
@@ -109,10 +120,12 @@ def test_own_edge(
         "instance_id"
     ]
 
+    grant_root = "/workspace" if temp_target else root
+
     def bind(task, grant):
         spec = {
             "task_statement": task,
-            "cwd_root": root,
+            "cwd_root": grant_root,
             "expires_at": (datetime.now(UTC) + timedelta(minutes=10)).isoformat(),
             "granted_by": "human",
         }
@@ -252,6 +265,7 @@ def _check_request(rpc, sup, h, other, owner, *, tool, content, covered):
     rows = {r["edge_id"]: r for r in rpc("list_workers", sup)["workers"]}
     [req] = rows[b]["requests"]
     assert req["can_answer"] == covered
+    _check_readable(rpc, b, covered=covered)
     if h == "agy":
         for method in ("tail_edge", "inspect_edge"):
             [pending] = rpc(method, edge_id=b)["pending_approvals"]
@@ -410,3 +424,16 @@ def test_bind_subscribes_before_first_dispatch(
         )
     finally:
         svc.adapters["codex"].close_watchers()
+
+
+def _check_readable(rpc, edge_id, *, covered):
+    result = rpc("inspect_edge", edge_id=edge_id, readable=True, limit=0)
+    assert result["pane"] == "%2"
+    assert "event_id" in result["pending_approvals"][0] or not covered
+    [held] = result["pending_approvals"]
+    assert held["can_answer"] == covered
+    if covered:
+        [grant] = result["grants"]
+        assert grant["cwd_root"] and grant["mandate_id"] == held["mandate_id"]
+    else:
+        assert held["reason"] == "no mandate"

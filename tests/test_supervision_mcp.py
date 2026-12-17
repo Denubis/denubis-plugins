@@ -96,6 +96,7 @@ def test_mcp_initialize_and_tools_list(tmp_path: Path) -> None:
     for tool in tools:
         assert tool.get("description")
         assert tool["inputSchema"]["type"] == "object"
+        assert {"oneOf", "allOf", "anyOf"}.isdisjoint(tool["inputSchema"]), tool["name"]
 
     review_pass = next(t for t in tools if t["name"] == "supervision_review_pass")
     rp_props = set(review_pass["inputSchema"]["properties"])
@@ -122,6 +123,34 @@ def test_mcp_initialize_and_tools_list(tmp_path: Path) -> None:
     bind_tool = next(t for t in tools if t["name"] == "supervision_bind")
     assert "supervisee_pane" in bind_tool["inputSchema"]["properties"]
     assert bind_tool["inputSchema"]["required"] == ["mandate"]
+
+
+def test_mcp_workers_explains_pane_ownership() -> None:
+    [reply] = _run_mcp_exchange(
+        SupervisionMCPServer(), [{"jsonrpc": "2.0", "id": 1, "method": "tools/list"}]
+    )
+    tools = {t["name"]: t["description"] for t in reply["result"]["tools"]}
+    description = tools["supervision_workers"]
+    assert "unlinked_panes" in description and "human" in description
+    assert "Close only panes you spawned" in description
+
+
+def test_mcp_approve_requires_event_or_complete_request(tmp_path: Path) -> None:
+    server = SupervisionMCPServer(socket_path=tmp_path / "unused.sock")
+    args = {
+        "edge_id": "e",
+        "mandate_id": "m",
+        "decision": "accept",
+        "one_line_reason": "in scope",
+        "request_id": "r",
+        "tool_name": "Write",
+    }
+    result = server._call_tool({"name": "supervision_approve", "arguments": args})
+    assert result["isError"]
+    error = json.loads(result["content"][0]["text"])["error"]
+    assert error["code"] == "invalid_request"
+    for key in ("event_id", "request_id", "tool_name", "request_summary"):
+        assert key in error["message"]
 
 
 def test_mcp_review_pass_timeout_controls_wait_and_rejects_invalid_input(

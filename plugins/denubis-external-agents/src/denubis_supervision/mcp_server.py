@@ -19,6 +19,7 @@ if TYPE_CHECKING:
 
 MCP_PROTOCOL_VERSION = "2025-03-26"
 SERVER_INFO = {"name": "denubis-supervision", "version": "0.24.5"}
+_APPROVAL_INPUT = "Supply either event_id or request_id, tool_name and request_summary."
 
 _TOOL_DEFINITIONS: tuple[dict[str, Any], ...] = (
     {
@@ -31,11 +32,17 @@ _TOOL_DEFINITIONS: tuple[dict[str, Any], ...] = (
     },
     {
         "name": "supervision_workers",
-        "description": "List active workers, requests and approval authority.",
+        "annotations": {"readOnlyHint": True},
+        "description": (
+            "List active workers, requests and approval authority. "
+            "unlinked_panes cannot distinguish panes you spawned from panes "
+            "a human opened and you bound. Close only panes you spawned."
+        ),
         "inputSchema": {"type": "object", "properties": {}},
     },
     {
         "name": "supervision_status",
+        "annotations": {"readOnlyHint": True},
         "description": "Return supervision daemon epoch and status.",
         "inputSchema": {"type": "object", "properties": {}},
     },
@@ -240,6 +247,7 @@ _TOOL_DEFINITIONS: tuple[dict[str, Any], ...] = (
     },
     {
         "name": "supervision_review_result",
+        "annotations": {"readOnlyHint": True},
         "description": (
             "Read a durable review-pass result by dispatch_id, edge_id, or pass_id "
             "(remains readable after review pane teardown)."
@@ -255,12 +263,13 @@ _TOOL_DEFINITIONS: tuple[dict[str, Any], ...] = (
     },
     {
         "name": "supervision_approve",
-        "description": "Record a single-action approval decision under a mandate.",
+        "description": f"Record a single-action approval decision. {_APPROVAL_INPUT}",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "mandate_id": {"type": "string"},
                 "edge_id": {"type": "string"},
+                "event_id": {"type": "string"},
                 "request_id": {"type": "string"},
                 "tool_name": {"type": "string"},
                 "request_summary": {"type": "string"},
@@ -272,9 +281,6 @@ _TOOL_DEFINITIONS: tuple[dict[str, Any], ...] = (
             "required": [
                 "mandate_id",
                 "edge_id",
-                "request_id",
-                "tool_name",
-                "request_summary",
                 "decision",
                 "one_line_reason",
             ],
@@ -321,6 +327,15 @@ _TOOL_TO_RPC: dict[str, str] = {
     "supervision_retire": "retire_edge",
 }
 TOOL_TO_RPC: Mapping[str, str] = MappingProxyType(_TOOL_TO_RPC)
+
+
+def _has_approval_target(params: dict[str, Any]) -> bool:
+    fields = (
+        ("event_id",)
+        if "event_id" in params
+        else ("request_id", "tool_name", "request_summary")
+    )
+    return all(isinstance(params.get(k), str) and params[k].strip() for k in fields)
 
 
 def _jsonrpc_result(req_id: Any, result: dict[str, Any]) -> dict[str, Any]:
@@ -452,6 +467,9 @@ class SupervisionMCPServer:
             )
         rpc_params = dict(arguments) if isinstance(arguments, dict) else {}
         rpc_method = _TOOL_TO_RPC[tool_name]
+        if rpc_method == "record_approval" and not _has_approval_target(rpc_params):
+            error = {"code": ErrorCode.INVALID_REQUEST, "message": _APPROVAL_INPUT}
+            return _tool_text_result({"error": error}, is_error=True)
         self._enrich_caller_metadata(rpc_params, rpc_method=rpc_method)
         io_timeout = None
         if rpc_method == "review_pass":

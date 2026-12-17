@@ -155,3 +155,7 @@ found or return the ADR to Proposed until a focused human invocation resolves it
 - [2026-11-18 — The question check does not re-index a chat index under five minutes old](2026-11-18-bbs-question-check-index-debounce.md)
 - [2026-12-06 — Any-to-any tmux supervision core with Antigravity promoted to first-class peer and Future Mail deferred](2026-12-06-bbs-any-to-any-supervision-core.md)
 - [2026-12-16 — A supervisor's grant covers the helpers its Codex worker started, and a request a reconnect hides is shown, not recovered](2026-12-16-bbs-a-supervisors-grant-covers-codex-helpers.md)
+- [2026-12-17 — A permission request reaches the supervisor whole and is answered with one `approve`](2026-12-17-bbs-one-approve-per-permission-request.md)
+- [2026-12-17 — A supervisor may approve work on temporary files](2026-12-17-bbs-temporary-files-are-inside-every-grant.md)
+- [2026-12-17 — A Codex supervisor uses the supervision tools without Codex asking the human](2026-12-17-bbs-codex-supervisors-use-the-supervision-tools-without-a-prompt.md)
+- [2026-12-17 — A supervisor judges the work, the records and the code before accepting a return](2026-12-17-bbs-supervisors-judge-work-before-accepting-it.md)

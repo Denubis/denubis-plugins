@@ -1,15 +1,10 @@
-# Outcome 8: the supervisor sees the approver’s ask on the first read
+# Outcome 8: the supervisor sees the approver’s ask in the wake
 
-Part of [the plan](index.md). Draft for a separate release 1a, after release 1 is
-merged and verified live and before outcome 4 takes its wire baseline.
+Part of [the plan](index.md). Its own release, after
+[outcome 9](outcome-9-one-exchange-critical-supervision.md). Locators were read at
+`1df9991c` and need re-checking against `main`.
 
-> **Amended 2026-12-17.** The wake itself carries the request (outcome 9, on Brian's
-> words quoted there). Wherever this file says to leave `format_wake_pointer` or the wake
-> text "fixed and prose-free", add the approver's explanation to outcome 9's message
-> through its one formatter instead. "First read" means the wake. Locators at `1df9991c`
-> need re-checking against `main`.
-
-**Goal:** one wake for a delegated question. The first ordinary read shows the action,
+**Goal:** one wake for a delegated question. The wake shows the action,
 any rewrite and the approver’s own explanation together, or says why that explanation
 is unavailable. A consultation alone never makes a Codex prompt.
 
@@ -19,7 +14,7 @@ requirements 2–4 and their work, verification and log-related gaps below. Drop
 log matching and log fixtures. Keep the ban on replay. Qualify the index’s approver
 exclusion for the single optional Codex report only. Keep directory extraction.
 
-**Owns:** first-read explanations across all three harnesses. Release 1 owns
+**Owns:** the approver’s explanation in the wake across all three harnesses. Release 1 owns
 one wake per permission request (`1df9991c`).
 Brian’s words in the index’s planning transcript (resolve with
 `sed -n '7442p;7450p;7685p;7758p;7800p;8086p;8217p' "$LOG"`) include
@@ -33,7 +28,6 @@ approver change on a separate branch for his review before installation.
 
 **Index changes when this outcome is adopted**
 
-- Add this file to the plan-file list and release 1a to the releases table.
 - Qualify “The approver is not edited” and the scope exclusion for the optional
   Codex PreToolUse report. Record this exception to the design’s “Any change to
   the approver” exclusion under differences from the design.
@@ -72,7 +66,8 @@ Locators use the index’s package and plugin paths at `1df9991c`. A is
   Include Claude in tail and apply the own-edge filter across harnesses in both
   inspect and tail, independently of history limits.
   Exercise `cli.py:346,412–420` and `mcp_server.py:305–315`. Leave
-  `format_wake_pointer` (`service.py:168–198`) and its sibling marker fixed and prose-free.
+  the sibling marker unchanged. The wake carries the explanation through outcome 9’s one
+  formatter, inside its escaped `worker` value, under the same size limit.
 
 **One record.** Use the following fields on every route. Absent native values are null.
 
@@ -87,7 +82,7 @@ Locators use the index’s package and plugin paths at `1df9991c`. A is
 **Answer rule.** Show eligibility, age and grant with the request even when the
 explanation is missing, giving `unavailable_reason`. The explanation never widens
 authority. At intake and answer require the request’s own live binding and edge,
-a current, unrevoked cross-family grant and the existing directory check
+a current, unrevoked cross-family grant and the existing directory check, which admits temporary files
 (`adapters/codex.py:800–814,892–981`). The supervisor answers only obviously safe actions its
 own task narrowly needs. Anything unknown or outside goes to Brian. See ADRs 0013:39–56,
 0022:32–36, 0035:62–66 and 0037:5–7,67–68.
@@ -197,7 +192,7 @@ recorded results with narrow falsifiers only.
 |---|---|---|---|
 | Report and tests | Worker 1 in A/`.worktrees/codex-approver-report`, new `codex-approver-report` from A’s `main` | Release 1 live, this plan approved for execution | Independent checker, then Brian reviews the branch |
 | Plugin and matrix | Worker 2 in plugins `.worktrees/supervision-permission-ask` on `supervision-permission-ask` from plugins `main` | Report contract checked | Independent checker across both ends |
-| Release 1a | Coordinator in plugin worktree | Joint checks passed | Fresh checker on metadata diff |
+| Release | Coordinator in plugin worktree | Joint checks passed | Fresh checker on metadata diff |
 
 - Brief Worker 1 under A/`AGENTS.md:12–39,114–147,203–231`. Read the register index,
   applicable entries including ADRs 0002, 0014, 0059, 0073 and 0086, open questions
@@ -248,7 +243,7 @@ recorded results with narrow falsifiers only.
     socket, then issue the corresponding hold and server request. Require one
     child per input, the same stdout, stderr and exit as the same scripts run
     directly on that input without the wrapper, stored report before exit
-    and the expected reason on first read. Missing, swapped or extra output,
+    and the expected reason in the wake. Missing, swapped or extra output,
     report or invocation fails.
   - **No destination** — `uv run --frozen --all-packages pytest -q tests/approver_pair.py::test_no_destination`.
     Repeat the same build for `97cf901`. Run both Codex frontends directly with
@@ -285,7 +280,7 @@ recorded results with narrow falsifiers only.
     actual intake through a covered ask and check its reason plus a no-wake
     auto-approval control.
   - Positive signal: both stores exercised, one matching event and delivery per
-    delegated request, identical first reads, one native effect, and human fallback
+    delegated request, identical wakes, one `approve` and no other supervision command, one native effect, and human fallback
     where required. Record timing, ids and outcomes. Confirm scratch cleanup.
   - Failure signal: any skip, unobserved hook, host cut-off, missed normal join,
     wrong patch reason, speculative or duplicate wake, stale answer or lost prompt.
@@ -325,7 +320,7 @@ anything. Stop on drift.
 
    Leave Claude PostToolUse (:275), both Codex PermissionRequest entries (:57–76)
    and agy unchanged. Reload, check trust and confirm one policy invocation and
-   first read in fresh sessions. Failure or duplicate invocation triggers rollback.
+   wake in fresh sessions. Failure or duplicate invocation triggers rollback.
 4. **Rollback.** Brian restores the two saved command objects including original
    timeout state, reloads and confirms direct policy execution before removing any
    wrapper. Restore the prior plugin hooks and client with the prior daemon release

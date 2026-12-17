@@ -9,12 +9,14 @@ from the supervised worker; any other thread's request goes to the human.
 from __future__ import annotations
 
 import json
+import shlex
 import socket
 import time
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 import pytest
+from denubis_supervision import cli
 from denubis_supervision.adapters.codex import CodexAdapter
 from denubis_supervision.protocol import ErrorCode, Request
 from test_supervision_codex_adapter import fake_server
@@ -275,7 +277,7 @@ def test_helper_file_change_shows_and_checks_its_paths(
     fake_server: FakeCodexAppServer, tmp_path: Path, target: str
 ) -> None:
     root = tmp_path / "root"
-    inside, outside = str(root / "a.txt"), str(tmp_path / "elsewhere" / "b.txt")
+    inside, outside = str(root / "a.txt"), "/elsewhere/b.txt"
     presence = _worker(fake_server)
     fake_server.threads["child"] = {"id": "child", "parentThreadId": WORKER}
     adapter = CodexAdapter(settle_seconds=0.05)
@@ -711,3 +713,46 @@ def test_late_edit_evidence(store, edge, fake_server, hooks, *, request):
     assert inspect()["change_source"] == "watcher"
     assert "patch" not in inspect()
     assert len(case.sent) == 1
+
+
+def test_wake_command_uses_only_daemon_ids(
+    store, edge, fake_server, *, request, monkeypatch, capsys
+):
+    case = _helper_case(store, edge, fake_server)
+    request.addfinalizer(case.adapter.close_watchers)
+    mandate = _grant(store, edge)
+    msg = _command(5, "child", "/tmp")
+    msg["id"] = "5"
+    fake_server.push_to_subscribers("first", msg)
+    _eventually(lambda: case.sent)
+    header, payload = case.sent[0].split(" request=", 1)
+    event = header.split("event=")[1].split()[0]
+    command = json.loads(payload)["approve_command"]
+    assert command == (
+        f"supervision-ctl approve --edge-id {edge['edge_id']} --mandate-id {mandate} "
+        f"--event-id {event} --decision '' --reason ''"
+    )
+
+    def call(_client, method, params, *, caller_presence_id, io_timeout):
+        assert method == "record_approval"
+        return case.svc.handle_request(
+            Request(method=method, params=params, caller_presence_id=caller_presence_id)
+        )
+
+    monkeypatch.setattr(cli.SupervisionClient, "call", call)
+    args = [
+        "--no-auto-caller",
+        "--caller-presence-id",
+        case.sup,
+        *shlex.split(command)[1:-4],
+        "--decision",
+        "accept",
+        "--reason",
+        "check",
+    ]
+    assert cli.main(args) == 0
+    reply = json.loads(capsys.readouterr().out)["result"]
+    assert reply["remaining_requests"] == []
+    assert fake_server.client_responses == [
+        {"id": "5", "result": {"decision": "accept"}}
+    ]

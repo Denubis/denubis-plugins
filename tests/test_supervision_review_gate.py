@@ -8,14 +8,15 @@ import os
 import socketserver
 import subprocess
 import sys
+import tempfile
 import threading
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
+from denubis_supervision.adapters.base import is_within_cwd_root
 from denubis_supervision.adapters.codex import (
-    is_within_cwd_root,
     should_halt_at_stop,
 )
 from denubis_supervision.protocol import ErrorCode, ProtocolError
@@ -417,3 +418,13 @@ def test_create_dispatch_refused_while_unreviewed_return_pending() -> None:
         predecessor_dispatch_id=disp1["dispatch_id"],
     )
     assert disp2["edge_id"] == edge["edge_id"]
+
+
+def test_temporary_scope_resolves_links(tmp_path, monkeypatch):
+    monkeypatch.setattr(tempfile, "tempdir", "/system-scratch")
+    assert is_within_cwd_root("/tmp/o1-measure/file", "/repo")
+    assert is_within_cwd_root("/system-scratch/work", "/repo")
+    assert not is_within_cwd_root("/tmp-other/work", "/repo")
+    link = tmp_path / "link"
+    link.symlink_to("/elsewhere", target_is_directory=True)
+    assert not is_within_cwd_root(str(link / "file"), "/repo")

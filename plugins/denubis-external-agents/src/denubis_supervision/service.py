@@ -29,7 +29,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 from weakref import WeakValueDictionary
 
 from denubis_supervision import schema
-from denubis_supervision.adapters.base import Capability
+from denubis_supervision.adapters.base import Capability, is_within_cwd_root
 from denubis_supervision.adapters.claude import _approval_mandate_error_reason
 from denubis_supervision.adapters.codex import (
     _FILE_CHANGE_METHOD,
@@ -67,6 +67,7 @@ from denubis_supervision.tmux import (
 from denubis_supervision.wake import (
     ERROR_WAKE_KINDS,
     PERMISSION_KINDS,
+    bounded_request,
     format_wake_pointer,
     grant_fields,
     listing_request,
@@ -196,6 +197,8 @@ class _Sibling:
 class SupervisionStore(Protocol):
     """Storage boundary implemented by InMemoryStore and PostgresStore."""
 
+    read_errors: tuple[type[Exception], ...]
+
     def database_versions(self) -> list[int] | None: ...
     def effective_role(self) -> str | None: ...
     def wake_pending(self, event_id: str) -> bool: ...
@@ -251,6 +254,7 @@ class SupervisionStore(Protocol):
     ) -> dict[str, Any] | None: ...
     def sibling_workers(self, edge_id: str) -> list[_Sibling]: ...
 
+    def linked_panes(self) -> list[dict[str, Any]]: ...
     def list_active_edges(self) -> list[dict[str, Any]]: ...
     def list_active_edges_for_supervisee(
         self, supervisee_presence_id: str
@@ -262,6 +266,9 @@ class SupervisionStore(Protocol):
     def list_active_approval_mandates_for_edge(
         self, edge_id: str, *, include_revoked: bool = False
     ) -> list[dict[str, Any]]: ...
+    def prior_decision(
+        self, edge: str, rid: str, vendor: str | None, since: str, until: str
+    ) -> str | None: ...
     def create_approval_audit(self, record: dict[str, Any]) -> dict[str, Any]: ...
     def create_dispatch(self, record: dict[str, Any]) -> dict[str, Any]: ...
     def get_dispatch(self, dispatch_id: str) -> dict[str, Any] | None: ...
@@ -287,6 +294,7 @@ class SupervisionStore(Protocol):
         disposition: str,
         demonstrated_gap: str | None,
     ) -> dict[str, Any]: ...
+    def get_event(self, event_id: str) -> dict[str, Any] | None: ...
     def get_event_by_producer_key(self, producer_key: str) -> dict[str, Any] | None: ...
     def create_event_or_get(
         self, record: dict[str, Any]
@@ -298,6 +306,7 @@ class SupervisionStore(Protocol):
         limit: int | None = 20,
         wake_only: bool = False,
         permission_turn: str | None = None,
+        permission_id: str | int | None = None,
     ) -> list[dict[str, Any]]: ...
     def pop_undelivered_event_for_supervisor(
         self,
@@ -314,6 +323,7 @@ class InMemoryStore:
 
     def __init__(self) -> None:
         self._lock = threading.RLock()
+        self.read_errors: tuple[type[Exception], ...] = (OSError,)
         self.participants: dict[str, dict[str, Any]] = {}
         self.presences: dict[str, dict[str, Any]] = {}
         self.instances: dict[str, dict[str, Any]] = {}
@@ -599,6 +609,19 @@ class InMemoryStore:
                 is None
             ]
 
+    def linked_panes(self) -> list[dict[str, Any]]:
+        with self._lock:
+            return [
+                self.presences[e["supervisee_presence_id"]]
+                | e
+                | {
+                    "supervisor_pane": self.presences[e["supervisor_presence_id"]][
+                        "tmux_pane"
+                    ]
+                }
+                for e in self.edges.values()
+            ]
+
     def list_active_edges(self) -> list[dict[str, Any]]:
         with self._lock:
             return sorted(
@@ -658,6 +681,16 @@ class InMemoryStore:
                 if rec.get("edge_id") == edge_id
                 and (include_revoked or rec.get("revoked_at") is None)
             ]
+
+    def prior_decision(
+        self, edge: str, rid: str, vendor: str | None, since: str, until: str
+    ) -> str | None:
+        with self._lock:
+            for row in reversed(self.audits.values()):
+                key = row["edge_id"], row["request_id"], row["vendor_request_id"]
+                if key == (edge, rid, vendor) and since <= row["created_at"] < until:
+                    return row["decision"]
+        return None
 
     def create_approval_audit(self, record: dict[str, Any]) -> dict[str, Any]:
         with self._lock:
@@ -765,6 +798,11 @@ class InMemoryStore:
             rec["demonstrated_gap"] = demonstrated_gap
             return dict(rec)
 
+    def get_event(self, event_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            event = self.events.get(event_id)
+            return dict(event) if event else None
+
     def get_event_by_producer_key(self, producer_key: str) -> dict[str, Any] | None:
         with self._lock:
             event_id = self._events_by_key.get(producer_key)
@@ -812,6 +850,7 @@ class InMemoryStore:
         limit: int | None = 20,
         wake_only: bool = False,
         permission_turn: str | None = None,
+        permission_id: str | int | None = None,
     ) -> list[dict[str, Any]]:
         with self._lock:
             matched = [
@@ -827,6 +866,13 @@ class InMemoryStore:
                             or ev["payload_json"].get("turn_id")
                         )
                         == permission_turn
+                    )
+                )
+                and (
+                    permission_id is None
+                    or (
+                        ev["kind"] == "permission_request"
+                        and ev["payload_json"].get("request_id") == permission_id
                     )
                 )
                 and (not wake_only or self._owns_wake(ev))
@@ -845,17 +891,15 @@ class InMemoryStore:
     ) -> dict[str, Any] | None:
         excluded = set(exclude_event_ids)
         with self._lock:
-            active_edges = {
-                edge["edge_id"]
-                for edge in self.edges.values()
-                if edge["supervisor_presence_id"] == supervisor_presence_id
-                and edge["retired_at"] is None
-            }
-            if not active_edges:
-                return None
             for ev in self.events.values():
+                edge = self.edges.get(ev["edge_id"])
                 if (
-                    ev.get("edge_id") in active_edges
+                    edge is not None
+                    and edge["supervisor_presence_id"] == supervisor_presence_id
+                    and (
+                        edge["retired_at"] is None
+                        or ev["producer_key"] == f"daemon_restart:{edge['edge_id']}"
+                    )
                     and ev.get("presence_id") != supervisor_presence_id
                     and ev.get("kind") != "session_start"
                     and ev.get("delivered_to_supervisor_at") is None
@@ -901,6 +945,7 @@ class PostgresStore:
         self._dsn = dsn
         self._schema = schema._validate_identifier(schema_name)
         self._psycopg = importlib.import_module("psycopg")
+        self.read_errors: tuple[type[Exception], ...] = (OSError, self._psycopg.Error)
         self._dict_row = importlib.import_module("psycopg.rows").dict_row
         self._sql = importlib.import_module("psycopg.sql")
         self._schema_id = self._sql.Identifier(self._schema)
@@ -1339,6 +1384,20 @@ class PostgresStore:
                 workers.append(_Sibling(sibling, _normalize_row(row), pending))
             return workers
 
+    def linked_panes(self) -> list[dict[str, Any]]:
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                self._q(
+                    "SELECT p.tmux_pane, s.tmux_pane AS supervisor_pane, e.* "
+                    "FROM {s}.supervision_edges e "
+                    "JOIN {s}.participant_presence s "
+                    "ON s.presence_id=e.supervisor_presence_id "
+                    "JOIN {s}.participant_presence p "
+                    "ON p.presence_id=e.supervisee_presence_id"
+                )
+            )
+            return [_normalize_row(row) for row in cur.fetchall()]
+
     def list_active_edges(self) -> list[dict[str, Any]]:
         with self._connect() as conn, conn.cursor() as cur:
             cur.execute(
@@ -1414,6 +1473,19 @@ class PostgresStore:
                 (edge_id, include_revoked),
             )
             return [_normalize_row(row) for row in cur.fetchall()]
+
+    def prior_decision(
+        self, edge: str, rid: str, vendor: str | None, since: str, until: str
+    ) -> str | None:
+        row = self._fetch_one(
+            self._q(
+                "SELECT decision FROM {s}.approval_audit WHERE edge_id=%s "
+                "AND request_id=%s AND vendor_request_id IS NOT DISTINCT FROM %s "
+                "AND created_at >= %s AND created_at < %s LIMIT 1"
+            ),
+            (edge, rid, vendor, since, until),
+        )
+        return row["decision"] if row else None
 
     def create_approval_audit(self, record: dict[str, Any]) -> dict[str, Any]:
         self._execute(
@@ -1593,6 +1665,11 @@ class PostgresStore:
             raise ProtocolError(ErrorCode.NOT_FOUND, f"return {return_id} missing")
         return row
 
+    def get_event(self, event_id: str) -> dict[str, Any] | None:
+        return self._fetch_one(
+            self._q("SELECT * FROM {s}.events WHERE event_id = %s"), (event_id,)
+        )
+
     def get_event_by_producer_key(self, producer_key: str) -> dict[str, Any] | None:
         return self._fetch_one(
             self._q("SELECT * FROM {s}.events WHERE producer_key = %s"),
@@ -1688,6 +1765,7 @@ class PostgresStore:
         limit: int | None = 20,
         wake_only: bool = False,
         permission_turn: str | None = None,
+        permission_id: str | int | None = None,
     ) -> list[dict[str, Any]]:
         with self._connect() as conn, conn.cursor() as cur:
             cur.execute(
@@ -1695,10 +1773,20 @@ class PostgresStore:
                     "SELECT * FROM {s}.events WHERE edge_id = %s "
                     "AND (%s::text IS NULL OR (kind='permission_request' "
                     "AND COALESCE(vendor_turn_id,payload_json->>'turn_id')=%s)) "
+                    "AND (%s::text IS NULL OR (kind='permission_request' "
+                    "AND payload_json->'request_id'=%s::jsonb)) "
                     "AND (NOT %s OR NOT wake_suppressed) "
                     "ORDER BY received_at DESC, event_id DESC LIMIT %s"
                 ),
-                (edge_id, permission_turn, permission_turn, wake_only, limit),
+                (
+                    edge_id,
+                    permission_turn,
+                    permission_turn,
+                    permission_id,
+                    json.dumps(permission_id),
+                    wake_only,
+                    limit,
+                ),
             )
             return [_normalize_row(row) for row in cur.fetchall()]
 
@@ -1718,7 +1806,8 @@ class PostgresStore:
                     "SELECT e.event_id FROM {s}.events e "
                     "JOIN {s}.supervision_edges se ON se.edge_id = e.edge_id "
                     "WHERE se.supervisor_presence_id = %s "
-                    "AND se.retired_at IS NULL "
+                    "AND (se.retired_at IS NULL OR "
+                    "e.producer_key = 'daemon_restart:' || se.edge_id::text) "
                     "AND e.presence_id <> %s "
                     "AND e.kind <> 'session_start' "
                     "AND NOT e.wake_suppressed "
@@ -1849,7 +1938,7 @@ def _normalize_audit_request_ids(
 def _extract_target_path(tool_input: Mapping[str, Any] | None) -> str | None:
     if not isinstance(tool_input, Mapping):
         return None
-    for key in ("Path", "file_path", "path", "Cwd", "cwd"):
+    for key in ("Path", "file_path", "notebook_path", "path", "Cwd", "cwd"):
         val = tool_input.get(key)
         if isinstance(val, str) and val.strip():
             return val.strip()
@@ -1935,6 +2024,11 @@ def _request_answer(
 ) -> dict[str, Any]:
     if req.get("not_visible"):
         return {"can_answer": False, "reason": req["not_visible"]}
+    if req.get("method") == "item/tool/requestUserInput":
+        return {
+            "can_answer": False,
+            "reason": "A human must answer the question in the worker pane",
+        }
     if req.get("escalate_to_human"):
         return {"can_answer": False, "reason": "pass to human"}
     reasons = set()
@@ -1955,6 +2049,8 @@ def _request_answer(
                 "reason": "covered",
                 "mandate_id": grant["mandate_id"],
             }
+        if "cwd_root" not in refusal:
+            return {"can_answer": False, "reason": refusal}
         reasons.add("outside rails")
     reason = next(
         (r for r in ("outside rails", "expired", "revoked") if r in reasons),
@@ -1979,13 +2075,7 @@ def _mandate_covers_path(
     )
     if not valid or target_path is None:
         return valid
-    try:
-        Path(target_path).expanduser().resolve().relative_to(
-            Path(str(cwd_root)).expanduser().resolve()
-        )
-    except ValueError, OSError:
-        return False
-    return True
+    return is_within_cwd_root(target_path, str(cwd_root))
 
 
 def _extract_approval_mandate_spec(
@@ -2200,6 +2290,9 @@ class SupervisionService:
     def _record_wake_failure(
         self, sup_presence_id: str, event_id: str, reason: str
     ) -> None:
+        _LOGGER.warning(
+            "Push wake %s failed for supervisor %s", event_id, sup_presence_id
+        )
         with self._wake_lock:
             self._stale_endpoints[sup_presence_id] = reason
             self._wake_failures.append(
@@ -2229,7 +2322,11 @@ class SupervisionService:
         if edge is None or (
             edge.get("retired_at") is not None
             and stored.get("producer_key")
-            not in {f"bound-review:end:{edge_id}", f"pane_gone:{edge_id}"}
+            not in {
+                f"bound-review:end:{edge_id}",
+                f"pane_gone:{edge_id}",
+                f"daemon_restart:{edge_id}",
+            }
         ):
             return None
         try:
@@ -2443,10 +2540,46 @@ class SupervisionService:
         """Advance daemon_epoch past stored max and expire pre-restart edges."""
         with self._bound_review_lock:
             self.daemon_epoch = self.store.get_max_daemon_epoch() + 1
-            self._expire_bound_reviews()
+            groups: dict[str, list[dict[str, Any]]] = {}
+            for edge in self.store.list_active_edges():
+                groups.setdefault(edge["supervisor_presence_id"], []).append(edge)
+            reviews = set(self._expire_bound_reviews())
             self.store.retire_all_instances_and_edges(_now_iso(), "daemon_restart")
         self.reconcile_live_panes(skip_unavailable=True)
+        for supervisor, links in groups.items():
+            if self._live_presence(supervisor, allow_unverified=True) is None:
+                continue
+            anchor = min(links, key=lambda link: link["edge_id"])
+            self._record_resolved_event(
+                producer_key=f"daemon_restart:{anchor['edge_id']}",
+                kind="error",
+                resolved_presence=anchor["supervisee_presence_id"],
+                edge_id=anchor["edge_id"],
+                payload_json={
+                    "links": [self._restart_link(link, reviews) for link in links]
+                },
+            )
         return self.daemon_epoch
+
+    def _restart_link(self, edge: dict[str, Any], reviews: set[str]) -> str:
+        eid = edge["edge_id"]
+        worker = self.store.get_presence(edge["supervisee_presence_id"]) or {}
+        pane = worker.get("tmux_pane") or "unknown"
+        harness = edge["supervisee_harness"]
+        action = "bind again"
+        if eid in reviews:
+            review = self.get_review_result(edge_id=eid)
+            action = f"review failed ({review['dispatch_id']}) — rerun review"
+        elif worker.get("ended_at"):
+            action = "pane is gone — spawn a replacement"
+        elif harness == "codex" and (endpoint := worker.get("endpoint_addr")):
+            try:
+                Path(endpoint).stat()
+            except FileNotFoundError:
+                action = "server is gone — bind then new in this pane"
+            except OSError:
+                action = "bind again"
+        return f"{eid} {harness} pane {pane} — {action}"
 
     def restart_daemon(self) -> int:
         """Increment daemon_epoch and expire ALL active instances and edges (AC-11)."""
@@ -2515,10 +2648,10 @@ class SupervisionService:
         *,
         harness: str,
         project_realpath: str,
-        tmux_server_pid: int,
-        tmux_window: str,
+        tmux_server_pid: int | None = None,
+        tmux_window: str | None = None,
         tmux_pane: str,
-        pid: int,
+        pid: int | None = None,
         endpoint_kind: str = "none",
         endpoint_addr: str | None = None,
         vendor_session_id: str | None = None,
@@ -2527,9 +2660,10 @@ class SupervisionService:
         capabilities: list[str] | None = None,
     ) -> dict[str, Any]:
         """Register or refresh a live pane-backed participant presence."""
-        # Keep accepting the three wire fields; the daemon observes them itself.
-        del tmux_server_pid, tmux_window, pid
+        # Older clients also supplied window and pane PID. Always observe both.
+        del tmux_window, pid
         return self._register_observed_presence(
+            expected_server=tmux_server_pid,
             harness=harness,
             project_realpath=project_realpath,
             tmux_pane=tmux_pane,
@@ -2544,6 +2678,7 @@ class SupervisionService:
     def _register_observed_presence(
         self,
         *,
+        expected_server: int | None = None,
         harness: str,
         project_realpath: str,
         tmux_pane: str,
@@ -2563,6 +2698,8 @@ class SupervisionService:
                 ErrorCode.INVALID_REQUEST, f"invalid endpoint_kind: {endpoint_kind}"
             )
         membership = self._require_tmux_pane(tmux_pane)
+        if expected_server and membership.server_pid != expected_server:
+            raise ProtocolError(ErrorCode.SERVICE_UNAVAILABLE, "tmux server mismatch")
         record = {
             "presence_id": str(uuid.uuid7()),
             "address": address,
@@ -2722,7 +2859,11 @@ class SupervisionService:
         if edge is None:
             raise ProtocolError(ErrorCode.NOT_FOUND, f"edge not found: {edge_id}")
         if edge["retired_at"] is not None:
-            raise ProtocolError(ErrorCode.EDGE_EXPIRED, f"edge expired: {edge_id}")
+            reason = edge["retire_reason"]
+            message = f"edge expired: {edge_id} ({reason})"
+            if reason in {"daemon_restart", "daemon_restarted"}:
+                message += ". Daemon restarted. Run bind again for this worker."
+            raise ProtocolError(ErrorCode.EDGE_EXPIRED, message)
         self._require_active_instance(
             edge["instance_id"], allow_unverified=allow_unverified
         )
@@ -2971,14 +3112,173 @@ class SupervisionService:
                 return str(payload["post_approval_message"])
         return post_approval_message
 
+    def _event_decision(self, event: dict[str, Any]) -> str | None:
+        req = event["payload_json"]
+        rid = req.get("request_id")
+        vendor = json.dumps(rid) if event["producer_key"].startswith("offer:") else None
+        edge = event["edge_id"]
+        ids = _normalize_audit_request_ids(edge, str(rid), vendor)
+        since = event["received_at"]
+        until = "infinity"
+        if vendor:
+            offers = self.store.list_events_for_edge(
+                edge, limit=None, permission_id=rid
+            )
+            for offer in offers:  # newest first, stop at this occurrence
+                if offer["event_id"] == event["event_id"]:
+                    break
+                if offer["producer_key"].startswith("offer:"):
+                    until = offer["received_at"]
+        return self.store.prior_decision(edge, *ids, since, until)
+
+    def _approval_event(
+        self, edge: dict[str, Any], event_id: str, mandate_id: str
+    ) -> dict[str, Any]:
+        event = self.store.get_event(event_id)
+        if (
+            not event
+            or event["edge_id"] != edge["edge_id"]
+            or event["presence_id"] != edge["supervisee_presence_id"]
+            or event["kind"] != "permission_request"
+        ):
+            raise ProtocolError(
+                ErrorCode.REFUSED, "permission event does not match edge"
+            )
+        details = self._permission_details(event, edge["edge_id"])
+        if decision := self._event_decision(event):
+            raise ProtocolError(
+                ErrorCode.REFUSED, f"already answered ({decision}), nothing left to do"
+            )
+        if edge["supervisee_harness"] == "agy":
+            call = self.adapters["agy"].approval_coordinator.get(details["request_id"])
+            if not call or call.state != "open":
+                raise ProtocolError(ErrorCode.REFUSED, "request no longer waiting")
+        current = details.get("mandate_id")
+        if details["reason"] == "outside rails":
+            grants = self.store.list_active_approval_mandates_for_edge(edge["edge_id"])
+            current = next(
+                (g["mandate_id"] for g in grants if not _inactive_reason(g)), None
+            )
+        if current and current != mandate_id:
+            raise ProtocolError(
+                ErrorCode.REFUSED, f"grant replaced by mandate {current}"
+            )
+        if not details["can_answer"]:
+            reason = details["reason"]
+            raise ProtocolError(ErrorCode.REFUSED, reason)
+        return details
+
+    def _mark_answered(
+        self, edge_id: str, answered: str | int, event_id: str | None
+    ) -> None:
+        if event_id is None:
+            events = self.store.list_events_for_edge(
+                edge_id, limit=1, permission_id=answered
+            )
+            event_id = next((event["event_id"] for event in events), None)
+        if event_id:
+            self.store.claim_event_for_supervisor(event_id, _now_iso())
+
+    def _remaining_requests(
+        self,
+        approved: dict[str, Any],
+        request_id: str,
+        vendor_id: str | None,
+        event_id: str | None,
+    ) -> dict[str, Any]:
+        """The audit is complete. Never retry an approval to recover this snapshot."""
+        answered = (
+            _parse_vendor_request_id(vendor_id or request_id)
+            if approved["supervisee_harness"] == "codex"
+            else request_id
+        )
+        try:
+            self._mark_answered(approved["edge_id"], answered, event_id)
+            edges = self.store.list_active_edges()
+        except self.store.read_errors:
+            _LOGGER.exception("Cannot settle wake or list edges after approval")
+            return {
+                "remaining_requests": None,
+                "remaining_requests_error": "unavailable",
+            }
+        remaining = []
+        unreadable = []
+        for edge in edges:
+            if edge["instance_id"] != approved["instance_id"]:
+                continue
+            worker = None
+            try:
+                worker = self.store.get_presence(edge["supervisee_presence_id"])
+                requests, reason = self._waiting_on_edge(
+                    edge,
+                    worker,
+                    answered if edge["edge_id"] == approved["edge_id"] else None,
+                )
+                remaining.extend(requests)
+            except self.store.read_errors:
+                _LOGGER.exception("Cannot read pending requests on %s", edge["edge_id"])
+                reason = "request read failed"
+            if reason:
+                unreadable.append(
+                    {
+                        "edge_id": edge["edge_id"],
+                        "pane": (worker or {}).get("tmux_pane"),
+                        "reason": reason,
+                    }
+                )
+        return {"remaining_requests": remaining, "unreadable_workers": unreadable}
+
+    def _waiting_on_edge(
+        self,
+        edge: dict[str, Any],
+        worker: dict[str, Any] | None,
+        answered: int | str | None,
+    ) -> tuple[list[dict[str, Any]], str | None]:
+        if not worker or worker["ended_at"]:
+            return [], "worker presence unavailable"
+        if worker["presence_id"] in self._outages:
+            return [], "lost sight of worker"
+        adapter = self.adapters.get(worker["harness"])
+        recorded = getattr(adapter, "recorded_requests", None)
+        if adapter is None or not recorded:
+            return [], "daemon cannot list this worker's requests"
+        pending = [
+            req
+            for req in recorded(worker)
+            if req["request_id"] != answered
+            and self._request_on_edge(req, worker, edge["edge_id"])
+        ]
+        if not pending:
+            if worker["harness"] == "codex" and not adapter.has_live_subscription(
+                worker
+            ):
+                return (
+                    [],
+                    "daemon cannot list requests without a live Codex subscription",
+                )
+            return [], None
+        grants = self.store.list_active_approval_mandates_for_edge(
+            edge["edge_id"], include_revoked=True
+        )
+        requests = []
+        for req in self._with_request_evidence(edge, worker, pending):
+            details = self._inspection_request(edge["edge_id"], worker, req, grants)
+            details["edge_id"] = edge["edge_id"]
+            event = details.get("event_id", "")
+            requests.append(
+                bounded_request(details, event_id=event, edge_id=edge["edge_id"])
+            )
+        return requests, None
+
     def record_approval_decision(
         self,
         mandate_id: str,
         edge_id: str,
         *,
-        request_id: str,
-        tool_name: str,
-        request_summary: str,
+        request_id: str | None = None,
+        tool_name: str | None = None,
+        request_summary: str | None = None,
+        event_id: str | None = None,
         decision: str,
         one_line_reason: str,
         vendor_request_id: str | None = None,
@@ -2986,6 +3286,16 @@ class SupervisionService:
     ) -> dict[str, Any]:
         """Record a single-action approval decision (standing grants refused)."""
         edge = self._require_active_edge(edge_id)
+        if event_id is not None:
+            details = self._approval_event(edge, event_id, mandate_id)
+            request_id = details["request_id"]
+            vendor_request_id = details.get("vendor_request_id")
+            tool_name = details["worker"]["tool_name"]
+            request_summary = f"{tool_name} (event {event_id})"
+        if request_id is None or tool_name is None or request_summary is None:
+            raise ProtocolError(
+                ErrorCode.INVALID_REQUEST, "missing approval request details"
+            )
         if decision not in schema.APPROVAL_DECISIONS:
             raise ProtocolError(
                 ErrorCode.REFUSED,
@@ -3025,24 +3335,27 @@ class SupervisionService:
                 decision=decision,
                 post_approval_message=post_approval_message,
             )
-        audit_request_id, audit_vendor_id = _normalize_audit_request_ids(
-            edge_id, request_id, vendor_request_id
+            audit_request_id, audit_vendor_id = _normalize_audit_request_ids(
+                edge_id, request_id, vendor_request_id
+            )
+            record = {
+                "audit_id": str(uuid.uuid7()),
+                "mandate_id": mandate_id,
+                "edge_id": edge_id,
+                "request_id": audit_request_id,
+                "vendor_request_id": audit_vendor_id,
+                "tool_name": tool_name,
+                "request_summary": request_summary,
+                "task_statement": mandate["task_statement"],
+                "decision": decision,
+                "one_line_reason": one_line_reason.strip(),
+                "post_approval_message": post_approval_message,
+                "created_at": _now_iso(),
+            }
+            audit = self.store.create_approval_audit(record)
+        return audit | self._remaining_requests(
+            edge, request_id, vendor_request_id, event_id
         )
-        record = {
-            "audit_id": str(uuid.uuid7()),
-            "mandate_id": mandate_id,
-            "edge_id": edge_id,
-            "request_id": audit_request_id,
-            "vendor_request_id": audit_vendor_id,
-            "tool_name": tool_name,
-            "request_summary": request_summary,
-            "task_statement": mandate["task_statement"],
-            "decision": decision,
-            "one_line_reason": one_line_reason.strip(),
-            "post_approval_message": post_approval_message,
-            "created_at": _now_iso(),
-        }
-        return self.store.create_approval_audit(record)
 
     def create_dispatch(
         self,
@@ -3593,9 +3906,29 @@ class SupervisionService:
             # request but is not the worker finishing, so it wakes no one.
             record["wake_suppressed"] = True
             schedule_wake = False
-        if silent:
-            record["wake_suppressed"] = True
-        stored, created = self.store.create_event_or_get(record)
+        # Claude and agy register before publication. Serialise the audit
+        # check and insert with answers from another approval's remaining list.
+        # Codex offers instead hold the pending snapshot lock and reuse IDs.
+        early = kind == "permission_request" and producer_key.startswith(
+            ("claude:", "agy:")
+        )
+        with (
+            self._binding_lock(resolved_presence) if early else contextlib.nullcontext()
+        ):
+            if (
+                early
+                and resolved_edge_in
+                and (rid := record["payload_json"].get("request_id")) is not None
+            ):
+                ids = _normalize_audit_request_ids(resolved_edge_in, str(rid), None)
+                silent = silent or bool(
+                    self.store.prior_decision(
+                        resolved_edge_in, *ids, "-infinity", "infinity"
+                    )
+                )
+            if silent:
+                record["wake_suppressed"] = True
+            stored, created = self.store.create_event_or_get(record)
         stored["deduplicated"] = not created
         if silent:
             return stored
@@ -3621,6 +3954,9 @@ class SupervisionService:
             turn_id=event.get("vendor_turn_id"),
             siblings_waiting=self._siblings_waiting(edge_id) if siblings else 0,
         )
+        if kind == "daemon_restart":
+            links = " | ".join(event["payload_json"]["links"])
+            return f"{render()} Daemon restarted. Links ended: {links}"
         if kind in PERMISSION_KINDS:
             try:
                 return render(request=self._permission_details(event, edge_id))
@@ -3651,13 +3987,16 @@ class SupervisionService:
             return {
                 "can_answer": False,
                 "reason": (
-                    "Claude hold ended. Remote approval is unavailable. "
+                    "Claude hold ended. Request no longer waiting for remote approval. "
                     "Ask the human to answer in the pane."
                 ),
                 "pane": pane,
             }
         if not held or held.state != "pending":
-            return {"can_answer": False, "reason": "no pending Claude hold"}
+            return {
+                "can_answer": False,
+                "reason": "request no longer waiting: no pending Claude hold",
+            }
         return {}
 
     def _reminder_request(self, event: Mapping[str, Any]) -> dict[str, Any]:
@@ -3694,11 +4033,22 @@ class SupervisionService:
             )
             if current is None:
                 return permission_details(
-                    req, {"can_answer": False, "reason": "request no longer visible"}
+                    req, {"can_answer": False, "reason": "request no longer waiting"}
                 )
         grants = self.store.list_active_approval_mandates_for_edge(
             edge_id, include_revoked=True
         )
+        return self._pending_permission(req, worker, grants, reminder=reminder)
+
+    def _pending_permission(
+        self,
+        req: dict[str, Any],
+        worker: dict[str, Any],
+        grants: list[dict[str, Any]],
+        *,
+        reminder: bool = False,
+    ) -> dict[str, Any]:
+        harness = worker["harness"]
         answer = _request_answer(req, grants, harness)
         if answer["can_answer"]:
             grant = next(g for g in grants if g["mandate_id"] == answer["mandate_id"])
@@ -3759,6 +4109,11 @@ class SupervisionService:
             ev
             for ev in events
             if ev.get("kind") in _WAIT_EVENT_KINDS
+            and not (
+                after_event_id
+                and ev["kind"] == "permission_request"
+                and self._event_decision(ev)
+            )
             and (
                 str(ev["event_id"]) > after_event_id
                 if after_event_id is not None
@@ -4180,8 +4535,16 @@ class SupervisionService:
         if res_dict.get("ok") and isinstance(payload, Mapping):
             new_tid = payload.get("thread_id") or payload.get("vendor_session_id")
             if isinstance(new_tid, str) and new_tid:
-                self.store.update_presence_vendor_session_id(
-                    str(presence["presence_id"]), new_tid
+                pid = None
+                if presence["harness"] == "codex":
+                    pane = self._require_tmux_pane(presence["tmux_pane"])
+                    if not pane.matches_presence(presence | {"pid": pane.pane_pid}):
+                        raise ProtocolError(
+                            ErrorCode.EDGE_EXPIRED, "worker pane changed"
+                        )
+                    pid = pane.pane_pid
+                self.store.update_presence(
+                    presence["presence_id"], vendor_session_id=new_tid, pid=pid
                 )
         return res_dict
 
@@ -4246,12 +4609,14 @@ class SupervisionService:
 
     def _end_presence_after_pane_close(self, presence: Mapping[str, Any]) -> list[str]:
         try:
-            confirmed = self._presence_confirmed(presence, self._tmux)
+            status = _presence_status(presence, self._tmux)
         except ProtocolError as exc:
             if exc.code != ErrorCode.SERVICE_UNAVAILABLE:
                 raise
             return [exc.message]
-        if not confirmed:
+        if status in {"live", "identity-mismatch"}:
+            return [f"pane {presence['tmux_pane']} is still open"]
+        if not presence["ended_at"]:
             self.store.end_review_presence(str(presence["presence_id"]), _now_iso())
         return []
 
@@ -4314,7 +4679,7 @@ class SupervisionService:
         cleanup_errors = self._retire_supervisee_runtime(
             presence, kill_pane=closing_pane
         )
-        if closing_pane and presence is not None:
+        if kill_pane and presence is not None and not cleanup_errors:
             cleanup_errors.extend(self._end_presence_after_pane_close(presence))
         result: dict[str, Any] = {
             "ok": len(cleanup_errors) == 0,
@@ -4400,6 +4765,11 @@ class SupervisionService:
             return {"held": False, "decision": None}
         request_id = str(uuid.uuid7())
         target_path = _extract_target_path(tool_input)
+        if tool_name == "Bash":
+            target_path = (
+                _extract_target_path({"cwd": (payload_json or {}).get("cwd")})
+                or target_path
+            )
         entry = self.permission_coordinator.register_pending(
             request_id,
             presence_id=resolved_presence,
@@ -5460,7 +5830,11 @@ class SupervisionService:
         return handler(params)
 
     def _live_supervisee(
-        self, edge: Mapping[str, Any], *, include_agy_startup: bool = False
+        self,
+        edge: Mapping[str, Any],
+        *,
+        include_agy_startup: bool = False,
+        include_holds: bool = False,
     ) -> tuple[Any, dict[str, Any]] | None:
         harness = str(edge["supervisee_harness"])
         adapter = self.adapters.get(harness)
@@ -5474,8 +5848,10 @@ class SupervisionService:
             return None
         if presence is None:
             return None
-        if str(presence.get("endpoint_addr") or "").strip() or (
-            include_agy_startup and harness == "agy" and presence.get("tmux_pane")
+        if (
+            (include_holds and harness == "claude")
+            or str(presence.get("endpoint_addr") or "").strip()
+            or (include_agy_startup and harness == "agy" and presence.get("tmux_pane"))
         ):
             return adapter, presence
         return None
@@ -5510,7 +5886,12 @@ class SupervisionService:
         return result
 
     def _pending_details(
-        self, adapter: Any, presence: dict[str, Any], edge: Mapping[str, Any]
+        self,
+        adapter: Any,
+        presence: dict[str, Any],
+        edge: Mapping[str, Any],
+        *,
+        readable: bool = False,
     ) -> dict[str, Any]:
         if presence["presence_id"] in self._outages:
             adapter.watch_bound_worker(presence)
@@ -5518,6 +5899,8 @@ class SupervisionService:
                 return {"lost_sight": True, "pending_approvals": []}
             self._watch_result(presence, True)
         query = getattr(adapter, "pending_approvals", None)
+        if readable:
+            query = getattr(adapter, "pending_for_listing", query)
         if not callable(query):
             return {}
         ok, payload, error = _safe_adapter_query(query, presence)
@@ -5535,14 +5918,18 @@ class SupervisionService:
             )
         }
 
-    def _query_live_supervisee(self, edge: Mapping[str, Any]) -> dict[str, Any]:
-        live = self._live_supervisee(edge, include_agy_startup=True)
+    def _query_live_supervisee(
+        self, edge: Mapping[str, Any], *, readable: bool = False
+    ) -> dict[str, Any]:
+        live = self._live_supervisee(
+            edge, include_agy_startup=True, include_holds=readable
+        )
         if live is None:
             return {}
         adapter, presence = live
         extra: dict[str, Any] = {}
         errors: list[str] = []
-        extra.update(self._pending_details(adapter, presence, edge))
+        extra.update(self._pending_details(adapter, presence, edge, readable=readable))
         if "live_error" in extra:
             errors.append(extra["live_error"])
         check_fn = getattr(adapter, "check_presence", None)
@@ -5550,9 +5937,11 @@ class SupervisionService:
             ok, payload, err = _safe_adapter_query(check_fn, presence)
             if ok:
                 extra["live_status"] = payload
-            elif payload.get("startup_blocker"):
+            elif payload.get("startup_blocker") and not readable:
                 return {"live_status": payload, "live_error": err}
             elif err:
+                if payload:
+                    extra["live_status"] = payload
                 errors.append(err)
         if errors:
             extra["live_error"] = "; ".join(errors)
@@ -5654,6 +6043,37 @@ class SupervisionService:
             return dict(row, state=state)
         return dict(row, error="adapter did not report running or idle")
 
+    def _unlinked_panes(self, caller: str) -> list[dict[str, Any]]:
+        supervisor = self.store.get_presence(caller)
+        if not supervisor:
+            return []
+        owner = supervisor["tmux_server_pid"], supervisor["tmux_pane"]
+        rows = sorted(
+            self.store.linked_panes(), key=lambda r: r["retired_at"] or "infinity"
+        )
+        latest = {(r["tmux_server_pid"], r["tmux_pane"]): r for r in rows}
+        result = []
+        active = {
+            (p["tmux_server_pid"], p["tmux_pane"]): p
+            for p in self.store.list_active_presences()
+        }
+        for (server, pane), row in latest.items():
+            if (server, row["supervisor_pane"]) != owner or not row["retired_at"]:
+                continue
+            current = active.get((server, pane))
+            if current and current["presence_id"] != row["supervisee_presence_id"]:
+                continue
+            live = self._observe_tmux_pane(pane, self._tmux)
+            if live and live.matches_presence(row | {"pid": live.pane_pid}):
+                result.append(
+                    {
+                        "pane_id": pane,
+                        "harness": row["supervisee_harness"],
+                        "reason": row["retire_reason"],
+                    }
+                )
+        return result
+
     def list_workers(self, caller: str | None) -> dict[str, Any]:
         if not caller:
             raise ProtocolError(ErrorCode.REFUSED, "registered supervisor required")
@@ -5664,6 +6084,7 @@ class SupervisionService:
             and int(i["daemon_epoch"]) == self.daemon_epoch
         }
         return {
+            "unlinked_panes": self._unlinked_panes(caller),
             "instance_id": next(iter(instances)) if len(instances) == 1 else None,
             "workers": [
                 self._worker_row(edge)
@@ -5737,6 +6158,54 @@ class SupervisionService:
             == "waiting"
         )
 
+    def _inspection_request(
+        self,
+        edge_id: str,
+        worker: dict[str, Any],
+        req: dict[str, Any],
+        grants: list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        details = self._pending_permission(req, worker, grants)
+        if worker["harness"] == "codex":
+            event = self.store.get_event_by_producer_key(
+                self._offer_key(worker, req, edge_id)
+            )
+        else:
+            events = self.store.list_events_for_edge(
+                edge_id, limit=1, permission_id=req["request_id"]
+            )
+            event = next(iter(events), None)
+        if event:
+            details["event_id"] = event["event_id"]
+        return details
+
+    def _readable_inspection(self, edge: dict[str, Any]) -> dict[str, Any]:
+        worker = self.store.get_presence(edge["supervisee_presence_id"]) or {}
+        grants = self.store.list_active_approval_mandates_for_edge(
+            edge["edge_id"], include_revoked=True
+        )
+        result = {
+            "worker": worker.get("vendor_session_id") or edge["supervisee_presence_id"],
+            "pane": worker.get("tmux_pane"),
+            "grants": [
+                {
+                    **grant_fields(g),
+                    "cwd_root": g["cwd_root"],
+                    "state": _inactive_reason(g) or "live",
+                }
+                for g in grants
+            ],
+        }
+        if edge.get("retired_at"):
+            return result
+        live = self._query_live_supervisee(edge, readable=True)
+        if "pending_approvals" in live:
+            live["pending_approvals"] = [
+                self._inspection_request(edge["edge_id"], worker, req, grants)
+                for req in live["pending_approvals"]
+            ]
+        return result | live
+
     def _handle_inspect_edge(self, params: dict[str, Any]) -> dict[str, Any]:
         edge_id = params["edge_id"]
         edge = self.store.get_edge(edge_id)
@@ -5760,7 +6229,9 @@ class SupervisionService:
         }
         if stored_review is not None:
             result["review_result"] = dict(stored_review)
-        if edge.get("retired_at") is None:
+        if params.get("readable", False):
+            result.update(self._readable_inspection(edge))
+        elif edge.get("retired_at") is None:
             result.update(self._query_live_supervisee(edge))
             grants = self.store.list_active_approval_mandates_for_edge(edge_id)
             if grants:

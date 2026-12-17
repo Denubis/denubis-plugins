@@ -710,27 +710,19 @@ def test_verify_quote_provenance_accepts_verbatim_and_rejects_fabricated(
     assert len(escape_result.unverified) == 2
 
 
-def test_cli_register_maps_the_injected_tmux_identity() -> None:
+def test_cli_register_explicit_pane_and_server(monkeypatch, tmp_path) -> None:
     from denubis_supervision.cli import build_parser, command_to_rpc
 
-    def query(pane: str) -> tuple[int, str, str, int]:
-        assert pane == "%12"
-        return 123, "@8", "%12", 981
-
+    monkeypatch.setenv("PATH", str(tmp_path))
     args = build_parser().parse_args(
         ["register", "--harness", "claude", "--pane", "%12"]
     )
-    method, params = command_to_rpc(args, {}, query_tmux=query)
+    method, params = command_to_rpc(
+        args, {"TMUX_PANE": "%1", "TMUX": "/tmp/with,comma,123,0"}
+    )
     assert method == "register_presence"
-    assert {
-        key: params[key]
-        for key in ("tmux_server_pid", "tmux_window", "tmux_pane", "pid")
-    } == {
-        "tmux_server_pid": 123,
-        "tmux_window": "@8",
-        "tmux_pane": "%12",
-        "pid": 981,
-    }
+    assert params["tmux_pane"] == "%12" and params["tmux_server_pid"] == 123
+    assert "pid" not in params and "tmux_window" not in params
 
 
 def test_cli_review_pass_parses_and_dispatches() -> None:

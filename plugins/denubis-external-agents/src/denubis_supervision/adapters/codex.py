@@ -21,7 +21,11 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
-from denubis_supervision.adapters.base import AdapterResult, Capability
+from denubis_supervision.adapters.base import (
+    AdapterResult,
+    Capability,
+    is_within_cwd_root,
+)
 from denubis_supervision.process_owner import (
     OwnedProcess,
     ProcessCleanupError,
@@ -219,17 +223,6 @@ def _default_launch_app_server(
 def should_halt_at_stop(mandate: str) -> bool:
     """Return True when a worker Stop must halt for human decision without coding."""
     return mandate != "execute"
-
-
-def is_within_cwd_root(target_path: str, cwd_root: str) -> bool:
-    """Return True iff target_path resolves inside cwd_root."""
-    root = Path(cwd_root).expanduser().resolve()
-    target = Path(target_path).expanduser().resolve()
-    try:
-        target.relative_to(root)
-    except ValueError:
-        return False
-    return True
 
 
 def resolve_effort(model: str | None, requested: str | None) -> str:
@@ -991,10 +984,14 @@ def _check_affirmable(
         reason = "network or broader permission approval requires human handling"
     elif not _offers_single_accept(method, params):
         reason = "single-action accept is not offered by server"
-    elif method == _FILE_CHANGE_METHOD:
-        reason = _check_file_change_paths(params, cwd_root, changes)
     else:
-        reason = _check_scope_and_targets(str(method), params, cwd_root)
+        try:
+            if method == _FILE_CHANGE_METHOD:
+                reason = _check_file_change_paths(params, cwd_root, changes)
+            else:
+                reason = _check_scope_and_targets(str(method), params, cwd_root)
+        except RuntimeError, ValueError, OSError:
+            reason = "unresolvable path outside mandate cwd_root"
     return reason
 
 
@@ -2553,45 +2550,53 @@ class CodexAdapter:
                 error_code=ErrorCode.REFUSED.value,
                 message="presence missing tmux_pane for respawn",
             )
+        proc = None
         try:
             endpoint, _old_thread = self._endpoint_and_thread(presence)
+            path = Path(endpoint)
             argv, resolved_model, resolved_effort, cat_path = self._build_codex_argv(
-                socket_path=Path(endpoint), cwd=cwd, model=model, effort=effort
+                socket_path=path, cwd=cwd, model=model, effort=effort
             )
+            if not path.parent.exists():
+                ensure_private_socket_dir(path)
+            proc = self._ensure_app_server(path, cwd=cwd)
+            if proc is not None:
+                self.record_presence_owner(endpoint, presence["presence_id"])
             sock, client = self._connect(endpoint)
-        except (SpawnPolicyError, CodexAdapterError, CodexRpcError, OSError) as exc:
-            return AdapterResult(
-                ok=False,
-                status="refused",
-                error_code=ErrorCode.REFUSED.value,
-                message=str(exc),
-            )
-        try:
-            before = set(client.loaded_threads())
-            self._tmux.respawn_pane(pane_id, cwd, argv, harness="codex")
-            new_ids = self._await_new_loaded_thread(client, before)
-        except (TmuxError, CodexRpcError) as exc:
-            return AdapterResult(
-                ok=False,
-                status="refused",
-                error_code=ErrorCode.REFUSED.value,
-                message=str(exc),
-            )
-        finally:
-            client.wire.close()
-            sock.close()
-
-        if len(new_ids) != 1:
-            return AdapterResult(
-                ok=False,
-                status="refused",
-                error_code=ErrorCode.REFUSED.value,
-                message=(
+            try:
+                before = set(client.loaded_threads())
+                self._tmux.respawn_pane(pane_id, cwd, argv, harness="codex")
+                new_ids = self._await_new_loaded_thread(client, before)
+            finally:
+                client.wire.close()
+                sock.close()
+            if len(new_ids) != 1:
+                raise CodexAdapterError(
                     f"expected exactly 1 new loaded thread after respawn, "
                     f"observed {len(new_ids)}: {sorted(new_ids)}"
-                ),
+                )
+        except (
+            SpawnPolicyError,
+            CodexAdapterError,
+            CodexRpcError,
+            OSError,
+            ProcessCleanupError,
+            TmuxError,
+        ) as exc:
+            errors = self._cleanup_spawn_server(path, proc) if proc is not None else []
+            return AdapterResult(
+                ok=False,
+                status="refused",
+                error_code=ErrorCode.REFUSED.value,
+                message=str(exc),
+                payload={"cleanup_errors": errors} if errors else {},
             )
         new_thread_id = next(iter(new_ids))
+        # Bind may already be retrying the previous thread on this socket.
+        with self._watchers_lock:
+            previous = self._watchers.pop(endpoint, None)
+        if previous is not None:
+            previous.stop()
         self._ensure_watcher(endpoint, new_thread_id)
         return AdapterResult(
             ok=True,

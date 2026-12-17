@@ -23,11 +23,20 @@
         {
           "choices": null,
           "default": null,
+          "dest": "event_id",
+          "option_strings": [
+            "--event-id"
+          ],
+          "required": false
+        },
+        {
+          "choices": null,
+          "default": null,
           "dest": "request_id",
           "option_strings": [
             "--request-id"
           ],
-          "required": true
+          "required": false
         },
         {
           "choices": null,
@@ -36,7 +45,7 @@
           "option_strings": [
             "--tool-name"
           ],
-          "required": true
+          "required": false
         },
         {
           "choices": null,
@@ -45,7 +54,7 @@
           "option_strings": [
             "--request-summary"
           ],
-          "required": true
+          "required": false
         },
         {
           "choices": [
@@ -82,6 +91,7 @@
       "parameter_keys": [
         "decision",
         "edge_id",
+        "event_id",
         "mandate_id",
         "one_line_reason",
         "request_id",
@@ -231,6 +241,15 @@
         },
         {
           "choices": null,
+          "default": false,
+          "dest": "json",
+          "option_strings": [
+            "--json"
+          ],
+          "required": false
+        },
+        {
+          "choices": null,
           "default": 20,
           "dest": "limit",
           "option_strings": [
@@ -241,7 +260,8 @@
       ],
       "parameter_keys": [
         "edge_id",
-        "limit"
+        "limit",
+        "readable"
       ],
       "rpc": "inspect_edge"
     },
@@ -379,11 +399,9 @@
         "endpoint_addr",
         "endpoint_kind",
         "harness",
-        "pid",
         "project_realpath",
         "tmux_pane",
         "tmux_server_pid",
-        "tmux_window",
         "vendor_session_id"
       ],
       "rpc": "register_presence"
@@ -929,6 +947,9 @@
           "edge_id": {
             "type": "string"
           },
+          "event_id": {
+            "type": "string"
+          },
           "mandate_id": {
             "type": "string"
           },
@@ -954,9 +975,6 @@
         "required": [
           "mandate_id",
           "edge_id",
-          "request_id",
-          "tool_name",
-          "request_summary",
           "decision",
           "one_line_reason"
         ],
@@ -1252,6 +1270,9 @@
       "rpc": "review_pass"
     },
     "supervision_review_result": {
+      "annotations": {
+        "readOnlyHint": true
+      },
       "input_schema": {
         "properties": {
           "dispatch_id": {
@@ -1319,6 +1340,9 @@
       "rpc": "spawn_worker"
     },
     "supervision_status": {
+      "annotations": {
+        "readOnlyHint": true
+      },
       "input_schema": {
         "properties": {},
         "type": "object"
@@ -1361,6 +1385,9 @@
       "rpc": "tail_edge"
     },
     "supervision_workers": {
+      "annotations": {
+        "readOnlyHint": true
+      },
       "input_schema": {
         "properties": {},
         "type": "object"
@@ -1699,6 +1726,11 @@
           "default": 20,
           "name": "limit",
           "required": false
+        },
+        {
+          "default": false,
+          "name": "readable",
+          "required": false
         }
       ],
       "interrupt_edge": [
@@ -1757,6 +1789,11 @@
           "required": true
         },
         {
+          "default": null,
+          "name": "event_id",
+          "required": false
+        },
+        {
           "name": "mandate_id",
           "required": true
         },
@@ -1770,16 +1807,19 @@
           "required": false
         },
         {
+          "default": null,
           "name": "request_id",
-          "required": true
+          "required": false
         },
         {
+          "default": null,
           "name": "request_summary",
-          "required": true
+          "required": false
         },
         {
+          "default": null,
           "name": "tool_name",
-          "required": true
+          "required": false
         },
         {
           "default": null,
@@ -1887,8 +1927,9 @@
           "required": true
         },
         {
+          "default": null,
           "name": "pid",
-          "required": true
+          "required": false
         },
         {
           "default": 0,
@@ -1904,12 +1945,14 @@
           "required": true
         },
         {
+          "default": null,
           "name": "tmux_server_pid",
-          "required": true
+          "required": false
         },
         {
+          "default": null,
           "name": "tmux_window",
-          "required": true
+          "required": false
         },
         {
           "default": null,

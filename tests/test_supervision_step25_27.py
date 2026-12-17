@@ -38,7 +38,7 @@ CODEX_HOOK = (
 )
 
 
-def test_codex_64mib_frame_cap_and_target_path_scope(tmp_path: Path) -> None:
+def test_codex_64mib_frame_cap_and_target_path_scope() -> None:
     assert _MAX_FRAME == 64 * 1024 * 1024
     assert _MAX_MESSAGE == 64 * 1024 * 1024
 
@@ -61,9 +61,7 @@ def test_codex_64mib_frame_cap_and_target_path_scope(tmp_path: Path) -> None:
         left.close()
         right.close()
 
-    # In-root cwd targeting outside path must be refused
-    repo = tmp_path / "repo"
-    repo.mkdir()
+    repo = Path("/workspace/repo")
     bad_cmd_req = {
         "method": "item/commandExecution/requestApproval",
         "params": {
@@ -118,7 +116,7 @@ def test_codex_native_file_change_approval_checks_exact_context(tmp_path: Path) 
     }
     inside = {"path": str(root / "file.txt"), "kind": {"type": "add"}, "diff": "+one"}
     outside = {
-        "path": str(tmp_path / "other.txt"),
+        "path": "/elsewhere/other.txt",
         "kind": {"type": "add"},
         "diff": "+two",
     }
@@ -135,6 +133,7 @@ def test_codex_native_file_change_approval_checks_exact_context(tmp_path: Path) 
     assert _check_affirmable(request, str(root), changes=context) is None
     context = _file_change_events([patch_update(params, [inside, outside])], params)
     assert "outside" in (_check_affirmable(request, str(root), changes=context) or "")
+    assert "outside" in (_check_affirmable(request, "/repo", changes=context) or "")
     direct = {**request, "params": {**params, "path": inside["path"]}}
     assert _check_affirmable(direct, str(root)) is None
     incomplete = {**direct, "params": {"threadId": "thread", "path": inside["path"]}}
@@ -653,7 +652,7 @@ def test_codex_bash_lc_outside_path_refused_and_non_uuid_audit_normalized(
         "params": {
             "cwd": str(tmp_path),
             "availableDecisions": ["accept", "decline"],
-            "command": '/usr/bin/bash -lc "touch /tmp/outside-escape.txt"',
+            "command": '/usr/bin/bash -lc "touch /elsewhere/outside-escape.txt"',
         },
     }
     err = _check_affirmable(outside_req, str(tmp_path))
@@ -755,7 +754,7 @@ def test_hold_permission_request_over_unix_socket_and_claude_pending_approvals(
                     "vendor_session_id": "claude-unix-1",
                     "tmux_pane": "%2",
                     "tool_name": "Write",
-                    "tool_input": {"file_path": "/tmp/outside-nope.txt"},
+                    "tool_input": {"file_path": "/elsewhere/outside-nope.txt"},
                     "hold_timeout": 5.0,
                 },
                 io_timeout=6.0,
@@ -777,8 +776,8 @@ def test_hold_permission_request_over_unix_socket_and_claude_pending_approvals(
         [row] = svc.list_workers(sup["presence_id"])["workers"]
         assert row["requests"][0]["summary"] == {
             "tool_name": "Write",
-            "tool_args": {"file_path": "/tmp/outside-nope.txt"},
-            "target_path": "/tmp/outside-nope.txt",
+            "tool_args": {"file_path": "/elsewhere/outside-nope.txt"},
+            "target_path": "/elsewhere/outside-nope.txt",
         }
         # Accept outside cwd_root refused; decline succeeds!
         bad = client.call(
