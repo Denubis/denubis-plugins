@@ -85,6 +85,7 @@ _APPROVAL_METHODS = frozenset(
     }
 )
 _USER_INPUT_METHOD = "item/tool/requestUserInput"
+_COMMAND_METHOD = "item/commandExecution/requestApproval"
 _FILE_CHANGE_METHOD = "item/fileChange/requestApproval"
 _FILE_CHANGE_ITEM_EVENTS = frozenset(
     {"item/started", "item/completed", "item/fileChange/patchUpdated"}
@@ -764,10 +765,7 @@ def _extract_paths_from_arg(raw: str) -> list[str]:
 
 
 def _collect_tokens_from_subcommand(sub: str, depth: int) -> list[str]:
-    try:
-        tokens = shlex.split(sub)
-    except ValueError:
-        return [".."]
+    tokens = shlex.split(sub)
     if not tokens:
         return []
     inner = _unwrap_shell_script(tokens) if depth < 3 else None
@@ -780,10 +778,8 @@ def _collect_tokens_from_subcommand(sub: str, depth: int) -> list[str]:
 
 
 def _extract_command_path_tokens(command: str, *, _depth: int = 0) -> list[str]:
-    try:
-        top_tokens = shlex.split(command)
-    except ValueError:
-        return [".."]
+    """Paths named in a command; ValueError when the shell text cannot be split."""
+    top_tokens = shlex.split(command)
     inner = _unwrap_shell_script(top_tokens) if _depth < 3 else None
     if inner is not None:
         return _extract_command_path_tokens(inner, _depth=_depth + 1)
@@ -799,23 +795,46 @@ def _extract_command_path_tokens(command: str, *, _depth: int = 0) -> list[str]:
     return candidates
 
 
-def _check_command_target_paths(
+def _command_paths_outside(
     command: str, req_cwd: str, cwd_root: str
-) -> str | None:
+) -> tuple[list[str], bool]:
+    """Each named path outside the grant, and whether any path could not be read."""
     base = Path(req_cwd).expanduser().resolve()
+    outside: list[str] = []
+    unreadable = False
     for token in _extract_command_path_tokens(command):
-        if token.startswith("~"):
-            resolved = Path(token).expanduser().resolve()
-        elif token.startswith("/"):
-            resolved = Path(token).resolve()
-        else:
-            resolved = (base / token).resolve()
-        if not is_within_cwd_root(str(resolved), cwd_root):
-            return (
-                f"command target path {token!r} resolves outside "
-                f"mandate cwd_root {cwd_root!r}"
-            )
-    return None
+        try:
+            resolved = str((base / Path(token).expanduser()).resolve())
+        except RuntimeError, ValueError, OSError:
+            unreadable = True
+            continue
+        shown = token if resolved == token else f"{token} ({resolved})"
+        if not is_within_cwd_root(resolved, cwd_root) and shown not in outside:
+            outside.append(shown)
+    return outside, unreadable
+
+
+def command_outside_paths(request: Mapping[str, Any], cwd_root: str) -> str | None:
+    """Name a command's paths outside the folder and temporary directories.
+
+    The supervisor judges them. None when the command names none.
+    """
+    params = request.get("params")
+    if request.get("method") != _COMMAND_METHOD or not isinstance(params, Mapping):
+        return None
+    command, cwd = params.get("command"), params.get("cwd")
+    if not isinstance(command, str) or not isinstance(cwd, str):
+        return None
+    try:
+        outside, unreadable = _command_paths_outside(command, cwd, cwd_root)
+    except RuntimeError, ValueError, OSError:
+        return "The paths in the command could not be read."
+    parts = ["Some paths in the command could not be read."] if unreadable else []
+    if outside:
+        parts.append(
+            "Outside the folder and temporary directories: " + ", ".join(outside)
+        )
+    return " ".join(parts) or None
 
 
 def _extract_item_path(item: Any) -> str | None:
@@ -950,16 +969,13 @@ def _check_file_change_paths(
     return None
 
 
-def _check_scope_and_targets(
-    method: str, params: Mapping[str, Any], cwd_root: str
-) -> str | None:
+def _check_command_cwd(params: Mapping[str, Any], cwd_root: str) -> str | None:
+    """A command's own directory bounds it; paths in its text are the supervisor's."""
     req_cwd = params.get("cwd")
     if not isinstance(req_cwd, str) or not req_cwd.strip():
         return "approval request missing cwd; refusing fail-closed"
     if not is_within_cwd_root(req_cwd, cwd_root):
         return f"approval cwd {req_cwd!r} is outside mandate cwd_root {cwd_root!r}"
-    if method == "item/commandExecution/requestApproval":
-        return _check_command_target_paths(str(params["command"]), req_cwd, cwd_root)
     return None
 
 
@@ -991,7 +1007,7 @@ def _check_affirmable(
             if method == _FILE_CHANGE_METHOD:
                 reason = _check_file_change_paths(params, cwd_root, changes)
             else:
-                reason = _check_scope_and_targets(str(method), params, cwd_root)
+                reason = _check_command_cwd(params, cwd_root)
         except RuntimeError, ValueError, OSError:
             reason = "unresolvable path outside mandate cwd_root"
     return reason

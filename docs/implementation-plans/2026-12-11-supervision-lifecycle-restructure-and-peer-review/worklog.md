@@ -1688,3 +1688,14 @@ source line that was read, and what it showed.
   allows one read. The test was left as it is. Codex helper approvals, the permission replay
   and the Antigravity approval case passed again.
 - Release 0.27.0 prepared: version files, lock, changelog and package validation.
+- 0.27.0 published on 2026-12-17: `main` and `origin/main` at `81e2c6fa`. permission-queue's
+  lock records it (`5007080`, no remote). The `plugin-refresh` that also installs the
+  standalone tools and restarts the service is in place, and committed locally in the sync
+  repository (`af6bc61`, not pushed). Its restart path has not yet run for real.
+- 0.27.0 installed by Brian on 2026-12-17 with `plugin-refresh`; its restart path worked.
+- First live use: the daemon refused a supervisor's authority over a disposable PostgreSQL
+  test because the command read `/proc/loadavg`. Brian ruled that the supervisor judges such
+  commands (task 19, 0.27.1). Evidence: 415 PostgreSQL tests, the full offline suite, and
+  three of three live runs with an Antigravity supervisor and a Codex worker.
+- Known gap: requests for extra network or wider sandbox access still go to the human, and
+  the stored event does not record that a request was one, so its frequency is unknown.

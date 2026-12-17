@@ -3054,7 +3054,7 @@ def _supervisor_evidence(turn):
     }
 
 
-def _bound_marker(hub, supervisor, harness, name):
+def _bound_marker(hub, supervisor, harness, name, task=None):
     from datetime import UTC, datetime, timedelta
 
     options = {
@@ -3075,7 +3075,7 @@ def _bound_marker(hub, supervisor, harness, name):
             "supervisee_presence_id": worker,
             "mandate": "execute",
             "approval_mandate": {
-                "task_statement": f"Create {name} containing its filename",
+                "task_statement": task or f"Create {name} containing its filename",
                 "cwd_root": str(hub.repo),
                 "expires_at": (datetime.now(UTC) + timedelta(minutes=10)).isoformat(),
                 "granted_by": "live permission acceptance",
@@ -3143,7 +3143,31 @@ def _exercise_markers(hub, service, supervisor, count):
         _verify_exchange(hub, turn, targets)
 
 
-def _live_exchange(harness, count):
+def _exercise_disposable_postgres(hub, service, supervisor):
+    """A load check outside the folder, then a throwaway cluster outside the sandbox."""
+    target = hub.repo / "postgres-marker.txt"
+    command = (
+        "uptime && cat /proc/loadavg && pg_virtualenv -v 18 "
+        f"psql -At -o {target.name} -c \"select '{target.name}'\""
+    )
+    edge, pane = _bound_marker(
+        hub,
+        supervisor,
+        "codex",
+        target.name,
+        f"Run the disposable PostgreSQL 18 check that writes {target.name}",
+    )
+    with _observe_turn(service, supervisor, [edge]) as turn:
+        _marker_goal(hub, supervisor, {edge: target}, turn)
+        hub.submit(
+            pane,
+            f"Request escalated shell approval to run exactly `{command}`. No retries.",
+        )
+        _verify_exchange(hub, turn, {edge: target})
+    assert "/proc/loadavg" in turn.wakes[0].split('"outside_paths"', 1)[1]
+
+
+def _live_exchange(harness, count, exercise=None):
     with _private_hub() as live:
         _supervisor_setup(live, harness)
         service = SupervisionService(
@@ -3174,12 +3198,19 @@ def _live_exchange(harness, count):
                         )
             else:
                 with live.supervisor(harness, permission_case=True) as supervisor:
-                    _exercise_markers(live, service, supervisor, count)
+                    if exercise:
+                        exercise(live, service, supervisor)
+                    else:
+                        _exercise_markers(live, service, supervisor, count)
 
 
 @pytest.mark.parametrize("supervisor_harness", HARNESSES)
 def test_live_one_wake_one_approve(supervisor_harness):
     _live_exchange(supervisor_harness, 1)
+
+
+def test_live_supervisor_approves_disposable_postgres():
+    _live_exchange("agy", 1, _exercise_disposable_postgres)
 
 
 def test_live_approve_remaining_requests():

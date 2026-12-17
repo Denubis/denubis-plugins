@@ -20,6 +20,7 @@ from denubis_supervision.adapters.codex import (
     _MAX_MESSAGE,
     CodexRpcWire,
     _check_affirmable,
+    command_outside_paths,
 )
 from denubis_supervision.protocol import ErrorCode, ProtocolError, Request
 from denubis_supervision.review_gate import compute_artifact_manifest_sha256
@@ -71,8 +72,8 @@ def test_codex_64mib_frame_cap_and_target_path_scope() -> None:
             "availableDecisions": ["accept", "decline"],
         },
     }
-    err = _check_affirmable(bad_cmd_req, str(repo))
-    assert err is not None and "outside mandate cwd_root" in err
+    assert _check_affirmable(bad_cmd_req, str(repo)) is None
+    assert "/etc/hosts" in (command_outside_paths(bad_cmd_req, str(repo)) or "")
 
     traversal_req = {
         "method": "item/commandExecution/requestApproval",
@@ -83,8 +84,9 @@ def test_codex_64mib_frame_cap_and_target_path_scope() -> None:
             "availableDecisions": ["accept", "decline"],
         },
     }
-    err2 = _check_affirmable(traversal_req, str(repo))
-    assert err2 is not None and "outside mandate cwd_root" in err2
+    assert _check_affirmable(traversal_req, str(repo)) is None
+    traversal = command_outside_paths(traversal_req, str(repo)) or ""
+    assert "../secret.txt (/workspace/secret.txt)" in traversal
 
     ok_req = {
         "method": "item/commandExecution/requestApproval",
@@ -96,6 +98,7 @@ def test_codex_64mib_frame_cap_and_target_path_scope() -> None:
         },
     }
     assert _check_affirmable(ok_req, str(repo)) is None
+    assert command_outside_paths(ok_req, str(repo)) is None
 
 
 def test_codex_native_file_change_approval_checks_exact_context(tmp_path: Path) -> None:
@@ -638,10 +641,10 @@ def test_codex_hook_session_start_registers_presence_fail_open(tmp_path: Path) -
     assert proc.stdout == ""
 
 
-def test_codex_bash_lc_outside_path_refused_and_non_uuid_audit_normalized(
+def test_codex_bash_lc_outside_path_named_and_non_uuid_audit_normalized(
     tmp_path: Path,
 ) -> None:
-    """Refuse wrapped commands outside cwd_root and normalise audit IDs."""
+    """Name a wrapped command's outside path to the supervisor; normalise audit IDs."""
     import uuid
 
     from denubis_supervision.adapters.codex import _check_affirmable
@@ -655,8 +658,9 @@ def test_codex_bash_lc_outside_path_refused_and_non_uuid_audit_normalized(
             "command": '/usr/bin/bash -lc "touch /elsewhere/outside-escape.txt"',
         },
     }
-    err = _check_affirmable(outside_req, str(tmp_path))
-    assert err is not None and "outside" in err
+    assert _check_affirmable(outside_req, str(tmp_path)) is None
+    named = command_outside_paths(outside_req, str(tmp_path)) or ""
+    assert "/elsewhere/outside-escape.txt" in named
 
     quoted_request = {
         "method": "item/commandExecution/requestApproval",

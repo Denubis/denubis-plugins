@@ -278,7 +278,7 @@ dev = [
 
 [[package]]
 name = "denubis-supervision"
-version = "0.27.0"
+version = "0.27.1"
 source = { editable = "plugins/denubis-external-agents" }
 
 [package.optional-dependencies]

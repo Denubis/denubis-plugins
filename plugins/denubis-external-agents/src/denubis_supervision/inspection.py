@@ -75,6 +75,7 @@ def _request_lines(req: dict[str, Any]) -> list[str]:
     for key, label in (
         ("target_path", "Target"),
         ("target_paths", "Target"),
+        ("outside_paths", "Outside paths"),
         ("thread_id", "Thread"),
         ("lineage", "Lineage"),
         ("change_source", "Change source"),

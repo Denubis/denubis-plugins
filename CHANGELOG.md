@@ -1,5 +1,17 @@
 # Changelog
 
+## denubis-external-agents 0.27.1
+
+A supervisor can approve a Codex worker's command that mentions a file outside the allowed
+folder, such as a test run that first reads `/proc/loadavg`.
+
+**Changed:**
+- A path in a command's text no longer refuses an approval. The permission request names the
+  paths outside the folder in `outside_paths`, and the supervisor judges them. The grant's
+  expiry still applies, the worker must still run inside the folder or a temporary directory,
+  and file changes outside both are still refused.
+- `/var/tmp` counts as a temporary directory, as `/tmp` does.
+
 ## [denubis-external-agents] 0.27.0
 
 A supervisor answers a worker's permission request from the wake alone, with one

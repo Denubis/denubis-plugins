@@ -152,10 +152,16 @@ def _cap_worker(request: dict[str, Any], limit: int) -> dict[str, Any]:
         return value
 
     worker = shorten(request.get("worker", {}))
+    named = (
+        {"outside_paths": shorten(request["outside_paths"])}
+        if "outside_paths" in request
+        else {}
+    )
     return {
         "action": "inspect",
         "cut_characters": omitted,
         **request,
+        **named,
         "worker": worker,
     }
 

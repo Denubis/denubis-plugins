@@ -377,14 +377,17 @@ as needed. With push, end your turn. The worker’s Stop will wake you without
 a lookup. Without push, your own Stop collects queued wakes. Use `wait --once`
 for a later wake.
 
-The daemon resolves symlinks and checks paths against the
-grant root, `/tmp` and the system temporary directory. Codex checks the command
-directory, recognised command paths and file change targets. Claude checks
-explicit targets including notebooks and the reported Bash working directory.
-Antigravity checks the explicit target in the effective tool arguments.
-Neither Claude nor Antigravity parses shell commands for paths. For a shell
-command, `can_answer: true` confirms a live grant subject to those checks.
-Read the command yourself and check its paths before approving.
+The daemon resolves symlinks and checks paths against the grant root, `/tmp`,
+`/var/tmp` and the system temporary directory. Codex checks the command directory
+and file change targets. Claude checks explicit targets including notebooks and the
+reported Bash working directory. Antigravity checks the explicit target in the
+effective tool arguments. A path in a shell command's text never refuses an
+approval. For a Codex command, `outside_paths` names each path in the text outside
+the grant root and temporary directories, or says the paths could not be read. It
+is absent when there are none. The daemon does not expand shell variables or read
+Claude and Antigravity commands for paths. Read every shell command yourself.
+Judge whether the command and the paths it names are safe and needed for the
+task, then approve, decline or pass it to the human.
 
 If a Claude request remains unanswered when its 280-second hold ends on an
 active edge, the daemon sends one `kind=hold_ended` reminder. Remote `approve`

@@ -35,6 +35,7 @@ from denubis_supervision.adapters.codex import (
     _FILE_CHANGE_METHOD,
     _check_affirmable,
     _parse_vendor_request_id,
+    command_outside_paths,
 )
 from denubis_supervision.delivery import WakeDelivery, stop_deadline
 from denubis_supervision.process_owner import ProcessCleanupError, ProcessOwner
@@ -2076,6 +2077,21 @@ def _match_hook_evidence(
         req["description"] = description
 
 
+def _covered_answer(
+    req: Mapping[str, Any], grant: Mapping[str, Any], harness: str
+) -> dict[str, Any]:
+    """A covered request, naming any paths in a Codex command for the supervisor."""
+    answer = {
+        "can_answer": True,
+        "reason": "covered",
+        "mandate_id": grant["mandate_id"],
+    }
+    outside = (
+        command_outside_paths(req, grant["cwd_root"]) if harness == "codex" else None
+    )
+    return answer | ({"outside_paths": outside} if outside else {})
+
+
 def _request_answer(
     req: dict[str, Any], grants: list[dict[str, Any]], harness: str
 ) -> dict[str, Any]:
@@ -2101,11 +2117,7 @@ def _request_answer(
                 req, grant["cwd_root"], changes=req.get("changes", [])
             )
         if not refusal:
-            return {
-                "can_answer": True,
-                "reason": "covered",
-                "mandate_id": grant["mandate_id"],
-            }
+            return _covered_answer(req, grant, harness)
         if "cwd_root" not in refusal:
             return {"can_answer": False, "reason": refusal}
         reasons.add("outside rails")

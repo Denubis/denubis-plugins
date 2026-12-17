@@ -2887,7 +2887,7 @@ def _bad_path_offer(svc, store, other):
                     "request_id": 1,
                     "method": "item/commandExecution/requestApproval",
                     "params": {
-                        "cwd": "/repo",
+                        "cwd": "/elsewhere",
                         "command": "cd ~- && ls",
                         "availableDecisions": ["accept"],
                     },

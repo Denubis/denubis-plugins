@@ -16,11 +16,12 @@ if TYPE_CHECKING:
 
 def is_within_cwd_root(target_path: str, cwd_root: str) -> bool:
     """A grant covers its root and temporary directories after symlink resolution."""
+    temporary = (Path("/") / "tmp", Path("/") / "var" / "tmp", tempfile.gettempdir())
     try:
         target = Path(target_path).expanduser().resolve()
         return any(
             target.is_relative_to(Path(root).expanduser().resolve())
-            for root in (cwd_root, Path("/") / "tmp", tempfile.gettempdir())
+            for root in (cwd_root, *temporary)
         )
     except ValueError, OSError, RuntimeError:
         return False

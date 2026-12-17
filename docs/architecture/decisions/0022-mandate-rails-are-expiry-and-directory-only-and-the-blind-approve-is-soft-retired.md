@@ -2,7 +2,9 @@
 
 **Status:** Accepted (2026-10-09). Qualifies ADR 0013. The directory limit is amended by
 [ADR 2026-12-17](2026-12-17-bbs-temporary-files-are-inside-every-grant.md): temporary files
-are inside every grant.
+are inside every grant, and by
+[ADR 2026-12-17](2026-12-17-bbs-supervisors-judge-commands-that-mention-outside-paths.md): a
+path in a command's text is shown to the supervisor and does not refuse the approval.
 
 ## Authority evidence
 
