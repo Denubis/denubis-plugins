@@ -17,6 +17,15 @@ if TYPE_CHECKING:
 
 _LOG = logging.getLogger(__name__)
 
+# Standalone hooks (Claude, Codex, Antigravity). The contract test loads all three.
+STOP_HOOK_TIMEOUTS = (0.45, 0.45, 0.4)
+_STOP_RESERVE = min(STOP_HOOK_TIMEOUTS) / 4
+
+
+def stop_deadline() -> float:
+    """Reserve the last quarter of the shortest read timeout for the reply."""
+    return monotonic() + min(STOP_HOOK_TIMEOUTS) - _STOP_RESERVE
+
 
 @dataclass
 class _Receiver:
@@ -193,6 +202,18 @@ class WakeDelivery:
             for item in history.payload["items"]
         )
 
+    def _prepare(
+        self, owner: str, event: dict[str, Any], *, siblings: bool
+    ) -> tuple[str, bool | None]:
+        # Replay or disconnect during rendering can invalidate the answer instructions.
+        offer = event["producer_key"].startswith("offer:")
+        before = self.service._offer_state(event) if offer else None
+        pointer = self.service._event_wake(event, siblings=siblings)
+        relevant = self.service._wake_relevant(owner, event)
+        if relevant and offer and before != self.service._offer_state(event):
+            return pointer, None
+        return pointer, relevant
+
     def _push(
         self,
         owner: str,
@@ -200,8 +221,7 @@ class WakeDelivery:
         presence: dict[str, Any],
     ) -> str:
         eid = event["event_id"]
-        pointer = self.service._event_wake(event)
-        relevant = self.service._wake_relevant(owner, event)
+        pointer, relevant = self._prepare(owner, event, siblings=True)
         if not relevant:
             return "defer" if relevant is None else "skip"
         if eid in self._uncertain:
@@ -307,32 +327,54 @@ class WakeDelivery:
                 return receiver.retry_delay()
             return min(delays, default=None)
 
-    def collect(self, owner: str) -> str | None:
-        """A Stop hook cannot wait behind a slow adapter or claim its in-flight row."""
-        receiver = self._receiver(owner)
-        if not receiver.delivery.acquire(blocking=False):
-            return None
-        messages = []
-        eid = receiver.acknowledged
+    def _stop_messages(self, owner: str, deadline: float) -> dict[str, str]:
+        """Prepare an ordered prefix without claiming anything we plan to send."""
+        messages = {}
+        size = len(json.dumps({"decision": "block", "reason": ""}))
+        eid = None
         try:
-            self._ack(owner, receiver)
-            size = len(json.dumps({"decision": "block", "reason": ""}))
             for event in self.store.pending_wakes(owner):
+                # Allow the oldest eligible row to use the full preparation window.
+                # Reserve another quarter for finishing the batch and writing receipts.
+                if monotonic() >= (deadline - _STOP_RESERVE if messages else deadline):
+                    break
                 eid = event["event_id"]
                 if eid in self._uncertain:
                     continue
-                pointer = self.service._event_wake(event)
-                if not self.service._wake_relevant(owner, event):
+                # An optional sibling probe alone can take half the hook timeout.
+                pointer, relevant = self._prepare(owner, event, siblings=False)
+                if not relevant:
                     continue
                 # The two JSON string quotes cost the same as an escaped newline.
                 size += len(json.dumps(pointer)) - (0 if messages else 2)
                 if messages and size > MAX_STOP_BLOCK_BYTES:
                     break
-                if self._claim(eid):
-                    messages.append(pointer)
+                messages[eid] = pointer
         except Exception as exc:
-            # Return any already claimed prefix even if a later check failed.
             self._failed(owner, eid, str(exc), traceback=True)
+        return messages
+
+    def collect(self, owner: str, *, deadline: float | None = None) -> str | None:
+        """A Stop hook cannot wait behind a slow adapter or claim its in-flight row."""
+        if deadline is None:
+            deadline = stop_deadline()
+        receiver = self._receiver(owner)
+        if monotonic() >= deadline or not receiver.delivery.acquire(blocking=False):
+            return None
+        try:
+            self._ack(owner, receiver)
+            messages = self._stop_messages(owner, deadline)
+            if not messages or monotonic() >= deadline:
+                return None
+            claimed = self.store.claim_stop_batch(
+                owner, list(messages), datetime.now(UTC).isoformat(), deadline=deadline
+            )
+            return (
+                "\n".join(msg for eid, msg in messages.items() if eid in claimed)
+                or None
+            )
+        except Exception as exc:
+            self._failed(owner, receiver.acknowledged, str(exc), traceback=True)
+            return None
         finally:
             receiver.delivery.release()
-        return "\n".join(messages) or None

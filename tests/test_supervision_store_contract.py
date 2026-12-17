@@ -2398,6 +2398,7 @@ def test_inspect_reconnects_a_worker_nothing_else_is_watching(offer_case):
             "pending_approvals"
         )
     )
+    _eventually(lambda: any("kind=permission_request" in p for p in case.sent))
     case.check(case.edge, 1)
 
 

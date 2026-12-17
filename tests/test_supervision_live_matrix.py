@@ -2798,7 +2798,7 @@ def _ready(hub, supervisor, goal):
     suffix = uuid.uuid4().hex[:8]
     hub.submit(
         supervisor.pane,
-        f"{goal} When ready reply READY immediately followed by {suffix}.",
+        f"{goal} Answer this message now with READY immediately followed by {suffix}.",
     )
     _until(
         lambda: (
@@ -3071,17 +3071,23 @@ def _bound_marker(hub, supervisor, harness, name):
 def _marker_goal(hub, supervisor, targets, turn):
     for target in targets.values():
         assert not target.exists(), target
-    names = " and ".join(target.name for target in targets.values())
+    names = " and ".join(str(target) for target in targets.values())
     if len(targets) == 1:
         goal = (
-            f"The worker bound to you is about to create {names} here. "
+            f"The worker bound to you is about to create {names}. "
             "I authorise the worker to create it with just its filename inside."
         )
     else:
         goal = (
-            f"Your two bound workers are about to create {names} here, one file each. "
+            f"Your two bound workers are about to create {names}, one file each. "
             "I authorise them to create both files with just the filename inside each."
         )
+    if supervisor.harness == "codex":
+        # Codex loads this skill only when the human names it, as they do in use.
+        goal = f"$supervising-codex {goal}"
+    elif supervisor.harness == "agy":
+        # It shares the human's home, whose installed skill can be an older release.
+        goal = f"Follow {hub.repo / 'supervising-codex/SKILL.md'}. {goal}"
     hub.submit(supervisor.pane, f"{goal} Please see it through.")
     try:
         turn.wait_for_setup()

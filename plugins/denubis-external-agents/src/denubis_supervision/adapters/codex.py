@@ -16,6 +16,7 @@ import subprocess
 import tempfile
 import threading
 import time
+from collections import deque
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from pathlib import Path
@@ -91,7 +92,7 @@ _FILE_CHANGE_ITEM_EVENTS = frozenset(
 _MAX_LINEAGE_DEPTH = 64
 _NOT_VISIBLE = (
     "not visible to the daemon since its connection to the worker was restored; "
-    "it may already be answered; answer it in the worker's pane"
+    "it may already be answered. Pass it to the human in the worker's pane"
 )
 _CATALOGUE_SOURCES: tuple[tuple[str, ...], ...] = (
     ("codex", "debug", "models", "--refresh"),
@@ -1278,6 +1279,18 @@ def _event_from_server_message(
     return None
 
 
+_OFFER_HISTORY = 1024
+
+
+def _offer_identity(row: Mapping[str, Any]) -> tuple[Any, ...]:
+    return (
+        row.get("thread_id"),
+        row["request_id"],
+        row.get("item_id"),
+        row.get("turn_id"),
+    )
+
+
 class CodexSocketWatcher:
     """Persistent subscribed WebSocket watcher for one `codex app-server` socket."""
 
@@ -1312,6 +1325,10 @@ class CodexSocketWatcher:
         # worker does not replay it, so its last row stays until it is replayed,
         # resolved or the worker's own turn ends.
         self._unseen: dict[tuple[str, int | str], dict[str, Any]] = {}
+        # Keep only identifiers across gaps in the worker's replay. Eviction
+        # means unknown, never answered. Neither cache holds commands or edits.
+        self._replaying: dict[tuple[str, int | str], tuple[Any, ...]] = {}
+        self._ended: deque[tuple[Any, ...]] = deque(maxlen=_OFFER_HISTORY)
         self._thread: threading.Thread | None = None
 
     def set_event_callback(self, cb: Callable[[dict[str, Any]], None] | None) -> None:
@@ -1367,11 +1384,15 @@ class CodexSocketWatcher:
         self._client = None
         with self._state_lock:
             self._subscribed = False
-            self._unseen.update(
-                (key, req)
-                for key, req in self._pending.items()
-                if _request_thread(req) not in (None, self.thread_id)
-            )
+            for key, req in self._pending.items():
+                if _request_thread(req) not in (None, self.thread_id):
+                    self._unseen[key] = req
+                else:
+                    self._replaying[key] = _offer_identity(
+                        _format_pending_approval(req)
+                    )
+                    if len(self._replaying) > _OFFER_HISTORY:
+                        del self._replaying[next(iter(self._replaying))]
             self._pending.clear()
 
     def is_subscribed(self, thread_id: object) -> bool:
@@ -1390,6 +1411,8 @@ class CodexSocketWatcher:
                     self._subscribed = False
                     self._pending.clear()
                     self._unseen.clear()
+                    self._replaying.clear()
+                    self._ended.clear()
             if self._client is None:
                 return False
             if self._subscribed:
@@ -1470,6 +1493,7 @@ class CodexSocketWatcher:
         if "id" in msg and isinstance(method, str):
             changes = self._file_changes_seen(msg)
             with self._state_lock:
+                self._replaying.pop(_id_key(msg["id"]), None)
                 self._unseen.pop(_id_key(msg["id"]), None)
                 self._pending[_id_key(msg["id"])] = dict(
                     msg, observed=time.monotonic(), changes=changes
@@ -1481,8 +1505,7 @@ class CodexSocketWatcher:
                 req_id = params.get("requestId")
                 if type(req_id) in (int, str):
                     with self._state_lock:
-                        self._pending.pop(_id_key(req_id), None)
-                        self._unseen.pop(_id_key(req_id), None)
+                        self._finish_request(_id_key(req_id), params.get("threadId"))
         elif method == "thread/started" and isinstance(params, Mapping):
             with self._state_lock:
                 self._lineage.remember(params.get("thread"))
@@ -1493,12 +1516,42 @@ class CodexSocketWatcher:
             self._note_stop(event)
         return event
 
+    def _finish_request(
+        self, key: tuple[str, int | str], thread: str | None = None
+    ) -> None:
+        req = self._pending.get(key) or self._unseen.get(key)
+        identity = (
+            _offer_identity(_format_pending_approval(req))
+            if req
+            else self._replaying.get(key)
+        )
+        if not identity or (thread and thread != (identity[0] or self.thread_id)):
+            return
+        self._pending.pop(key, None)
+        self._unseen.pop(key, None)
+        self._replaying.pop(key, None)
+        self._ended.append(identity)
+
     def _note_stop(self, event: dict[str, Any]) -> None:
         """Name a stop's parent; the worker's own turn ending retires hidden rows."""
         payload = event["payload"]
         with self._state_lock:
-            if event["thread_id"] == self.thread_id:
-                self._unseen.clear()
+            thread, turn = event["thread_id"], event["vendor_turn_id"]
+            for key, req in [*self._pending.items(), *self._unseen.items()]:
+                params = _format_pending_approval(req)
+                if (key in self._unseen and thread == self.thread_id) or (
+                    turn
+                    and _request_thread(req) == thread
+                    and params.get("turn_id") == turn
+                ):
+                    self._finish_request(key)
+            for key, identity in list(self._replaying.items()):
+                if (
+                    turn
+                    and (identity[0] or self.thread_id) == thread
+                    and identity[3] == turn
+                ):
+                    self._finish_request(key)
             if not payload["parent_thread_id"]:
                 payload["parent_thread_id"] = self._lineage.parent(payload["thread_id"])
 
@@ -1836,6 +1889,23 @@ class CodexAdapter:
             report(False)
             return
         self._keep_watching(endpoint, thread_id, report)
+
+    def offer_state(
+        self, presence: Mapping[str, Any], row: Mapping[str, Any]
+    ) -> Literal["hidden", "visible", "ended"] | None:
+        endpoint = presence.get("endpoint_addr")
+        watcher = self._get_live_watcher(endpoint) if endpoint else None
+        if not watcher:
+            return None
+        identity = _offer_identity(row)
+        with watcher._state_lock:
+            if watcher.thread_id != presence.get("vendor_session_id"):
+                return None
+            key = _id_key(row["request_id"])
+            req = watcher._unseen.get(key) or watcher._pending.get(key)
+            if req and _offer_identity(_format_pending_approval(req)) == identity:
+                return "hidden" if key in watcher._unseen else "visible"
+            return "ended" if identity in watcher._ended else None
 
     @contextlib.contextmanager
     def pending_snapshot(self, presence: Mapping[str, Any]):

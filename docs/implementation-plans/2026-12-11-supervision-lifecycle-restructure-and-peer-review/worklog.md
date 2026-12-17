@@ -1625,7 +1625,7 @@ source line that was read, and what it showed.
   twice a second, and `doctor` kept reporting a failure after it stopped mattering.
 - A read-only count of the real record found one old waiting message that a first start on
   0.27.0 would send: today's failed review, for the Antigravity session in pane `%203`.
-- Live diagnosis finished (patch `codex-prompts/context/live-diag.patch`). The Claude supervisor
+- Live diagnosis finished. The Claude supervisor
   and helper file-move cases were test faults. Each passed one live run once repaired. The
   Antigravity supervisor case found a second product fault: the daemon never subscribes to a
   Codex worker that was bound before its first turn and then started from its own pane, so its
@@ -1637,3 +1637,29 @@ source line that was read, and what it showed.
   thread's status changes, and about once a second otherwise. A `send` now reports the lasting
   subscription, where it used to report a connection that closed as it returned. The repaired
   live tests are merged without weakening an assertion.
+- The PostgreSQL contract tests take about 0.3 s each when run alone. A live run that looked
+  slow had started at 16:17, not 16:00, and then shared the machine with the full suite the
+  coordinator was running for a commit. One contract test read the result before the delivery
+  thread had sent the wake (0.02 s later). It now waits for the wake.
+- Live on `e5b8a757`: both Codex supervisor cases failed. In the one-worker case every wake
+  arrived, but the test gave the supervisor no skill and an unclear path, so it polled inside
+  its turn. The test now names `$supervising-codex`, as the human does, and the full path. On
+  `8d223d3b` with that change the one-worker case passed (62 s): one wake, one approve, idle.
+- Live on `8d223d3b`: the two-worker case passed (66 s) and so did the Claude supervisor (47 s).
+  The Antigravity supervisor now gets its wake, but it read the human's installed 0.26 skill
+  and ran `workers` and `inspect` as that version asks. The restart case never began, because
+  the test's model did not give the ready reply. Both tests were corrected and are rerunning.
+- A fresh reviewer (Opus, read-only, `2c30e631..8d223d3b`) found two ways a wake could be marked
+  delivered without anyone receiving it. The coordinator reproduced the first. Task 17 covers
+  both. An index for the waiting-wakes query needs a migration, so it waits for a later release.
+- The corrected Antigravity supervisor case passed live on `8d223d3b` (109 s) and so did the
+  restart case (17 s). Each of the five supervisor cases has now passed once on that code.
+  They must be run again after task 17.
+- Eight more live tests passed on `8d223d3b`: Codex permission replay, Codex helper approvals,
+  the Antigravity approval and wake cases, the worker list, `doctor`, retire and the orphan
+  sweep after a restart.
+- Task 17 accepted. A waiting request is retired only when its resolution or its turn's end was
+  seen, and a Stop claims one batch inside the hooks' own timeout. The coordinator read the
+  whole diff, ran the reviewer's two proofs again and ran the PostgreSQL tests (443 passed).
+  Known gap: if a request is answered and its turn ends while the daemon is disconnected, its
+  row stays undelivered until the link is retired. Nobody is woken for it.

@@ -36,7 +36,7 @@ from denubis_supervision.adapters.codex import (
     _check_affirmable,
     _parse_vendor_request_id,
 )
-from denubis_supervision.delivery import WakeDelivery
+from denubis_supervision.delivery import WakeDelivery, stop_deadline
 from denubis_supervision.process_owner import ProcessCleanupError, ProcessOwner
 from denubis_supervision.protocol import ErrorCode, ProtocolError, Request, Response
 from denubis_supervision.review_gate import (
@@ -182,6 +182,16 @@ def _pointer_kind(event: Mapping[str, Any]) -> str:
         if separator and prefix in ERROR_WAKE_KINDS:
             return prefix
     return str(event["kind"])
+
+
+def _can_receive_wakes(producer_key: str, payload: Mapping[str, Any]) -> bool:
+    reason = payload.get("stop_reason")
+    return not (
+        producer_key.startswith("adapter:")
+        or payload.get("compact_in_progress")
+        or payload.get("compacting")
+        or (isinstance(reason, str) and "compact" in reason.casefold())
+    )
 
 
 def _stop_key(event: Mapping[str, Any]) -> tuple[str, str, str] | None:
@@ -342,6 +352,10 @@ class SupervisionStore(Protocol):
             ):
                 return dict(event, delivered_to_supervisor_at=delivered_at)
         return None
+
+    def claim_stop_batch(
+        self, owner: str, event_ids: list[str], delivered_at: str, *, deadline: float
+    ) -> set[str]: ...
 
     def claim_event_for_supervisor(self, event_id: str, delivered_at: str) -> bool: ...
 
@@ -937,6 +951,20 @@ class InMemoryStore(SupervisionStore):
                 and ev.get("delivered_to_supervisor_at") is None
             )
 
+    def claim_stop_batch(
+        self, owner: str, event_ids: list[str], delivered_at: str, *, deadline: float
+    ) -> set[str]:
+        with self._lock:
+            if time.monotonic() >= deadline:
+                return set()
+            return {
+                eid
+                for eid in event_ids
+                if (row := self.events.get(eid))
+                and _wake_owner(row, self.edges.get(row.get("edge_id", ""))) == owner
+                and self.claim_event_for_supervisor(eid, delivered_at)
+            }
+
     def claim_event_for_supervisor(self, event_id: str, delivered_at: str) -> bool:
         with self._lock:
             ev = self.events.get(event_id)
@@ -948,6 +976,22 @@ class InMemoryStore(SupervisionStore):
                 return False
             ev["delivered_to_supervisor_at"] = delivered_at
             return True
+
+
+_PENDING_WAKE_SQL: LiteralString = (
+    "FROM {s}.events e "
+    "LEFT JOIN {s}.supervision_edges se ON se.edge_id = e.edge_id "
+    "WHERE NOT e.wake_suppressed "
+    "AND e.delivered_to_supervisor_at IS NULL "
+    "AND e.kind = ANY(%s) AND ("
+    "(se.supervisor_presence_id = %s AND e.presence_id <> %s AND "
+    "(se.retired_at IS NULL OR e.producer_key = ANY(ARRAY["
+    "'daemon_restart:' || se.edge_id::text, "
+    "'pane_gone:' || se.edge_id::text, "
+    "'bound-review:end:' || se.edge_id::text]))) OR "
+    "(e.edge_id IS NULL AND e.presence_id = %s AND "
+    "e.producer_key = 'unbound-review:' || e.event_id::text)) "
+)
 
 
 class PostgresStore(SupervisionStore):
@@ -1806,19 +1850,9 @@ class PostgresStore(SupervisionStore):
         with self._connect() as conn, conn.cursor() as cur:
             cur.execute(
                 self._q(
-                    "SELECT e.* FROM {s}.events e "
-                    "LEFT JOIN {s}.supervision_edges se ON se.edge_id = e.edge_id "
-                    "WHERE NOT e.wake_suppressed "
-                    "AND e.delivered_to_supervisor_at IS NULL "
-                    "AND e.kind = ANY(%s) AND ("
-                    "(se.supervisor_presence_id = %s AND e.presence_id <> %s AND "
-                    "(se.retired_at IS NULL OR e.producer_key = ANY(ARRAY["
-                    "'daemon_restart:' || se.edge_id::text, "
-                    "'pane_gone:' || se.edge_id::text, "
-                    "'bound-review:end:' || se.edge_id::text]))) OR "
-                    "(e.edge_id IS NULL AND e.presence_id = %s AND "
-                    "e.producer_key = 'unbound-review:' || e.event_id::text)) "
-                    "ORDER BY e.received_at, e.event_id"
+                    "SELECT e.* "
+                    + _PENDING_WAKE_SQL
+                    + "ORDER BY e.received_at, e.event_id"
                 ),
                 (list(_WAIT_EVENT_KINDS), owner, owner, owner),
             )
@@ -1835,6 +1869,32 @@ class PostgresStore(SupervisionStore):
             )
             is not None
         )
+
+    def claim_stop_batch(
+        self, owner: str, event_ids: list[str], delivered_at: str, *, deadline: float
+    ) -> set[str]:
+        """One conditional update, rolling back if the reply window has closed."""
+        with self._connect() as conn, conn.cursor() as cur:
+            remaining_ms = int((deadline - time.monotonic()) * 1000)
+            if remaining_ms <= 0:
+                return set()
+            cur.execute(
+                "SELECT set_config('statement_timeout', %s, true)", (str(remaining_ms),)
+            )
+            cur.execute(
+                self._sql.SQL(
+                    "UPDATE {s}.events SET delivered_to_supervisor_at = %s "
+                    "WHERE delivered_to_supervisor_at IS NULL AND NOT wake_suppressed "
+                    "AND event_id IN (SELECT e.event_id {pending}"
+                    " AND e.event_id = ANY(%s::uuid[])) RETURNING event_id"
+                ).format(s=self._schema_id, pending=self._q(_PENDING_WAKE_SQL)),
+                (delivered_at, list(_WAIT_EVENT_KINDS), owner, owner, owner, event_ids),
+            )
+            claimed = {str(row["event_id"]) for row in cur.fetchall()}
+            if time.monotonic() >= deadline:
+                conn.rollback()
+                return set()
+            return claimed
 
     def claim_event_for_supervisor(self, event_id: str, delivered_at: str) -> bool:
         row = self._execute_returning_one(
@@ -2178,6 +2238,8 @@ class _PaneChanges:
     retired: dict[str, None] = field(default_factory=dict)
 
 
+_hook_deadline: ContextVar[float | None] = ContextVar("hook_deadline", default=None)
+
 # Edge retirement can expire other panes recursively on this request.
 _pane_changes: ContextVar[_PaneChanges | None] = ContextVar(
     "pane_changes", default=None
@@ -2298,17 +2360,27 @@ class SupervisionService:
             self.store.claim_event_for_supervisor(eid, _now_iso())
         return waiting
 
-    def _offer_waiting(self, event: dict[str, Any]) -> bool | None:
+    def _offer_state(self, event: dict[str, Any]) -> str | None:
         worker = self.store.get_presence(event["presence_id"])
-        if not worker:
-            return False
-        with self.adapters["codex"].pending_snapshot(worker) as pending:
+        if (
+            not worker
+            or self._offer_key(worker, event["payload_json"], event["edge_id"])
+            != event["producer_key"]
+        ):
+            return None
+        adapter = self.adapters["codex"]
+        if check := getattr(adapter, "offer_state", None):
+            return check(worker, event["payload_json"])
+        with adapter.pending_snapshot(worker) as pending:
             if pending is None:
                 return None
-            return any(
-                self._offer_key(worker, req, event["edge_id"]) == event["producer_key"]
-                for req in pending
-            )
+            for req in pending:
+                if (
+                    self._offer_key(worker, req, event["edge_id"])
+                    == event["producer_key"]
+                ):
+                    return "visible"
+            return None
 
     def _request_waiting(self, event: dict[str, Any]) -> bool | None:
         rid = event["payload_json"].get("request_id")
@@ -2316,15 +2388,13 @@ class SupervisionService:
             return True
         key = event["producer_key"]
         if key.startswith("offer:"):
-            return self._offer_waiting(event)
+            state = self._offer_state(event)
+            return None if state is None else state != "ended"
         if key.startswith("agy:pre_tool_use:"):
             call = self.adapters["agy"].approval_coordinator.get(rid)
-            return bool(
-                call
-                and call.producer_key == key
-                and call.state == "open"
-                and not call.answered
-            )
+            if call is None or call.producer_key != key:
+                return None
+            return call.state == "open" and not call.answered
         if self.permission_coordinator:
             held = self.permission_coordinator.get(rid)
             if held:
@@ -3776,6 +3846,7 @@ class SupervisionService:
         schedule_wake: bool = True,
     ) -> dict[str, Any]:
         """Record a deduplicated event and return its wake message."""
+        deadline = _hook_deadline.get() or stop_deadline()
         if producer_key.startswith(
             (
                 "bound-review:",
@@ -3819,6 +3890,13 @@ class SupervisionService:
 
         if stored.get("edge_id") is not None:
             stored["wake_pointer"] = self._event_wake(stored, siblings=False)
+        if kind != "stop" or continuing:
+            return stored
+        if _can_receive_wakes(stored["producer_key"], payload_json or {}):
+            pending = self._wakes.collect(resolved_presence, deadline=deadline)
+            if pending:
+                stored["pending_wake"] = pending
+        self._wakes.stopped(resolved_presence)
         return stored
 
     def _permission_lock(self, pid: str) -> threading.Lock:
@@ -3969,7 +4047,6 @@ class SupervisionService:
             resolved_presence=resolved_presence,
             resolved_edge=str(resolved_edge) if resolved_edge is not None else None,
             created=created,
-            payload=record["payload_json"],
             schedule_wake=schedule_wake,
         )
         return stored
@@ -4112,7 +4189,6 @@ class SupervisionService:
         resolved_presence: str,
         resolved_edge: str | None,
         created: bool,
-        payload: dict[str, Any],
         schedule_wake: bool = True,
     ) -> None:
         if _pointer_kind(stored) in {"completion", "error", "stop"} and (
@@ -4121,18 +4197,6 @@ class SupervisionService:
             self.permission_coordinator.retire_on_native_answer(
                 "running", presence_id=resolved_presence
             )
-        reason = payload.get("stop_reason")
-        if kind == "stop" and not (
-            stored["producer_key"].startswith("adapter:")
-            or payload.get("compact_in_progress")
-            or payload.get("compacting")
-            or (isinstance(reason, str) and "compact" in reason.casefold())
-        ):
-            pending_wake = self._pop_pending_wake_pointer(resolved_presence)
-            if pending_wake is not None:
-                stored["pending_wake"] = pending_wake
-        if kind == "stop":
-            self._wakes.stopped(resolved_presence)
         if created:
             with self._event_cond:
                 self._event_cond.notify_all()
@@ -6460,6 +6524,7 @@ class SupervisionService:
     ) -> tuple[Response, str | None]:
         """Handle one decoded Request and return (Response, resolved_presence_id)."""
         caller_id: str | None = None
+        token = _hook_deadline.set(stop_deadline())
         try:
             if request.method == "doctor":
                 caller_id = self._diagnostic_caller(request)
@@ -6533,6 +6598,8 @@ class SupervisionService:
                 ),
                 caller_id,
             )
+        finally:
+            _hook_deadline.reset(token)
 
     def handle_request(self, request: Request) -> Response:
         """Handle one decoded protocol Request and return a Response."""
