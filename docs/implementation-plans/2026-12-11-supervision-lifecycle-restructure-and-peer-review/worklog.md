@@ -1609,3 +1609,27 @@ source line that was read, and what it showed.
   workers start in `acceptEdits`. 3773 passed offline. The coordinator's log figures above
   were mostly from a path that never reaches the daemon as "no opinion" (Codex's finding).
   One fault sent back: an unexpected error would have ended the only watcher for good.
+- `2c5cc519` commits task 14 after the full offline suite passed.
+- The live diagnosis and a code reading found why an idle supervisor can sit beside a waiting
+  worker. Each wake is stored but pushed once. A busy Codex supervisor refuses it, and the
+  daemon then treats that supervisor as unreachable. Brian: "how do we not have proper
+  message buffers?!" Task 15 makes the stored events a queue that is drained. It blocks 0.27.0.
+- `plugin-refresh` now covers the standalone tools, the permission-queue environment, the
+  database upgrade, the restart and a health check (patch in `/tmp/plugin-refresh-work/`,
+  against sync commit `a0545eb`). The coordinator read it. It refuses to restart while links
+  are live. The real restart path has only been run with fakes. permission-queue's `uv.lock`
+  must be committed at 0.27.0 first.
+- Task 15 was read in full and probed (`/tmp/queue_probe.py`). The single queue is accepted.
+  Four measured faults went back: a lost reply could still strand a supervisor, one stuck item
+  delayed other workers' messages (7.5 s measured, 30 s possible), a busy supervisor was polled
+  twice a second, and `doctor` kept reporting a failure after it stopped mattering.
+- A read-only count of the real record found one old waiting message that a first start on
+  0.27.0 would send: today's failed review, for the Antigravity session in pane `%203`.
+- Live diagnosis finished (patch `codex-prompts/context/live-diag.patch`). The Claude supervisor
+  and helper file-move cases were test faults. Each passed one live run once repaired. The
+  Antigravity supervisor case found a second product fault: the daemon never subscribes to a
+  Codex worker that was bound before its first turn and then started from its own pane, so its
+  request is never seen. The coordinator confirmed it in `adapters/codex.py`. Task 16 covers it.
+- Task 15 accepted. The coordinator's probe, before and after: busy attempts in 5 s 10 to 4,
+  a new event behind a failing one 7.5 s to 0.1 s, a stale failure in `doctor` 1 to 0, and a
+  lost reply now sent again.

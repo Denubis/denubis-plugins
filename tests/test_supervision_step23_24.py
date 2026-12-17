@@ -190,7 +190,7 @@ def test_cli_auto_discovery_upserts_presence_and_captures_csrf_across_rpcs(
         t.join(timeout=2.0)
 
 
-def test_unified_exclusive_claim_wake_and_stale_endpoint_fallback() -> None:
+def test_unified_exclusive_claim_wake_and_endpoint_retry() -> None:
     store = InMemoryStore()
     wakes: list[str] = []
     should_fail = {"flag": False}
@@ -257,7 +257,7 @@ def test_unified_exclusive_claim_wake_and_stale_endpoint_fallback() -> None:
     assert "pending_wake" not in sup_stop
 
     # 2. Failed push leaves event unclaimed -> Stop pull retrieves it AND next send
-    # surfaces wake_delivery == manual_wait_required.
+    # keeps the configured push route.
     should_fail["flag"] = True
     svc.record_event(
         producer_key="ev-push-fail-2",
@@ -266,11 +266,12 @@ def test_unified_exclusive_claim_wake_and_stale_endpoint_fallback() -> None:
         kind="stop",
     )
     assert len(wakes) == 1
-    assert sup["presence_id"] in svc._stale_endpoints
+    [failure] = svc._wakes.failures()
+    assert failure["presence_id"] == sup["presence_id"]
     disp2 = svc.create_dispatch(
         edge["edge_id"], mandate="execute", subject="s2", prompt_text="p2"
     )
-    assert disp2["wake_delivery"] == "manual_wait_required"
+    assert disp2["wake_delivery"] == "push"
 
     sup_stop2 = svc.record_event(
         producer_key="ev-sup-stop-2",
@@ -279,7 +280,7 @@ def test_unified_exclusive_claim_wake_and_stale_endpoint_fallback() -> None:
     )
     assert "kind=stop" in sup_stop2["pending_wake"]
 
-    # 3. Fresh presence upsert clears stale endpoint -> push delivery restored.
+    # 3. Re-registration keeps the push route.
     svc.register_presence(
         harness="agy",
         project_realpath="/repo",

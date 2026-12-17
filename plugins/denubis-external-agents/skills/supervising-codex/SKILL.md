@@ -251,8 +251,15 @@ Documents are the supervisor's job, and they change when the facts change, not a
 2. **End your turn and let the wake come to you.** Once the worker has its task and you
    have no work of your own, stop. `sleep`, `tail` and `workers` in a loop hold the wake
    back: it waits for your command to finish while the worker waits for you. Idle
-   supervisors are woken through `agentapi`, the Claude inbox or `codexw` RPC. Busy ones
-   get the wake at `Stop`. Use `wait --once` only if `send` explicitly returned
+   supervisors are woken through `agentapi`, the Claude inbox or `codexw` RPC. A busy
+   Codex thread gets retries from half a second up to four seconds. Your
+   `Stop` speeds retries up again. A crash or lost reply can repeat a wake.
+   Use the event ID to recognise repeats. A `Stop` can
+   bring several queued wakes together. Read them oldest first and use the
+   latest approval result to avoid answering twice. Failed pushes retry
+   automatically with delays up to 30 seconds. Check `doctor` for
+   `wake_failures`, including a Codex turn whose receipt is uncertain.
+   Use `wait --once` only if `send` explicitly returned
    `wake_delivery: "manual_wait_required"`.
 3. **Record return** (`return`) and verify every load-bearing claim against the repository
    (`grep -nF` for quotes, open cited paths, re-run checks). Then run the acceptance gate.

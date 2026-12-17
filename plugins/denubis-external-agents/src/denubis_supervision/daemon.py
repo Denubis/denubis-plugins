@@ -275,8 +275,15 @@ class SupervisionDaemon:
             clean_req
         )
         if secrets_map and resolved_presence_id and request.method != "doctor":
+            gained_token = secrets_map.get(
+                "antigravity_csrf_token"
+            ) and not self.secret_store.get(
+                resolved_presence_id, "antigravity_csrf_token"
+            )
             for key, value in secrets_map.items():
                 self.secret_store.set(resolved_presence_id, key, value)
+            if gained_token:
+                self.service.resume_wakes(resolved_presence_id)
         return response
 
     def serve_forever(self) -> None:
@@ -306,6 +313,7 @@ class SupervisionDaemon:
                 self._server.serve_forever(poll_interval=0.1)
             finally:
                 self._server.server_close()
+                self.service._wakes.close()
                 for error in self.process_owner.shutdown():
                     print(
                         f"supervision-daemon shutdown cleanup: {error}", file=sys.stderr

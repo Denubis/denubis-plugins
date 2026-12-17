@@ -710,6 +710,7 @@ def test_busy_send_refused_with_zero_mutation(fake_server: FakeCodexAppServer) -
     )
     assert not result.ok
     assert result.status == "refused"
+    assert result.busy is True
     assert result.error_code == ErrorCode.REFUSED.value
     methods = [m.get("method") for m in fake_server.received]
     assert "turn/start" not in methods
@@ -1180,6 +1181,7 @@ def test_send_delivery_states_refused_uncertain_and_post_start_warning(
     )
     assert not pre_res.ok
     assert pre_res.status == "refused"
+    assert pre_res.busy is False
 
     # 2. Mid-turn/start disconnect -> uncertain (never auto-replayed).
     fake_server.threads["thr-drop"] = {
@@ -1788,6 +1790,7 @@ def test_codex_system_error_send_refuses_with_explicit_status(
     )
     assert not result.ok
     assert result.status == "system_error"
+    assert result.busy is False
     assert result.message and "systemError" in result.message
     assert not {"thread/resume", "turn/start"}.intersection(
         m.get("method") for m in fake_server.received

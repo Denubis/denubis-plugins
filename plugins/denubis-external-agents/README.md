@@ -321,6 +321,23 @@ A Claude worker's hook reports each finished or failed tool call. The daemon kee
 the edge's history and wakes no one. The worker's permission requests and its stop still
 wake the supervisor.
 
+### Wake delivery
+
+The daemon drains each supervisor’s recorded events oldest first, including
+unbound review completions. A Stop outside compaction can return several
+wakes together. Read each line and check which requests still need an answer.
+A busy Codex thread keeps its push route. Retries start at half a second
+and double up to four seconds. The supervisor’s Stop speeds them up again.
+
+A failed push retries after 1, 2, 4, 8, 16 and then every 30 seconds.
+New events and changed routes get a prompt attempt. `doctor` lists failures
+in `wake_failures` only while they block a relevant wake. Use `wait --once`
+when `send` reports `manual_wait_required` because there is no push route.
+
+A crash or a lost Codex reply can repeat a wake. If a turn start goes
+unconfirmed, the daemon checks recent messages three times over about eight
+seconds before sending again. Use the event ID to recognise a repeat.
+
 ### Permission wakes
 
 Push, Stop and `wait --once` carry the same `request=` JSON for Codex, Claude

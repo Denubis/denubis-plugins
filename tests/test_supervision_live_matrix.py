@@ -29,6 +29,7 @@ from denubis_supervision.adapters.agy_input_guard import (
     is_agy_permission_dialog_visible,
     send_guarded_agy_decision,
 )
+from denubis_supervision.adapters.base import AdapterResult
 from denubis_supervision.adapters.codex import CodexAdapter
 from denubis_supervision.client import SupervisionClient
 from denubis_supervision.daemon import SupervisionDaemon
@@ -2599,7 +2600,8 @@ class _Turn:
         ):
             pending = result.get("pending_wake")
             if pending:
-                self.wake(pending)
+                for pointer in pending.splitlines():
+                    self.wake(pointer)
             if (result.get("payload_json") or {}).get("fullyIdle") is not False:
                 if self.wakes and not pending:
                     self.idle.set()
@@ -2643,8 +2645,8 @@ def _observe_turn(service, supervisor, edges):
     adapter = service.adapters[supervisor.harness]
     send = adapter.wake
     dispatch = service.handle_request_with_context
-    both = threading.Event()
     release = threading.Event()
+    first = []
 
     def deliver(presence, *, pointer):
         if (
@@ -2654,14 +2656,25 @@ def _observe_turn(service, supervisor, edges):
             for edge in edges:
                 if f"edge={edge} " in pointer:
                     turn.started.add(edge)
-            # Both real holds must exist before the first wake. Keep the second
-            # push in flight until idle, so it cannot supply the second ID.
-            if len(edges) == 2:
-                if f"edge={edges[1]} " in pointer:
-                    both.set()
-                    assert release.wait(420)
-                else:
-                    assert both.wait(260)
+            # Serial delivery can start only one push. Observe both holds in
+            # storage, then refuse the second push while assessing the first.
+            if len(edges) == 2 and not release.is_set():
+                if not first:
+                    first.append(pointer.split(" request=", 1)[0])
+                if not pointer.startswith(first[0]):
+                    return AdapterResult(ok=False, status="refused", busy=True)
+                with service._event_cond:
+                    assert service._event_cond.wait_for(
+                        lambda: (
+                            set(edges)
+                            <= {
+                                e["edge_id"]
+                                for e in service.store.pending_wakes(turn.owner)
+                                if e["kind"] == "permission_request"
+                            }
+                        ),
+                        timeout=260,
+                    )
             if not release.is_set():
                 # Open the interval before sending. A refused push is still
                 # pending for Stop and must not count as a second delivery.
@@ -2756,6 +2769,8 @@ def _ready(hub, supervisor, goal):
 def _verify_exchange(hub, turn, targets):
     edges = list(targets)
     assert turn.idle.wait(150), _supervisor_evidence(turn)
+    if turn.wakes and f"edge={edges[-1]} " in turn.wakes[0]:
+        edges.reverse()
     turn.verify(edges)
     for edge, call in zip(edges, turn.commands, strict=True):
         target = targets[edge]

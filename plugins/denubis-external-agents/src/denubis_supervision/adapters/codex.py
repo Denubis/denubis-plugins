@@ -1828,17 +1828,18 @@ class CodexAdapter:
 
     @contextlib.contextmanager
     def pending_snapshot(self, presence: Mapping[str, Any]):
+        """None means the watcher cannot currently verify the request list."""
         endpoint = presence.get("endpoint_addr")
         watcher = self._get_live_watcher(endpoint) if endpoint else None
         if watcher is None:
-            yield []
+            yield None
             return
         thread = presence.get("vendor_session_id")
         with watcher._state_lock:
             yield (
                 watcher.list_pending(thread, unseen=False)
                 if watcher.is_subscribed(thread)
-                else []
+                else None
             )
 
     def watch_bound_worker(self, presence: Mapping[str, Any]) -> None:
@@ -2452,6 +2453,7 @@ class CodexAdapter:
                 return AdapterResult(
                     ok=False,
                     status="refused",
+                    busy=state == "active",
                     error_code=ErrorCode.REFUSED.value,
                     message="thread is busy; use steer or wait for Stop",
                 )

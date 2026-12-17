@@ -65,6 +65,7 @@ class AdapterResult:
     error_code: str | None = None
     message: str | None = None
     declared_capabilities: tuple[str, ...] = ()
+    busy: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         result: dict[str, Any] = {

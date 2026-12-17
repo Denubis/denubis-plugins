@@ -36,6 +36,7 @@ from denubis_supervision.adapters.codex import (
     _check_affirmable,
     _parse_vendor_request_id,
 )
+from denubis_supervision.delivery import WakeDelivery
 from denubis_supervision.process_owner import ProcessCleanupError, ProcessOwner
 from denubis_supervision.protocol import ErrorCode, ProtocolError, Request, Response
 from denubis_supervision.review_gate import (
@@ -196,6 +197,22 @@ class _Sibling:
     pending_wake: bool
 
 
+def _wake_owner(event: Mapping[str, Any], edge: Mapping[str, Any] | None) -> str | None:
+    key = event["producer_key"]
+    if event.get("edge_id") is None and key == f"unbound-review:{event['event_id']}":
+        return event["presence_id"]
+    if not edge or event["presence_id"] == edge["supervisor_presence_id"]:
+        return None
+    eid = edge["edge_id"]
+    if edge["retired_at"] and key not in {
+        f"daemon_restart:{eid}",
+        f"pane_gone:{eid}",
+        f"bound-review:end:{eid}",
+    }:
+        return None
+    return edge["supervisor_presence_id"]
+
+
 class SupervisionStore(Protocol):
     """Storage boundary implemented by InMemoryStore and PostgresStore."""
 
@@ -310,17 +327,26 @@ class SupervisionStore(Protocol):
         permission_turn: str | None = None,
         permission_id: str | int | None = None,
     ) -> list[dict[str, Any]]: ...
+    def pending_wakes(self, owner: str) -> list[dict[str, Any]]: ...
     def pop_undelivered_event_for_supervisor(
         self,
         supervisor_presence_id: str,
         delivered_at: str,
         *,
         exclude_event_ids: Sequence[str] = (),
-    ) -> dict[str, Any] | None: ...
+    ) -> dict[str, Any] | None:
+        for event in self.pending_wakes(supervisor_presence_id):
+            eid = event["event_id"]
+            if eid not in exclude_event_ids and self.claim_event_for_supervisor(
+                eid, delivered_at
+            ):
+                return dict(event, delivered_to_supervisor_at=delivered_at)
+        return None
+
     def claim_event_for_supervisor(self, event_id: str, delivered_at: str) -> bool: ...
 
 
-class InMemoryStore:
+class InMemoryStore(SupervisionStore):
     """Thread-safe in-memory SupervisionStore for tests and ephemeral runs."""
 
     def __init__(self) -> None:
@@ -884,33 +910,17 @@ class InMemoryStore:
             )
             return matched[:limit]
 
-    def pop_undelivered_event_for_supervisor(
-        self,
-        supervisor_presence_id: str,
-        delivered_at: str,
-        *,
-        exclude_event_ids: Sequence[str] = (),
-    ) -> dict[str, Any] | None:
-        excluded = set(exclude_event_ids)
+    def pending_wakes(self, owner: str) -> list[dict[str, Any]]:
         with self._lock:
-            for ev in self.events.values():
-                edge = self.edges.get(ev["edge_id"])
-                if (
-                    edge is not None
-                    and edge["supervisor_presence_id"] == supervisor_presence_id
-                    and (
-                        edge["retired_at"] is None
-                        or ev["producer_key"] == f"daemon_restart:{edge['edge_id']}"
-                    )
-                    and ev.get("presence_id") != supervisor_presence_id
-                    and ev.get("kind") != "session_start"
-                    and ev.get("delivered_to_supervisor_at") is None
-                    and self._owns_wake(ev)
-                    and ev.get("event_id") not in excluded
-                ):
-                    ev["delivered_to_supervisor_at"] = delivered_at
-                    return dict(ev)
-            return None
+            rows = [
+                dict(event)
+                for event in self.events.values()
+                if self.wake_pending(event["event_id"])
+                and event["kind"] in _WAIT_EVENT_KINDS
+                and _wake_owner(event, self.edges.get(event.get("edge_id", "")))
+                == owner
+            ]
+        return sorted(rows, key=lambda row: (row["received_at"], row["event_id"]))
 
     def _owns_wake(self, event: Mapping[str, Any]) -> bool:
         if event["event_id"] in self._silent_events:
@@ -940,7 +950,7 @@ class InMemoryStore:
             return True
 
 
-class PostgresStore:
+class PostgresStore(SupervisionStore):
     """Postgres SupervisionStore backed by agent_record (lazy-imports psycopg)."""
 
     def __init__(self, dsn: str, *, schema_name: str = schema.DEFAULT_SCHEMA) -> None:
@@ -1792,42 +1802,27 @@ class PostgresStore:
             )
             return [_normalize_row(row) for row in cur.fetchall()]
 
-    def pop_undelivered_event_for_supervisor(
-        self,
-        supervisor_presence_id: str,
-        delivered_at: str,
-        *,
-        exclude_event_ids: Sequence[str] = (),
-    ) -> dict[str, Any] | None:
-        excluded = [str(eid) for eid in exclude_event_ids]
+    def pending_wakes(self, owner: str) -> list[dict[str, Any]]:
         with self._connect() as conn, conn.cursor() as cur:
             cur.execute(
                 self._q(
-                    "UPDATE {s}.events SET delivered_to_supervisor_at = %s "
-                    "WHERE event_id = ("
-                    "SELECT e.event_id FROM {s}.events e "
-                    "JOIN {s}.supervision_edges se ON se.edge_id = e.edge_id "
-                    "WHERE se.supervisor_presence_id = %s "
-                    "AND (se.retired_at IS NULL OR "
-                    "e.producer_key = 'daemon_restart:' || se.edge_id::text) "
-                    "AND e.presence_id <> %s "
-                    "AND e.kind <> 'session_start' "
-                    "AND NOT e.wake_suppressed "
+                    "SELECT e.* FROM {s}.events e "
+                    "LEFT JOIN {s}.supervision_edges se ON se.edge_id = e.edge_id "
+                    "WHERE NOT e.wake_suppressed "
                     "AND e.delivered_to_supervisor_at IS NULL "
-                    "AND NOT (e.event_id::text = ANY(%s::text[])) "
-                    "ORDER BY e.received_at ASC LIMIT 1 FOR UPDATE SKIP LOCKED"
-                    ") RETURNING *"
+                    "AND e.kind = ANY(%s) AND ("
+                    "(se.supervisor_presence_id = %s AND e.presence_id <> %s AND "
+                    "(se.retired_at IS NULL OR e.producer_key = ANY(ARRAY["
+                    "'daemon_restart:' || se.edge_id::text, "
+                    "'pane_gone:' || se.edge_id::text, "
+                    "'bound-review:end:' || se.edge_id::text]))) OR "
+                    "(e.edge_id IS NULL AND e.presence_id = %s AND "
+                    "e.producer_key = 'unbound-review:' || e.event_id::text)) "
+                    "ORDER BY e.received_at, e.event_id"
                 ),
-                (
-                    delivered_at,
-                    supervisor_presence_id,
-                    supervisor_presence_id,
-                    excluded,
-                ),
+                (list(_WAIT_EVENT_KINDS), owner, owner, owner),
             )
-            row = cur.fetchone()
-            conn.commit()
-            return _normalize_row(row) if row is not None else None
+            return [_normalize_row(row) for row in cur.fetchall()]
 
     def wake_pending(self, event_id: str) -> bool:
         return (
@@ -2216,7 +2211,7 @@ class SupervisionService:
         self.review_pass_runner = review_pass_runner
         self.permission_coordinator = permission_coordinator
         self.claude_state_checker = claude_state_checker
-        self._sync_push_wake = sync_push_wake
+        self._wakes = WakeDelivery(self, sync_push_wake)
         self._tmux = tmux if tmux is not None else TmuxController()
         self._bound_reviewer_spawner = bound_reviewer_spawner
         self._process_owner = ProcessOwner()
@@ -2230,15 +2225,11 @@ class SupervisionService:
         self._agy_watches: dict[str, tuple[AgyPendingToolCall, float, float]] = {}
         self._event_cond = threading.Condition()
         self._presence_lock = threading.Lock()
-        self._wake_lock = threading.Lock()
         self._outages: dict[str, str] = {}
         self._unwatched_outages: set[str] = set()
         self._permission_locks: WeakValueDictionary[str, threading.Lock] = (
             WeakValueDictionary()
         )
-        self._wake_in_flight: set[str] = set()
-        self._stale_endpoints: dict[str, str] = {}
-        self._wake_failures: list[dict[str, Any]] = []
         self._review_results_lock = threading.Lock()
         self._bound_review_lock = threading.RLock()
         self._review_results: dict[str, dict[str, Any]] = {}
@@ -2273,8 +2264,6 @@ class SupervisionService:
         if presence is None or presence.get("ended_at") is not None:
             return False
         presence_id = str(presence.get("presence_id") or "")
-        if presence_id in self._stale_endpoints:
-            return False
         if not str(presence.get("endpoint_addr") or "").strip():
             return False
         harness = str(presence.get("harness") or "")
@@ -2293,111 +2282,81 @@ class SupervisionService:
         sup = self.store.get_presence(str(edge["supervisor_presence_id"]))
         return "push" if self._has_push_wake_endpoint(sup) else "manual_wait_required"
 
-    def _record_wake_failure(
-        self, sup_presence_id: str, event_id: str, reason: str
-    ) -> None:
-        _LOGGER.warning(
-            "Push wake %s failed for supervisor %s", event_id, sup_presence_id
-        )
-        with self._wake_lock:
-            self._stale_endpoints[sup_presence_id] = reason
-            self._wake_failures.append(
-                {
-                    "presence_id": sup_presence_id,
-                    "event_id": event_id,
-                    "reason": reason,
-                    "at": _now_iso(),
-                }
-            )
-            if len(self._wake_failures) > 50:
-                del self._wake_failures[:-50]
-
-    def _resolve_push_target(
-        self, stored: Mapping[str, Any]
-    ) -> tuple[str, dict[str, Any]] | None:
-        edge_id = stored.get("edge_id")
-        event_id = str(stored.get("event_id") or "")
-        if (
-            not edge_id
-            or not event_id
-            or stored.get("deduplicated")
-            or stored.get("delivered_to_supervisor_at") is not None
-        ):
-            return None
-        edge = self.store.get_edge(str(edge_id))
-        if edge is None or (
-            edge.get("retired_at") is not None
-            and stored.get("producer_key")
-            not in {
-                f"bound-review:end:{edge_id}",
-                f"pane_gone:{edge_id}",
-                f"daemon_restart:{edge_id}",
-            }
-        ):
-            return None
-        try:
-            sup_presence = self._live_presence(str(edge["supervisor_presence_id"]))
-        except ProtocolError as exc:
-            if exc.code != ErrorCode.SERVICE_UNAVAILABLE:
-                raise
-            return None
-        if not self._has_push_wake_endpoint(sup_presence) or sup_presence is None:
-            return None
-        return event_id, sup_presence
-
     def _reminder_edge_active(self, edge_id: str) -> bool:
         edge = self.store.get_edge(edge_id)
         return edge is not None and edge["retired_at"] is None
 
-    def _push_wake_for_event(self, stored: Mapping[str, Any]) -> bool:
-        """Atomically deliver one push wake; claims event only on ack."""
-        target = self._resolve_push_target(stored)
-        if target is None:
+    def _wake_relevant(self, owner: str, event: dict[str, Any]) -> bool | None:
+        eid = event["event_id"]
+        edge = self.store.get_edge(event["edge_id"]) if event.get("edge_id") else None
+        if _wake_owner(event, edge) != owner or not self.store.wake_pending(eid):
             return False
-        event_id, sup_presence = target
-        sup_presence_id = str(sup_presence["presence_id"])
-        with self._wake_lock:
-            if event_id in self._wake_in_flight or (
-                (
-                    _stop_key(stored)
-                    or _pointer_kind(stored)
-                    in ERROR_WAKE_KINDS | {"permission_request"}
+        if _pointer_kind(event) not in PERMISSION_KINDS:
+            return True
+        waiting = self._request_waiting(event)
+        if waiting is False:
+            self.store.claim_event_for_supervisor(eid, _now_iso())
+        return waiting
+
+    def _offer_waiting(self, event: dict[str, Any]) -> bool | None:
+        worker = self.store.get_presence(event["presence_id"])
+        if not worker:
+            return False
+        with self.adapters["codex"].pending_snapshot(worker) as pending:
+            if pending is None:
+                return None
+            return any(
+                self._offer_key(worker, req, event["edge_id"]) == event["producer_key"]
+                for req in pending
+            )
+
+    def _request_waiting(self, event: dict[str, Any]) -> bool | None:
+        rid = event["payload_json"].get("request_id")
+        if rid is None:
+            return True
+        key = event["producer_key"]
+        if key.startswith("offer:"):
+            return self._offer_waiting(event)
+        if key.startswith("agy:pre_tool_use:"):
+            call = self.adapters["agy"].approval_coordinator.get(rid)
+            return bool(
+                call
+                and call.producer_key == key
+                and call.state == "open"
+                and not call.answered
+            )
+        if self.permission_coordinator:
+            held = self.permission_coordinator.get(rid)
+            if held:
+                expected = (
+                    "expired" if _pointer_kind(event) == "hold_ended" else "pending"
                 )
-                and not self.store.wake_pending(event_id)
-            ):
-                return False
-            self._wake_in_flight.add(event_id)
-        try:
-            wake_pointer = self._event_wake(stored)
-            if _pointer_kind(stored) == "hold_ended" and not self._reminder_edge_active(
-                stored["edge_id"]
-            ):
-                return False
-            sup_adapter = self.adapters[str(sup_presence["harness"])]
-            try:
-                res = sup_adapter.wake(sup_presence, pointer=wake_pointer)
-            except Exception as exc:
-                self._record_wake_failure(sup_presence_id, event_id, str(exc))
-                return False
-            if getattr(res, "ok", True):
-                claimed = self.store.claim_event_for_supervisor(event_id, _now_iso())
-                with self._wake_lock:
-                    self._stale_endpoints.pop(sup_presence_id, None)
-                return claimed
-            reason = str(getattr(res, "message", None) or "wake adapter refused")
-            self._record_wake_failure(sup_presence_id, event_id, reason)
-            return False
-        finally:
-            with self._wake_lock:
-                self._wake_in_flight.discard(event_id)
+                return held.state == expected
+        return not self._event_decision(event)
 
     def _schedule_push_wake(self, stored: Mapping[str, Any]) -> None:
-        if self._sync_push_wake:
-            self._push_wake_for_event(stored)
+        if stored.get("deduplicated"):
             return
-        threading.Thread(
-            target=self._push_wake_for_event, args=(dict(stored),), daemon=True
-        ).start()
+        try:
+            if not self.store.wake_pending(stored["event_id"]):
+                return
+            edge = (
+                self.store.get_edge(stored["edge_id"])
+                if stored.get("edge_id")
+                else None
+            )
+            owner = _wake_owner(stored, edge)
+            if owner and self._has_push_wake_endpoint(self.store.get_presence(owner)):
+                self._wakes.notify(owner)
+        except self.store.read_errors:
+            # Publication committed. Recover routing from the table after an outage.
+            self._wakes.notify(None)
+
+    def resume_wakes(self, owner: str) -> None:
+        if self._has_push_wake_endpoint(
+            self.store.get_presence(owner)
+        ) and self.store.pending_wakes(owner):
+            self._wakes.notify(owner, route_changed=True)
 
     def _is_helper_thread(
         self, presence: Mapping[str, Any], event: Mapping[str, Any]
@@ -2448,7 +2407,7 @@ class SupervisionService:
             )
         except Exception:
             return
-        self._push_wake_for_event(stored)
+        self._schedule_push_wake(stored)
 
     def check_environment(self) -> dict[str, Any]:
         path = os.environ.get("PATH", "")
@@ -2526,9 +2485,13 @@ class SupervisionService:
         healthy = all(
             row.get("status") == "live" for rows in servers.values() for row in rows
         )
+        failures = self._wakes.failures()
         return {
+            "wake_failures": failures,
             "ok": healthy
-            and not (errors or environment["failures"] or any(processes.values())),
+            and not (
+                failures or errors or environment["failures"] or any(processes.values())
+            ),
             "daemon_epoch": self.daemon_epoch,
             "version": denubis_supervision.__version__,
             "database_versions": self.store.database_versions(),
@@ -2565,6 +2528,9 @@ class SupervisionService:
                     "links": [self._restart_link(link, reviews) for link in links]
                 },
             )
+        for presence in self.store.list_active_presences():
+            if presence["presence_id"] not in groups:
+                self.resume_wakes(presence["presence_id"])
         return self.daemon_epoch
 
     def _restart_link(self, edge: dict[str, Any], reviews: set[str]) -> str:
@@ -2736,7 +2702,7 @@ class SupervisionService:
             "ended_at": None,
         }
         with self._presence_lock:
-            registered, previous = self._upsert_observed_presence(record)
+            registered, previous, route_changed = self._upsert_observed_presence(record)
         record_owner = getattr(
             self.adapters.get(harness), "record_presence_owner", None
         )
@@ -2752,11 +2718,13 @@ class SupervisionService:
                 ) from exc
         if previous is not None:
             self._retire_replaced_presence(previous)
+        if endpoint_addr and route_changed:
+            self.resume_wakes(registered["presence_id"])
         return registered
 
     def _upsert_observed_presence(
         self, record: dict[str, Any]
-    ) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    ) -> tuple[dict[str, Any], dict[str, Any] | None, bool]:
         existing = self.store.find_matching_presence_for_upsert(
             harness=record["harness"],
             tmux_server_pid=record["tmux_server_pid"],
@@ -2773,9 +2741,11 @@ class SupervisionService:
                 capabilities=record["capabilities"],
                 seen_at=record["seen_at"],
             )
-            with self._wake_lock:
-                self._stale_endpoints.pop(str(updated["presence_id"]), None)
-            return updated, None
+            changed = any(
+                existing.get(key) != updated.get(key)
+                for key in ("endpoint_addr", "vendor_session_id")
+            )
+            return updated, None, changed
         previous = self.store.find_active_presence(
             tmux_server_pid=record["tmux_server_pid"], tmux_pane=record["tmux_pane"]
         )
@@ -2785,7 +2755,7 @@ class SupervisionService:
             record["address"] = address
         if self.store.get_participant(address) is None:
             self.store.create_participant(address, record["harness"])
-        return self.store.create_presence(record), previous
+        return self.store.create_presence(record), previous, False
 
     def _retire_replaced_presence(self, previous: Mapping[str, Any]) -> None:
         presence_id = str(previous["presence_id"])
@@ -3809,6 +3779,7 @@ class SupervisionService:
         if producer_key.startswith(
             (
                 "bound-review:",
+                "unbound-review:",
                 "pane_gone:",
                 "offer:",
                 *(kind + ":" for kind in ERROR_WAKE_KINDS),
@@ -3861,7 +3832,7 @@ class SupervisionService:
             return
         offers = []
         with self._permission_lock(pid), snapshot(worker) as pending:
-            for req in pending:
+            for req in pending or ():
                 edge = self._codex_permission_edge(worker, req)
                 if not edge:
                     continue
@@ -4004,6 +3975,15 @@ class SupervisionService:
         return stored
 
     def _event_wake(self, event: Mapping[str, Any], *, siblings: bool = True) -> str:
+        if (
+            event.get("edge_id") is None
+            and event["producer_key"] == f"unbound-review:{event['event_id']}"
+        ):
+            return format_wake_pointer(
+                event_id=event["event_id"],
+                edge_id=event["payload_json"]["edge_id"],
+                kind=event["kind"],
+            )
         edge_id = str(event["edge_id"])
         kind = _pointer_kind(event)
         render = partial(
@@ -4122,14 +4102,7 @@ class SupervisionService:
         return permission_details(req, answer)
 
     def _pop_pending_wake_pointer(self, supervisor_presence_id: str) -> str | None:
-        with self._wake_lock:
-            in_flight = tuple(self._wake_in_flight)
-            undelivered = self.store.pop_undelivered_event_for_supervisor(
-                supervisor_presence_id, _now_iso(), exclude_event_ids=in_flight
-            )
-        if undelivered is None or undelivered.get("edge_id") is None:
-            return None
-        return self._event_wake(undelivered)
+        return self._wakes.collect(supervisor_presence_id)
 
     def _post_record_event_side_effects(
         self,
@@ -4150,13 +4123,16 @@ class SupervisionService:
             )
         reason = payload.get("stop_reason")
         if kind == "stop" and not (
-            payload.get("compact_in_progress")
+            stored["producer_key"].startswith("adapter:")
+            or payload.get("compact_in_progress")
             or payload.get("compacting")
             or (isinstance(reason, str) and "compact" in reason.casefold())
         ):
             pending_wake = self._pop_pending_wake_pointer(resolved_presence)
             if pending_wake is not None:
                 stored["pending_wake"] = pending_wake
+        if kind == "stop":
+            self._wakes.stopped(resolved_presence)
         if created:
             with self._event_cond:
                 self._event_cond.notify_all()
@@ -5315,6 +5291,7 @@ class SupervisionService:
                 "edge_id": edge_id,
                 "kind": "completion" if stored["ok"] else "error",
                 "payload_json": stored,
+                "wake_suppressed": not wake,
                 "observed_at": _now_iso(),
                 "received_at": _now_iso(),
                 "delivered_to_supervisor_at": None,
@@ -5324,7 +5301,7 @@ class SupervisionService:
         for error in cleanup_errors:
             _LOGGER.warning("bound review %s cleanup: %s", edge_id, error)
         if created and wake:
-            self._push_wake_for_event(event)
+            self._schedule_push_wake(event)
         return cleanup_errors
 
     def _expire_bound_reviews(
@@ -5636,17 +5613,20 @@ class SupervisionService:
             shutil.rmtree(staging_dir, ignore_errors=True)
         self._store_review_result(serialized)
         if supervisor_presence_id is not None:
-            sup_presence = self._live_presence(supervisor_presence_id)
-            if self._has_push_wake_endpoint(sup_presence) and sup_presence is not None:
-                pointer = format_wake_pointer(
-                    event_id=pass_id,
-                    edge_id=edge_id,
-                    kind="completion",
-                )
-                with contextlib.suppress(Exception):
-                    self.adapters[str(sup_presence["harness"])].wake(
-                        sup_presence, pointer=pointer
-                    )
+            event, created = self.store.create_event_or_get(
+                {
+                    "event_id": pass_id,
+                    "producer_key": f"unbound-review:{pass_id}",
+                    "presence_id": supervisor_presence_id,
+                    "edge_id": None,
+                    "kind": "completion",
+                    "payload_json": {"edge_id": edge_id},
+                    "received_at": _now_iso(),
+                    "delivered_to_supervisor_at": None,
+                }
+            )
+            if created:
+                self._schedule_push_wake(event)
 
     def _start_async_review_pass(
         self,
@@ -5867,14 +5847,13 @@ class SupervisionService:
         supervisor = self.store.get_presence(str(edge["supervisor_presence_id"]))
         if supervisor is None or supervisor["ended_at"] is not None:
             return
-        schedule_wake = True
         try:
             if not self._presence_confirmed(supervisor, tmux):
                 return
         except ProtocolError as exc:
             if exc.code != ErrorCode.SERVICE_UNAVAILABLE:
                 raise
-            schedule_wake = False
+            # The delivery worker retries transient tmux failures.
         edge_id = str(edge["edge_id"])
         self._record_resolved_event(
             producer_key=f"pane_gone:{edge_id}",
@@ -5882,7 +5861,6 @@ class SupervisionService:
             edge_id=edge_id,
             kind="crash",
             payload_json={"reason": "pane_gone"},
-            schedule_wake=schedule_wake,
         )
 
     @property
@@ -5900,8 +5878,7 @@ class SupervisionService:
                 "presences": self.store.list_active_presences(),
                 "supervisor_instances": self.store.list_active_supervisor_instances(),
                 "active_edges": self.store.list_active_edges(),
-                "stale_endpoints": dict(self._stale_endpoints),
-                "wake_failures": list(self._wake_failures[-10:]),
+                "wake_failures": self._wakes.failures(),
             },
             "register_presence": lambda p: self.register_presence(**p),
             "start_supervisor": lambda p: self.start_supervisor_instance(**p),

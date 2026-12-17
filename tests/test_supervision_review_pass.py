@@ -8,12 +8,14 @@ import subprocess
 import sys
 import threading
 import time
+import uuid
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import pytest
+from denubis_supervision.adapters.base import AdapterResult
 from denubis_supervision.process_owner import (
     OwnedProcess,
     ProcessOwner,
@@ -35,7 +37,10 @@ from denubis_supervision.review_pass import (
 )
 from denubis_supervision.service import InMemoryStore, SupervisionService
 from denubis_supervision.tmux import PaneMembership, TmuxController, TmuxPaneGone
-from supervision_fake_tmux import ReviewPane
+from supervision_fake_tmux import FakeTmux, ReviewPane
+from test_supervision_store_contract import store as contract_store
+
+__all__ = ["contract_store"]
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -554,6 +559,69 @@ def _assert_bound_review_reports_cleanup_failure(
     )
     assert review.ok and review.result is not None, review
     assert review.result["cleanup_errors"] == errors
+
+
+def test_unbound_review_retries_completion_when_supervisor_was_busy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, contract_store
+) -> None:
+    attempts: list[str] = []
+
+    class Supervisor:
+        def wake(self, presence: dict[str, Any], *, pointer: str) -> AdapterResult:
+            attempts.append(pointer)
+            if len(attempts) == 1:
+                return AdapterResult(ok=False, status="refused", busy=True)
+            return AdapterResult(ok=True, status="confirmed")
+
+    store = contract_store
+    pass_id = str(uuid.uuid7())
+    service = SupervisionService(
+        store,
+        adapters={"codex": Supervisor()},
+        tmux=FakeTmux(123, {"%1": ("@1", 201)}),
+        sync_push_wake=True,
+    )
+    caller = service.register_presence(
+        harness="codex",
+        project_realpath=str(tmp_path),
+        tmux_server_pid=123,
+        tmux_window="@1",
+        tmux_pane="%1",
+        pid=201,
+        endpoint_kind="codex_rpc",
+        endpoint_addr=str(tmp_path / "supervisor.sock"),
+        vendor_session_id="thread",
+    )["presence_id"]
+    monkeypatch.setattr(
+        "denubis_supervision.service._default_execute_review",
+        lambda *args, **kwargs: {"summary": "Reviewed", "findings": []},
+    )
+    staging = tmp_path / "staging"
+    staging.mkdir()
+    service._run_async_review_worker(
+        pass_id=pass_id,
+        edge_id="review-edge",
+        dispatch_id="review-dispatch",
+        supervisor_harness="codex",
+        reviewer_harness="claude",
+        staging_dir=staging,
+        locator_map={},
+        prompt="Review",
+        model=None,
+        effort=None,
+        supervisor_presence_id=caller,
+        timeout=1,
+    )
+    assert service.get_review_result(pass_id=pass_id)["status"] == "completed"
+    [pointer] = attempts
+    assert "kind=completion" in pointer
+    [event] = store.pending_wakes(caller)
+    assert event["event_id"] == pass_id
+    assert store.wake_pending(event["event_id"])
+    service._wakes.drain(caller)
+    service._wakes.drain(caller)
+    assert attempts == [pointer, pointer]
+    assert not store.wake_pending(event["event_id"])
 
 
 def test_startup_sweep_stops_unbound_review_with_live_caller(

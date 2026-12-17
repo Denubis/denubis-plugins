@@ -178,7 +178,8 @@ def test_real_daemon_boundary_and_held_requests(tmp_path, count):
         assert sent.wait(3)
         [pointer] = pointers
         request = json.loads(pointer.split(" request=", 1)[1])
-        for edge in edges:
+        order = edges if f"edge={edges[0]} " in pointer else edges[::-1]
+        for edge in order:
             audit = rpc(
                 "record_approval",
                 {
@@ -223,7 +224,7 @@ def test_real_daemon_boundary_and_held_requests(tmp_path, count):
             assert first
             first["remaining_requests"][0]["request_id"] = "wrong"
             with pytest.raises(AssertionError):
-                turn.verify(edges)
+                turn.verify(order)
 
 
 def test_shipped_codex_supervision_approval():

@@ -1595,13 +1595,19 @@ def test_recorded_sibling(store, edge, state):
         return
     try:
         start = time.monotonic()
+        if state == "undelivered":
+            assert svc._siblings_waiting(edge["edge_id"]) == 1
         stop = record(edge["supervisee_presence_id"], "source")
+        if state in ("undelivered", "stop", "completion", "error", "crash"):
+            unread = store.get_event_by_producer_key("unread")
+            assert unread["event_id"] in pointers.pop(0)[0]
         [(pointer, sent)] = pointers
         assert f"event={stop['event_id']}" in pointer
         if state in (
             "empty",
             "settled",
             "claimed",
+            "undelivered",
             "stop",
             "completion",
             "error",
@@ -2567,11 +2573,10 @@ def test_claude_busy_supervisor_gets_reminder(service, store, claude_hold):
     assert not json.loads(reminder["wake_pointer"].split(" request=", 1)[1])[
         "can_answer"
     ]
-    for expected in (original, reminder):
-        stop = service.record_event(
-            producer_key=str(uuid.uuid7()), presence_id=sup, kind="stop"
-        )
-        assert stop["pending_wake"] == expected["wake_pointer"]
+    stop = service.record_event(
+        producer_key=str(uuid.uuid7()), presence_id=sup, kind="stop"
+    )
+    assert stop["pending_wake"] == reminder["wake_pointer"]
     assert service._pop_pending_wake_pointer(sup) is None
 
 
@@ -3579,8 +3584,8 @@ def test_agy_poll_failure_is_local(service, agy_grant, monkeypatch, caplog):
         )
     service._poll_agy_dialogs()
     assert [rid for rid, _ in attempts] == ["first", "second", "first", "first"]
-    assert "/repo/second" in service._pop_pending_wake_pointer(owner)
-    assert "/repo/first" in service._pop_pending_wake_pointer(owner)
+    batch = service._pop_pending_wake_pointer(owner)
+    assert batch.index("/repo/second") < batch.index("/repo/first")
     assert service._pop_pending_wake_pointer(owner) is None
     [logged] = [r for r in caplog.records if r.exc_info]
     assert logged.exc_info[0] is RuntimeError
@@ -3625,3 +3630,25 @@ def test_agy_replaces_dead_poller_with_queued_work(service, agy_grant, monkeypat
     for rid in ("first", "second"):
         [event] = service.store.list_events_for_edge(eid, limit=None, permission_id=rid)
         assert event["kind"] == "permission_request"
+
+
+def test_disconnected_offer_is_not_an_answer(offer_case, monkeypatch):
+    case = offer_case
+    inbox = case.svc.adapters["claude"]
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            inbox,
+            "wake",
+            lambda *a, **kw: AdapterResult(ok=False, status="refused", busy=True),
+        )
+        case.receive()
+        _eventually(lambda: case.store.pending_wakes(case.sup))
+        case.adapter.close_watchers()
+        assert case.svc._pop_pending_wake_pointer(case.sup) is None
+        assert case.store.pending_wakes(case.sup)
+    case.fake_server.pending_on_resume["first"] = [case.msg]
+    case.adapter._ensure_watcher(case.endpoint, "first")
+    _eventually(case.pending)
+    case.svc._wakes.drain(case.sup)
+    case.wait_for_permission_push()
+    assert len(case.sent) == 1
