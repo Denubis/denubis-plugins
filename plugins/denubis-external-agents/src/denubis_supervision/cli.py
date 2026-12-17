@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 from denubis_supervision.client import SupervisionClient, default_socket_path
 from denubis_supervision.inspection import format_inspection
 from denubis_supervision.review_pass import DEFAULT_REVIEW_TIMEOUT, parse_review_timeout
+from denubis_supervision.tmux import registration_target
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -271,7 +272,7 @@ def _build_register_params(
     params: dict[str, Any] = {
         "harness": harness,
         "project_realpath": cwd,
-        "tmux_pane": args.pane or discovered.get("caller_tmux_pane") or "",
+        **registration_target(env, args.pane),
         "endpoint_kind": args.endpoint_kind
         or discovered.get("caller_endpoint_kind")
         or default_kind,
@@ -279,10 +280,6 @@ def _build_register_params(
         "vendor_session_id": args.vendor_session_id
         or discovered.get("caller_vendor_session_id"),
     }
-    # TMUX is socket path, server PID and session number. Paths can contain commas.
-    tmux = env.get("TMUX", "").rsplit(",", 2)
-    if len(tmux) == 3 and tmux[1].isdecimal():
-        params["tmux_server_pid"] = int(tmux[1])
     if discovered.get("antigravity_csrf_token"):
         params["antigravity_csrf_token"] = discovered["antigravity_csrf_token"]
     if discovered.get("antigravity_project_id"):

@@ -62,6 +62,20 @@ class PaneMembership:
         )
 
 
+def registration_target(
+    env: Mapping[str, str], pane: str | None = None
+) -> dict[str, str | int]:
+    """Identify the pane for daemon observation without invoking tmux locally."""
+    target: dict[str, str | int] = {
+        "tmux_pane": pane or env.get("TMUX_PANE", "").strip()
+    }
+    # TMUX is socket path, server PID and session number. Paths can contain commas.
+    tmux = env.get("TMUX", "").rsplit(",", 2)
+    if len(tmux) == 3 and tmux[1].isdecimal():
+        target["tmux_server_pid"] = int(tmux[1])
+    return target
+
+
 def same_window_and_server(left: PaneMembership, right: PaneMembership) -> bool:
     """Return True iff both panes live in the same tmux server and window."""
     return left.server_pid == right.server_pid and left.window_id == right.window_id

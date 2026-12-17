@@ -31,8 +31,7 @@ coordinating session is the only writer of this file and the worklog.
 - [x] Review corrections, checked by the same reviewer, and the five faults that check found.
 - [ ] Live: an Antigravity supervisor registers from its sandbox (`register` no longer needs
   `tmux` in the client).
-- [ ] Claude workers start in the human's own mode. In auto mode they may raise no request
-  to their supervisor (Codex, task 13, then Brian).
+- [x] Supervised Claude workers start in accept-edits mode (Brian's ruling).
 - [ ] Release 0.27.0 must also reinstall the standalone `supervision-ctl` tool on each
   machine (it is 0.26.0 here). The wake's ready command uses `--event-id`, which the old
   tool rejects. The README upgrade steps and changelog say so.

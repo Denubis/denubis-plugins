@@ -94,7 +94,7 @@ def _build_claude_launch_argv(
     effort: str | None = None,
     extra_args: Sequence[str] = (),
 ) -> tuple[str, ...]:
-    argv: list[str] = ["claude"]
+    argv: list[str] = ["claude", "--permission-mode", "acceptEdits"]
     if model:
         argv.extend(["--model", model])
     if effort:
@@ -448,10 +448,14 @@ class ClaudeAdapter:
         env: Mapping[str, str] | None = None,
     ) -> AdapterResult:
         """Launch a new Claude Code worker pane with AskUserQuestion disabled."""
-        argv = _build_claude_launch_argv(
-            model=model, effort=effort, extra_args=extra_args
-        )
         try:
+            if any(arg.partition("=")[0] == "--permission-mode" for arg in extra_args):
+                raise SpawnPolicyError(
+                    "Claude worker permission mode is fixed to acceptEdits"
+                )
+            argv = _build_claude_launch_argv(
+                model=model, effort=effort, extra_args=extra_args
+            )
             validate_spawn_args("claude", argv)
         except SpawnPolicyError as exc:
             return AdapterResult(

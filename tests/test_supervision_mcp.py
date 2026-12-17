@@ -6,8 +6,10 @@ import io
 import json
 import socket
 import threading
+from importlib.metadata import version
 from typing import TYPE_CHECKING, Any
 
+from denubis_supervision import __version__
 from denubis_supervision.client import SupervisionClient
 from denubis_supervision.daemon import SupervisionDaemon
 from denubis_supervision.mcp_server import EXPECTED_TOOL_NAMES, SupervisionMCPServer
@@ -86,6 +88,11 @@ def test_mcp_initialize_and_tools_list(tmp_path: Path) -> None:
     # Notification produces no response; only id=1 and id=2 respond
     assert [r["id"] for r in responses] == [1, 2]
     init_result = responses[0]["result"]
+    assert (
+        init_result["serverInfo"]["version"]
+        == __version__
+        == version("denubis-supervision")
+    )
     assert "protocolVersion" in init_result
     assert "tools" in init_result["capabilities"]
 

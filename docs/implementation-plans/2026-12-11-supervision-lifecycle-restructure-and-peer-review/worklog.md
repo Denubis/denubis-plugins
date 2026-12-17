@@ -1561,3 +1561,51 @@ source line that was read, and what it showed.
   between an answer and a late wake. 3707 passed offline. 33 failures came from an
   environment variable and passed without it. Read in full by the coordinator. Live and
   PostgreSQL runs owed.
+- Outcome 9 committed locally (`06eeb1fa`) and merged with `main` at 0.26.1 (`2c30e631`).
+  Seven conflicts, each resolved to the branch. Of 642 lines 0.26.1 added, six are gone,
+  each replaced by a stricter one. The commit hook's offline suite passed on the merge.
+- Requirement 14 on Codex (Sol, xhigh), one run on the made-up project: passed. It found
+  both requests the plan omitted, put the one that had caused wrong returns first, dropped
+  the refactor nobody asked for, and gave Sam a plain account with one question.
+- Requirement 14 on Antigravity did not run. On the installed 0.26.1 a spawned Antigravity
+  worker cannot register ("No such file or directory: 'tmux'"), and the dispatch stayed
+  undelivered. Repeat it on the fixed version.
+- The reviewer confirmed the five fixes and found two Antigravity gaps. A covered call whose
+  dialog the daemon never sees wakes no one. A new call that reuses an answered call id would
+  be silenced (no real id has been seen yet, so whether ids repeat is unknown). The real
+  record holds 714 Antigravity stop events and no Antigravity permission request.
+- Task 13 (read-only) returned. An ordinary restart leaves presences in place, so a
+  supervisor can bind again. An idle Antigravity supervisor gets the restart notice only on
+  its next turn, because its token lives in daemon memory. A worker whose registration
+  ended while its pane stayed open would be told, wrongly, that the pane is gone.
+- Outcome 4's plan was measured again on this tree. It is stale in nine places, and the six
+  mandate checks disagree on points that need Brian's ruling before outcome 4 starts.
+- Live run on `06eeb1fa`: 4 passed, 5 failed. Passed: the restart notice with `new`, and
+  three of the four helper tests. Antigravity registers from its sandbox. Codex
+  supervisors approved one and then two requests and the workers finished, but the push to
+  a busy supervisor failed and the observer saw no wake, so this proves nothing about one
+  wake. The Antigravity supervisor was never woken. The Claude supervisor stopped to ask a
+  human about its own command. One helper declined the test's task. An Opus worker is
+  diagnosing these in the separate checkout. Codex has task 14 (the confirmed faults).
+- Task 14 returned and was read in full. Accepted: occurrence identity for repeated
+  Antigravity ids, the open-pane restart notice, the compaction Stop, hook registration
+  through the daemon, one version owner. 3760 passed offline. Sent back: the three-second
+  wake also fires for "no opinion" calls that never prompt. In the December approver logs
+  296 of 1,600 paired no-opinion calls ran past three seconds, against 994 of 1,012
+  explicit asks.
+- At Brian's request, left two asks in the approver repository
+  (`docs/handoffs/2026-12-17-asks-from-supervision.md`): review `125f352`, and pin the
+  supervision tools again once 0.27.0 is installed, since the pins match on content.
+- Brian gave the release go-ahead for 0.27.0 ahead of the final live run: "go for it,
+  release it and I'll run the proper install with plugin-refresh" (session transcript
+  `e81260cb-320a-4fd6-8587-88e19943848f.jsonl`, line 9462). The coordinator releases once
+  the live checks pass. Brian installs.
+- Brian asked that his `plugin-refresh` command cover the whole install ("go make sure it
+  *does* cover all of it"). Today it skips the standalone supervision tools, the
+  permission-queue environment and the service restart. An Opus worker is extending it in a
+  scratch clone. It must not restart the service while supervision links are live.
+- Task 14's correction was read. Only an explicit `force_ask` wakes on timeout. Other
+  Antigravity calls wake only when their prompt is seen, however late. Supervised Claude
+  workers start in `acceptEdits`. 3773 passed offline. The coordinator's log figures above
+  were mostly from a path that never reaches the daemon as "no opinion" (Codex's finding).
+  One fault sent back: an unexpected error would have ended the only watcher for good.

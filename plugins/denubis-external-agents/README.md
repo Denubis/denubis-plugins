@@ -294,19 +294,28 @@ carrier until the messaging record exists; it writes nothing of its own.
 
 A restart ends every supervision link and its approval authority. History remains
 available. Each surviving supervisor with ended links gets one `kind=daemon_restart`
-wake by push or at Stop. It lists each old edge, harness and pane. It also identifies
+wake by push or at a Stop outside compaction. It lists each old edge, harness and pane. It also identifies
 any bound review that failed so you can rerun it.
 
 - For a surviving worker, run `bind` again. Use the new edge ID and grant any
   needed approval authority afresh.
 - If the Codex server is gone, run `bind`, then `new` on the new edge. This starts
   a fresh session in the same pane. Send the task and context again.
+- If the pane is open but registration ended, verify the worker in that pane.
+  Have that worker run `supervision-ctl register` before you bind again.
 - If the pane is gone, spawn a replacement.
 
 An old worker edge refuses `wait --once` with the retirement reason. After a
 daemon restart the refusal tells you to bind again.
 
 ### Claude tool calls
+
+Claude workers you start with `spawn` or `new` use `--permission-mode acceptEdits`
+regardless of your own default. You receive shell commands and other actions
+when Claude asks for permission. Ordinary reads, edits in the worker’s folder
+and actions the human’s allow rules already permit go through without asking.
+Review the diff before accepting the work. Binding a human-started session
+leaves its mode alone. Bound reviews keep their read-only flags.
 
 A Claude worker's hook reports each finished or failed tool call. The daemon keeps it in
 the edge's history and wakes no one. The worker's permission requests and its stop still
@@ -322,6 +331,12 @@ rechecks the grant and request. On the CLI, fill in the decision and reason
 in the outer `approve_command` when present. Its event id resolves the original
 request, including the type of a Codex id. Use `inspect` first only for a cut
 request or missing change. Report an unanswerable request to the human.
+
+For a covered Antigravity request, only an explicit `force_ask` can wake
+you after three seconds without a visible dialog. When the approver leaves
+the decision to Antigravity, the daemon keeps watching and lists the request
+only once it sees the dialog. If the input guard refuses an answer, report
+the pending request to the human.
 
 Without `--event-id`, supply `--edge-id`, `--mandate-id`, `--request-id`,
 `--tool-name`, `--request-summary`, `--decision` and `--reason` to

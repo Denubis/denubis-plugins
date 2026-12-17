@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import threading
 import time
+import uuid
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from functools import partial
@@ -75,8 +76,18 @@ class AgyPendingToolCall:
     approver_output: dict[str, Any] | None = None
     state: str = "open"
     escalated_to_human: bool = False
+    conversation_id: str | None = None
+    producer_key: str = field(
+        default_factory=lambda: f"agy:pre_tool_use:{uuid.uuid7()}"
+    )
+    answered: bool = False
+    awaiting_dialog: bool = False
     opened: float = field(default_factory=time.monotonic)
     cleared: threading.Event = field(default_factory=threading.Event)
+
+    @property
+    def forced(self) -> bool:
+        return (self.approver_output or {}).get("decision") == "force_ask"
 
     def to_summary(self) -> dict[str, Any]:
         return {
@@ -109,6 +120,28 @@ class AgyApprovalCoordinator:
     def __init__(self) -> None:
         self._lock = threading.RLock()
         self._calls: dict[str, AgyPendingToolCall] = {}
+        self._native: dict[tuple[str, str | None], AgyPendingToolCall] = {}
+
+    def moved_on(
+        self,
+        presence_id: str,
+        conversation_id: str | None = None,
+        next_id: str | None = None,
+    ) -> None:
+        """Clear native calls on Stop or a later tool in their conversation."""
+        with self._lock:
+            for key, call in list(self._native.items()):
+                if call.presence_id != presence_id:
+                    continue
+                if next_id is not None and (
+                    call.conversation_id != conversation_id
+                    or call.tool_call_id == next_id
+                ):
+                    continue
+                del self._native[key]
+                if call.state == "open":
+                    call.state = "cleared"
+                    call.cleared.set()
 
     def open_call(
         self,
@@ -120,6 +153,8 @@ class AgyApprovalCoordinator:
         tool_name: str,
         tool_args: Mapping[str, Any],
         effective_decision: str,
+        conversation_id: str | None = None,
+        covered: bool = False,
         rewritten_args: Mapping[str, Any] | None = None,
         target_path: str | None = None,
         approver_output: dict[str, Any] | None = None,
@@ -131,12 +166,30 @@ class AgyApprovalCoordinator:
             pane_id=pane_id,
             tool_name=tool_name,
             tool_args=dict(tool_args),
+            conversation_id=conversation_id,
             effective_decision=effective_decision,
             rewritten_args=dict(rewritten_args) if rewritten_args else None,
             target_path=target_path,
             approver_output=approver_output,
         )
         with self._lock:
+            previous = self._calls.get(tool_call_id)
+            if (
+                previous
+                and previous.state == "open"
+                and not previous.answered
+                and previous.edge_id == edge_id
+                and previous.conversation_id == conversation_id
+                and previous.tool_name == tool_name
+                and previous.tool_args == entry.tool_args
+                and previous.rewritten_args == entry.rewritten_args
+                and previous.effective_decision == effective_decision
+                and previous.approver_output == entry.approver_output
+            ):
+                return previous
+            if effective_decision == "ask" and not entry.forced:
+                entry.awaiting_dialog = covered
+                self._native[presence_id, conversation_id] = entry
             self._calls[tool_call_id] = entry
         return entry
 
@@ -201,12 +254,15 @@ class AgyApprovalCoordinator:
         edge_id: str | None = None,
         presence_id: str | None = None,
         escalated_only: bool = False,
+        include_key: bool = False,
     ) -> list[dict[str, Any]]:
         with self._lock:
             items = [
                 entry.to_summary()
+                | ({"agy_key": entry.producer_key} if include_key else {})
                 for entry in self._calls.values()
                 if entry.state == "open"
+                and not entry.awaiting_dialog
                 and (edge_id is None or entry.edge_id == edge_id)
                 and (presence_id is None or entry.presence_id == presence_id)
                 and (not escalated_only or entry.escalated_to_human)
@@ -512,7 +568,9 @@ class AgyAdapter:
         )
 
     def recorded_requests(self, presence: dict[str, Any]) -> list[dict[str, Any]]:
-        return self._approvals.list_open(presence_id=presence["presence_id"])
+        return self._approvals.list_open(
+            presence_id=presence["presence_id"], include_key=True
+        )
 
     def pending_approvals(self, presence: dict[str, Any]) -> AdapterResult:
         """Return currently open PreToolUse approval calls for this agy presence."""

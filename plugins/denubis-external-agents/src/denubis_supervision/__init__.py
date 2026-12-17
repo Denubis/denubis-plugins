@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from importlib.metadata import version
+
 from denubis_supervision.protocol import (
     PROTOCOL_VERSION,
     ErrorCode,
@@ -11,7 +13,13 @@ from denubis_supervision.protocol import (
     Response,
 )
 
-__version__ = "0.24.5"
+
+def __getattr__(name: str) -> str:
+    """Source-only hooks import this package without installed distribution metadata."""
+    if name == "__version__":
+        return version("denubis-supervision")
+    raise AttributeError(name)
+
 
 __all__ = [
     "PROTOCOL_VERSION",

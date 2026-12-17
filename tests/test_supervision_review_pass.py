@@ -438,8 +438,9 @@ def test_bound_reviewer_runs_in_the_recorded_pane_group(
     reviewer = tmp_path / "claude"
     reviewer.write_text(
         f"#!{sys.executable}\n"
-        "import os, pathlib, sys, time\n"
+        "import json, os, pathlib, sys, time\n"
         f"root = pathlib.Path({str(tmp_path)!r})\n"
+        "(root / 'reviewer-argv').write_text(json.dumps(sys.argv))\n"
         "(root / 'reviewer-group').write_text(str(os.getpgrp()))\n"
         "print('Reviewer progress', file=sys.stderr, flush=True)\n"
         "while not (root / 'return').is_file(): time.sleep(0.01)\n"
@@ -471,6 +472,7 @@ def test_bound_reviewer_runs_in_the_recorded_pane_group(
         while not (tmp_path / "reviewer-group").is_file():
             assert time.monotonic() < deadline
             time.sleep(0.01)
+        _assert_readonly_claude_review(tmp_path)
         [path] = owner.records()
         record = read_owner_record(path)
         assert int((tmp_path / "reviewer-group").read_text()) == tmux.process.pid
@@ -499,6 +501,14 @@ def test_bound_reviewer_runs_in_the_recorded_pane_group(
         (tmp_path / "return").touch()
         tmux.close()
         owner.shutdown()
+
+
+def _assert_readonly_claude_review(tmp_path: Path) -> None:
+    argv = json.loads((tmp_path / "reviewer-argv").read_text())
+    assert "--permission-mode" not in argv
+    assert argv[argv.index("--disallowed-tools") + 1] == ",".join(
+        CLAUDE_READONLY_DISALLOWED_TOOLS
+    )
 
 
 def _assert_visible_progress(tmux: ReviewPane) -> None:

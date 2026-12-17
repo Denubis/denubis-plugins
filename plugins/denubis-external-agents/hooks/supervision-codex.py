@@ -110,9 +110,8 @@ def _read_stdin_payload() -> dict[str, Any] | None:
 
 def _handle_session_start(payload: dict[str, Any], session_id: str) -> None:
     codex_socket = os.environ.get("DENUBIS_CODEX_SOCKET")
-    try:
-        membership = _tmux.query_pane(os.environ.get("TMUX_PANE", ""))
-    except _tmux.TmuxError:
+    target = _tmux.registration_target(os.environ)
+    if not target["tmux_pane"]:
         return
     cwd = payload.get("cwd") or str(Path.cwd())
     _send_ndjson_once(
@@ -121,10 +120,7 @@ def _handle_session_start(payload: dict[str, Any], session_id: str) -> None:
             "harness": "codex",
             "vendor_session_id": session_id,
             "project_realpath": os.path.realpath(str(cwd)),
-            "tmux_server_pid": membership.server_pid,
-            "tmux_window": membership.window_id,
-            "tmux_pane": membership.pane_id,
-            "pid": membership.pane_pid,
+            **target,
             "endpoint_kind": "codex_rpc" if codex_socket else "none",
             "endpoint_addr": codex_socket,
             "capabilities": list(_CODEX_CAPABILITIES),

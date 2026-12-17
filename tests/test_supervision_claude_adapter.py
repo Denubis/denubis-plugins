@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import socket
 import subprocess
 import sys
@@ -26,8 +27,8 @@ from denubis_supervision.adapters.claude import (
 from denubis_supervision.daemon import SupervisionDaemon
 from denubis_supervision.protocol import ErrorCode
 from denubis_supervision.service import InMemoryStore, SupervisionService
-from denubis_supervision.tmux import PaneMembership, TmuxController
-from supervision_fake_tmux import FakeTmux, fake_tmux_path
+from denubis_supervision.tmux import TmuxController
+from supervision_fake_tmux import FakeTmux
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 CLAUDE_HOOK_SCRIPT = (
@@ -156,6 +157,26 @@ def test_claude_check_presence_and_tail_report_context_unknown(tmp_path: Path) -
         thread.join(timeout=2.0)
 
 
+@pytest.mark.parametrize("operation", ["spawn", "new"])
+def test_claude_worker_starts_in_accept_edits(operation: str) -> None:
+    calls: list[tuple[str, ...]] = []
+
+    def capture(command: tuple[str, ...]) -> str:
+        calls.append(command)
+        return "%55\n"
+
+    adapter = ClaudeAdapter(tmux=TmuxController(runner=capture))
+    if operation == "spawn":
+        result = adapter.spawn("@2", cwd="/repo", model="opus", effort="high")
+    else:
+        result = adapter.new(_make_presence(pane="%55"), cwd="/repo")
+    assert result.ok
+    [command] = calls
+    argv = shlex.split(command[-1])
+    assert argv.count("--permission-mode") == 1
+    assert argv[argv.index("--permission-mode") + 1] == "acceptEdits"
+
+
 def test_claude_spawn_and_new_disallow_ask_user_question_and_scrub_env(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -204,6 +225,8 @@ def test_claude_spawn_and_new_disallow_ask_user_question_and_scrub_env(
 @pytest.mark.parametrize(
     "bad_args",
     [
+        ("--permission-mode", "auto"),
+        ("--permission-mode=default",),
         ("--dangerously-skip-permissions",),
         ("--dangerously-bypass-approvals-and-sandbox",),
     ],
@@ -469,9 +492,8 @@ def test_claude_hook_session_start_registers_presence_end_to_end(
                 "CLAUDE_CODE_SESSION_ID": "stale-env-session-wrong",
                 "CLAUDE_CODE_MESSAGING_SOCKET": "/tmp/claude-inbox-real.sock",
                 "TMUX_PANE": "%12",
-                "PATH": fake_tmux_path(
-                    tmp_path, PaneMembership(4242, "$1", "@7", "%12", 2012)
-                ),
+                "TMUX": "/tmp/private,4242,0",
+                "PATH": str(tmp_path),
             },
         )
         assert proc.returncode == 0

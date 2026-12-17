@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
 import shutil
 import socket
 import subprocess
@@ -384,42 +383,33 @@ def test_spawn_requires_observation_of_both_panes(unobservable_pane: str) -> Non
 
 
 def _run_hook(
-    tmp_path: Path, script: str, *, tmux: str, legacy_overrides: bool = False
+    tmp_path: Path,
+    script: str,
+    *,
+    pane: str = "%1",
+    tmux: str = "/tmp/a,b,100,0",
+    payload: dict[str, Any] | None = None,
 ) -> tuple[str, dict[str, Any] | None]:
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
-    if tmux != "missing":
-        executable = bin_dir / "tmux"
-        command = (
-            "exit 1"
-            if tmux == "unreachable"
-            else "printf '100\\t$1\\t@1\\t%%1\\t222\\n'"
-        )
-        executable.write_text(f"#!/bin/sh\n{command}\n")
-        executable.chmod(0o700)
-    args = [sys.executable, str(PLUGIN / script)]
+    # PEP 723 hooks use only the stdlib and the bundled source tree.
+    args = [sys.executable, "-S", str(PLUGIN / script)]
     if script.endswith("agy_hook.py"):
         args.extend(("--event", "SessionStart"))
     sock_path = tmp_path / "hub.sock"
     env = {
-        "PATH": str(bin_dir)
-        if tmux == "missing"
-        else f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+        "PATH": str(tmp_path),
         "DENUBIS_SUPERVISION_SOCKET": str(sock_path),
-        "TMUX_PANE": "%1",
+        "TMUX_PANE": pane,
+        "TMUX": tmux,
+        "DENUBIS_SUPERVISION_TMUX_SERVER_PID": "999",
+        "DENUBIS_SUPERVISION_TMUX_WINDOW": "@9",
     }
-    if legacy_overrides:
-        env.update(
-            DENUBIS_SUPERVISION_TMUX_SERVER_PID="999",
-            DENUBIS_SUPERVISION_TMUX_WINDOW="@9",
-        )
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
         listener.bind(str(sock_path))
         listener.listen()
         proc = subprocess.run(
             args,
             input=json.dumps(
-                {"hook_event_name": "SessionStart", "session_id": "session"}
+                payload or {"hook_event_name": "SessionStart", "session_id": "session"}
             ),
             env=env,
             text=True,
@@ -434,6 +424,8 @@ def _run_hook(
             conn, _ = listener.accept()
         except BlockingIOError:
             return proc.stdout, None
+        with pytest.raises(BlockingIOError):
+            listener.accept()
         with conn, conn.makefile() as reader:
             return proc.stdout, json.loads(reader.readline())
 
@@ -446,40 +438,42 @@ HOOKS = [
 
 
 @pytest.mark.parametrize(("script", "expected_stdout"), HOOKS)
-@pytest.mark.parametrize("tmux", ["missing", "unreachable"])
-def test_hook_does_not_register_without_observation(
+@pytest.mark.parametrize("tmux", ["/tmp/a,b,100,0", ""])
+def test_hook_registration_uses_daemon_observation(
     tmp_path: Path, script: str, expected_stdout: str, tmux: str
 ) -> None:
     stdout, request = _run_hook(tmp_path, script, tmux=tmux)
     assert stdout == expected_stdout
-    assert request is None
+    assert request is not None and request["method"] == "register_presence"
+    params = request["params"]
+    assert params["tmux_pane"] == "%1"
+    assert params.get("tmux_server_pid") == (100 if tmux else None)
+    assert "tmux_window" not in params and "pid" not in params
+    store = InMemoryStore()
+    service = SupervisionService(store, tmux=TmuxController(_unreachable))
+    result = _request(service, "register_presence", **params)
+    assert result.error is not None
+    assert result.error.code == ErrorCode.SERVICE_UNAVAILABLE.value
+    assert store.list_active_presences() == []
 
 
 @pytest.mark.parametrize(("script", "expected_stdout"), HOOKS)
-def test_hook_registration_uses_observed_identity(
+def test_hook_skips_registration_outside_tmux(
     tmp_path: Path, script: str, expected_stdout: str
 ) -> None:
-    stdout, request = _run_hook(tmp_path, script, tmux="live", legacy_overrides=True)
-    assert stdout == expected_stdout
-    assert request is not None and request["method"] == "register_presence"
-    params = request["params"]
-    assert (
-        params["tmux_server_pid"],
-        params["tmux_window"],
-        params["tmux_pane"],
-        params["pid"],
-    ) == (100, "@1", "%1", 222)
-
-
-@pytest.mark.parametrize(("script", "expected_stdout"), [HOOKS[0], HOOKS[2]])
-def test_legacy_overrides_do_not_register_when_tmux_is_unreachable(
-    tmp_path: Path, script: str, expected_stdout: str
-) -> None:
-    stdout, request = _run_hook(
-        tmp_path, script, tmux="unreachable", legacy_overrides=True
-    )
+    stdout, request = _run_hook(tmp_path, script, pane="")
     assert stdout == expected_stdout
     assert request is None
+
+
+def test_claude_hook_forwards_compacting_stop(tmp_path: Path) -> None:
+    payload = {"hook_event_name": "Stop", "session_id": "session", "compacting": True}
+    stdout, request = _run_hook(
+        tmp_path, "hooks/supervision-claude.py", payload=payload
+    )
+    assert stdout == ""
+    assert request is not None and request["method"] == "record_event"
+    assert request["params"]["payload_json"]["compacting"] is True
 
 
 def test_review_result_skips_unobservable_caller_upsert() -> None:

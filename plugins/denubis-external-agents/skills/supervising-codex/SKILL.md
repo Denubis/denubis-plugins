@@ -114,9 +114,11 @@ supervisor in `ended_presences` and its retired edges in `retired_edges`.
 ## Uniform single-wake-turn supervision loop
 
 A daemon restart ends every link and its approval authority. One
-`kind=daemon_restart` wake by push or at Stop lists the old edges, harnesses,
+`kind=daemon_restart` wake by push or at a Stop outside compaction lists the old edges, harnesses,
 panes and any failed bound review. Rerun a failed review if still needed.
 Run `bind` again for each surviving worker and renew any required grant.
+If the pane is open but registration ended, verify the worker in that pane.
+Have that worker run `supervision-ctl register` before you bind again.
 If its Codex server is gone, follow `bind` with `new` on the new edge and
 send the task and context to the fresh session in that pane. If the pane is
 gone, spawn a replacement. An expired worker edge gives the retirement reason
@@ -130,6 +132,19 @@ once with the wake's edge, mandate and event ids. On the CLI, fill in only the d
 the outer `approve_command` when present. Use `inspect` first only for cut data
 or an unavailable change. If the change is still missing or the request
 cannot be answered, tell the human why. Other wakes carry a pointer for inspection.
+
+Claude workers you start with `spawn` or `new` use `--permission-mode acceptEdits`
+regardless of your own default. You receive shell commands and other actions
+when Claude asks for permission. Ordinary reads, edits in the worker’s folder
+and actions the human’s allow rules already permit go through without asking.
+Review the diff before accepting the work. Binding a human-started session
+leaves its mode alone. Bound reviews keep their read-only flags.
+
+For a covered Antigravity request, only an explicit `force_ask` can wake
+you after three seconds without a visible dialog. When the approver leaves
+the decision to Antigravity, the daemon keeps watching and lists the request
+only once it sees the dialog. If the input guard refuses an answer, report
+the pending request to the human.
 
 `supervision-ctl inspect --edge-id EDGE` needs no filter. It shows the worker,
 grant, labelled request details and the last three events. Fill in the decision

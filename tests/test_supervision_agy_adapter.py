@@ -27,8 +27,8 @@ from denubis_supervision.adapters.base import (
 from denubis_supervision.daemon import EphemeralSecretStore, SupervisionDaemon
 from denubis_supervision.protocol import ErrorCode
 from denubis_supervision.service import InMemoryStore, SupervisionService
-from denubis_supervision.tmux import PaneMembership, TmuxController
-from supervision_fake_tmux import FakeTmux, fake_tmux_path
+from denubis_supervision.tmux import TmuxController
+from supervision_fake_tmux import FakeTmux
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -436,9 +436,8 @@ def test_agy_hook_session_start_passes_csrf_to_daemon_ram_only(
         env["ANTIGRAVITY_LS_ADDRESS"] = "127.0.0.1:44444"
         env["ANTIGRAVITY_CONVERSATION_ID"] = "conv-hook-1"
         env["TMUX_PANE"] = "%11"
-        env["PATH"] = fake_tmux_path(
-            tmp_path, PaneMembership(3333, "$1", "@5", "%11", 2011)
-        )
+        env["TMUX"] = "/tmp/private,3333,0"
+        env["PATH"] = str(tmp_path)
 
         proc = subprocess.run(
             [sys.executable, str(AGY_HOOK_SCRIPT), "--event", "SessionStart"],
@@ -473,7 +472,7 @@ def test_agy_hook_stop_wake_and_continuation_active_loop_guard(
 ) -> None:
     sock_path = tmp_path / "wake.sock"
     wake_pointer = "[supervision] event=evt-1 edge=edge-1 kind=stop"
-    received_methods: list[str] = []
+    received_stops: list[dict] = []
 
     server_ready = threading.Event()
     stop_flag = threading.Event()
@@ -492,7 +491,7 @@ def test_agy_hook_stop_wake_and_continuation_active_loop_guard(
                 with conn:
                     raw = conn.recv(65536).decode("utf-8")
                     req = json.loads(raw)
-                    received_methods.append(req["method"])
+                    received_stops.append(req["params"]["payload_json"])
                     resp = {
                         "version": 1,
                         "request_id": req["request_id"],
@@ -553,6 +552,8 @@ def test_agy_hook_stop_wake_and_continuation_active_loop_guard(
         assert proc2.returncode == 0, proc2.stderr
         out2 = json.loads(proc2.stdout)
         assert out2 == {"decision": "stop"}
+        assert len(received_stops) == 2
+        assert received_stops[1]["continuationActive"] is True
     finally:
         stop_flag.set()
         thread.join(timeout=2.0)

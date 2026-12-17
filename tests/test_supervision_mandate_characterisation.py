@@ -137,6 +137,7 @@ def _coverage(service: SupervisionService, edge: dict, target: str | None) -> st
                 "effective_decision": "ask",
                 "presence_id": edge["supervisee_presence_id"],
                 "tool_args": {"path": target} if target else {},
+                "approver_output": {"decision": "force_ask"},
                 "wait_for_dialog": False,
             },
         )

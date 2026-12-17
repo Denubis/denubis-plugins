@@ -219,6 +219,54 @@ def test_pending_restart_survives_second_start(store, panes, tmp_path):
     assert stop(svc, owner, 2) is None
 
 
+@pytest.mark.parametrize("reused", [False, True])
+def test_restart_ended_registration_open_pane(store, panes, tmp_path, reused):
+    old = SupervisionService(store, tmux=panes)
+    owner = register(old, tmp_path, 1, "agy")
+    worker = register(old, tmp_path, 2, "claude")
+    edge = bind(old, owner, worker)
+    # Reproduce migration 2 leaving the edge active after ending the presence.
+    store.end_review_presence(worker, "2026-12-17T00:00:00Z")
+    if reused:
+        panes.panes["%2"] = ("@1", 999)
+    svc = fresh(store, panes, Inbox())
+    svc.start_daemon_epoch()
+    notice = stop(svc, owner, 1)
+    assert notice and edge in notice and "%2" in notice
+    assert "open" in notice and "pane is gone" not in notice
+    assert "registration" in notice and "register" in notice and "bind" in notice
+    if reused:
+        assert "verify" in notice
+    assert store.get_presence(worker)["ended_at"] is not None
+    assert not store.list_active_edges()
+    assert not store.list_active_supervisor_instances()
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"compact_in_progress": True},
+        {"compacting": True},
+        {"stop_reason": "AutoCompact"},
+    ],
+)
+def test_compaction_stop_preserves_restart_notice(store, panes, tmp_path, payload):
+    old = SupervisionService(store, tmux=panes)
+    owner = register(old, tmp_path, 1, "claude")
+    edge = bind(old, owner, register(old, tmp_path, 2, "agy"))
+    svc = fresh(store, panes, Inbox())
+    svc.start_daemon_epoch()
+    result = svc.record_event(
+        producer_key="claude:session:Stop:compact",
+        kind="stop",
+        presence_id=owner,
+        payload_json=payload,
+    )
+    assert "pending_wake" not in result
+    assert edge in stop(svc, owner, 1)
+    assert stop(svc, owner, 2) is None
+
+
 def test_restart_inflight_push_excludes_stop(store, panes, tmp_path):
     old = SupervisionService(store, tmux=panes)
     owner = register(

@@ -3166,7 +3166,8 @@ def test_unlinked_after_clear(service):
     assert left["pane_id"] == "%2"
 
 
-def test_agy_eventless_requests(service):
+@pytest.fixture
+def agy_grant(service):
     from denubis_supervision.adapters.agy import AgyAdapter
     from denubis_supervision.daemon import EphemeralSecretStore
 
@@ -3182,6 +3183,12 @@ def test_agy_eventless_requests(service):
         expires_at=(datetime.now(UTC) + timedelta(hours=1)).isoformat(),
         granted_by="human",
     )
+    return worker, edge["edge_id"], grant["mandate_id"]
+
+
+def test_agy_eventless_requests(service, agy_grant, monkeypatch):
+    worker, eid, mid = agy_grant
+    monkeypatch.setattr(threading.Thread, "start", lambda self: None)
     for rid, path in (
         ("outside", "/etc/x"),
         ("slow", "/repo/x"),
@@ -3193,12 +3200,13 @@ def test_agy_eventless_requests(service):
             tool_name="Write",
             tool_args={"Path": path},
             effective_decision="ask",
+            approver_output={"decision": "force_ask"},
             wait_for_dialog=rid == "slow",
             poll_timeout=0,
         )
     result = service.record_approval_decision(
-        grant["mandate_id"],
-        edge["edge_id"],
+        mid,
+        eid,
         request_id="answer",
         tool_name="Write",
         request_summary="y",
@@ -3230,3 +3238,390 @@ def test_hidden_helper_without_offer(service, edge, store):
     assert not error and not item["can_answer"] and item["reason"] == "answer in pane"
     assert item["request_id"] == item["vendor_request_id"] == "5"
     assert "approve_command" not in item
+
+
+@pytest.mark.parametrize("finish", ["waiting", "cleared", "answered", "capture_error"])
+def test_agy_dialog_timeout(service, agy_grant, monkeypatch, finish):
+    worker, eid, mid = agy_grant
+    watchers = []
+
+    def defer(thread):
+        watchers.append(thread)
+
+    monkeypatch.setattr(threading.Thread, "start", defer)
+    from denubis_supervision.tmux import TmuxError
+
+    def unavailable(cmd):
+        raise TmuxError("capture failed")
+
+    monkeypatch.setattr(service.adapters["agy"], "_tmux_runner", unavailable)
+    service.report_agy_pre_tool_use(
+        tool_call_id="slow",
+        presence_id=worker,
+        tool_name="Write",
+        tool_args={"Path": "/repo/x"},
+        effective_decision="ask",
+        approver_output={"decision": "force_ask"},
+        poll_timeout=0.02 if finish == "capture_error" else 0,
+    )
+    if finish == "cleared":
+        service.report_agy_post_tool_use(tool_call_id="slow", presence_id=worker)
+    if finish == "answered":
+        service.record_approval_decision(
+            mid,
+            eid,
+            request_id="slow",
+            tool_name="Write",
+            request_summary="x",
+            decision="escalate",
+            one_line_reason="human",
+        )
+    [watcher] = watchers
+    watcher.run()
+    wake = service._pop_pending_wake_pointer(
+        service.store.get_edge(eid)["supervisor_presence_id"]
+    )
+    if finish in {"waiting", "capture_error"}:
+        assert wake and "/repo/x" in wake and mid in wake
+        sent = []
+
+        def send(pane, decision):
+            sent.append((pane, decision))
+            service.report_agy_post_tool_use(tool_call_id="slow", presence_id=worker)
+
+        monkeypatch.setattr(service.adapters["agy"], "_send_guarded_decision", send)
+        service.record_approval_decision(
+            mid,
+            eid,
+            event_id=wake.split("event=")[1].split()[0],
+            decision="accept",
+            one_line_reason="approved",
+        )
+        assert sent == [("%2", "accept")]
+        assert not service._pop_pending_wake_pointer(
+            service.store.get_edge(eid)["supervisor_presence_id"]
+        )
+    else:
+        assert wake is None
+
+
+def test_agy_reused_id(service, agy_grant):
+    from denubis_supervision.protocol import ProtocolError
+
+    worker, eid, mid = agy_grant
+    owner = service.store.get_edge(eid)["supervisor_presence_id"]
+    for path in ("/repo/x", "/repo/y"):
+        service.report_agy_pre_tool_use(
+            tool_call_id="same",
+            presence_id=worker,
+            tool_name="Write",
+            tool_args={"Path": path},
+            effective_decision="ask",
+            approver_output={"decision": "force_ask"},
+            wait_for_dialog=False,
+        )
+        wake = service._pop_pending_wake_pointer(owner)
+        assert wake and path in wake
+        event = wake.split("event=")[1].split()[0]
+        if path == "/repo/x":
+            first = event
+        else:
+            with pytest.raises(ProtocolError):
+                service.record_approval_decision(
+                    mid,
+                    eid,
+                    event_id=first,
+                    decision="escalate",
+                    one_line_reason="stale",
+                )
+        service.record_approval_decision(
+            mid, eid, event_id=event, decision="escalate", one_line_reason="human"
+        )
+        service.report_agy_post_tool_use(tool_call_id="same", presence_id=worker)
+
+
+def test_agy_duplicate_report_and_replacement(service, agy_grant, monkeypatch):
+    worker, eid, _ = agy_grant
+    args = {
+        "tool_call_id": "same",
+        "presence_id": worker,
+        "tool_name": "Write",
+        "tool_args": {"Path": "/repo/x"},
+        "effective_decision": "ask",
+        "approver_output": {"decision": "force_ask"},
+    }
+    for _ in range(2):
+        service.report_agy_pre_tool_use(**args, wait_for_dialog=False)
+    [event] = service.store.list_events_for_edge(eid, permission_id="same", limit=None)
+    assert event["kind"] == "permission_request"
+    service.report_agy_post_tool_use(presence_id=worker, tool_call_id="same")
+    monkeypatch.setattr(threading.Thread, "start", lambda thread: None)
+    service.report_agy_pre_tool_use(**args)
+    [pending], error = service._waiting_on_edge(
+        service.store.get_edge(eid), service.store.get_presence(worker), None
+    )
+    assert not error and "event_id" not in pending
+
+
+def test_agy_answer_claims_only_original(service, agy_grant, monkeypatch):
+    worker, eid, mid = agy_grant
+    owner = service.store.get_edge(eid)["supervisor_presence_id"]
+
+    def ask(path):
+        service.report_agy_pre_tool_use(
+            tool_call_id="same",
+            presence_id=worker,
+            tool_name="Write",
+            tool_args={"Path": path},
+            effective_decision="ask",
+            approver_output={"decision": "force_ask"},
+            wait_for_dialog=False,
+        )
+
+    ask("/repo/x")
+    original = service._remaining_requests
+
+    def replace(*args, **kwargs):
+        service.report_agy_post_tool_use(tool_call_id="same", presence_id=worker)
+        ask("/repo/y")
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(service, "_remaining_requests", replace)
+    result = service.record_approval_decision(
+        mid,
+        eid,
+        request_id="same",
+        tool_name="Write",
+        request_summary="x",
+        decision="escalate",
+        one_line_reason="human",
+    )
+    wake = service._pop_pending_wake_pointer(owner)
+    assert wake and "/repo/y" in wake
+    [pending] = result["remaining_requests"]
+    assert pending["event_id"] in wake
+    assert service._pop_pending_wake_pointer(owner) is None
+
+
+@pytest.mark.parametrize(
+    "finish", ["post", "late_dialog", "capture_error", "stop", "later", "retire"]
+)
+def test_agy_prompt_evidence(service, agy_grant, monkeypatch, finish):
+    from types import SimpleNamespace
+
+    from denubis_supervision import service as module
+    from denubis_supervision.tmux import TmuxError
+
+    worker, eid, _ = agy_grant
+    owner = service.store.get_edge(eid)["supervisor_presence_id"]
+    adapter = service.adapters["agy"]
+    coord = adapter.approval_coordinator
+    watchers = []
+    captures = []
+    elapsed = 0.0
+
+    def defer(thread):
+        watchers.append(thread)
+
+    def capture(pane):
+        captures.append(elapsed)
+        if finish == "capture_error":
+            raise TmuxError("capture failed")
+        return finish == "late_dialog" and elapsed >= 5
+
+    def advance(timeout):
+        nonlocal elapsed
+        elapsed += timeout
+        assert elapsed < 12, "watch continued after the worker moved on"
+        if finish != "capture_error":
+            assert not coord.list_open()
+        if elapsed >= 10 and call.state == "open":
+            if finish == "stop":
+                service.record_event(
+                    kind="stop", producer_key="agy:stop:test", presence_id=worker
+                )
+            elif finish == "later":
+                service.report_agy_pre_tool_use(
+                    tool_call_id="later",
+                    presence_id=worker,
+                    conversation_id="conv",
+                    tool_name="Write",
+                    effective_decision="deny",
+                )
+            elif finish == "retire":
+                service.retire_edge(eid, kill_pane=False)
+            else:
+                service.report_agy_post_tool_use(
+                    tool_call_id="slow", presence_id=worker
+                )
+
+    monkeypatch.setattr(
+        module, "time", SimpleNamespace(monotonic=lambda: elapsed, sleep=advance)
+    )
+    monkeypatch.setattr(threading.Thread, "start", defer)
+    monkeypatch.setattr(adapter, "is_dialog_open", capture)
+    raw = "force_ask" if finish == "capture_error" else "allow"
+    service.report_agy_pre_tool_use(
+        tool_call_id="slow",
+        presence_id=worker,
+        conversation_id="conv",
+        tool_name="Write",
+        tool_args={"Path": "/repo/slow"},
+        effective_decision="ask",
+        approver_output={"decision": raw},
+    )
+    call = coord.get("slow")
+    [thread] = watchers
+    thread.run()
+    events = service.store.list_events_for_edge(eid, limit=None, permission_id="slow")
+    if finish in {"late_dialog", "capture_error"}:
+        assert elapsed >= (5 if finish == "late_dialog" else 3)
+        assert len(events) == 1 and len(coord.list_open()) == 1
+        assert "/repo/slow" in service._pop_pending_wake_pointer(owner)
+        assert service._pop_pending_wake_pointer(owner) is None
+    else:
+        assert not events and not coord.list_open()
+        assert call.state == "cleared"
+        assert 10 <= elapsed < 12 and len(captures) <= 39
+
+
+def test_agy_unconfirmed_hidden_and_coalesced(service, agy_grant, monkeypatch):
+    worker, _, _ = agy_grant
+    threads = []
+
+    def defer(thread):
+        monkeypatch.setattr(thread, "is_alive", lambda: True)
+        threads.append(thread)
+
+    monkeypatch.setattr(threading.Thread, "start", defer)
+    for i in range(20):
+        service.report_agy_pre_tool_use(
+            tool_call_id=str(i),
+            presence_id=worker,
+            conversation_id="conv",
+            tool_name="Write",
+            effective_decision="ask",
+            tool_args={"Path": "/repo/file"},
+            approver_output={"decision": "allow"},
+        )
+    adapter = service.adapters["agy"]
+    assert not adapter.recorded_requests({"presence_id": worker})
+    assert not adapter.approval_coordinator.list_open()
+    assert len(threads) == 1
+    assert adapter.approval_coordinator.get("18").state == "cleared"
+    assert adapter.approval_coordinator.get("19").state == "open"
+
+
+@pytest.mark.parametrize("continuing", [True, False])
+def test_agy_native_escalation_expires_without_post(service, agy_grant, continuing):
+    worker, eid, _ = agy_grant
+    coordinator = service.adapters["agy"].approval_coordinator
+    for rid, conv in (("a", "one"), ("b", "two"), ("c", "one")):
+        response = service.report_agy_pre_tool_use(
+            tool_call_id=rid,
+            conversation_id=conv,
+            presence_id=worker,
+            tool_name="read_file",
+            tool_args={"Path": "/etc/x"},
+            effective_decision="ask",
+            approver_output={"decision": "allow"},
+        )
+        assert response["action"] == "escalate_human"
+    assert coordinator.get("a").state == "cleared"
+    assert coordinator.get("b").state == "open"
+    event = service.record_event(
+        kind="stop",
+        producer_key="agy:stop:done",
+        presence_id=worker,
+        payload_json={"continuationActive": continuing},
+    )
+    if continuing:
+        assert not service.store.wake_pending(event["event_id"])
+    assert not coordinator.list_open(edge_id=eid)
+
+
+def test_agy_poll_failure_is_local(service, agy_grant, monkeypatch, caplog):
+    from types import SimpleNamespace
+
+    from denubis_supervision import service as module
+
+    worker, eid, _ = agy_grant
+    owner = service.store.get_edge(eid)["supervisor_presence_id"]
+    original = service._poll_agy_call
+    attempts = []
+    elapsed = 0.0
+
+    def advance(seconds):
+        nonlocal elapsed
+        elapsed += seconds
+        assert elapsed < 4
+
+    def poll(call, expired):
+        attempts.append((call.tool_call_id, elapsed))
+        if call.tool_call_id == "first" and elapsed < 2:
+            raise RuntimeError("unexpected check failure")
+        return original(call, expired)
+
+    monkeypatch.setattr(service, "_poll_agy_call", poll)
+    monkeypatch.setattr(
+        module, "time", SimpleNamespace(monotonic=lambda: elapsed, sleep=advance)
+    )
+    monkeypatch.setattr(threading.Thread, "start", lambda thread: None)
+    for rid in ("first", "second"):
+        service.report_agy_pre_tool_use(
+            presence_id=worker,
+            tool_call_id=rid,
+            tool_name="Write",
+            tool_args={"Path": f"/repo/{rid}"},
+            effective_decision="ask",
+            approver_output={"decision": "force_ask"},
+            poll_timeout=0,
+        )
+    service._poll_agy_dialogs()
+    assert [rid for rid, _ in attempts] == ["first", "second", "first", "first"]
+    assert "/repo/second" in service._pop_pending_wake_pointer(owner)
+    assert "/repo/first" in service._pop_pending_wake_pointer(owner)
+    assert service._pop_pending_wake_pointer(owner) is None
+    [logged] = [r for r in caplog.records if r.exc_info]
+    assert logged.exc_info[0] is RuntimeError
+    assert (
+        service.adapters["agy"].approval_coordinator.get("first").producer_key
+        in logged.message
+    )
+
+
+def test_agy_replaces_dead_poller_with_queued_work(service, agy_grant, monkeypatch):
+    worker, eid, _ = agy_grant
+
+    def ask(rid):
+        service.report_agy_pre_tool_use(
+            presence_id=worker,
+            tool_call_id=rid,
+            tool_name="Write",
+            tool_args={"Path": f"/repo/{rid}"},
+            effective_decision="ask",
+            approver_output={"decision": "force_ask"},
+            poll_timeout=0,
+        )
+
+    threads = []
+    start = threading.Thread.start
+
+    def track(thread):
+        threads.append(thread)
+        start(thread)
+
+    monkeypatch.setattr(threading.Thread, "start", track)
+    with monkeypatch.context() as patch:
+        patch.setattr(service, "_poll_agy_dialogs", lambda: None)
+        ask("first")
+        threads[0].join(timeout=1)
+        assert not threads[0].is_alive()
+    ask("second")
+    assert len(threads) == 2
+    threads[1].join(timeout=2)
+    assert not threads[1].is_alive()
+    assert not service._agy_watches
+    for rid in ("first", "second"):
+        [event] = service.store.list_events_for_edge(eid, limit=None, permission_id=rid)
+        assert event["kind"] == "permission_request"

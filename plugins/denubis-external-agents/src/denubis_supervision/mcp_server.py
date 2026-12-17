@@ -10,6 +10,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, TextIO
 
+from denubis_supervision import __version__
 from denubis_supervision.client import SupervisionClient, default_socket_path
 from denubis_supervision.protocol import ErrorCode
 from denubis_supervision.review_pass import DEFAULT_REVIEW_TIMEOUT, parse_review_timeout
@@ -18,7 +19,7 @@ if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
 
 MCP_PROTOCOL_VERSION = "2025-03-26"
-SERVER_INFO = {"name": "denubis-supervision", "version": "0.24.5"}
+SERVER_INFO = {"name": "denubis-supervision", "version": __version__}
 _APPROVAL_INPUT = "Supply either event_id or request_id, tool_name and request_summary."
 
 _TOOL_DEFINITIONS: tuple[dict[str, Any], ...] = (

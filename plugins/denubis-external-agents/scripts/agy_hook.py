@@ -117,9 +117,8 @@ def _read_stdin_payload() -> dict[str, Any]:
 
 
 def _handle_session_start(payload: dict[str, Any], socket_path: Path) -> dict[str, Any]:
-    try:
-        membership = _tmux.query_pane(os.environ.get("TMUX_PANE", ""))
-    except _tmux.TmuxError:
+    target = _tmux.registration_target(os.environ)
+    if not target["tmux_pane"]:
         return {}
     cwd = payload.get("cwd") or str(Path.cwd())
     project_realpath = os.path.realpath(str(cwd))
@@ -129,10 +128,7 @@ def _handle_session_start(payload: dict[str, Any], socket_path: Path) -> dict[st
     params: dict[str, Any] = {
         "harness": "agy",
         "project_realpath": project_realpath,
-        "tmux_server_pid": membership.server_pid,
-        "tmux_window": membership.window_id,
-        "tmux_pane": membership.pane_id,
-        "pid": membership.pane_pid,
+        **target,
         "endpoint_kind": "agy_agentapi",
         "endpoint_addr": os.environ.get("ANTIGRAVITY_LS_ADDRESS"),
         "vendor_session_id": str(conv_id) if conv_id else None,
@@ -162,8 +158,6 @@ def _extract_wake_reason(result: dict[str, Any] | None) -> str | None:
 
 
 def _handle_stop(payload: dict[str, Any], socket_path: Path) -> dict[str, Any]:
-    if payload.get("continuationActive"):
-        return {"decision": "stop"}
     presence_id = os.environ.get("DENUBIS_SUPERVISION_PRESENCE_ID")
     conv_id = payload.get("conversationId") or os.environ.get(
         "ANTIGRAVITY_CONVERSATION_ID"
@@ -176,6 +170,7 @@ def _handle_stop(payload: dict[str, Any], socket_path: Path) -> dict[str, Any]:
         "tmux_pane": os.environ.get("TMUX_PANE"),
         "edge_id": os.environ.get("DENUBIS_SUPERVISION_EDGE_ID"),
         "payload_json": {
+            "continuationActive": bool(payload.get("continuationActive")),
             "terminationReason": payload.get("terminationReason"),
             "fullyIdle": payload.get("fullyIdle"),
         },
@@ -188,6 +183,8 @@ def _handle_stop(payload: dict[str, Any], socket_path: Path) -> dict[str, Any]:
         params,
         caller_presence_id=presence_id,
     )
+    if payload.get("continuationActive"):
+        return {"decision": "stop"}
     wake_reason = _extract_wake_reason(result)
     if wake_reason:
         return {"decision": "continue", "reason": wake_reason}

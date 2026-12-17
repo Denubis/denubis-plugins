@@ -120,19 +120,15 @@ def _read_stdin_payload() -> dict[str, Any] | None:
 
 
 def _handle_session_start(payload: dict[str, Any], session_id: str) -> None:
-    try:
-        membership = _tmux.query_pane(os.environ.get("TMUX_PANE", ""))
-    except _tmux.TmuxError:
+    target = _tmux.registration_target(os.environ)
+    if not target["tmux_pane"]:
         return
     cwd = payload.get("cwd") or str(Path.cwd())
     params: dict[str, Any] = {
         "harness": "claude",
         "vendor_session_id": session_id,
         "project_realpath": os.path.realpath(str(cwd)),
-        "tmux_server_pid": membership.server_pid,
-        "tmux_window": membership.window_id,
-        "tmux_pane": membership.pane_id,
-        "pid": membership.pane_pid,
+        **target,
         "endpoint_kind": "claude_inbox",
         "endpoint_addr": os.environ.get("CLAUDE_CODE_MESSAGING_SOCKET"),
         "capabilities": list(_CLAUDE_CAPABILITIES),
@@ -198,6 +194,7 @@ def _build_params(
         "model",
         "stop_reason",
         "compact_in_progress",
+        "compacting",
         "last_assistant_message",
     ):
         if key in payload:
