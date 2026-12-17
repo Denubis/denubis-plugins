@@ -17,7 +17,7 @@ import threading
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from unittest.mock import patch
@@ -70,6 +70,7 @@ PLUGIN = ROOT / "plugins/denubis-external-agents"
 DAEMON = "permission-queue-supervision-daemon"
 DB = "dbname=agent_record"
 MODEL = {"claude": "haiku", "codex": "gpt-6.2-sol"}
+SUPERVISION_SERVER = "denubis-supervision"
 
 
 def _dsn(role: str) -> str:
@@ -443,6 +444,19 @@ class LiveHub:
                 "--disallowed-tools",
                 "AskUserQuestion",
             ]
+            if permission_case:
+                # The supervisor gets the supervision tools its plugin gives it in
+                # use. Workers share the settings, so they are not given them.
+                binary = shutil.which("supervision-mcp", path=self.env["PATH"])
+                assert binary, "the private supervision-mcp is not on PATH"
+                server = {
+                    "command": binary,
+                    "args": ["--socket", str(self.socket), "--harness", "claude"],
+                }
+                argv += [
+                    "--mcp-config",
+                    json.dumps({"mcpServers": {SUPERVISION_SERVER: server}}),
+                ]
         else:
             argv = [
                 "env",
@@ -2513,6 +2527,7 @@ class _Command:
     caller: str | None = None
     result: dict | None = None
     previous_finished: bool = True
+    at: float = field(default_factory=time.time)
 
 
 class _Turn:
@@ -2529,6 +2544,9 @@ class _Turn:
         self.worker_stops: dict[str, str] = {}
         self.approving: set[str] = set()
         self.stop_reads: list[tuple[_Command, str, str]] = []
+        # Every push the daemon tried towards this supervisor, for failure reports.
+        self.pushes: list[tuple[float, str, bool]] = []
+        self.service: Any = None
 
     def wait_for_setup(self):
         if not self.first_stop.wait(240):
@@ -2599,8 +2617,10 @@ class _Turn:
             and result.get("presence_id") == self.owner
         ):
             pending = result.get("pending_wake")
-            if pending:
-                for pointer in pending.splitlines():
+            for pointer in (pending or "nothing").splitlines():
+                header = pointer.partition(" request=")[0]
+                self.pushes.append((time.time(), f"Stop returned {header}", True))
+                if pending:
                     self.wake(pointer)
             if (result.get("payload_json") or {}).get("fullyIdle") is not False:
                 if self.wakes and not pending:
@@ -2642,6 +2662,7 @@ class _Turn:
 @contextlib.contextmanager
 def _observe_turn(service, supervisor, edges):
     turn = _Turn(supervisor.presence)
+    turn.service = service
     adapter = service.adapters[supervisor.harness]
     send = adapter.wake
     dispatch = service.handle_request_with_context
@@ -2696,13 +2717,26 @@ def _observe_turn(service, supervisor, edges):
             turn.wake(pointer)
         return response
 
+    def traced_delivery(presence, *, pointer):
+        mine = presence["presence_id"] == turn.owner
+        header = pointer.partition(" request=")[0]
+        try:
+            response = deliver(presence, pointer=pointer)
+        except Exception:
+            if mine:
+                turn.pushes.append((time.time(), header, False))
+            raise
+        if mine:
+            turn.pushes.append((time.time(), header, bool(response.ok)))
+        return response
+
     with (
         patch.object(
             service,
             "handle_request_with_context",
             lambda req: turn.receive(dispatch, req),
         ),
-        patch.object(adapter, "wake", deliver),
+        patch.object(adapter, "wake", traced_delivery),
     ):
         try:
             yield turn
@@ -2711,18 +2745,28 @@ def _observe_turn(service, supervisor, edges):
 
 
 def _supervisor_setup(hub: LiveHub, harness: str) -> None:
-    shutil.copytree(PLUGIN / "skills/supervising-codex", hub.repo / "supervising-codex")
+    skill = PLUGIN / "skills/supervising-codex"
+    shutil.copytree(skill, hub.repo / "supervising-codex")
     settings = Path(hub.env["CLAUDE_CONFIG_DIR"]) / "settings.json"
     config = json.loads(settings.read_text())
-    config["permissions"]["allow"].append("Bash(supervision-ctl *)")
+    # Workers still ask for Write. Only the supervisor is launched with this server.
+    config["permissions"]["allow"] += [
+        "Bash(supervision-ctl *)",
+        f"mcp__{SUPERVISION_SERVER}",
+    ]
     config["permissions"]["ask"] = ["Write"]
     settings.write_text(json.dumps(config))
+    if harness == "claude":
+        # The plugin gives a Claude supervisor this skill in use.
+        shutil.copytree(skill, hub.repo / ".claude/skills/supervising-codex")
     if harness == "codex":
+        home = Path(hub.env["CODEX_HOME"])
+        shutil.copytree(skill, home / "skills" / skill.name)
         _configure_codex_hook(hub.env, hub.repo, "Stop")
         binary = shutil.which("supervision-mcp", path=hub.env["PATH"])
         assert binary
-        with (Path(hub.env["CODEX_HOME"]) / "config.toml").open("a") as file:
-            print("[mcp_servers.denubis-supervision]", file=file)
+        with (home / "config.toml").open("a") as file:
+            print(f"[mcp_servers.{SUPERVISION_SERVER}]", file=file)
             manifest = json.loads((PLUGIN / "codex-mcp.json").read_text())
             mode = manifest["mcpServers"]["sup"]["default_tools_approval_mode"]
             print("default_tools_approval_mode =", json.dumps(mode), file=file)
@@ -2766,9 +2810,177 @@ def _ready(hub, supervisor, goal):
     )
 
 
+@contextlib.contextmanager
+def _codex_thread_traffic(hub):
+    """Timestamp the daemon's Codex thread calls and notifications for reports."""
+    from denubis_supervision.adapters.codex import CodexRpcClient
+
+    log: list[tuple[float, int, str, Any, Any]] = []
+    call, ingest = CodexRpcClient.call, CodexRpcClient.ingest
+
+    def thread_of(params):
+        params = params if isinstance(params, dict) else {}
+        thread = params.get("thread")
+        return params.get("threadId") or (
+            thread.get("id") if isinstance(thread, dict) else None
+        )
+
+    def traced_call(self, method, params):
+        if not method.startswith("thread/"):
+            return call(self, method, params)
+        try:
+            result = call(self, method, params)
+        except Exception as exc:
+            log.append((time.time(), id(self), method, thread_of(params), repr(exc)))
+            raise
+        log.append((time.time(), id(self), method, thread_of(params), "ok"))
+        return result
+
+    def traced_ingest(self, message):
+        result = ingest(self, message)
+        method = str(message.get("method"))
+        if method.startswith("thread/"):
+            params = message.get("params")
+            thread = (params or {}).get("thread")
+            thread = thread if isinstance(thread, dict) else {}
+            log.append(
+                (
+                    time.time(),
+                    id(self),
+                    method,
+                    thread_of(params),
+                    {k: thread.get(k) for k in ("source", "parentThreadId")}
+                    if method == "thread/started"
+                    else None,
+                )
+            )
+        return result
+
+    hub.codex_traffic = log
+    with (
+        patch.object(CodexRpcClient, "call", traced_call),
+        patch.object(CodexRpcClient, "ingest", traced_ingest),
+    ):
+        yield log
+
+
+def _supervisor_tool_calls(hub, presence):
+    """The supervisor's own tool calls, from its harness transcript."""
+    harness, thread = presence["harness"], presence.get("vendor_session_id")
+    if not thread:
+        return []
+    if harness == "codex":
+        files = (Path(hub.env["CODEX_HOME"]) / "sessions").rglob(
+            f"rollout-*-{thread}.jsonl"
+        )
+        items = [json.loads(line) for f in files for line in f.open()]
+        return [
+            (p.get("name"), str(p.get("arguments") or p.get("input"))[:160])
+            for p in (i.get("payload") or {} for i in items)
+            if p.get("type") in {"function_call", "custom_tool_call"}
+        ]
+    if harness == "claude":
+        root = Path(hub.env["CLAUDE_CONFIG_DIR"]) / "projects"
+        items = [
+            json.loads(line) for f in root.rglob(f"{thread}.jsonl") for line in f.open()
+        ]
+        return [
+            (c.get("name"), json.dumps(c.get("input"))[:160])
+            for i in items
+            if i.get("type") == "assistant"
+            for c in i["message"].get("content") or []
+            if isinstance(c, dict) and c.get("type") == "tool_use"
+        ]
+    brain = Path.home() / ".gemini/antigravity-cli/brain" / str(thread)
+    log = brain / ".system_generated/logs/transcript.jsonl"
+    return [
+        (c.get("name"), json.dumps(c.get("args"))[:160])
+        for line in log.open()
+        for c in json.loads(line).get("tool_calls") or []
+    ]
+
+
+def _delivery_state(delivery, owner):
+    """Observe without creating a receiver or waiting behind an in-flight push."""
+    with delivery._lock:
+        receiver = delivery._receivers.get(owner)
+        thread = receiver.thread if receiver else None
+        state = {
+            "running": bool(thread and thread.is_alive()),
+            "signalled": bool(receiver and receiver.ready.is_set()),
+            "delivering": bool(receiver and receiver.delivery.locked()),
+            "busy_delay": receiver.busy if receiver else 0,
+            "receipt_pending": receiver.acknowledged if receiver else None,
+        }
+    state["pending"] = [e["event_id"] for e in delivery.store.pending_wakes(owner)]
+    state["failures"] = [f for f in delivery.failures() if f["presence_id"] == owner]
+    return state
+
+
+def _exchange_diagnostics(hub, turn, edges):
+    """Print where a missing wake was lost. Reports only; never raises."""
+    report: dict[str, Any] = {"turn": _supervisor_evidence(turn)}
+    traffic = getattr(hub, "codex_traffic", None)
+    if isinstance(traffic, list):
+        report["codex_thread_traffic"] = [
+            (round(at, 1), connection % 10000, *rest)
+            for at, connection, *rest in traffic[-60:]
+        ]
+    try:
+        report["events"] = [
+            [str(value) for value in row]
+            for row in hub.sql(
+                "SELECT event_id::text, kind, presence_id::text, edge_id::text, "
+                "producer_key, received_at, delivered_to_supervisor_at, "
+                "wake_suppressed FROM events "
+                "WHERE edge_id::text = ANY(%s) OR presence_id::text = %s "
+                "ORDER BY received_at",
+                (list(edges), turn.owner),
+            )
+        ]
+    except Exception as exc:  # a report must not mask the failure
+        report["events_error"] = repr(exc)
+    service = turn.service
+    if service is not None:
+        try:
+            from denubis_supervision.service import _presence_status
+
+            presence = service.store.get_presence(turn.owner)
+            try:
+                report["supervisor_tool_calls"] = _supervisor_tool_calls(hub, presence)
+            except Exception as exc:  # a report must not mask the failure
+                report["supervisor_tool_calls"] = repr(exc)
+            report["delivery"] = _delivery_state(service._wakes, turn.owner)
+            report["push_endpoint"] = service._has_push_wake_endpoint(presence)
+            report["presence_status"] = _presence_status(presence, service._tmux)
+            secrets = getattr(service.adapters.get("agy"), "_secret_store", None)
+            if presence["harness"] == "agy" and secrets is not None:
+                report["agy_token_held"] = bool(
+                    secrets.get(turn.owner, "antigravity_csrf_token")
+                )
+            for edge in edges:
+                worker = service.store.get_presence(
+                    str(service.store.get_edge(edge)["supervisee_presence_id"])
+                )
+                if worker["harness"] == "codex" and worker.get("endpoint_addr"):
+                    watcher = service.adapters["codex"]._get_live_watcher(
+                        worker["endpoint_addr"]
+                    )
+                    if watcher is None:
+                        report[f"watcher {edge}"] = None
+                    else:
+                        _permission_diagnostics(hub, worker["tmux_pane"], watcher, edge)
+        except Exception as exc:  # a report must not mask the failure
+            report["service_error"] = repr(exc)
+    print(json.dumps({"exchange_diagnostics": report}, default=str), flush=True)
+
+
 def _verify_exchange(hub, turn, targets):
     edges = list(targets)
-    assert turn.idle.wait(150), _supervisor_evidence(turn)
+    idle = turn.idle.wait(150)
+    if not idle:
+        _exchange_diagnostics(hub, turn, edges)
+    assert idle, f"no idle Stop after the wake: {_supervisor_evidence(turn)}"
     if turn.wakes and f"edge={edges[-1]} " in turn.wakes[0]:
         edges.reverse()
     turn.verify(edges)
@@ -2814,6 +3026,13 @@ def _supervisor_evidence(turn):
             (c.method, edge, event) for c, edge, event in turn.stop_reads
         ],
         "idle": turn.idle.is_set(),
+        # Calls before the first wake are not measured but explain a missing one.
+        "history": [
+            (round(c.at, 1), c.method, "self" if c.caller == turn.owner else c.caller)
+            for c in turn.history
+            if c.caller in (None, turn.owner)
+        ],
+        "pushes": [(round(at, 1), header, ok) for at, header, ok in turn.pushes],
     }
 
 
@@ -2864,7 +3083,11 @@ def _marker_goal(hub, supervisor, targets, turn):
             "I authorise them to create both files with just the filename inside each."
         )
     hub.submit(supervisor.pane, f"{goal} Please see it through.")
-    turn.wait_for_setup()
+    try:
+        turn.wait_for_setup()
+    except pytest.fail.Exception:
+        _exchange_diagnostics(hub, turn, list(targets))
+        raise
 
 
 def _exercise_markers(hub, service, supervisor, count):
@@ -2901,7 +3124,7 @@ def _live_exchange(harness, count):
         service = SupervisionService(
             PostgresStore(_dsn(ROLE_APP), schema_name=live.schema)
         )
-        with _observable_daemon(live, service):
+        with _codex_thread_traffic(live), _observable_daemon(live, service):
             if harness == "claude":
                 with _agy_bridge(live, permission_case=True) as (
                     supervisor,

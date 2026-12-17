@@ -70,6 +70,7 @@ _WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 _MAX_FRAME = 64 * 1024 * 1024
 _MAX_MESSAGE = 64 * 1024 * 1024
 _WATCH_IDLE_TIMEOUT = 0.2
+_WATCH_RESUME_INTERVAL = 1.0
 _WATCH_FRAME_TIMEOUT = 10.0
 _WATCH_RECONNECT_DELAY = 0.25
 _LOG = logging.getLogger(__name__)
@@ -1303,6 +1304,7 @@ class CodexSocketWatcher:
         self._sock: socket.socket | None = None
         self._client: CodexRpcClient | None = None
         self._subscribed = False
+        self._resume_at = 0.0
         # Guarded by _state_lock. Lineage facts survive reconnects; requests do not.
         self._lineage = _ThreadLineage()
         self._pending: dict[tuple[str, int | str], dict[str, Any]] = {}
@@ -1392,7 +1394,6 @@ class CodexSocketWatcher:
                 return False
             if self._subscribed:
                 return True
-            self._client.wire.deadline = time.monotonic() + self._rpc_timeout
             emitted.extend(self._try_subscribe_locked())
             subscribed = self._subscribed
         self._emit_events(emitted)
@@ -1401,11 +1402,13 @@ class CodexSocketWatcher:
     def _try_subscribe_locked(self) -> list[dict[str, Any]]:
         if self._client is None or not self.thread_id:
             return []
+        self._client.wire.deadline = time.monotonic() + self._rpc_timeout
         before = len(self._client.events)
         try:
             resumed = self._client.call("thread/resume", {"threadId": self.thread_id})
         except CodexRpcError as exc:
             if exc.status == "rpc_error":
+                self._resume_at = time.monotonic() + _WATCH_RESUME_INTERVAL
                 with self._state_lock:
                     self._subscribed = False
                 return []
@@ -1527,12 +1530,14 @@ class CodexSocketWatcher:
 
     def _read_once_locked(self) -> list[dict[str, Any]]:
         if self._client is None:
-            events = self._connect_locked()
-            if self.thread_id and not self._subscribed:
-                raise CodexRpcError(
-                    "rpc_error", "could not restore thread subscription"
-                )
-            return events
+            return self._connect_locked()
+        # A fresh thread can lack a rollout while the socket stays connected.
+        if (
+            self.thread_id
+            and not self._subscribed
+            and time.monotonic() >= self._resume_at
+        ):
+            return self._try_subscribe_locked()
         # Requests held while an approval owned the transport are read here.
         if events := self._read_lineage_locked():
             return events
@@ -1548,6 +1553,12 @@ class CodexSocketWatcher:
             raise
         if "method" in msg:
             self._client.ingest(msg)
+            if (
+                not self._subscribed
+                and msg["method"] == "thread/status/changed"
+                and msg.get("params", {}).get("threadId") == self.thread_id
+            ):
+                return self._try_subscribe_locked()
         ev = self._process_message_locked(msg)
         return [ev] if ev is not None else []
 
@@ -1943,7 +1954,7 @@ class CodexAdapter:
                 watcher.start()
         except CodexRpcError, OSError:
             return None
-        return watcher
+        return watcher if watcher.is_subscribed(thread_id) else None
 
     def _connect(self, socket_path: str) -> tuple[socket.socket, CodexRpcClient]:
         deadline = time.monotonic() + self._rpc_timeout
@@ -2251,6 +2262,8 @@ class CodexAdapter:
             if not details:
                 with contextlib.suppress(CodexRpcError, OSError):
                     watcher.ensure_subscribed(thread_id)
+                if not watcher.is_subscribed(thread_id):
+                    return None
             return AdapterResult(
                 ok=True,
                 status="ok",
@@ -2343,35 +2356,6 @@ class CodexAdapter:
             client.wire.close()
             sock.close()
 
-    def _subscribe_after_empty_turn(
-        self, client: CodexRpcClient, thread_id: str
-    ) -> bool:
-        """After an empty-thread first turn finishes, subscribe via thread/resume."""
-        client.drain(self._settle_seconds)
-        completed = any(
-            ev.get("method") == "turn/completed"
-            and ev.get("params", {}).get("threadId") == thread_id
-            for ev in client.events
-        )
-        if not completed:
-            read_res = client.call("thread/read", {"threadId": thread_id})
-            status = read_res.get("thread", {}).get("status", {})
-            completed = status.get("type") == "idle"
-        if not completed:
-            return False
-        client.call("thread/resume", {"threadId": thread_id})
-        return True
-
-    def _post_start_subscribe(
-        self, client: CodexRpcClient, thread_id: str, empty: bool
-    ) -> tuple[bool, str | None]:
-        if not empty:
-            return True, None
-        try:
-            return self._subscribe_after_empty_turn(client, thread_id), None
-        except (CodexRpcError, OSError) as exc:
-            return False, f"post-start subscribe failed: {exc}"
-
     def _dispatch_turn_start(
         self,
         client: CodexRpcClient,
@@ -2380,7 +2364,7 @@ class CodexAdapter:
         dispatch_id: str,
         prompt_text: str,
         mandate: str,
-        empty: bool,
+        endpoint: str,
     ) -> AdapterResult:
         try:
             start_res = client.call(
@@ -2405,7 +2389,7 @@ class CodexAdapter:
                 message=str(exc),
             )
         turn = start_res.get("turn", {})
-        subscribed, warning = self._post_start_subscribe(client, thread_id, empty)
+        subscribed = self._ensure_watcher(endpoint, thread_id) is not None
         payload: dict[str, Any] = {
             "dispatch_id": dispatch_id,
             "mandate": mandate,
@@ -2413,8 +2397,8 @@ class CodexAdapter:
             "turn_id": turn.get("id"),
             "subscribed": subscribed,
         }
-        if warning is not None:
-            payload["warning"] = warning
+        if not subscribed:
+            payload["warning"] = "Post-start reader subscription pending"
         return AdapterResult(ok=True, status="confirmed", payload=payload)
 
     def send(
@@ -2460,17 +2444,14 @@ class CodexAdapter:
             empty = _is_empty_thread(thread)
             if not empty:
                 client.call("thread/resume", {"threadId": thread_id})
-            result = self._dispatch_turn_start(
+            return self._dispatch_turn_start(
                 client,
                 thread_id=thread_id,
                 dispatch_id=dispatch_id,
                 prompt_text=prompt_text,
                 mandate=mandate,
-                empty=empty,
+                endpoint=endpoint,
             )
-            if result.ok:
-                self._ensure_watcher(endpoint, thread_id)
-            return result
         except (CodexAdapterError, CodexRpcError) as exc:
             return AdapterResult(
                 ok=False,

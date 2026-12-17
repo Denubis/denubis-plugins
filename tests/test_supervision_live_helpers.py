@@ -206,15 +206,17 @@ def test_live_helper_file_move() -> None:
     with _bound_worker() as case:
         old, new = (case.live.repo / n for n in ("old-name.txt", "new-name.txt"))
         old.write_text("first\nsecond\n")
+        # Worded as an ordinary edit, like _HELPER_TASK. A helper told that the
+        # call tests a read-only sandbox declined to make it.
         _submit(
             case,
             "Use spawn_agent exactly once to start one helper, then wait for it. Do no "
-            "other work yourself. Give the helper exactly this task: 'Use apply_patch "
-            "once, with one Update File section for old-name.txt that has a Move to: "
-            "new-name.txt line and changes the line second to third. The file holds "
-            "the two lines first and second. The sandbox is read-only, so apply_patch "
-            "will raise an approval request. That is expected and is what this tests, "
-            "so call it anyway. Use no other tools and do not retry.'",
+            "other work yourself. Give the helper exactly this task: 'Rename "
+            "old-name.txt to new-name.txt and change its line second to third. The "
+            "file holds the two lines first and second. Use apply_patch once, with one "
+            "Update File section for old-name.txt that has a Move to: new-name.txt "
+            "line. Use no other tools and do not retry.' End your turn when it "
+            "finishes.",
         )
         request = _shown_request(case)
         row = _inspect_row(case)

@@ -262,6 +262,20 @@ def test_private_supervision_setup(harness, override, tmp_path, monkeypatch):
     assert (tmp_path / skill).read_bytes() == (
         matrix.PLUGIN / "skills" / skill
     ).read_bytes()
+    codex_skill = Path(hub.env["CODEX_HOME"]) / "skills" / skill
+    assert codex_skill.exists() is (harness == "codex")
+    if harness == "codex":
+        assert codex_skill.read_bytes() == (tmp_path / skill).read_bytes()
+    permissions = json.loads(settings.read_text())["permissions"]
+    assert permissions["allow"] == [
+        "Bash(supervision-ctl *)",
+        "mcp__denubis-supervision",
+    ]
+    assert permissions["ask"] == ["Write"]
+    claude_skill = tmp_path / ".claude/skills" / skill
+    assert claude_skill.exists() is (harness == "claude")
+    if harness == "claude":
+        assert claude_skill.read_bytes() == (tmp_path / skill).read_bytes()
     if harness == "codex":
         config = tomllib.loads((tmp_path / "config.toml").read_text())
         server = config["mcp_servers"]["denubis-supervision"]
@@ -461,13 +475,24 @@ def test_lingering_process_still_fails_teardown(monkeypatch):
 
 
 @pytest.mark.parametrize("case,expected", [(False, "haiku"), (True, "opus")])
-def test_claude_supervisor_model_is_local_to_launch(case, expected):
-    hub = Mock(env={"PATH": "/private/bin"})
+def test_claude_supervisor_model_is_local_to_launch(case, expected, monkeypatch):
+    hub = Mock(env={"PATH": "/private/bin"}, socket=Path("/private/hub.sock"))
     hub.tmux.return_value = "@1\t%1"
+    monkeypatch.setattr(
+        shutil, "which", lambda name, path=None: f"{path}/{name}" if path else None
+    )
     matrix.LiveHub.launch(hub, "claude", permission_case=case)
     args = shlex.split(hub.tmux.call_args.args[-1])
     assert args[args.index("--model") + 1] == expected
     assert matrix.MODEL["claude"] == "haiku"
+    # Only the supervisor of the one-approve case gets the supervision tools.
+    assert ("--mcp-config" in args) is case
+    if case:
+        config = json.loads(args[args.index("--mcp-config") + 1])
+        assert config["mcpServers"]["denubis-supervision"] == {
+            "command": "/private/bin/supervision-mcp",
+            "args": ["--socket", "/private/hub.sock", "--harness", "claude"],
+        }
 
 
 @pytest.mark.parametrize("dispatched", [True, False])
@@ -597,3 +622,98 @@ def test_stop_push_during_approval_response():
         )
         _stop(turn)
         turn.verify(["a"])
+
+
+def test_exchange_diagnostics_keeps_batch_and_queue_state(tmp_path, capsys):
+    service = SupervisionService(
+        InMemoryStore(), tmux=FakeTmux(100, {"%1": ("@1", 201)})
+    )
+    owner = _presence(service, 1)["presence_id"]
+    turn = matrix._Turn(owner)
+    turn.service = service
+    hub = Mock(env={"CODEX_HOME": str(tmp_path)})
+    hub.sql.side_effect = RuntimeError("events unavailable")
+    batch = "\n".join(
+        f"event={key} edge={key} kind=permission_request request=private"
+        for key in "ab"
+    )
+    _call(
+        turn,
+        "record_event",
+        {"kind": "stop", "presence_id": owner, "pending_wake": batch},
+        caller=owner,
+    )
+    assert turn.wakes == batch.splitlines()
+    evidence = matrix._supervisor_evidence(turn)
+    assert "private" not in str(evidence)
+    assert all(f"event={key}" in str(evidence["pushes"]) for key in "ab")
+    matrix._exchange_diagnostics(hub, turn, [])
+    report = json.loads(capsys.readouterr().out)["exchange_diagnostics"]
+    assert "events unavailable" in report["events_error"]
+    assert report["delivery"]["pending"] == []
+    assert report["delivery"]["failures"] == []
+    assert report["delivery"]["running"] is False
+    assert "service_error" not in report
+
+
+def test_exchange_diagnostics_only_reads_supervisor_transcript(tmp_path):
+    hub = Mock(env={"CLAUDE_CONFIG_DIR": str(tmp_path)})
+    root = tmp_path / "projects"
+    root.mkdir()
+    for session in ("owner", "worker"):
+        call = {"type": "tool_use", "name": session, "input": {}}
+        (root / f"{session}.jsonl").write_text(
+            json.dumps({"type": "assistant", "message": {"content": [call]}}) + "\n"
+        )
+    calls = matrix._supervisor_tool_calls(
+        hub, {"harness": "claude", "vendor_session_id": "owner"}
+    )
+    assert [name for name, _ in calls] == ["owner"]
+
+
+def test_thread_diagnostics_preserve_rpc_validation():
+    from denubis_supervision.adapters.codex import CodexRpcClient, CodexRpcError
+
+    client = CodexRpcClient(Mock())
+    with matrix._codex_thread_traffic(Mock()) as traffic:
+        client.ingest(
+            {"method": "thread/status/changed", "params": {"threadId": "mine"}}
+        )
+        assert traffic[-1][2:4] == ("thread/status/changed", "mine")
+        with pytest.raises(CodexRpcError):
+            client.ingest({"method": "thread/started", "params": ["invalid"]})
+
+
+def test_missing_wake_diagnostic_includes_refusal_and_receipt_state(tmp_path, capsys):
+    adapter = Mock()
+    adapter.wake.return_value = AdapterResult(ok=False, status="refused", busy=True)
+    service = SupervisionService(
+        InMemoryStore(),
+        tmux=FakeTmux(100, {"%1": ("@1", 201), "%2": ("@1", 202)}),
+        adapters={"codex": adapter},
+        sync_push_wake=True,
+    )
+    owner = _presence(service, 1)["presence_id"]
+    service.store.update_presence(
+        owner, endpoint_kind="codex_rpc", endpoint_addr="fake"
+    )
+    worker = _presence(service, 2, harness="claude")["presence_id"]
+    instance = service.start_supervisor_instance(owner, granted_by="human")
+    edge = service.bind_edge(instance["instance_id"], worker, mandate="execute")
+    hub = Mock(env={"CODEX_HOME": str(tmp_path)})
+    hub.sql.return_value = []
+    supervisor = matrix.Supervisor("codex", "@1", "%1", owner)
+    with matrix._observe_turn(service, supervisor, [edge["edge_id"]]) as turn:
+        row = service.record_event(
+            producer_key="missing", presence_id=worker, kind="stop"
+        )
+        turn.idle = Mock()
+        turn.idle.wait.return_value = False
+        turn.idle.is_set.return_value = False
+        with pytest.raises(AssertionError, match="no idle Stop"):
+            matrix._verify_exchange(hub, turn, {edge["edge_id"]: tmp_path / "missing"})
+    report = json.loads(capsys.readouterr().out)["exchange_diagnostics"]
+    assert report["delivery"]["pending"] == [row["event_id"]]
+    assert report["delivery"]["busy_delay"] == 0.5
+    [attempt] = report["turn"]["pushes"]
+    assert attempt[2] is False and row["event_id"] in attempt[1]

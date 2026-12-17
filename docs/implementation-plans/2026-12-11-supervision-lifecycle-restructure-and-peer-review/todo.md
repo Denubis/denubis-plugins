@@ -9,7 +9,7 @@ coordinating session is the only writer of this file and the worklog.
 - [x] New-machine setup where `agent_record_owner` already exists (`060b38f8`).
 - [x] Publish 0.26.1, the database fix and temporary files, and restart the service here.
 - [x] Every stored wake is delivered, with retries (task 15, blocks 0.27.0).
-- [ ] A fresh Codex worker's first request is seen (task 16, blocks 0.27.0).
+- [x] A fresh Codex worker's first request is seen (task 16, blocks 0.27.0).
 - [ ] See a supervisor approve a real `/tmp` write on 0.26.1.
 - [ ] A service restart ends every supervision link, stops every Codex worker's server and
   fails running reviews, and no supervisor is told. Written (task 7: one notice per supervisor, `new` works with the

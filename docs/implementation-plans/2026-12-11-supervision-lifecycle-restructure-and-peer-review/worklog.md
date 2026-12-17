@@ -1633,3 +1633,7 @@ source line that was read, and what it showed.
 - Task 15 accepted. The coordinator's probe, before and after: busy attempts in 5 s 10 to 4,
   a new event behind a failing one 7.5 s to 0.1 s, a stale failure in `doctor` 1 to 0, and a
   lost reply now sent again.
+- Task 16 accepted after reading the whole diff. The reader retries its subscription when its
+  thread's status changes, and about once a second otherwise. A `send` now reports the lasting
+  subscription, where it used to report a connection that closed as it returned. The repaired
+  live tests are merged without weakening an assertion.
