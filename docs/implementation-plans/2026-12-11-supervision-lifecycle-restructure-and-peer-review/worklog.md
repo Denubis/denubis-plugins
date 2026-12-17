@@ -1663,3 +1663,28 @@ source line that was read, and what it showed.
   whole diff, ran the reviewer's two proofs again and ran the PostgreSQL tests (443 passed).
   Known gap: if a request is answered and its turn ends while the daemon is disconnected, its
   row stays undelivered until the link is retired. Nobody is woken for it.
+- Final live round on `88942090`, 17:05 to 17:31: 16 of 19 tests passed, including one wake and
+  one `approve` with Codex and Antigravity supervisors, two workers, the restart and helper
+  approvals. Three failed. Claude supervisor: it got one wake and approved once, then stopped
+  at a manual prompt for its own file check. Supervisor-launch and bound-review cases: Claude
+  supervisors stopped at the same kind of prompt, and the step that let a Codex supervisor ask
+  to leave its sandbox had been removed in `06eeb1fa`. Both are test set-up. The test's Claude
+  supervisor now runs in auto mode and the Codex step is back.
+- Reruns with the test set-up repaired: all nine supervisor and worker pairings passed, so did
+  all six bound reviews and four more review and timeout cases.
+- The Claude supervisor still broke the one-`approve` rule in four of four reruns. It approved
+  once, then looked the worker up (`list_workers` once, `tail_edge` three times), with the
+  skill named in three of them. `approve` never says that the worker's Stop will wake the
+  supervisor. Task 18 adds that. The release waits for it.
+- The first return recorded for task 17 carries a placeholder checksum that the coordinator
+  typed. The second return for the same work has the real one.
+- Task 18 read in full and accepted: `approve` returns `what_next` as its last field. The
+  coordinator put back the advice to steer a worker after a decline, because a Codex decline
+  carries no reason. The first return recorded for task 18 also lacks a real checksum
+  (`PENDING`). The second has it.
+- Live with `what_next`: Claude supervisor passed three of three, Codex, Antigravity and the
+  restart passed. The two-worker case passed two of three. In the failed run both approvals
+  were right, then the supervisor read each finished worker's result twice, where the test
+  allows one read. The test was left as it is. Codex helper approvals, the permission replay
+  and the Antigravity approval case passed again.
+- Release 0.27.0 prepared: version files, lock, changelog and package validation.

@@ -591,7 +591,9 @@ def test_helper_request_hidden_by_a_reconnect_is_left_to_the_pane(
     case.check(edge, 1)
 
 
-def test_helper_approved_from_push_alone(store, edge, fake_server, *, request):
+def test_helper_approved_from_push_alone(
+    store, edge, fake_server, *, request, monkeypatch
+):
     case = _helper_case(store, edge, fake_server)
     request.addfinalizer(case.adapter.close_watchers)
     _grant(store, edge)
@@ -606,7 +608,12 @@ def test_helper_approved_from_push_alone(store, edge, fake_server, *, request):
     assert body["lineage"] == "helper" and body["thread_id"] == "child"
     assert body["worker"]["reason"] == "check the directory"
     assert body["can_answer"] and body["reason"] == "covered"
-    case.rpc(
+
+    def unavailable(_edge):
+        raise OSError("route read failed")
+
+    monkeypatch.setattr(case.svc, "_supervisor_wake_delivery", unavailable)
+    result = case.rpc(
         "record_approval",
         edge_id=header.split(" edge=")[1].split()[0],
         mandate_id=body["mandate_id"],
@@ -616,6 +623,10 @@ def test_helper_approved_from_push_alone(store, edge, fake_server, *, request):
         tool_name=body["worker"]["tool_name"],
         request_summary=body["worker"]["command"],
         one_line_reason="checks the task directory",
+    )
+    assert (
+        result["what_next"]
+        == "The decision stands. Report that the wake route could not be checked."
     )
     assert fake_server.client_responses == [
         {"id": "5", "result": {"decision": "accept"}}
@@ -715,8 +726,11 @@ def test_late_edit_evidence(store, edge, fake_server, hooks, *, request):
     assert len(case.sent) == 1
 
 
+@pytest.mark.parametrize(
+    ("decision", "flags"), [("accept", []), ("decline", ["--json"])]
+)
 def test_wake_command_uses_only_daemon_ids(
-    store, edge, fake_server, *, request, monkeypatch, capsys
+    store, edge, fake_server, decision, flags, *, request, monkeypatch, capsys
 ):
     case = _helper_case(store, edge, fake_server)
     request.addfinalizer(case.adapter.close_watchers)
@@ -746,13 +760,19 @@ def test_wake_command_uses_only_daemon_ids(
         case.sup,
         *shlex.split(command)[1:-4],
         "--decision",
-        "accept",
+        decision,
         "--reason",
         "check",
+        *flags,
     ]
     assert cli.main(args) == 0
     reply = json.loads(capsys.readouterr().out)["result"]
     assert reply["remaining_requests"] == []
     assert fake_server.client_responses == [
-        {"id": "5", "result": {"decision": "accept"}}
+        {"id": "5", "result": {"decision": decision}}
     ]
+    assert list(reply)[-1] == "what_next"
+    assert reply["what_next"] == (
+        "Nothing else is waiting. End your turn. The worker's Stop will wake you. "
+        "No need to look up the worker."
+    )

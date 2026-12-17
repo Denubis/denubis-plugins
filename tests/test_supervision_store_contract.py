@@ -2784,11 +2784,31 @@ def _mcp_approve(server, edge, grant, rid, tool, *, event=None):
 
 def _check_remaining(server, result, scenario, other, *, second, other_id):
     remaining = result["remaining_requests"]
+    assert list(result)[-1] == "what_next"
     if scenario == "failure":
+        assert result["what_next"] == (
+            "Use workers to recover the request list. "
+            "The decision stands. Do not repeat it."
+        )
         assert remaining is None and result["remaining_requests_error"] == "unavailable"
     elif scenario == "empty":
         assert remaining == []
+        assert result["what_next"] == (
+            "Nothing else is waiting. No push route. Your Stop collects queued wakes. "
+            "Use wait --once for a later wake."
+        )
     else:
+        report = (
+            "Report each unreadable worker's reason and pane if known. "
+            if scenario in {"partial", "lost"}
+            else ""
+        )
+        assert (
+            result["what_next"]
+            == report
+            + "Answer the next request in remaining_requests if covered. "
+            "Otherwise tell the human."
+        )
         [req] = remaining
         assert req["edge_id"] == other["edge_id"] and req["request_id"] == other_id
         assert req["event_id"]
@@ -2815,6 +2835,25 @@ def _check_remaining(server, result, scenario, other, *, second, other_id):
             assert result["remaining_requests"] == []
 
 
+def test_escalation_still_needs_the_human(offer_case):
+    case = offer_case
+    _grant_for_listing(case.store, case.edge, "live")
+    [grant] = case.store.list_active_approval_mandates_for_edge(case.edge["edge_id"])
+    case.receive()
+    _eventually(lambda: case.sent)
+    result = case.svc.record_approval_decision(
+        grant["mandate_id"],
+        case.edge["edge_id"],
+        request_id="0",
+        tool_name="shell",
+        request_summary="pwd",
+        decision="escalate",
+        one_line_reason="needs the pane",
+    )
+    assert result["remaining_requests"] == result["unreadable_workers"] == []
+    assert result["what_next"] == "Ask the human to answer in the worker's pane."
+
+
 def test_unwatched_codex_hook_is_not_a_pending_queue(store, service, edge):
     from denubis_supervision.adapters.codex import CodexAdapter
 
@@ -2834,6 +2873,10 @@ def test_unwatched_codex_hook_is_not_a_pending_queue(store, service, edge):
     [problem] = result["unreadable_workers"]
     assert problem["edge_id"] == edge["edge_id"] and problem["pane"] == "%2"
     assert "cannot list" in problem["reason"]
+    assert result["what_next"] == (
+        "Ask the human to answer in the worker's pane. "
+        "Report each unreadable worker's reason and pane if known."
+    )
 
 
 def _bad_path_offer(svc, store, other):
@@ -3003,12 +3046,14 @@ def test_permission_followup(store, case):
     other = bind(3, "codex" if case == "bad_path" else "claude")
     if case == "bad_path":
         _bad_path_offer(svc, store, other)
-    [request] = svc.record_approval_decision(**first)["remaining_requests"]
+    result = svc.record_approval_decision(**first)
+    [request] = result["remaining_requests"]
     edge = other["edge_id"]
     if case in {"late", "racing"}:
         _check_late_event(svc, sup, other, racing=case == "racing")
     elif case == "bad_path":
         assert request["reason"] == "outside rails"
+        assert "tell the human" in result["what_next"]
     elif case == "list":
         assert (
             other["event_id"] == request["event_id"]
@@ -3030,12 +3075,17 @@ def test_permission_followup(store, case):
         with pytest.raises(ProtocolError, match=r"already answered.*accept.*nothing"):
             svc.record_approval_decision(**other)
     else:
-        svc.record_approval_decision(**other)
-        assert svc.wait_event(edge_id=edge, timeout=0)["timed_out"]
-        assert svc.wait_event(
-            edge_id=edge, timeout=0, after_event_id=first["event_id"]
-        )["timed_out"]
-        assert svc._pop_pending_wake_pointer(sup) is None
+        _check_answered_wakes(svc, sup, first, other)
+
+
+def _check_answered_wakes(svc, sup, first, other):
+    edge = other["edge_id"]
+    svc.record_approval_decision(**other)
+    assert svc.wait_event(edge_id=edge, timeout=0)["timed_out"]
+    assert svc.wait_event(edge_id=edge, timeout=0, after_event_id=first["event_id"])[
+        "timed_out"
+    ]
+    assert svc._pop_pending_wake_pointer(sup) is None
 
 
 @pytest.mark.parametrize(

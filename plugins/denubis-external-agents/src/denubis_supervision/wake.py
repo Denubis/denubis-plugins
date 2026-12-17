@@ -112,6 +112,15 @@ def bounded_request(
     ):
         command = event_approval_command(edge_id, mandate, event_id)
         ready = request | {"approve_command": command}
+        if header:
+            guided = ready | {
+                "after_approval": (
+                    "Follow what_next in the approve result "
+                    "instead of looking up the worker."
+                )
+            }
+            if fits(guided):
+                return guided
         if fits(ready):
             return ready
     if fits(request):

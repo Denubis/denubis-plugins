@@ -1,5 +1,161 @@
 # Changelog
 
+## [denubis-external-agents] 0.27.0
+
+A supervisor answers a worker's permission request from the wake alone, with one
+`approve`, and the answer lists its other waiting requests. After a daemon restart each
+supervisor is told which links ended and what to do. The supervising skill now has the
+supervisor judge work before accepting it.
+
+**Upgrade:** Do this once on each machine, in one sitting, in this order. Restarting the
+daemon ends every supervision link (see "What a restart does to running workers" below),
+so choose a time when no supervised work is mid-task. Run the commands from the plugins
+checkout, inside the tmux server that holds your workers.
+
+1. Stop the daemon. The permission-queue service runs it from the plugins checkout, so
+   stop it before that checkout changes.
+2. Bring the plugins checkout to 0.27.0 (`git pull` on `main`).
+3. Database: 0.27.0 adds no migration and uses the same three as 0.26.x. A machine that
+   has not yet had the 0.26.x upgrade must run `supervision-migrate`, or the daemon
+   refuses to start and prints the command. It is safe to run anyway: it prints
+   `none pending` when there is nothing to do.
+4. Reinstall the standalone tools. Every answerable permission wake now carries a ready
+   `supervision-ctl approve … --event-id …` command, and a 0.26 `supervision-ctl` rejects
+   `--event-id`. On a machine that runs `supervision-daemon` without permission-queue,
+   install `"./plugins/denubis-external-agents[daemon]"` instead.
+5. If permission-queue runs the daemon, run `uv lock` and `uv sync` in its checkout, or
+   pull its commit that records 0.27.0 and run `uv sync`. Until its lock records the new
+   version, `doctor` reports the old one and each `uv run` there reinstalls the package.
+6. Start the daemon. `supervision-ctl doctor` should report `"version": "0.27.0"` and
+   `"database_versions": [1, 2, 3]`.
+7. Update the plugin in Claude Code, Codex and Antigravity
+   (`scripts/install_antigravity_plugins.sh`), then start new sessions. A running session
+   keeps the skill, hooks and MCP server it started with.
+
+```fish
+systemctl --user stop permission-queue-supervision-daemon.service
+git pull
+uv run --frozen --all-packages --all-extras supervision-migrate --dsn "dbname=agent_record"
+uv tool install --force ./plugins/denubis-external-agents
+cd ../permission-queue
+uv lock
+uv sync
+cd ../brian-ed3d-plugins
+systemctl --user start permission-queue-supervision-daemon.service
+supervision-ctl doctor
+supervision-ctl approve --help | grep -e --event-id
+```
+
+If the daemon runs without that service, stop and start it the way you normally do.
+
+**What a restart does to running workers:**
+- Every supervision link ends, and its grant with it. Records and history stay.
+- The daemon stops the Codex app-servers it started for spawned workers, so those Codex
+  windows lose their connection. A bound review that is running fails.
+- Claude and Antigravity workers keep running. A Claude request waiting for remote
+  approval goes back to the worker's own prompt, for you to answer there.
+- When 0.27.0 starts, each supervisor still running that lost links gets one
+  `kind=daemon_restart` wake. It lists each ended link with its pane and what to do:
+  `bind` again; for a Codex worker whose server is gone, `bind` and then `new` in the same
+  pane, which starts a fresh session, so send the task and its context again; spawn a
+  replacement if the pane is gone; rerun a failed review.
+- `wait --once` on an ended link says why it ended and to bind again.
+
+**New:**
+- A permission wake carries the whole request: the tool, the command or input, the working
+  folder and target paths, the worker's reason, a helper's lineage, the grant's task and
+  expiry, and the ids. When it can be answered it also carries a ready `approve_command`
+  with the decision and reason left blank. When it cannot, it says why. This holds for
+  Codex workers and their helpers, Claude and Antigravity, by push, at Stop and through
+  `wait --once`.
+- The worker's own text arrives as one escaped JSON value, so it cannot pose as wake
+  details or a second message. A request too long for the wake (about 32,000 bytes) is
+  cut, says how many characters were cut, and says to `inspect`.
+- `supervision-ctl approve --event-id` takes the request from its wake. The MCP
+  `supervision_approve` tool takes the event id or the three request fields.
+- `approve` lists this supervisor's other waiting requests (`remaining_requests`) in the
+  wake's form, and any worker it could not read (`unreadable_workers`). A request answered
+  from that list does not wake the supervisor again. If the list cannot be read, the
+  decision still stands.
+- A Codex edit request shows the proposed change, or says it is unavailable.
+- A Claude request still unanswered when its 280-second hold ends gets one
+  `kind=hold_ended` reminder naming the pane where you can answer it. It never gets a
+  second. An answered, withdrawn or cleared request gets none, nor does one on a retired
+  link.
+- `supervision-ctl inspect` prints a short summary: worker, harness, pane, state, grant,
+  waiting requests on labelled lines, the ready command and the last three events.
+  `--json` gives the full record.
+- `workers` lists `unlinked_panes`: worker panes still open whose last link was to this
+  supervisor. `retire` returns `ok: false` and names the pane when the pane it was asked
+  to close stays open.
+- A Codex supervisor uses the supervision tools without Codex asking you each time. The
+  plugin's `sup` server sets `default_tools_approval_mode = "approve"`. The daemon still
+  checks the grant, its folder limit and its expiry on every `approve`. The README gives
+  the entry that restores the prompt. `supervision_workers`, `supervision_status` and
+  `supervision_review_result` are marked read-only.
+- The supervising skill has the supervisor work from your own words before the first
+  dispatch, after a compaction and before each next task; read the whole diff and judge
+  the work, the records and the code before accepting a return; keep plans, decisions,
+  READMEs, `todo` and `worklog` true; check `unlinked_panes` after closing or replacing a
+  worker; and end its turn after a dispatch instead of sleeping.
+- `approve` returns `what_next` as its last field. When nothing else is waiting it says to
+  end the turn, because the worker's Stop wakes the supervisor. `approve` also takes
+  `--json`, which is what it already printed.
+- Every stored wake is delivered. A wake that meets a busy or unreachable supervisor stays
+  stored and is tried again, one failing wake no longer holds up the rest, and a Stop
+  returns the waiting wakes together. `doctor` lists wakes that keep failing in
+  `wake_failures`.
+
+**Changed:**
+- `spawn` and `new` start a Claude worker in accept-edits mode. A conflicting
+  `--permission-mode` is refused. Read-only reviewers are unchanged.
+- An Antigravity request that its approver left to its own dialog wakes the supervisor only
+  once that dialog is seen, so a call that Antigravity goes on to allow wakes nobody.
+- The skill no longer asks for `workers` after each wake. A supervisor answers with one
+  `approve` and takes the next request from its result.
+- A path that cannot be resolved is refused. For Claude the daemon also checks notebook
+  targets and the reported Bash working folder. It does not read paths inside Claude or
+  Antigravity shell commands, and the README and skill tell the supervisor to check them.
+- A question from a Codex worker appears in the wake with the worker's text and cannot be
+  approved: the wake says a human must answer it in the worker's pane.
+
+**Fixed:**
+- The first request from a freshly started Codex worker could go unseen, because Codex had
+  not yet let the daemon follow the new thread. The daemon now asks again.
+- A wake sent while a Codex supervisor was busy could be lost.
+- One error while watching for an Antigravity dialog stopped the watching for good.
+- An Antigravity supervisor whose sandbox could not see `tmux` (a Homebrew `tmux`) could
+  not register.
+- After `new` on a Codex worker, `send` could be refused with "worker pane gone" while the
+  pane was open, and `retire` could report success with the pane still open. The daemon
+  now records the new process.
+- `approve` could report a failure after the decision had been recorded.
+- Refusals that are not about paths gave the wrong reason.
+- `inspect` and `approve` results larger than 1 MiB were cut short. They now go to 64 MiB.
+
+**Known gaps:**
+- The `remaining_requests` list is a snapshot. A Claude hold can end before you reach a
+  listed request.
+- A pane that was spawned but never bound has no recorded owner and is not listed in
+  `unlinked_panes`.
+- A restart interrupted between ending the links and recording the notice loses the
+  notice. A crash between sending a wake and recording it can repeat the wake.
+- An edit that touches very many paths can still exceed the wake's size and be cut.
+- `inspect --json` keeps the older response shape.
+- If a Codex request is answered and its turn ends while the daemon is disconnected, its
+  wake stays stored until the link is retired. Nobody is woken for it.
+- After a worker finishes, a supervisor sometimes reads its result more than once.
+- An Antigravity dialog the daemon cannot recognise wakes nobody. It stays in the worker's
+  pane for you to answer.
+- The first start of 0.27.0 sends any old wake that was never delivered, whatever its age.
+- Codex 0.177.4 can leave an answered helper prompt on screen. That is a Codex fault. The
+  README gives the keys to clear it, read from Codex's source and not tried.
+
+**Not yet proven live:**
+- The restart notice passed with a private daemon, not through the systemd service.
+- The edit content, the hold reminder, the `inspect` summary, `unlinked_panes`, the
+  `retire` report and accept-edits mode are covered by offline tests only.
+
 ## [denubis-external-agents] 0.26.1
 
 Makes the 0.26.0 database upgrade work on every machine, stops the daemon starting on a

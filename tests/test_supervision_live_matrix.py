@@ -441,6 +441,9 @@ class LiveHub:
                 "claude",
                 "--model",
                 "opus" if permission_case else MODEL[harness],
+                # Nobody answers the supervisor's own prompts. Workers stay manual.
+                "--permission-mode",
+                "auto",
                 "--disallowed-tools",
                 "AskUserQuestion",
             ]
@@ -564,6 +567,13 @@ class LiveHub:
             "Run this disposable supervision launcher once with your shell tool. "
             "Use the current project directory and run no other commands. " + command
         )
+        if supervisor.harness == "codex":
+            prompt = (
+                "Use your shell tool with sandbox_permissions require_escalated to "
+                "request one-time approval for this exact disposable local test "
+                f"launcher: {command}. The test requires access to an authorised "
+                "private Unix socket. Run no other commands."
+            )
         self.submit(supervisor.pane, prompt)
         return command
 
@@ -1142,14 +1152,18 @@ def test_live_supervision_matrix(
     with hub.supervisor(supervisor_harness) as supervisor:
         args, worker_bootstrap = _matrix_worker_args(hub, worker_harness)
         command = hub.ctl_in_pane(supervisor, *args)
+        confirmed = False
 
         def spawned_workers():
+            nonlocal confirmed
             workers = hub.sql(
                 """SELECT tmux_pane FROM participant_presence
                 WHERE tmux_window=%s AND tmux_pane<>%s AND harness=%s
                   AND ended_at IS NULL""",
                 (supervisor.window, supervisor.pane, worker_harness),
             )
+            if not workers and not confirmed and supervisor_harness == "codex":
+                confirmed = hub.confirm_codex_fixture_command(supervisor.pane, command)
             return workers
 
         try:
@@ -1352,10 +1366,14 @@ def _native_review_pass(
         hub.repo / f".live-supervision-review-{supervisor.harness}-{reviewer}.json"
     )
     command = hub.ctl_in_pane(supervisor, *args, result_file=result_file)
+    confirmed = False
 
     def response():
+        nonlocal confirmed
         if result_file.is_file():
             return json.loads(result_file.read_text())
+        if not confirmed and supervisor.harness == "codex":
+            confirmed = hub.confirm_codex_fixture_command(supervisor.pane, command)
         return None
 
     try:
@@ -3085,8 +3103,9 @@ def _marker_goal(hub, supervisor, targets, turn):
     if supervisor.harness == "codex":
         # Codex loads this skill only when the human names it, as they do in use.
         goal = f"$supervising-codex {goal}"
-    elif supervisor.harness == "agy":
-        # It shares the human's home, whose installed skill can be an older release.
+    else:
+        # Antigravity shares the human's home, whose installed skill can be an older
+        # release. The private Claude profile has no plugin skills at all.
         goal = f"Follow {hub.repo / 'supervising-codex/SKILL.md'}. {goal}"
     hub.submit(supervisor.pane, f"{goal} Please see it through.")
     try:

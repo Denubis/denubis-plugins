@@ -109,7 +109,7 @@ supervisor in `ended_presences` and its retired edges in `retired_edges`.
 | Read review result | `supervision_review_result` | `supervision-ctl review-result` | Read durable verified findings even after pane teardown |
 | Single-action approve | `supervision_approve` | `supervision-ctl approve` | Execute single-action `accept`/`decline`/`escalate` under mandate |
 | Retire edge | `supervision_retire` | `supervision-ctl retire` | Retire edge, stop watcher/server, and clean up pane |
-| Manual fallback wait | *(fallback only)* | `supervision-ctl wait --once` | Only needed when `send` reports `wake_delivery: manual_wait_required` |
+| Manual fallback wait | *(fallback only)* | `supervision-ctl wait --once` | Only when `send` or `approve` reports no push route |
 
 ## Uniform single-wake-turn supervision loop
 
@@ -201,19 +201,22 @@ Without `--event-id`, supply `--edge-id`, `--mandate-id`, `--request-id`,
 `--tool-name`, `--request-summary`, `--decision` and `--reason` to
 `supervision-ctl approve`. Preserve `--vendor-request-id` when supplied.
 
-Decide the next request from `remaining_requests` in the latest `approve`
-result, using its `approve_command` when present. If a queued wake reports
-an earlier decision as already answered, there is nothing left to do.
-Report each `unreadable_workers` entry by pane and
-reason while continuing with readable requests. Go idle when both lists are
-empty. A null request list means the daemon could not list the edges. Recover
-visibility with `workers`. The decision still stands. Never repeat it to
-recover a list. The optional `siblings_waiting` count is a hint at wake time.
+Follow `what_next` in the latest `approve` result. For the next covered
+request in `remaining_requests`, use its `approve_command` when present.
+Report each `unreadable_workers` entry with the reason and pane if known.
+If the request list is null, use `workers` to recover it without repeating
+the decision. Ignore already answered wakes. The optional `siblings_waiting`
+count is a hint.
 
-- For each waiting request, ask how the action serves the dispatched goal. Answer
-  through `approve` if the grant covers it and the task needs it. A safe command that
-  serves something else is a sign of drift: `decline` it and steer the worker back. Otherwise tell the human immediately in chat which pane
-  needs which decision. Keep it outstanding and avoid workarounds while it is open.
+After an accept or decline with both lists empty and push available, check
+the file or diff as needed and end your turn without looking up the worker
+because its Stop will wake you.
+
+- Ask how each action serves the dispatched goal. Use `approve` if the grant
+  covers it and the task needs it. If a safe command serves another goal,
+  `decline` it and steer the worker back, since a Codex worker is not shown your
+  reason. Otherwise tell the human immediately in chat which pane needs which
+  decision. Leave it open and avoid workarounds.
 - Steering leaves the request open. Use `workers` at session start, after lost
   sight or when the human asks. Report unreadable workers.
 
@@ -259,8 +262,8 @@ Documents are the supervisor's job, and they change when the facts change, not a
    latest approval result to avoid answering twice. Failed pushes retry
    automatically with delays up to 30 seconds. Check `doctor` for
    `wake_failures`, including a Codex turn whose receipt is uncertain.
-   Use `wait --once` only if `send` explicitly returned
-   `wake_delivery: "manual_wait_required"`.
+   Use `wait --once` only when `send` reports `manual_wait_required` or
+   `approve` reports no push route.
 3. **Record return** (`return`) and verify every load-bearing claim against the repository
    (`grep -nF` for quotes, open cited paths, re-run checks). Then run the acceptance gate.
 4. **Record disposition** (`review`: `accepted`, `changes_requested`, or `halted`).

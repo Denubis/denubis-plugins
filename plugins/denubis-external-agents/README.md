@@ -332,7 +332,7 @@ and double up to four seconds. The supervisor’s Stop speeds them up again.
 A failed push retries after 1, 2, 4, 8, 16 and then every 30 seconds.
 New events and changed routes get a prompt attempt. `doctor` lists failures
 in `wake_failures` only while they block a relevant wake. Use `wait --once`
-when `send` reports `manual_wait_required` because there is no push route.
+when `send` reports `manual_wait_required` or `approve` reports no push route.
 
 A crash or a lost Codex reply can repeat a wake. If a turn start goes
 unconfirmed, the daemon checks recent messages three times over about eight
@@ -366,12 +366,16 @@ a human opened and you only bound. Close only panes you spawned. A never-bound
 spawn has no recorded owner. Check the pane ID returned by `spawn` yourself if
 binding fails.
 
-Decide the next request from `remaining_requests` in the latest approval
-result. Each `unreadable_workers` entry gives an edge, pane when known and
-reason. Report those separately and keep handling the listed requests. Go
-idle when both lists are empty. A null request list means the daemon could
-not list the edges. The decision still stands. Use `workers` at session start,
-to recover lost visibility or when the human asks.
+The last field in a successful `approve` result, `what_next`, tells you how
+to proceed. Answer the next request from `remaining_requests` if covered.
+Otherwise tell the human. Report each `unreadable_workers` entry with the
+reason and pane if known while handling readable requests. If the request
+list is null, recover it with `workers`. The decision stands.
+
+When both lists are empty after an accept or decline, check the file or diff
+as needed. With push, end your turn. The worker’s Stop will wake you without
+a lookup. Without push, your own Stop collects queued wakes. Use `wait --once`
+for a later wake.
 
 The daemon resolves symlinks and checks paths against the
 grant root, `/tmp` and the system temporary directory. Codex checks the command

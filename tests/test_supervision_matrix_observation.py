@@ -374,7 +374,7 @@ def test_setup_timeout_lists_commands_and_ignores_worker_stop():
 
 @pytest.mark.parametrize("early", [True, False])
 def test_supervisor_dispatch_is_not_repeated(early):
-    hub = Mock()
+    hub = Mock(repo=Path("/repo"))
     turn = matrix._Turn("sup")
     supervisor = matrix.Supervisor("claude", "@1", "%1", "sup")
 

@@ -3441,12 +3441,53 @@ class SupervisionService:
             audit = self.store.create_approval_audit(record)
             if agy_call is not None:
                 agy_call.answered = True
-        return audit | self._remaining_requests(
+        result = audit | self._remaining_requests(
             edge,
             request_id,
             vendor_request_id,
             event_id,
             agy_call.producer_key if agy_call else None,
+        )
+        result["what_next"] = self._approval_next_step(edge, result)
+        return result
+
+    def _approval_next_step(
+        self, edge: Mapping[str, Any], result: Mapping[str, Any]
+    ) -> str:
+        """Use the returned snapshot. The decision is already recorded."""
+        steps = []
+        if result["decision"] == "escalate":
+            steps.append("Ask the human to answer in the worker's pane.")
+        if result["remaining_requests"] is None:
+            steps.append(
+                "Use workers to recover the request list. "
+                "The decision stands. Do not repeat it."
+            )
+        if result.get("unreadable_workers"):
+            steps.append("Report each unreadable worker's reason and pane if known.")
+        if result["remaining_requests"]:
+            steps.append(
+                "Answer the next request in remaining_requests if covered. "
+                "Otherwise tell the human."
+            )
+        if steps:
+            return " ".join(steps)
+        try:
+            route = self._supervisor_wake_delivery(edge)
+        except self.store.read_errors:
+            _LOGGER.exception("Cannot check wake delivery after approval")
+            return (
+                "The decision stands. Report that the wake route could not be checked."
+            )
+        if route == "push":
+            return (
+                "Nothing else is waiting. End your turn. "
+                "The worker's Stop will wake you. "
+                "No need to look up the worker."
+            )
+        return (
+            "Nothing else is waiting. No push route. Your Stop collects queued wakes. "
+            "Use wait --once for a later wake."
         )
 
     def create_dispatch(

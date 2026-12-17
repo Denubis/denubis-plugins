@@ -96,6 +96,9 @@ def _add_control_parsers(sub: Any) -> None:
     )
     app_p.add_argument("--reason", required=True)
     app_p.add_argument("--vendor-request-id", default=None)
+    app_p.add_argument(
+        "--json", action="store_true", help="Return the full JSON response (default)"
+    )
 
     retire_p = sub.add_parser(
         "retire", help="Retire an active supervision edge and clean up its worker"

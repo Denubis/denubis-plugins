@@ -39,6 +39,10 @@ def test_permission_wire_keeps_one_value_and_counts_cut_characters():
         shown = body["worker"]["tool_input"]["command"]
         if size == 30:
             assert shown == command
+            assert body["after_approval"] == (
+                "Follow what_next in the approve result "
+                "instead of looking up the worker."
+            )
         else:
             assert shown and command.startswith(shown)
             assert body["cut_characters"] == len(command) - len(shown) > 0
