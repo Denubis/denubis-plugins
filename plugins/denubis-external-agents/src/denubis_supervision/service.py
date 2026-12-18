@@ -3207,7 +3207,10 @@ class SupervisionService:
             "granted_by": granted_by,
             "revoked_at": None,
         }
-        return self.store.create_approval_mandate(record, replace=replace)
+        grant = self.store.create_approval_mandate(record, replace=replace)
+        # Binding with replacement also revokes the edge's previous mandates.
+        self._notify_change()
+        return grant
 
     @staticmethod
     def _offer_key(worker: Mapping[str, Any], req: Mapping[str, Any], edge: str) -> str:
@@ -4443,10 +4446,18 @@ class SupervisionService:
         elif not edge_ids:
             return []
         elif harness == "claude" and self.permission_coordinator is not None:
-            rows = self.permission_coordinator.list_pending(presence_id=pid)
+            rows = [
+                row
+                for row in self.permission_coordinator.list_pending(presence_id=pid)
+                if not self._has_covering_approval_mandate(
+                    row["edge_id"],
+                    row.get("target_path") or _extract_target_path(row["tool_args"]),
+                )
+            ]
         elif harness == "codex" and hasattr(adapter, "human_approval_requests"):
             return adapter.human_approval_requests(
                 presence,
+                mandates_for_edge=self.store.list_active_approval_mandates_for_edge,
                 edge_id=next(iter(edge_ids))
                 if len(edge_ids) == 1
                 else partial(self._codex_permission_edge, presence),
@@ -4625,6 +4636,10 @@ class SupervisionService:
     ) -> dict[str, Any]:
         """Read replies and pending questions from the registered conversation."""
         _, conversation_id = self._agy_conversation(presence_id)
+        # A Stop racing the file read must still wake the next event wait.
+        events = self.store.list_events_for_presence(
+            presence_id, wake_only=True, limit=1
+        )
         transcript = read_transcript(
             conversation_id,
             brain_root=self._brain_root,
@@ -4634,6 +4649,7 @@ class SupervisionService:
         return {
             "presence_id": presence_id,
             "conversation_id": conversation_id,
+            "latest_event_id": events[0]["event_id"] if events else None,
             **transcript,
         }
 

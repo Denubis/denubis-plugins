@@ -1322,6 +1322,16 @@ def _offer_identity(row: Mapping[str, Any]) -> tuple[Any, ...]:
     )
 
 
+def _supervisor_can_approve(
+    row: Mapping[str, Any], mandates: Sequence[Mapping[str, Any]]
+) -> bool:
+    return row["can_answer"] and any(
+        _validate_approval_mandate(mandate)[0]
+        and _check_affirmable(row, mandate["cwd_root"], changes=row["changes"]) is None
+        for mandate in mandates
+    )
+
+
 def _human_approval_entry(
     presence_id: str, edge_id: str, row: Mapping[str, Any]
 ) -> dict[str, Any]:
@@ -2632,14 +2642,20 @@ class CodexAdapter:
         presence: dict[str, Any],
         *,
         edge_id: str | Callable[[dict[str, Any]], str | None],
+        mandates_for_edge: Callable[[str], list[dict[str, Any]]] | None = None,
     ) -> list[dict[str, Any]]:
         """Project the bound worker's recorded requests without using its socket."""
         if not presence.get("vendor_session_id"):
             return []
         projected = []
+        grants: dict[str, list[dict[str, Any]]] = {}
         for row in self.recorded_requests(presence, human=True):
             owner = edge_id(row) if callable(edge_id) else edge_id
-            if isinstance(owner, str):
+            if not isinstance(owner, str):
+                continue
+            if mandates_for_edge is not None and owner not in grants:
+                grants[owner] = mandates_for_edge(owner)
+            if not _supervisor_can_approve(row, grants.get(owner, [])):
                 projected.append(
                     _human_approval_entry(presence["presence_id"], owner, row)
                 )

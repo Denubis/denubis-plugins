@@ -7,6 +7,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -21,6 +22,7 @@ from denubis_supervision.service import InMemoryStore, SupervisionService
 from supervision_fake_tmux import FakeTmux
 from test_supervision_codex_adapter import (
     FakeCodexAppServer,
+    _human_rows,
     _push_approval,
     _wait_for_subscriber,
 )
@@ -392,8 +394,10 @@ def test_read_presence_replies_before_transcript_exists(
         "presence_id": agy_voice.presence_id,
         "conversation_id": "conversation",
         "latest_step_index": -1,
+        "latest_event_id": None,
         "truncated": False,
         "replies": [],
+        "messages": [],
         "pending_questions": [],
     }
 
@@ -452,6 +456,13 @@ def test_read_keeps_full_reply_over_one_mib_and_pages_in_step_order(
     ]
     tail = agy_voice.rpc("read_presence_replies", **target, limit=2)
     assert [reply["step_index"] for reply in tail["replies"]] == [4, 8]
+    assert forward["messages"] == [
+        dict(row, role="assistant") for row in forward["replies"]
+    ]
+    assert tail["messages"] == [
+        dict(tail["replies"][-1], role="assistant"),
+        {"step_index": 9, "created_at": None, "role": "user", "content": "Follow-up"},
+    ]
 
 
 @pytest.mark.parametrize("fallback", [False, True])
@@ -1504,3 +1515,194 @@ def test_codex_voice_handles_cannot_cross_workers_with_same_vendor_id(
             assert workers[pid].client_responses == [
                 {"id": 1, "result": {"decision": decision}}
             ]
+
+
+def test_presence_messages_report_stop_cursor_and_delivered_voice(agy_voice):
+    target = {"presence_id": agy_voice.presence_id}
+    stop = agy_voice.rpc(
+        "record_event", **target, kind="stop", producer_key="agy:stop:old"
+    )
+    _write_transcript(
+        agy_voice.transcript_path(),
+        {
+            "step_index": 1,
+            "type": "SYSTEM_MESSAGE",
+            "content": "<SYSTEM_MESSAGE>[Message] timestamp=123 sender=human "
+            "priority=1 content=Hello</SYSTEM_MESSAGE>",
+        },
+    )
+    page = agy_voice.rpc("read_presence_replies", **target)
+    assert page["latest_event_id"] == stop["event_id"]
+    assert page["messages"] == [
+        {"step_index": 1, "role": "user", "created_at": None, "content": "Hello"}
+    ]
+    assert page["replies"] == []
+
+
+def _voice_mandate(root):
+    return {
+        "task_statement": "Review this project",
+        "cwd_root": root,
+        "expires_at": (datetime.now(UTC) + timedelta(hours=1)).isoformat(),
+        "granted_by": "human",
+    }
+
+
+def test_claude_coverage_wakes_waiter_on_grant_and_replacement(voice_hub):
+    client, holds, _, _, _, worker, blocked, service = voice_hub
+    supervisor = service.register_presence(
+        harness="agy", project_realpath="/repo", tmux_server_pid=100, tmux_pane="%5"
+    )["presence_id"]
+    instance = service.start_supervisor_instance(supervisor, granted_by="human")[
+        "instance_id"
+    ]
+    edge = service.bind_edge(instance, worker, mandate="execute")["edge_id"]
+    for key, fields in [
+        ("inside", {"target_path": "/repo/a"}),
+        ("outside", {"tool_args": {"file_path": "/other/a"}}),
+    ]:
+        holds.register_pending(
+            key, presence_id=worker, edge_id=edge, tool_name="Read", **fields
+        )
+
+    def pending():
+        return [
+            row["request_id"]
+            for row in _voice_result(client, "list_human_approvals")["pending"]
+        ]
+
+    assert pending() == ["inside", "outside"]
+    _wait_for_change(
+        client,
+        blocked,
+        lambda: _voice_result(
+            client, "grant_approval_mandate", edge_id=edge, **_voice_mandate("/repo")
+        ),
+    )
+    assert pending() == ["outside"]
+    _wait_for_change(
+        client,
+        blocked,
+        lambda: _voice_result(
+            client,
+            "bind_edge",
+            instance_id=instance,
+            supervisee_presence_id=worker,
+            mandate="execute",
+            approval_mandate=_voice_mandate("/other"),
+        ),
+    )
+    assert pending() == ["inside"]
+    assert _voice_result(
+        client,
+        "human_answer_approval",
+        harness="claude",
+        presence_id=worker,
+        request_id="inside",
+        decision="decline",
+    )["settled"]
+
+
+@pytest.fixture
+def voice_codex(voice_hub, tmp_path):
+    client, _, _, edge, _, _, _, service = voice_hub
+    instance = service.store.get_edge(edge)["instance_id"]
+    server = FakeCodexAppServer(tmp_path / "worker" / "codex.sock")
+    server.threads["worker"] = {"id": "worker", "status": {"type": "idle"}, "turns": []}
+    server.threads["child"] = {"id": "child", "parentThreadId": "worker"}
+    server.threads["stranger"] = {"id": "stranger"}
+    server.start()
+    try:
+        presence = service.register_presence(
+            harness="codex",
+            project_realpath="/repo",
+            tmux_server_pid=100,
+            tmux_pane="%5",
+            vendor_session_id="worker",
+            endpoint_kind="codex_rpc",
+            endpoint_addr=str(server.socket_path),
+        )
+        owner = service.bind_edge(instance, presence["presence_id"], mandate="execute")[
+            "edge_id"
+        ]
+        _wait_for_subscriber(server, "worker")
+        yield client, service, server, presence, owner
+    finally:
+        service.adapters["codex"].close_watchers()
+        server.stop()
+
+
+def test_codex_supervisor_covers_worker_and_helper_until_expiry(voice_codex):
+    client, service, server, presence, owner = voice_codex
+    _push_approval(server, "worker", 1)
+    _push_approval(server, "worker", 2, owner="child")
+    rows = _human_rows(service.adapters["codex"], presence, 2)
+    assert all(row["can_answer"] for row in rows)
+
+    def pending():
+        return _voice_result(client, "list_human_approvals")["pending"]
+
+    assert len(pending()) == 2
+    grant = _voice_result(
+        client,
+        "grant_approval_mandate",
+        edge_id=owner,
+        **_voice_mandate("/outside/mandate"),
+    )
+    assert pending() == []
+    service.store.mandates[grant["mandate_id"]]["expires_at"] = "2000-01-01T00:00:00Z"
+    assert len(pending()) == 2
+
+
+@pytest.mark.parametrize(
+    ("kind", "params", "shown", "answerable"),
+    [
+        ("commandExecution/requestApproval", {"cwd": "/outside"}, True, True),
+        (
+            "commandExecution/requestApproval",
+            {"networkApprovalContext": {"host": "remote"}},
+            True,
+            True,
+        ),
+        ("commandExecution/requestApproval", {"threadId": "stranger"}, True, False),
+        ("fileChange/requestApproval", {"path": "/repo/file"}, False, True),
+        ("fileChange/requestApproval", {"path": "/outside/file"}, True, True),
+        ("tool/requestUserInput", {}, True, False),
+    ],
+)
+def test_codex_only_uncovered_requests_reach_human(
+    voice_codex, kind, params, shown, answerable
+):
+    client, service, server, presence, owner = voice_codex
+    _voice_result(
+        client, "grant_approval_mandate", edge_id=owner, **_voice_mandate("/repo")
+    )
+    assert server.push_to_subscribers(
+        "worker",
+        {
+            "id": 1,
+            "method": f"item/{kind}",
+            "params": {
+                "threadId": "worker",
+                "turnId": "turn",
+                "itemId": "item",
+                "cwd": "/repo",
+                "command": "pwd",
+                "availableDecisions": ["accept", "decline"],
+                **params,
+            },
+        },
+    )
+    [recorded] = _human_rows(service.adapters["codex"], presence, 1)
+    assert recorded["can_answer"] == answerable
+    pending = _voice_result(client, "list_human_approvals")["pending"]
+    assert bool(pending) == shown
+    if shown and answerable:
+        assert _voice_result(
+            client,
+            "human_answer_approval",
+            harness="codex",
+            presence_id=presence["presence_id"],
+            request_id=pending[0]["request_id"],
+            decision="decline",
+        )["settled"]

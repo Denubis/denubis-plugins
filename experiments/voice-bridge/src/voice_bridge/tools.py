@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import subprocess
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -32,6 +33,30 @@ POLL_SECONDS = 25.0
 IO_TIMEOUT = 30.0
 TURN_SECONDS = 600.0
 REPLY_PAGE_SIZE = 10
+
+
+def _windows() -> dict[str, tuple[str, str]]:
+    try:
+        lines = subprocess.check_output(
+            [
+                "tmux",
+                "list-windows",
+                "-a",
+                "-F",
+                "#{window_id}\t#{window_index}\t#{window_name}",
+            ],
+            text=True,
+            stderr=subprocess.DEVNULL,
+            timeout=2,
+        )
+    except OSError, subprocess.SubprocessError, UnicodeError:
+        return {}
+    return {
+        key: (index, name)
+        for line in lines.splitlines()
+        if len(parts := line.split("\t", 2)) == 3
+        for key, index, name in [parts]
+    }
 
 
 class HubOffline(Exception):
@@ -167,17 +192,19 @@ class Tools:
         self,
         client: SupervisionClient,
         notify: Notify,
-        status: Callable[[str], Awaitable[None]],
+        output: Callable[[Payload], Awaitable[None]],
         *,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._client = client
         self._notify = notify
-        self._status = status
+        self._output = output
+        self._metadata: dict[str, Payload] = {}
+        self._selection_changed = asyncio.Event()
+        self._cursor: str | None = None
         self._clock = clock
         self._wait_threads = ThreadPoolExecutor(thread_name_prefix="voice-turn")
         self._approval_lock = asyncio.Lock()
-        self._approval_updated = asyncio.Event()
         self._approvals = ApprovalBook()
         self._labels: dict[str, str] = {}
         self._sessions: dict[str, Session] = {}
@@ -190,35 +217,28 @@ class Tools:
     def close(self) -> None:
         self._wait_threads.shutdown(wait=False, cancel_futures=True)
 
+    def state(self) -> Payload:
+        pid = self._selected.presence_id if self._selected else None
+        return {
+            "type": "state",
+            "selected_id": pid,
+            "hub_online": self._epoch is not None and not self._offline,
+            "in_flight": pid in self._in_flight,
+        }
+
     def snapshot(self) -> Payload:
         return {
-            "hub_online": self._epoch is not None and not self._offline,
+            **self.state(),
             "selected_session": self._selected.describe() if self._selected else None,
-            "in_flight": [session.describe() for session in self._in_flight.values()],
-            "pending_approvals": [
-                self._approvals.describe(handle)
-                for handle in self._approvals.open_items()
-            ],
         }
 
     def dispatch(self, name: str, args: Payload) -> Awaitable[Payload]:
         """Capture the selected target and hub generation before yielding to Live."""
         selected, generation = self._selected, self._generation
         actions = {
-            "list_sessions": partial(self._list_sessions, generation),
-            "select_session": partial(
-                self._select_session, args.get("session_ref"), generation
-            ),
             "check_session_status": partial(self._check_session, selected, generation),
             "send_to_session": partial(
                 self._send, selected, args.get("message"), generation
-            ),
-            "list_pending_approvals": partial(self._list_approvals, generation),
-            "answer_approval": partial(
-                self._answer_approval,
-                args.get("approval_ref"),
-                args.get("decision"),
-                generation,
             ),
         }
         return self._tool_result(actions.get(name))
@@ -245,7 +265,8 @@ class Tools:
             self._generation += 1
             self._approvals.invalidate()
             self._sessions.clear()
-            await self._status("hub_offline")
+            await self._output(self.state())
+            self._selection_changed.set()
 
     def _require_current(self, generation: int) -> None:
         if self._offline or generation != self._generation:
@@ -333,38 +354,64 @@ class Tools:
                 )
         return sessions
 
-    async def _list_sessions(self, generation: int) -> Payload:
-        status = await self._rpc("status", generation)
-        await self._observe_epoch(status["daemon_epoch"])
-        self._sessions = self._session_rows(status)
-        return {"sessions": [session.describe() for session in self._sessions.values()]}
-
-    async def _select_session(self, ref: object, generation: int) -> Payload:
-        if _blank_string(ref):
-            return _refusal("Give a session label, project name or presence ID.")
-        if not self._sessions:
-            await self._list_sessions(generation)
-        matches = [
-            session
-            for session in self._sessions.values()
-            if ref
-            in (
-                session.label,
-                session.presence_id,
-                session.project,
-                session.project_path,
-            )
+    async def _publish_sessions(self) -> list[Payload]:
+        rows = [
+            {**session.describe(), **self._metadata[pid]}
+            for pid, session in self._sessions.items()
         ]
-        if len(matches) != 1:
-            return _refusal(
-                "That project is ambiguous. Use its session label."
-                if matches
-                else "Session is unavailable. List sessions to refresh the labels."
+        await self._output(
+            {
+                "type": "sessions",
+                "sessions": rows,
+                "selected_id": self.state()["selected_id"],
+            }
+        )
+        await self._output(self.state())
+        return rows
+
+    async def select_session(self, pid: object) -> Payload:
+        if not self._sessions:
+            await self.refresh()
+        async with self._approval_lock:
+            target = self._sessions.get(pid) if isinstance(pid, str) else None
+            self._selected = target
+            await self._publish_sessions()
+            await self._messages()
+            self._selection_changed.set()
+            if target is None or self._selected is not target:
+                return _refusal("Choose a live pane.")
+            return {"session": target.describe()}
+
+    async def _messages(self) -> None:
+        target = self._selected
+        page: Payload = {}
+        if target:
+            try:
+                page = await self._read(target, self._generation, None, limit=8)
+            except RpcFailure:
+                if self._selected is target:
+                    self._selected = None
+                    self._selection_changed.set()
+                    await self._publish_sessions()
+                target = None
+        if self._selected is target:
+            self._cursor = page.get("latest_event_id")
+            await self._output(
+                {
+                    "type": "messages",
+                    "presence_id": target.presence_id if target else None,
+                    "messages": page.get("messages", []),
+                    "pending_questions": page.get("pending_questions", []),
+                }
             )
-        target = matches[0]
-        page = await self._read(target, generation, None, limit=1)
-        self._selected = target
-        return {"session": target.describe(), "latest_reply": _latest_excerpt(page)}
+
+    async def _turn_update(self, target: Session) -> None:
+        if self._selected == target and not self._offline:
+            await self._output(self.state())
+            try:
+                await self._messages()
+            except HubOffline:
+                return
 
     async def _read(
         self,
@@ -391,17 +438,10 @@ class Tools:
         if target is None:
             return _refusal("Select an agy session first.")
         page = await self._read(target, generation, None, limit=1)
-        async with self._approval_lock:
-            await self._refresh_approvals(generation)
         return {
             "session": target.describe(),
             "in_flight": target.presence_id in self._in_flight,
             "latest_reply": _latest_excerpt(page),
-            "pending_approval_count": sum(
-                handle.identity[1] == target.presence_id
-                for handle in self._approvals.current.values()
-                if handle.state == "open"
-            ),
         }
 
     async def _send(
@@ -430,6 +470,7 @@ class Tools:
             }
         finally:
             del self._in_flight[target.presence_id]
+            await self._turn_update(target)
 
     async def _send_and_wait(
         self, target: Session, message: str, generation: int
@@ -443,6 +484,7 @@ class Tools:
         )
         if sent["conversation_id"] != target.conversation_id:
             return _interrupted(target)
+        await self._turn_update(target)
         return await self._wait_turn(
             Turn(
                 target,
@@ -480,13 +522,14 @@ class Tools:
             if question["step_index"] <= turn.baseline_step:
                 continue
             question_key = json.dumps(question, sort_keys=True, ensure_ascii=False)
-            if question_key not in announced:
+            if question_key not in announced and self._selected == turn.target:
                 await self._notify(
                     {
                         "type": "pending_questions",
                         "session": turn.target.describe(),
                         "questions": question["questions"],
-                    }
+                    },
+                    valid=lambda: self._selected == turn.target,
                 )
                 announced.add(question_key)
 
@@ -531,18 +574,40 @@ class Tools:
     async def _refresh_approvals(self, generation: int) -> str:
         snapshot = await self._checked_rpc("list_human_approvals", generation)
         self._approvals.refresh(snapshot["pending"])
-        self._approval_updated.set()
         return snapshot["approval_fingerprint"]
 
-    async def _list_approvals(self, generation: int) -> Payload:
-        async with self._approval_lock:
-            await self._refresh_approvals(generation)
-            open_handles = self._approvals.open_items()
-            for handle in open_handles:
-                handle.announced = True
-            return {
-                "pending": [self._approvals.describe(handle) for handle in open_handles]
+    async def _publish_approvals(self) -> list[Payload]:
+        handles = self._approvals.open_items()
+        pending = [
+            {
+                **self._approvals.describe(h),
+                **self._metadata.get(
+                    h.identity[1], {"window_index": None, "window_name": None}
+                ),
             }
+            for h in handles
+        ]
+        await self._output({"type": "approvals", "pending": pending})
+        for handle in handles:
+            handle.announced = True
+        return pending
+
+    async def answer_approval(self, ref: object, decision: object) -> Payload:
+        result = await self._tool_result(
+            partial(self._answer_approval, ref, decision, self._generation)
+        )
+        status = result["status"]
+        await self._output(
+            {
+                "type": "approval_result",
+                "approval_ref": ref if isinstance(ref, str) else "",
+                "status": status,
+                "message": result.get("message", status.replace("_", " ").capitalize()),
+            }
+        )
+        async with self._approval_lock:
+            await self._publish_approvals()
+        return result
 
     def _answerable(self, handle: Approval) -> Payload | None:
         current = self._approvals.current.get(handle.identity)
@@ -603,35 +668,33 @@ class Tools:
             self._approvals.uncertain.discard(handle.identity)
         return result
 
-    async def _announce_approvals(self) -> None:
-        while True:
-            await self._approval_updated.wait()
-            self._approval_updated.clear()
-            for handle in self._approvals.open_items():
-                valid = partial(self._pending_notice, handle)
-                if not valid():
-                    continue
-                await self._notify(
-                    {
-                        "type": "approval_request",
-                        "approval": self._approvals.describe(handle),
-                    },
-                    valid=valid,
-                )
-                if valid():
-                    handle.announced = True
+    async def refresh(self) -> Payload:
+        async with self._approval_lock:
+            try:
+                return await self._recover()
+            except HubOffline, RpcFailure:
+                await self._mark_offline()
+                return {}
 
-    def _pending_notice(self, handle: Approval) -> bool:
-        return handle.state == "open" and not handle.announced
+    async def _window_metadata(self, status: Payload) -> None:
+        windows = await asyncio.to_thread(_windows)
+        self._metadata.clear()
+        for row in status["presences"]:
+            window = row.get("tmux_window")
+            index, name = windows.get(window, (None, None))
+            self._metadata[row["presence_id"]] = {
+                "tmux_window": window,
+                "tmux_pane": row.get("tmux_pane"),
+                "window_index": index,
+                "window_name": name,
+            }
 
-    async def _recover(self) -> str:
+    async def _recover(self) -> Payload:
         generation = self._generation
         status = await self._raw_rpc("status")
         epoch = status["daemon_epoch"]
         sessions = self._session_rows(status)
-        selected = previous_selection = self._selected
-        if previous_selection is not None:
-            selected = await self._revalidate_selection(previous_selection, sessions)
+        await self._window_metadata(status)
         approvals = await self._raw_rpc("list_human_approvals")
         health = await self._raw_rpc("ping")
         if generation != self._generation or health["daemon_epoch"] != epoch:
@@ -641,61 +704,74 @@ class Tools:
             raise HubOffline
         self._epoch = epoch
         self._sessions = sessions
-        if self._selected is previous_selection:
-            self._selected = selected
+        if (
+            self._selected
+            and sessions.get(self._selected.presence_id) != self._selected
+        ):
+            self._selected = None
+            self._selection_changed.set()
         if self._offline:
             self._generation += 1
         self._offline = False
         self._approvals.refresh(approvals["pending"])
-        self._approval_updated.set()
-        await self._status("connected")
-        return approvals["approval_fingerprint"]
-
-    async def _revalidate_selection(
-        self, selected: Session, sessions: dict[str, Session]
-    ) -> Session | None:
-        if sessions.get(selected.presence_id) != selected:
-            return None
-        try:
-            reply = await self._raw_rpc(
-                "read_presence_replies",
-                {
-                    "presence_id": selected.presence_id,
-                    "after_step_index": None,
-                    "limit": 1,
-                },
-            )
-        except RpcFailure as exc:
-            if exc.code in (ErrorCode.NOT_FOUND, ErrorCode.REFUSED):
-                return None
-            raise
-        if reply["conversation_id"] == selected.conversation_id:
-            return selected
-        return None
+        rows = await self._publish_sessions()
+        pending = await self._publish_approvals()
+        await self._messages()
+        if generation != self._generation:
+            self._selection_changed.set()
+        return {
+            "sessions": rows,
+            "pending": pending,
+            "approval_fingerprint": approvals["approval_fingerprint"],
+        }
 
     async def _watch_approvals(self) -> None:
-        fingerprint = None
         while True:
+            data = await self.refresh()
+            if not data:
+                await asyncio.sleep(1)
+                continue
+            generation = self._generation
             try:
-                if fingerprint is None or self._offline:
-                    async with self._approval_lock:
-                        fingerprint = await self._recover()
-                generation = self._generation
                 await self._checked_rpc(
                     "wait_presence_event",
                     generation,
-                    {"approval_fingerprint": fingerprint, "timeout": POLL_SECONDS},
+                    {
+                        "approval_fingerprint": data["approval_fingerprint"],
+                        "timeout": POLL_SECONDS,
+                    },
                     io_timeout=IO_TIMEOUT,
                 )
-                async with self._approval_lock:
-                    fingerprint = await self._refresh_approvals(generation)
             except HubOffline, RpcFailure:
-                await self._mark_offline()
-                fingerprint = None
-                await asyncio.sleep(1)
+                if generation == self._generation:
+                    await self._mark_offline()
+
+    async def _watch_selected(self) -> None:
+        while True:
+            self._selection_changed.clear()
+            selected = self._selected
+            if not selected or self._offline:
+                await self._selection_changed.wait()
+                continue
+            try:
+                event = await self._checked_rpc(
+                    "wait_presence_event",
+                    self._generation,
+                    {
+                        "presence_id": selected.presence_id,
+                        "after_event_id": self._cursor,
+                        "timeout": 5.0,
+                    },
+                    io_timeout=IO_TIMEOUT,
+                )
+                if event["event"] and self._selected is selected:
+                    await self._messages()
+            except RpcFailure:
+                await self.refresh()
+            except HubOffline:
+                continue
 
     async def pump(self) -> None:
-        """Watch hub availability and announce newly visible approvals."""
         async with asyncio.TaskGroup() as tasks:
-            tasks.create_task(self._announce_approvals())
+            tasks.create_task(self._watch_selected())
             await self._watch_approvals()

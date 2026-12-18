@@ -106,25 +106,53 @@ def _scan_transcript(
     return [], False
 
 
-def _reply_page(
+def _message(step: dict[str, Any]) -> dict[str, Any] | None:
+    content = step.get("content")
+    if not isinstance(content, str) or not content.strip():
+        return None
+    role = "user"
+    match step.get("type"):
+        case "PLANNER_RESPONSE" if step.get("source") == "MODEL":
+            role = "assistant"
+        case "USER_INPUT":
+            _, tag, body = content.partition("<USER_REQUEST>")
+            content = (body.partition("</USER_REQUEST>")[0] if tag else content).strip()
+        case "SYSTEM_MESSAGE":
+            envelope = content.partition("</SYSTEM_MESSAGE>")[0]
+            delivery = re.search(
+                r"(?:^|<SYSTEM_MESSAGE>)\s*\[Message\]\s+[^\n]*?\bcontent=", envelope
+            )
+            if not delivery:
+                return None
+            content = envelope[delivery.end() :].strip()
+        case _:
+            return None
+    if not content:
+        return None
+    return {
+        "step_index": step["step_index"],
+        "created_at": step.get("created_at"),
+        "role": role,
+        "content": content,
+    }
+
+
+def _conversation_pages(
     steps: list[dict[str, Any]], after_step_index: int | None, limit: int
-) -> list[dict[str, Any]]:
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     if limit == 0:
-        return []
-    replies = [
-        {
-            "step_index": step["step_index"],
-            "created_at": step.get("created_at"),
-            "content": content,
-        }
+        return [], []
+    messages = [
+        message
         for step in steps
-        if step.get("source") == "MODEL"
-        and step.get("type") == "PLANNER_RESPONSE"
-        and isinstance(content := step.get("content"), str)
-        and content.strip()
-        and (after_step_index is None or step["step_index"] > after_step_index)
+        if (after_step_index is None or step["step_index"] > after_step_index)
+        and (message := _message(step)) is not None
     ]
-    return replies[-limit:] if after_step_index is None else replies[:limit]
+    page = slice(-limit, None) if after_step_index is None else slice(limit)
+    replies = [row for row in messages if row["role"] == "assistant"]
+    return messages[page], [
+        {k: v for k, v in row.items() if k != "role"} for row in replies[page]
+    ]
 
 
 def _questions_from_call(tool_call: Any) -> list[Any]:
@@ -190,9 +218,11 @@ def read_transcript(
     if brain_root is None:
         brain_root = Path.home() / ".gemini" / "antigravity-cli" / "brain"
     steps, truncated = _scan_transcript(brain_root, conversation_id)
+    messages, replies = _conversation_pages(steps, after_step_index, limit)
     return {
         "latest_step_index": steps[-1]["step_index"] if steps else -1,
         "truncated": truncated,
-        "replies": _reply_page(steps, after_step_index, limit),
+        "replies": replies,
+        "messages": messages,
         "pending_questions": _pending_questions(steps),
     }

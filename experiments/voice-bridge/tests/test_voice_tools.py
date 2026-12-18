@@ -69,6 +69,7 @@ class FakeHub(SupervisionClient):
         self.calls: list[Call] = []
         self.called: queue.Queue[Call] = queue.Queue()
         self.digests: queue.Queue[None] = queue.Queue()
+        self.stops: queue.Queue[Payload] = queue.Queue()
         self.events: queue.Queue[Payload] = queue.Queue()
         self.replies: dict[str, list[Payload]] = {}
         self.questions: list[Payload] = []
@@ -143,6 +144,8 @@ class FakeHub(SupervisionClient):
             "conversation_id": f"conversation-{pid}",
             "latest_step_index": replies[-1]["step_index"] if replies else -1,
             "replies": page,
+            "messages": page,
+            "latest_event_id": "cursor",
             "truncated": False,
             "pending_questions": list(self.questions),
         }
@@ -151,6 +154,8 @@ class FakeHub(SupervisionClient):
         if "approval_fingerprint" in params:
             self.digests.get(timeout=3)
             return _event()
+        if params["timeout"] == 5.0:
+            return self.stops.get(timeout=3)
         if self.advance_clock is not None:
             self.advance_clock()
         return self.events.get(timeout=3)
@@ -159,24 +164,28 @@ class FakeHub(SupervisionClient):
 class Observer:
     def __init__(self) -> None:
         self.notices: asyncio.Queue[Payload] = asyncio.Queue()
-        self.states: asyncio.Queue[str] = asyncio.Queue()
-        self.allow_notice = asyncio.Event()
-        self.allow_notice.set()
-        self.notice_started = asyncio.Event()
+        self.frames: asyncio.Queue[Payload] = asyncio.Queue()
 
     async def notify(
         self, data: Payload, *, valid: Callable[[], bool] | None = None
     ) -> None:
-        self.notice_started.set()
-        await self.allow_notice.wait()
         if valid is None or valid():
             await self.notices.put(data)
 
-    async def status(self, state: str) -> None:
-        await self.states.put(state)
+    async def output(self, data: Payload) -> None:
+        await self.frames.put(data)
+
+    async def frame(self, kind: str, **expected: Any) -> Payload:
+        async with asyncio.timeout(2):
+            while True:
+                frame = await self.frames.get()
+                if frame["type"] == kind and all(
+                    frame[k] == v for k, v in expected.items()
+                ):
+                    return frame
 
     def tools(self, hub: SupervisionClient, **options: Any) -> Tools:
-        return Tools(hub, self.notify, self.status, **options)
+        return Tools(hub, self.notify, self.output, **options)
 
 
 async def _call(tools: Tools, name: str, **args: Any) -> Payload:
@@ -190,6 +199,7 @@ async def _pump(tools: Tools, hub: FakeHub) -> AsyncIterator[None]:
         yield
     finally:
         task.cancel()
+        hub.stops.put(_event())
         hub.digests.put(None)
         with suppress(asyncio.CancelledError):
             await task
@@ -205,13 +215,13 @@ async def _rpc_reached(hub: FakeHub, method: str, **params: Any) -> Call:
 
 
 async def _select(tools: Tools, ref: str = "a") -> Payload:
-    result = await _call(tools, "select_session", session_ref=ref)
+    result = await tools.select_session(ref)
     assert "session" in result, result
     return result
 
 
 async def _answer(tools: Tools, ref: str, decision: str = "accept") -> Payload:
-    return await _call(tools, "answer_approval", approval_ref=ref, decision=decision)
+    return await tools.answer_approval(ref, decision)
 
 
 def test_sessions_filter_with_one_rpc_and_stable_ambiguous_labels() -> None:
@@ -227,25 +237,25 @@ def test_sessions_filter_with_one_rpc_and_stable_ambiguous_labels() -> None:
         ]
         tools = Observer().tools(hub)
         try:
-            first = await _call(tools, "list_sessions")
-            assert hub.calls == [("status", {}, None)]
+            first = await tools.refresh()
+            assert hub.calls.count(("status", {}, None)) == 1
             assert [
                 (item["session_ref"], item["project"]) for item in first["sessions"]
             ] == [("#1", "repo"), ("#2", "repo")]
-            ambiguous = await _call(tools, "select_session", session_ref="repo")
+            ambiguous = await tools.select_session("repo")
             assert ambiguous["status"] == "refused"
-            assert "ambiguous" in ambiguous["message"]
+            assert tools.snapshot()["selected_session"] is None
 
             hub.presences.reverse()
-            second = await _call(tools, "list_sessions")
+            second = await tools.refresh()
             assert second["sessions"] == list(reversed(first["sessions"]))
-            selected = await _select(tools, "#1")
+            selected = await _select(tools, "a")
             assert selected["session"]["presence_id"] == "a"
             reads = [call for call in hub.calls if call[0] == "read_presence_replies"]
             assert reads == [
                 (
                     "read_presence_replies",
-                    {"presence_id": "a", "after_step_index": None, "limit": 1},
+                    {"presence_id": "a", "after_step_index": None, "limit": 8},
                     None,
                 )
             ]
@@ -264,7 +274,9 @@ def test_turn_captures_selection_refuses_overlap_pages_and_announces_once() -> N
             captured = tools.dispatch("send_to_session", {"message": "Start"})
             await _select(tools, "b")
             turn = asyncio.ensure_future(captured)
-            wait = await _rpc_reached(hub, "wait_presence_event", presence_id="a")
+            wait = await _rpc_reached(
+                hub, "wait_presence_event", presence_id="a", timeout=25
+            )
             assert wait[1:] == (
                 {
                     "presence_id": "a",
@@ -276,7 +288,7 @@ def test_turn_captures_selection_refuses_overlap_pages_and_announces_once() -> N
             await _select(tools)
             hub.approvals = [approval(), approval(pid="b", request_id="occurrence-2")]
             status = await _call(tools, "check_session_status")
-            assert status["in_flight"] and status["pending_approval_count"] == 1
+            assert status["in_flight"] and "pending_approval_count" not in status
 
             hub.questions = [
                 {"step_index": 2, "questions": [{"question": "Old?"}]},
@@ -296,9 +308,9 @@ def test_turn_captures_selection_refuses_overlap_pages_and_announces_once() -> N
             assert duplicate["status"] == "refused"
             assert "in progress" in duplicate["message"]
 
-            await _rpc_reached(hub, "wait_presence_event", presence_id="a")
+            await _rpc_reached(hub, "wait_presence_event", presence_id="a", timeout=25)
             hub.events.put(_event())
-            await _rpc_reached(hub, "wait_presence_event", presence_id="a")
+            await _rpc_reached(hub, "wait_presence_event", presence_id="a", timeout=25)
             assert observer.notices.empty()
             hub.replies["a"] = [
                 {"step_index": index, "content": f"reply-{index}"}
@@ -322,7 +334,7 @@ def test_turn_captures_selection_refuses_overlap_pages_and_announces_once() -> N
                 for method, params, _ in hub.calls
                 if method == "send_presence_message"
             ] == [{"presence_id": "a", "content": "Start"}]
-            assert tools.snapshot()["in_flight"] == []
+            assert not tools.snapshot()["in_flight"]
         finally:
             hub.events.put(_event("stop"))
             tools.close()
@@ -375,36 +387,41 @@ def test_turn_deadline_keeps_one_send_and_releases_slot() -> None:
                 len([call for call in hub.calls if call[0] == "send_presence_message"])
                 == 1
             )
-            assert tools.snapshot()["in_flight"] == []
+            assert not tools.snapshot()["in_flight"]
         finally:
             tools.close()
 
     asyncio.run(scenario())
 
 
-def test_pump_announces_mid_turn_and_refresh_alone_cannot_authorise_answer() -> None:
+def test_mid_turn_approvals_only_reach_browser() -> None:
     async def scenario() -> None:
         hub, observer = FakeHub(), Observer()
         tools = observer.tools(hub)
         try:
             async with _pump(tools, hub):
-                assert await asyncio.wait_for(observer.states.get(), 2) == "connected"
+                await observer.frame("state", hub_online=True)
+                await observer.frame("approvals", pending=[])
                 await _select(tools)
                 turn = asyncio.create_task(
                     _call(tools, "send_to_session", message="Go")
                 )
-                await _rpc_reached(hub, "wait_presence_event", presence_id="a")
-
-                observer.allow_notice.clear()
+                await _rpc_reached(
+                    hub, "wait_presence_event", presence_id="a", timeout=25
+                )
                 hub.approvals = [approval()]
                 hub.digests.put(None)
-                await asyncio.wait_for(observer.notice_started.wait(), 2)
-                assert tools.snapshot()["pending_approvals"][0]["approval_ref"] == "#1"
-                assert (await _answer(tools, "#1"))["status"] == "refused"
-
-                observer.allow_notice.set()
-                notice = await asyncio.wait_for(observer.notices.get(), 2)
-                assert notice["approval"]["approval_ref"] == "#1"
+                notice = await observer.frame("approvals")
+                assert notice["pending"][0]["approval_ref"] == "#1"
+                assert "pending_approvals" not in tools.snapshot()
+                assert observer.notices.empty()
+                for name in (
+                    "list_sessions",
+                    "select_session",
+                    "answer_approval",
+                    "list_pending_approvals",
+                ):
+                    assert (await _call(tools, name))["status"] == "refused"
                 assert not turn.done()
                 assert (await _answer(tools, "#1"))["status"] == "confirmed"
                 hub.events.put(_event("stop"))
@@ -440,7 +457,7 @@ def test_unknown_invalid_nonanswerable_reused_and_pane_settled_handles() -> None
                 approval(),
                 approval(request_id="widget", can_answer=False),
             ]
-            listed = await _call(tools, "list_pending_approvals")
+            listed = await tools.refresh()
             assert [item["approval_ref"] for item in listed["pending"]] == ["#1", "#2"]
             assert (await _answer(tools, "#1", "allow_always"))["status"] == "refused"
             assert (await _answer(tools, "#2"))["status"] == "refused"
@@ -451,7 +468,7 @@ def test_unknown_invalid_nonanswerable_reused_and_pane_settled_handles() -> None
 
             # A reappearing identity is a new bridge handle even with identical text.
             hub.approvals = [approval()]
-            pending = (await _call(tools, "list_pending_approvals"))["pending"]
+            pending = (await tools.refresh())["pending"]
             assert pending[0]["approval_ref"] == "#3"
             assert (await _answer(tools, "#1"))["status"] == "refused"
             assert (await _answer(tools, "#3", "decline"))["status"] == "confirmed"
@@ -471,15 +488,19 @@ def test_readback_changes_retire_handle_and_uncertain_answer_is_never_repeated()
 ):
     async def scenario() -> None:
         hub = FakeHub()
-        tools = Observer().tools(hub)
+        observer = Observer()
+        tools = observer.tools(hub)
         try:
             hub.approvals = [approval()]
-            await _call(tools, "list_pending_approvals")
+            await tools.refresh()
             hub.approvals = [approval(command_or_path="git diff")]
             assert (await _answer(tools, "#1"))["status"] == "refused"
-            assert (await _answer(tools, "#2"))["status"] == "refused"
+            await observer.frame("approvals")
+            updated = await observer.frame("approvals")
+            assert updated["pending"][0]["command_or_path"] == "git diff"
+            assert updated["pending"][0]["approval_ref"] == "#2"
 
-            listed = await _call(tools, "list_pending_approvals")
+            listed = await tools.refresh()
             assert listed["pending"][0]["approval_ref"] == "#2"
             hub.answer_error = ErrorCode.INTERNAL_ERROR
             assert (await _answer(tools, "#2"))["status"] == "unconfirmed"
@@ -496,28 +517,90 @@ def test_readback_changes_retire_handle_and_uncertain_answer_is_never_repeated()
     asyncio.run(scenario())
 
 
-def test_pump_skips_retired_notice_waiting_for_live() -> None:
+def test_selected_stop_refreshes_recent_messages_without_voice() -> None:
     async def scenario() -> None:
         hub, observer = FakeHub(), Observer()
         tools = observer.tools(hub)
-        observer.allow_notice.clear()
-        hub.approvals = [approval()]
         try:
             async with _pump(tools, hub):
-                await asyncio.wait_for(observer.notice_started.wait(), 2)
-                hub.approvals = [approval(request_id="replacement")]
-                new_fingerprint = hashlib.sha256(
-                    json.dumps(hub.approvals, sort_keys=True).encode()
-                ).hexdigest()
-                hub.digests.put(None)
+                await observer.frame("state", hub_online=True)
+                await _select(tools)
+                await observer.frame("messages", presence_id="a", messages=[])
                 await _rpc_reached(
-                    hub, "wait_presence_event", approval_fingerprint=new_fingerprint
+                    hub, "wait_presence_event", presence_id="a", after_event_id="cursor"
                 )
-                observer.allow_notice.set()
-                notice = await asyncio.wait_for(observer.notices.get(), 2)
-                assert notice["approval"]["approval_ref"] == "#2"
-                assert notice["approval"]["request_id"] == "replacement"
-                assert (await _answer(tools, "#1"))["status"] == "refused"
+                hub.replies["a"] = [
+                    {"step_index": i, "content": str(i)} for i in range(12)
+                ]
+                hub.questions = [{"questions": [{"question": "Why?"}]}]
+                hub.stops.put(_event("stop"))
+                page = await observer.frame("messages", presence_id="a")
+                assert page["messages"] == hub.replies["a"][-8:]
+                assert page["pending_questions"] == hub.questions
+                await _select(tools, "b")
+                await observer.frame("messages", presence_id="b", messages=[])
+        finally:
+            tools.close()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("available", [True, False])
+def test_window_metadata_only(monkeypatch, available):
+    from voice_bridge import tools
+
+    def windows(command, **kwargs):
+        assert command == [
+            "tmux",
+            "list-windows",
+            "-a",
+            "-F",
+            "#{window_id}\t#{window_index}\t#{window_name}",
+        ]
+        if not available:
+            raise FileNotFoundError
+        return "@7\t1\tAg:charsheet\n"
+
+    monkeypatch.setattr(tools.subprocess, "check_output", windows)
+
+    async def scenario():
+        hub = FakeHub()
+        hub.presences = [presence("a", tmux_window="@7", tmux_pane="%7")]
+        hub.approvals = [approval(pane_id="%7")]
+        bridge = Observer().tools(hub)
+        try:
+            data = await bridge.refresh()
+            for item in (data["sessions"][0], data["pending"][0]):
+                assert item["window_index"] == ("1" if available else None)
+                assert item["window_name"] == ("Ag:charsheet" if available else None)
+        finally:
+            bridge.close()
+
+    asyncio.run(scenario())
+
+
+def test_selected_stop_watcher_resumes_after_hub_recovery() -> None:
+    async def scenario() -> None:
+        hub, observer = FakeHub(), Observer()
+        tools = observer.tools(hub)
+        try:
+            async with _pump(tools, hub):
+                await observer.frame("state", hub_online=True)
+                await _select(tools)
+                await _rpc_reached(hub, "wait_presence_event", timeout=5)
+                hub.online = False
+                hub.stops.put(_event("stop"))
+                await observer.frame("state", hub_online=False)
+                hub.online = True
+                hub.digests.put(None)
+                await observer.frame("state", hub_online=True)
+                await observer.frame("messages", presence_id="a")
+                await _rpc_reached(hub, "wait_presence_event", timeout=5)
+                hub.replies["a"] = [{"content": "Recovered", "step_index": 42}]
+                hub.stops.put(_event("stop"))
+                await observer.frame(
+                    "messages", presence_id="a", messages=hub.replies["a"]
+                )
         finally:
             tools.close()
 
@@ -534,29 +617,31 @@ def test_hub_loss_invalidates_handles_and_turns_then_revalidates_selection(
         try:
             hub.approvals = [approval()]
             async with _pump(tools, hub):
-                assert await asyncio.wait_for(observer.states.get(), 2) == "connected"
-                assert (await asyncio.wait_for(observer.notices.get(), 2))["approval"][
+                await observer.frame("state", hub_online=True)
+                assert (await observer.frame("approvals"))["pending"][0][
                     "approval_ref"
                 ] == "#1"
                 await _select(tools)
                 turn = asyncio.create_task(
                     _call(tools, "send_to_session", message="Go")
                 )
-                await _rpc_reached(hub, "wait_presence_event", presence_id="a")
+                await _rpc_reached(
+                    hub, "wait_presence_event", presence_id="a", timeout=25
+                )
                 if interruption == "epoch":
                     hub.epoch += 1
                 else:
                     hub.online = False
                 hub.events.put(_event("stop"))
                 assert (await asyncio.wait_for(turn, 2))["status"] == "interrupted"
-                assert await asyncio.wait_for(observer.states.get(), 2) == "hub_offline"
+                await observer.frame("state", hub_online=False)
                 assert (await _answer(tools, "#1"))["status"] == "hub_offline"
 
                 hub.online = True
                 hub.digests.put(None)
-                assert await asyncio.wait_for(observer.states.get(), 2) == "connected"
+                await observer.frame("state", hub_online=True)
                 assert tools.snapshot()["selected_session"]["presence_id"] == "a"
-                assert (await asyncio.wait_for(observer.notices.get(), 2))["approval"][
+                assert (await observer.frame("approvals"))["pending"][0][
                     "approval_ref"
                 ] == "#2"
                 assert (await _answer(tools, "#1"))["status"] == "refused"
@@ -597,7 +682,7 @@ async def _exercise_isolated_daemon(
 ) -> None:
     tools = Observer().tools(client)
     try:
-        assert (await _select(tools, "project"))["session"]["presence_id"] == pid
+        assert (await _select(tools, pid))["session"]["presence_id"] == pid
         result = await _call(tools, "send_to_session", message="Hello")
         assert result["status"] == "replies_observed"
         [reply] = result["replies"]
@@ -618,7 +703,7 @@ async def _exercise_isolated_daemon(
             },
         )
         assert response.ok, response.error
-        [item] = (await _call(tools, "list_pending_approvals"))["pending"]
+        [item] = (await tools.refresh())["pending"]
         assert item["command_or_path"] == "git status"
         assert item["tool_name"] == "run_command"
         assert item["approver_reason"] == "Test"

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from importlib.resources import files
 from ipaddress import IPv6Address
@@ -13,6 +14,7 @@ from urllib.parse import urlsplit
 from aiohttp import WSCloseCode, WSMsgType, web
 
 from .live import LiveConfigurationError, Relay
+from .tools import HubOffline
 
 if TYPE_CHECKING:
     from denubis_supervision.client import SupervisionClient
@@ -56,15 +58,22 @@ def _load_page() -> bytes:
 
 class _BrowserAudio:
     def __init__(
-        self, origin: str, api_key: str, voice: str, client: SupervisionClient
+        self,
+        origin: str,
+        api_key: str,
+        voice: str,
+        client: SupervisionClient,
+        language: str = "en-AU",
     ) -> None:
         self._origin = origin
         self._active: web.WebSocketResponse | None = None
-        self._relay = Relay(api_key, voice, client, self._output)
+        self._relay = Relay(api_key, voice, client, self._output, language)
+        self._tools = self._relay.tools
+        self._watcher: asyncio.Task[None] | None = None
         self._task: asyncio.Task[None] | None = None
         self._failed = False
 
-    async def _output(self, payload: bytes | dict[str, str]) -> None:
+    async def _output(self, payload: bytes | dict) -> None:
         browser = self._active
         if browser is None or browser.closed:
             return
@@ -72,6 +81,10 @@ class _BrowserAudio:
             if isinstance(payload, bytes):
                 await browser.send_bytes(payload)
             else:
+                if payload["type"] == "status":
+                    payload = {**self._tools.state(), "voice_state": payload["state"]}
+                elif payload["type"] == "state":
+                    payload = {**payload, "voice_state": self._relay.state}
                 await browser.send_json(payload)
         except ConnectionResetError:
             _LOG.debug("The browser disconnected during audio delivery")
@@ -84,9 +97,39 @@ class _BrowserAudio:
         except Exception:
             _LOG.error("The Live relay stopped after an error")
         self._failed = True
+        await self._output({"type": "status", "state": "relay_stopped"})
         browser, self._active = self._active, None
         if browser is not None:
             await browser.close(code=_RELAY_STOPPED, drain=False)
+
+    async def _command(self, text: str) -> None:
+        try:
+            command = json.loads(text)
+        except json.JSONDecodeError:
+            return
+        match command:
+            case {"type": "start_voice"} if self._task is None:
+                self._relay.state = "connecting"
+                self._task = asyncio.create_task(self._run_relay())
+                await self._output(self._tools.state())
+            case {"type": "refresh"}:
+                await self._tools.refresh()
+            case {"type": "select_session", "presence_id": pid}:
+                try:
+                    await self._tools.select_session(pid)
+                except HubOffline:
+                    return
+                if self._relay.state == "connected":
+                    await self._relay.selection_changed()
+            case {"type": "answer_approval", "approval_ref": ref, "decision": decision}:
+                await self._tools.answer_approval(ref, decision)
+
+    async def _start_hub(self) -> None:
+        if self._watcher is None:
+            self._watcher = asyncio.create_task(self._tools.pump())
+        else:
+            await self._output(self._tools.state())
+            await self._tools.refresh()
 
     async def websocket(self, request: web.Request) -> web.WebSocketResponse:
         if request.headers.getall("Origin", []) != [self._origin]:
@@ -108,14 +151,14 @@ class _BrowserAudio:
         def current() -> bool:
             return self._active is browser and not browser.closed
 
-        if self._task is None:
-            self._task = asyncio.create_task(self._run_relay())
         try:
-            await self._output({"type": "status", "state": self._relay.state})
+            await self._start_hub()
             async for message in browser:
                 if not current():
                     break
-                if message.type is WSMsgType.BINARY:
+                if message.type is WSMsgType.TEXT:
+                    await self._command(message.data)
+                elif message.type is WSMsgType.BINARY and self._task is not None:
                     await self._relay.audio(message.data, current)
         finally:
             if self._active is browser:
@@ -128,15 +171,23 @@ class _BrowserAudio:
         browser, self._active = self._active, None
         if browser is not None:
             await browser.close(code=WSCloseCode.GOING_AWAY)
-        if self._task is not None:
-            self._task.cancel()
-            await asyncio.gather(self._task, return_exceptions=True)
+        tasks = [task for task in (self._watcher, self._task) if task is not None]
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        self._tools.close()
 
 
 def create_app(
-    origin: str, api_key: str, voice: str, client: SupervisionClient
+    origin: str,
+    api_key: str,
+    voice: str,
+    client: SupervisionClient,
+    language: str = "en-AU",
 ) -> web.Application:
-    browser = _BrowserAudio(_normalised_origin(origin), api_key, voice, client)
+    browser = _BrowserAudio(
+        _normalised_origin(origin), api_key, voice, client, language
+    )
     page = _load_page()
 
     async def index(_request: web.Request) -> web.Response:

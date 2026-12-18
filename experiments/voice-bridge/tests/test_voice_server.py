@@ -10,12 +10,14 @@ from ipaddress import IPv4Address
 from pathlib import Path
 from textwrap import dedent
 from typing import TYPE_CHECKING
+from unittest.mock import AsyncMock
 
 import pytest
 from aiohttp import WSMsgType, WSServerHandshakeError, web
 from aiohttp.test_utils import TestClient, TestServer
 from denubis_supervision.client import SupervisionClient
 from voice_bridge import __main__, server
+from voice_bridge.tools import Tools
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -32,13 +34,17 @@ class _FakeRelay:
         api_key: str,
         voice: str,
         client: SupervisionClient,
-        output: Callable[[bytes | dict[str, str]], Awaitable[None]],
+        output: Callable[[bytes | dict], Awaitable[None]],
+        language: str = "en-AU",
     ) -> None:
         self.api_key = api_key
         self.voice = voice
         self.client = client
         self.output = output
-        self.state = "reconnecting"
+        self.language = language
+        self.state = "idle"
+        self.tools = Tools(client, AsyncMock(), output)
+        self.selection_changed = AsyncMock()
         self.starts = 0
         self.stopped = asyncio.Event()
         self.pending = asyncio.Event()
@@ -71,9 +77,10 @@ def relays(monkeypatch: pytest.MonkeyPatch) -> list[_FakeRelay]:
         api_key: str,
         voice: str,
         client: SupervisionClient,
-        output: Callable[[bytes | dict[str, str]], Awaitable[None]],
+        output: Callable[[bytes | dict], Awaitable[None]],
+        language: str = "en-AU",
     ) -> _FakeRelay:
-        instance = _FakeRelay(api_key, voice, client, output)
+        instance = _FakeRelay(api_key, voice, client, output, language)
         instances.append(instance)
         return instance
 
@@ -173,6 +180,7 @@ def test_default_listener_is_loopback(
     __main__.main(["--port", "0", "--socket", str(tmp_path / "override.sock")])
     assert relays[0].client.socket_path == tmp_path / "override.sock"
     assert relays[0].voice == "Kore"
+    assert relays[0].language == "en-AU"
     assert relays[0].api_key == _API_KEY
     assert relays[0].starts == 0
 
@@ -188,10 +196,21 @@ def test_explicitly_allow_non_loopback(
         listeners.append((host, port))
 
     monkeypatch.setattr(web, "run_app", record_listener)
-    __main__.main(["--host", _WILDCARD, "--allow-non-loopback", "--voice", "Puck"])
+    __main__.main(
+        [
+            "--host",
+            _WILDCARD,
+            "--allow-non-loopback",
+            "--voice",
+            "Puck",
+            "--language",
+            "",
+        ]
+    )
     assert listeners == [(_WILDCARD, 8765)]
     assert relays[0].client.socket_path == tmp_path / "explicit.sock"
     assert relays[0].voice == "Puck"
+    assert relays[0].language == ""
 
 
 def test_routes_and_origin_gate(tmp_path: Path, relays: list[_FakeRelay]) -> None:
@@ -227,10 +246,9 @@ def test_routes_and_origin_gate(tmp_path: Path, relays: list[_FakeRelay]) -> Non
                 assert rejected.value.status == 403
             assert relays[0].starts == 0
             async with phone.ws_connect("/ws", origin=_ORIGIN) as browser:
-                assert await browser.receive_json(timeout=2) == {
-                    "type": "status",
-                    "state": "reconnecting",
-                }
+                state = await browser.receive_json(timeout=2)
+                assert state["type"] == "state" and state["voice_state"] == "idle"
+                assert relays[0].starts == 0
 
     asyncio.run(verify())
 
@@ -260,7 +278,9 @@ def test_fatal_relay_closes_owner_and_refuses_upgrades(
             phone.ws_connect("/ws", origin=_ORIGIN) as owner,
         ):
             await owner.receive_json(timeout=2)
+            await owner.send_json({"type": "start_voice"})
             relay.release.set()
+            await _frame(owner, "state", voice_state="relay_stopped")
             close = await owner.receive(timeout=2)
             assert (close.type, close.data) == (WSMsgType.CLOSE, 4002)
             for origin, status in [(_ORIGIN, 503), ("https://other.example", 403)]:
@@ -284,16 +304,16 @@ def test_replacement_fences_late_audio_and_close(
             phone.ws_connect("/ws", origin=_ORIGIN) as stale,
         ):
             await stale.receive_json(timeout=2)
+            await stale.send_json({"type": "start_voice"})
             await stale.send_bytes(b"superseded audio")
             await asyncio.wait_for(relay.pending.wait(), timeout=2)
-            relay.state = "hub_offline"
+            relay.state = "connected"
             try:
                 async with phone.ws_connect("/ws", origin=_ORIGIN) as current:
-                    assert await current.receive_json(timeout=2) == {
-                        "type": "status",
-                        "state": "hub_offline",
-                    }
+                    await _frame(current, "state", voice_state="connected")
                     close = await stale.receive(timeout=2)
+                    while close.type == WSMsgType.TEXT:
+                        close = await stale.receive(timeout=2)
                     assert (close.type, close.data) == (WSMsgType.CLOSE, 4001)
                     relay.release.set()
                     await asyncio.wait_for(relay.discarded.wait(), timeout=2)
@@ -303,7 +323,10 @@ def test_replacement_fences_late_audio_and_close(
                     )
                     assert relay.audio_frames.empty()
                     await relay.output(b"playback")
-                    assert await current.receive_bytes(timeout=2) == b"playback"
+                    playback = await current.receive(timeout=2)
+                    while playback.type == WSMsgType.TEXT:
+                        playback = await current.receive(timeout=2)
+                    assert playback.data == b"playback"
                     assert relay.starts == 1
             finally:
                 relay.release.set()
@@ -368,3 +391,70 @@ def test_wheel_and_editable_serve_identical_page(tmp_path: Path) -> None:
     )
     assert installed.returncode == 0, installed.stderr.decode()
     assert installed.stdout == expected
+
+
+async def _frame(socket, kind, **expected):
+    async with asyncio.timeout(2):
+        while True:
+            frame = await socket.receive_json()
+            if frame["type"] == kind and all(
+                frame[key] == value for key, value in expected.items()
+            ):
+                return frame
+
+
+def test_page_works_before_talk_and_start_is_idempotent(relays):
+    from test_voice_tools import FakeHub, approval
+
+    async def verify():
+        hub = FakeHub()
+        hub.approvals = [approval()]
+        hub.replies["a"] = [{"step_index": 1, "role": "user", "content": "Hello"}]
+        app = server.create_app(_ORIGIN, _API_KEY, "Kore", hub)
+        relay = relays[0]
+        async with (
+            TestClient(TestServer(app)) as phone,
+            phone.ws_connect("/ws", origin=_ORIGIN) as browser,
+        ):
+            sessions = await browser.receive_json(timeout=2)
+            assert sessions["type"] == "sessions"
+            assert [s["presence_id"] for s in sessions["sessions"]] == ["a", "b"]
+            await _frame(browser, "state", voice_state="idle", hub_online=True)
+            card = (await _frame(browser, "approvals"))["pending"][0]
+            await browser.send_json({"type": "select_session", "presence_id": "a"})
+            assert (await _frame(browser, "messages", presence_id="a"))[
+                "messages"
+            ] == hub.replies["a"]
+            answer = {
+                "type": "answer_approval",
+                "approval_ref": card["approval_ref"],
+                "decision": "decline",
+            }
+            await browser.send_json(answer)
+            await _frame(
+                browser,
+                "approval_result",
+                status="confirmed",
+                approval_ref=card["approval_ref"],
+            )
+            await _frame(browser, "approvals", pending=[])
+            await browser.send_json(answer)
+            await _frame(browser, "approval_result", status="already_settled")
+            assert [
+                call[2] for call in hub.calls if call[0] == "human_answer_approval"
+            ] == [30.0]
+            await browser.send_json({"type": "refresh"})
+            await _frame(browser, "sessions", selected_id="a")
+            assert relay.starts == 0
+            for _ in range(2):
+                await browser.send_json({"type": "start_voice"})
+            await _frame(browser, "state", voice_state="connecting")
+            relay.state = "connected"
+            await browser.send_json({"type": "select_session", "presence_id": "b"})
+            await _frame(browser, "messages", presence_id="b")
+            assert relay.starts == 1
+            relay.selection_changed.assert_awaited()
+            hub.digests.put(None)
+            hub.stops.put({"event": None})
+
+    asyncio.run(verify())

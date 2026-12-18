@@ -6,55 +6,98 @@
   <meta name="color-scheme" content="dark">
   <title>Park Voice Bridge</title>
   <style>
+    * { box-sizing: border-box; }
     body {
       margin: 0;
-      min-height: 100dvh;
-      display: grid;
-      place-items: center;
-      background: #141d1a;
+      background: #101a17;
       color: #edf4ef;
-      font: 1rem system-ui, sans-serif;
+      font: 1rem/1.5 system-ui, sans-serif;
+      overflow-wrap: anywhere;
     }
-    main {
-      width: min(22rem, calc(100% - 3rem));
-      display: grid;
-      gap: 1.25rem;
-      text-align: center;
-    }
+    main { max-width: 43rem; margin: auto; padding: clamp(1rem, 4vw, 2rem); }
+    header, nav, .actions { display: flex; align-items: center; gap: .65rem; }
+    header { justify-content: space-between; flex-wrap: wrap; margin-bottom: 1rem; }
+    h1, h2, p, pre { margin: 0; }
+    h1 { font-size: 1.16rem; letter-spacing: -.03em; }
+    h2 { font-size: .85rem; color: #b1c4ba; font-weight: 550; margin: 1.4rem 0 .6rem; }
+    #status { font-size: .875rem; border-radius: 2rem; padding: .3rem .75rem; background: #23372e; }
     #status::before {
       content: "";
       display: inline-block;
-      width: .65rem;
-      height: .65rem;
+      width: .55rem;
+      height: .55rem;
       margin-inline-end: .5rem;
       border-radius: 50%;
       background: #f1c47a;
     }
-    #status[data-state="connected"]::before { background: #92d8a8; }
-    #status[data-state="hub_offline"]::before,
-    #status[data-state="relay_stopped"]::before { background: #ff9a90; }
-    button {
-      min-height: 6rem;
-      border: 2px solid transparent;
-      border-radius: 1.25rem;
-      background: #b7edc7;
-      color: #142a1d;
-      font: 650 1.75rem system-ui, sans-serif;
+    #status[data-state="connected"]::before, #status[data-state="idle"]::before { background: #92d8a8; }
+    #status[data-state="hub_offline"]::before, #status[data-state="relay_stopped"]::before { background: #ff9a90; }
+    button, select {
+      min-height: 2.85rem;
+      border: 1px solid #476156;
+      border-radius: .8rem;
+      padding: .5rem .8rem;
+      background: #1d2e28;
+      color: inherit;
+      font: inherit;
       touch-action: manipulation;
+      cursor: pointer;
     }
-    button[data-live="true"] {
-      border-color: #b7edc7;
-      background: #263b30;
-      color: #edf4ef;
+    select { flex: 1; min-width: 0; text-overflow: ellipsis; }
+    button { font-weight: 600; }
+    :focus-visible { outline: 3px solid #edf4ef; outline-offset: 3px; }
+    button:disabled, select:disabled { opacity: .6; cursor: default; }
+    #approvals article, #questions {
+      border: 1px solid #876d43;
+      background: #302b20;
+      border-radius: 1rem;
+      padding: 1rem;
+      margin-top: .75rem;
     }
-    button:focus-visible { outline: 3px solid #edf4ef; outline-offset: 4px; }
-    button:disabled { opacity: .65; }
+    #approvals p, #approvals summary, #questions { color: #f5dba6; font-size: .95rem; }
+    summary { cursor: pointer; }
+    pre { padding: .6rem; background: #161910; border-radius: .45rem; font-size: .95rem; margin: .4rem 0; }
+    pre, #messages p, #questions { white-space: pre-wrap; }
+    .actions { margin-top: .85rem; }
+    .actions button { flex: 1; }
+    .actions button:first-child, #talk { background: #b7edc7; color: #142a1d; }
+    #feedback:not(:empty) { padding-top: .8rem; color: #f5dba6; }
+    #messages {
+      border-radius: 1rem;
+      background: #192823;
+      padding: 1rem;
+      min-height: 24dvh;
+      max-height: 50dvh;
+      overflow: auto;
+    }
+    #messages article + article { border-top: 1px solid #34453c; margin-top: .85rem; padding-top: .85rem; }
+    #messages strong { display: block; font-size: .85rem; color: #b7edc7; margin-bottom: .25rem; }
+    #messages [data-role="user"] strong { color: #becde8; }
+    footer { position: sticky; bottom: 0; background: #101a17; padding: 1rem 0 max(.5rem, env(safe-area-inset-bottom)); }
+    #caption:not(:empty) { color: #bed0c7; font-size: .95rem; margin-bottom: .75rem; max-height: 4.5em; overflow: auto; }
+    #talk { width: 100%; min-height: 5rem; font-size: 1.6rem; border-radius: 1.25rem; }
+    #talk[data-live="true"] { border-color: #b7edc7; background: #263b30; color: #edf4ef; }
   </style>
 </head>
 <body>
   <main>
-    <div id="status" role="status" data-state="reconnecting">reconnecting</div>
-    <button id="talk" type="button">Talk</button>
+    <header>
+      <h1>Park Voice Bridge</h1>
+      <div id="status" role="status" data-state="idle">Ready — tap Talk</div>
+    </header>
+    <nav aria-label="Pane controls">
+      <select id="sessions" aria-label="Select a pane" disabled><option>Select a pane</option></select>
+      <button id="refresh" type="button" disabled>Refresh</button>
+    </nav>
+    <section id="approvals" aria-label="Pending approvals" hidden></section>
+    <p id="feedback" role="status"></p>
+    <h2>Recent messages</h2>
+    <section id="messages" aria-label="Recent messages" tabindex="0">Select a pane to see its messages.</section>
+    <aside id="questions" hidden></aside>
+    <footer>
+      <div id="caption"></div>
+      <button id="talk" type="button">Talk</button>
+    </footer>
   </main>
 
   <script id="audio-worklets" type="text/plain">
@@ -182,31 +225,183 @@
   </script>
 
   <script type="module">
-    const status = document.getElementById("status");
-    const talk = document.getElementById("talk");
-    const labels = new Map([
-      ["connected", "connected"],
-      ["reconnecting", "reconnecting"],
-      ["hub_offline", "hub offline"],
-      ["relay_stopped", "relay stopped"],
-    ]);
-    const reconnectStart = 1000;
-    const reconnectLimit = 10000;
-    const superseded = 4001;
-    const relayStopped = 4002;
+    const byId = id => document.getElementById(id);
+    const status = byId("status");
+    const talk = byId("talk");
+    const sessions = byId("sessions");
+    const refresh = byId("refresh");
+    const messages = byId("messages");
+    const questions = byId("questions");
+    const approvals = byId("approvals");
+    const feedback = byId("feedback");
+    const caption = byId("caption");
+    const answering = new Set();
+    let shown = new Set();
+    let panes = [];
+    let selectedId = null;
+    let hub = {hub_online: true, voice_state: "idle"};
+    let captionRole = null;
+    let speech = "";
     let audio = null;
     let socket = null;
     let retryTimer = null;
-    let retryDelay = reconnectStart;
+    let retryDelay = 1000;
     let muted = true;
     let captureGeneration = 0;
 
-    function setStatus(state) {
-      const label = labels.get(state);
-      if (label && status.dataset.state !== state) {
-        status.dataset.state = state;
-        status.textContent = label;
+    function element(tag, text = "") {
+      const node = document.createElement(tag);
+      node.textContent = text;
+      return node;
+    }
+
+    function windowName(row) {
+      if (row.window_index != null) return "Window " + row.window_index;
+      return row.tmux_window ? "Window " + row.tmux_window : row.project || "Pane";
+    }
+
+    function label(row) {
+      const name = row.window_name || row.project;
+      const pane = row.tmux_pane || row.pane_id;
+      const title = windowName(row);
+      return title + (name && name !== title ? " · " + name : "") + (pane ? " (" + pane + ")" : "");
+    }
+
+    function setStatus(state, text) {
+      status.dataset.state = state;
+      status.textContent = text;
+    }
+
+    function renderStatus() {
+      const voice = hub.voice_state;
+      const selected = panes.find(row => row.presence_id === selectedId);
+      if (voice === "relay_stopped") setStatus(voice, "Relay stopped");
+      else if (!hub.hub_online) setStatus("hub_offline", "Hub offline");
+      else if (hub.in_flight && selected) setStatus("waiting", "Waiting on " + windowName(selected) + "…");
+      else if (!audio) setStatus("idle", "Ready — tap Talk");
+      else if (muted) setStatus("muted", "Muted");
+      else if (voice === "connected") setStatus(voice, "Listening");
+      else if (voice === "reconnecting") setStatus(voice, "Reconnecting…");
+      else setStatus("connecting", "Connecting…");
+    }
+
+    function showMessages(data) {
+      if (data.presence_id !== selectedId) return;
+      const rows = data.messages.map(({role, content}) => {
+        const item = element("article");
+        item.dataset.role = role;
+        item.append(element("strong", role === "user" ? "You" : "Pane"), element("p", content));
+        return item;
+      });
+      messages.replaceChildren(...rows);
+      if (!rows.length) messages.textContent = selectedId ? "No messages yet." : "Select a pane to see its messages.";
+      messages.scrollTop = messages.scrollHeight;
+      const prompts = data.pending_questions.flatMap(group => group.questions);
+      questions.hidden = prompts.length === 0;
+      questions.replaceChildren(...prompts.map(prompt =>
+        element("p", [prompt.question, ...(prompt.options || [])].join("\n"))));
+      if (prompts.length) questions.append(element("strong", "Answer in the pane."));
+    }
+
+    function select(id) {
+      sessions.value = id || "";
+      if (selectedId === id) return;
+      selectedId = id;
+      showMessages({presence_id: id, messages: [], pending_questions: []});
+      showCaption(null, "");
+    }
+
+    function showSessions(data) {
+      panes = data.sessions;
+      const placeholder = element("option", panes.length ? "Select a pane" : "No live panes");
+      placeholder.value = "";
+      placeholder.disabled = true;
+      sessions.replaceChildren(placeholder, ...panes.map(row => {
+        const option = element("option", label(row));
+        option.value = row.presence_id;
+        return option;
+      }));
+      sessions.disabled = !panes.length;
+      select(data.selected_id);
+      renderStatus();
+    }
+
+    function showCaption(role, text) {
+      if (!role || role !== captionRole) speech = "";
+      captionRole = role;
+      speech = (speech + text).slice(-240);
+      caption.textContent = speech ? (role === "user" ? "You · " : "Voice · ") + speech : "";
+      caption.scrollTop = caption.scrollHeight;
+    }
+
+    function command(payload) {
+      if (socket?.readyState !== WebSocket.OPEN) return;
+      socket.send(JSON.stringify(payload));
+    }
+
+    sessions.addEventListener("change", () => {
+      select(sessions.value);
+      command({type: "select_session", presence_id: selectedId});
+    });
+    refresh.addEventListener("click", () => command({type: "refresh"}));
+
+    function approvalCard(row) {
+      const {approval_ref, command_or_path, approver_reason} = row;
+      const card = element("article");
+      card.append(element("strong", label(row)));
+      if (row.window_name && row.project) card.append(element("p", row.project));
+      card.append(element("div", row.tool_name));
+      if (command_or_path) card.append(element("pre", command_or_path));
+      if (approver_reason?.length > 160) {
+        const details = element("details");
+        details.append(element("summary", approver_reason.slice(0, 160) + "…"), element("p", approver_reason));
+        card.append(details);
+      } else if (approver_reason) card.append(element("p", approver_reason));
+      if (!row.can_answer) card.append(element("p", "Respond in the pane."));
+      const actions = element("div");
+      actions.className = "actions";
+      for (const decision of ["accept", "decline"]) {
+        const button = element("button", decision === "accept" ? "Approve" : "Decline");
+        button.disabled = !row.can_answer || answering.has(approval_ref);
+        button.addEventListener("click", () => {
+          if (button.disabled || answering.has(approval_ref)) return;
+          answering.add(approval_ref);
+          for (const action of actions.children) action.disabled = true;
+          feedback.textContent = "Sending decision…";
+          command({type: "answer_approval", approval_ref, decision});
+        });
+        actions.append(button);
       }
+      card.append(actions);
+      return card;
+    }
+
+    function chime() {
+      const context = audio?.context;
+      if (context?.state !== "running") return;
+      try {
+        const tone = context.createOscillator();
+        const volume = context.createGain();
+        const start = context.currentTime;
+        tone.frequency.setValueAtTime(520, start);
+        tone.frequency.linearRampToValueAtTime(660, start + .14);
+        volume.gain.setValueAtTime(0, start);
+        volume.gain.linearRampToValueAtTime(.08, start + .015);
+        volume.gain.linearRampToValueAtTime(0, start + .14);
+        tone.connect(volume);
+        volume.connect(context.destination);
+        tone.start(start);
+        tone.stop(start + .14);
+      } catch (error) {
+        console.error("Approval chime unavailable", error);
+      }
+    }
+
+    function showApprovals(pending) {
+      approvals.replaceChildren(...pending.map(approvalCard));
+      approvals.hidden = !pending.length;
+      if (pending.some(row => !shown.has(row.approval_ref))) chime();
+      shown = new Set(pending.map(row => row.approval_ref));
     }
 
     function updateCapture() {
@@ -220,6 +415,7 @@
       talk.textContent = muted ? "Talk" : "Mute";
       talk.dataset.live = String(!muted);
       updateCapture();
+      renderStatus();
     }
 
     function sendCapture({data: {generation, buffer}}) {
@@ -230,7 +426,7 @@
 
     function receive(data) {
       if (data instanceof ArrayBuffer) {
-        audio.playback.port.postMessage(data, [data]);
+        audio?.playback?.port.postMessage(data, [data]);
         return;
       }
       let message;
@@ -239,8 +435,22 @@
       } catch {
         return;
       }
-      if (message?.type === "barge_in") audio.playback.port.postMessage("flush");
-      if (message?.type === "status") setStatus(message.state);
+      switch (message?.type) {
+        case "state":
+          hub = message;
+          select(message.selected_id);
+          renderStatus();
+          break;
+        case "sessions": showSessions(message); break;
+        case "messages": showMessages(message); break;
+        case "approvals": showApprovals(message.pending); break;
+        case "approval_result":
+          answering.delete(message.approval_ref);
+          feedback.textContent = message.message || message.status;
+          break;
+        case "caption": if (audio) showCaption(message.role, message.text); break;
+        case "barge_in": audio?.playback?.port.postMessage("flush"); break;
+      }
     }
 
     function connect() {
@@ -251,7 +461,9 @@
       connection.binaryType = "arraybuffer";
       connection.addEventListener("open", () => {
         if (socket !== connection) return;
-        retryDelay = reconnectStart;
+        retryDelay = 1000;
+        refresh.disabled = false;
+        if (audio?.capture) command({type: "start_voice"});
         updateCapture();
       });
       connection.addEventListener("message", ({data}) => {
@@ -261,21 +473,25 @@
         if (socket !== connection) return;
         socket = null;
         updateCapture();
-        audio.playback.port.postMessage("flush");
-        if (code === superseded) {
-          stop();
+        audio?.playback?.port.postMessage("flush");
+        sessions.disabled = refresh.disabled = true;
+        approvals.hidden = true;
+        if (answering.size) feedback.textContent = "Decision unconfirmed. Check the pane.";
+        answering.clear();
+        if (code === 4001 || code === 4002) {
+          stopAudio();
+          if (code === 4002) {
+            setStatus("relay_stopped", "Relay stopped");
+            talk.disabled = true;
+          } else setStatus("replaced", "Active in another browser");
           return;
         }
-        if (code === relayStopped) {
-          stop("relay_stopped");
-          return;
-        }
-        setStatus("reconnecting");
+        setStatus("reconnecting", "Reconnecting…");
         retryTimer = setTimeout(() => {
           retryTimer = null;
           connect();
         }, retryDelay);
-        retryDelay = Math.min(retryDelay * 2, reconnectLimit);
+        retryDelay = Math.min(retryDelay * 2, 10000);
       });
     }
 
@@ -293,17 +509,10 @@
       for (const track of stream.getTracks()) track.stop();
     }
 
-    function stop(state = "reconnecting") {
-      clearTimeout(retryTimer);
-      retryTimer = null;
-      retryDelay = reconnectStart;
-      const connection = socket;
-      socket = null;
-      connection?.close();
+    function stopAudio() {
       const graph = audio;
       audio = null;
       setMuted(true);
-      setStatus(state);
       talk.disabled = false;
       if (!graph) return;
       if (graph.stream) stopTracks(graph.stream);
@@ -337,7 +546,8 @@
       graph.capture.connect(context.destination);
       talk.disabled = false;
       setMuted(false);
-      connect();
+      if (!socket && !retryTimer) connect();
+      command({type: "start_voice"});
     }
 
     talk.addEventListener("click", async () => {
@@ -355,11 +565,20 @@
       } catch (error) {
         if (audio === graph) {
           console.error(error);
-          stop();
+          stopAudio();
+          feedback.textContent = "Microphone unavailable. Check permission and tap Talk again.";
         }
       }
     });
-    window.addEventListener("pagehide", () => stop());
+    window.addEventListener("pagehide", () => {
+      clearTimeout(retryTimer);
+      retryTimer = null;
+      const connection = socket;
+      socket = null;
+      connection?.close();
+      stopAudio();
+    });
+    connect();
   </script>
 </body>
 </html>

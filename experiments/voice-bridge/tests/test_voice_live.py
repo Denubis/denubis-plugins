@@ -46,18 +46,14 @@ class Socket:
 
 
 class Pending:
-    def __init__(self, client, notify, status):
-        self.notify = notify
-        self.status = status
+    def __init__(self, client, notify, output):
         self.started = asyncio.Event()
         self.finish = asyncio.Event()
         self.calls = []
-
-    async def pump(self):
-        await asyncio.Event().wait()
+        self.selection = "project-a"
 
     def snapshot(self):
-        return {"selected_session": "project-a", "in_flight": ["a"]}
+        return {"selected_id": self.selection, "in_flight": self.started.is_set()}
 
     async def dispatch(self, name, args):
         self.calls.append(name)
@@ -71,7 +67,7 @@ class Pending:
 
 
 @asynccontextmanager
-async def running(monkeypatch, tmp_path, *sockets, hub=None):
+async def running(monkeypatch, tmp_path, *sockets, hub=None, language="en-AU"):
     connections = iter(sockets)
 
     @asynccontextmanager
@@ -90,13 +86,24 @@ async def running(monkeypatch, tmp_path, *sockets, hub=None):
     else:
         monkeypatch.setattr(SupervisionClient, "call", hub.call)
     phone = AsyncMock()
-    relay = bridge.Relay("fake", "Kore", SupervisionClient(tmp_path / "hub"), phone)
+    relay = bridge.Relay(
+        "fixture-key",
+        "Kore",
+        SupervisionClient(tmp_path / "hub"),
+        phone,
+        language=language,
+    )
+    watcher = asyncio.create_task(relay.tools.pump()) if hub else None
     task = asyncio.create_task(relay.run())
     try:
         async with asyncio.timeout(6):
             await relay._ready.wait()
             yield relay, task, phone
     finally:
+        if watcher:
+            watcher.cancel()
+            await asyncio.gather(watcher, return_exceptions=True)
+        relay.tools.close()
         if not task.done():
             task.cancel()
         result = await asyncio.gather(task, return_exceptions=True)
@@ -112,18 +119,76 @@ def assert_setup(setup):
     assert generation["responseModalities"] == ["AUDIO"]
     assert generation["thinkingConfig"] == {"thinking_level": "MINIMAL"}
     assert "thinking_budget" not in json.dumps(setup)
+    assert generation["speechConfig"]["language_code"] == "en-AU"
+    assert setup["inputAudioTranscription"] == {}
+    assert setup["outputAudioTranscription"] == {}
+    assert "Australian English" in json.dumps(setup["systemInstruction"])
     voice = generation["speechConfig"]["voice_config"]
     assert voice["prebuilt_voice_config"]["voice_name"] == "Kore"
     declarations = setup["tools"][0]["functionDeclarations"]
     assert {d["name"] for d in declarations} == {
-        "list_sessions",
-        "select_session",
         "send_to_session",
         "check_session_status",
-        "list_pending_approvals",
-        "answer_approval",
     }
+    assert len(declarations) == 2
     assert all(d["behavior"] == "NON_BLOCKING" for d in declarations)
+
+
+def assert_selection(message):
+    context = message["client_content"]
+    assert context["turnComplete"] is False
+    assert "project-a" in json.dumps(context)
+
+
+def test_undeclared_tools_and_browser_approvals_never_reach_live(monkeypatch, tmp_path):
+    async def exercise():
+        ws = Socket()
+        async with running(monkeypatch, tmp_path, ws) as (relay, _, _phone):
+            await ws.sent.get()
+            assert_selection(await ws.sent.get())
+            await relay.notify({"type": "approval_request", "command_or_path": "pwd"})
+            for name in (
+                "answer_approval",
+                "list_pending_approvals",
+                "select_session",
+                "list_sessions",
+            ):
+                ws.call(name)
+            ws.call("check_session_status")
+            assert_response(await ws.sent.get(), "check_session_status")
+            assert relay.tools.calls == ["check_session_status"]
+            assert ws.sent.empty()
+
+    asyncio.run(exercise())
+
+
+def test_pane_switch_while_waiting_silences_old_result(monkeypatch, tmp_path):
+    async def exercise():
+        ws = Socket()
+        async with running(monkeypatch, tmp_path, ws) as (relay, _, _phone):
+            await ws.sent.get()
+            assert_selection(await ws.sent.get())
+            ws.call("send_to_session")
+            await relay.tools.started.wait()
+            relay.tools.selection = "project-b"
+            await relay.selection_changed()
+            assert "project-b" in json.dumps(await ws.sent.get())
+            relay.tools.finish.set()
+            response = (await ws.sent.get())["tool_response"]["functionResponses"][0]
+            assert response["scheduling"] == "SILENT"
+            assert response["response"] == {"status": "selection_changed"}
+
+    asyncio.run(exercise())
+
+
+def test_language_opt_out(monkeypatch, tmp_path):
+    async def exercise():
+        ws = Socket()
+        async with running(monkeypatch, tmp_path, ws, language=""):
+            setup = (await ws.sent.get())["setup"]
+            assert "language_code" not in setup["generationConfig"]["speechConfig"]
+
+    asyncio.run(exercise())
 
 
 def assert_response(message, name):
@@ -139,11 +204,14 @@ def test_sdk_wire_and_nonblocking_audio(monkeypatch, tmp_path):
         ws = Socket()
         async with running(monkeypatch, tmp_path, ws) as (relay, _, phone):
             assert_setup((await ws.sent.get())["setup"])
+            assert_selection(await ws.sent.get())
             ws.call("send_to_session")
             await relay.tools.started.wait()
             ws.inbox.put_nowait(
                 {
                     "serverContent": {
+                        "inputTranscription": {"text": "hello"},
+                        "outputTranscription": {"text": "hi"},
                         "modelTurn": {
                             "parts": [
                                 {
@@ -164,21 +232,25 @@ def test_sdk_wire_and_nonblocking_audio(monkeypatch, tmp_path):
             assert ws.sent.empty()
             await asyncio.gather(
                 relay.audio(b"\x01\x02", lambda: True),
-                relay.notify({"type": "approval_request", "tool": "untrusted"}),
+                relay.selection_changed(),
             )
             sent = {k: v for _ in range(2) for k, v in (await ws.sent.get()).items()}
             audio = sent["realtime_input"]["audio"]
             assert audio == {"data": "AQI=", "mime_type": "audio/pcm;rate=16000"}
             notice = sent["client_content"]
-            assert notice["turnComplete"]
+            assert notice["turnComplete"] is False
             assert notice["turns"][0]["role"] == "user"
-            assert "approval_request" in notice["turns"][0]["parts"][0]["text"]
+            assert "project-a" in notice["turns"][0]["parts"][0]["text"]
             for name in bridge.FUNCTIONS:
                 if name != "send_to_session":
                     ws.call(name)
                     assert_response(await ws.sent.get(), name)
             phone.assert_any_await(b"\x01\x02")
             phone.assert_any_await({"type": "barge_in"})
+            phone.assert_any_await({"type": "caption", "role": "user", "text": "hello"})
+            phone.assert_any_await(
+                {"type": "caption", "role": "assistant", "text": "hi"}
+            )
             relay.tools.finish.set()
             assert_response(await ws.sent.get(), "send_to_session")
             assert ws.sent.empty()
@@ -190,8 +262,9 @@ def test_sdk_wire_and_nonblocking_audio(monkeypatch, tmp_path):
 def test_reconnect_while_waiting(monkeypatch, tmp_path, resume):
     async def exercise():
         first, second = Socket(), Socket()
-        async with running(monkeypatch, tmp_path, first, second) as (relay, _, phone):
+        async with running(monkeypatch, tmp_path, first, second) as (relay, _, _phone):
             await first.sent.get()
+            assert_selection(await first.sent.get())
             first.call("send_to_session")
             await relay.tools.started.wait()
             if resume:
@@ -210,6 +283,7 @@ def test_reconnect_while_waiting(monkeypatch, tmp_path, resume):
             relay.tools.finish.set()
             if resume:
                 assert setup["sessionResumption"]["handle"] == "resume-me"
+                assert_selection(await second.sent.get())
                 second.call("send_to_session")
                 assert_response(await second.sent.get(), "send_to_session")
             else:
@@ -218,14 +292,10 @@ def test_reconnect_while_waiting(monkeypatch, tmp_path, resume):
                 result = (await second.sent.get())["client_content"]
                 assert "interrupted_tool" in json.dumps(result)
                 assert "id-send_to_session" not in json.dumps(result)
-            second.call("list_sessions")
-            assert_response(await second.sent.get(), "list_sessions")
-            assert relay.tools.calls == ["send_to_session", "list_sessions"]
+            second.call("check_session_status")
+            assert_response(await second.sent.get(), "check_session_status")
+            assert relay.tools.calls == ["send_to_session", "check_session_status"]
             assert first.sent.empty() and second.sent.empty()
-            await relay.tools.status("hub_offline")
-            phone.assert_awaited_with({"type": "status", "state": "hub_offline"})
-            await relay.tools.status("connected")
-            phone.assert_awaited_with({"type": "status", "state": "connected"})
 
     asyncio.run(exercise())
 
@@ -282,6 +352,9 @@ class Hub:
                     "conversation_id": "c",
                     "latest_step_index": 2,
                     "replies": [{"step_index": 2, "content": "ready"}],
+                    "messages": [
+                        {"step_index": 2, "content": "ready", "role": "assistant"}
+                    ],
                     "truncated": False,
                     "pending_questions": [],
                 }
@@ -302,6 +375,9 @@ class Hub:
                     self.changed.wait(5)
                     self.changed.clear()
                     return {"event": None, "approvals_changed": True}
+                if params["timeout"] == 5.0:
+                    self.changed.wait(1)
+                    return {"event": None}
                 self.waiting.set()
                 self.stop.wait(5)
                 return {"event": {"kind": "stop"}}
@@ -313,12 +389,14 @@ class Hub:
                 pytest.fail(method)
 
 
-def test_mid_turn_approval_through_pump_and_sdk(monkeypatch, tmp_path):
+def test_mid_turn_approval_reaches_phone_but_not_live(monkeypatch, tmp_path):
     async def exercise(hub):
         ws = Socket()
-        async with running(monkeypatch, tmp_path, ws, hub=hub):
+        async with running(monkeypatch, tmp_path, ws, hub=hub) as (relay, _, phone):
             await ws.sent.get()
-            ws.call("select_session", session_ref="project")
+            await ws.sent.get()
+            await relay.tools.select_session("a")
+            await relay.selection_changed()
             assert "project" in json.dumps(await ws.sent.get())
             ws.call("send_to_session", message="check")
             assert await asyncio.to_thread(hub.waiting.wait, 2)
@@ -334,25 +412,29 @@ def test_mid_turn_approval_through_pump_and_sdk(monkeypatch, tmp_path):
                 }
             ]
             hub.changed.set()
-            notice = (await ws.sent.get())["client_content"]
-            text = notice["turns"][0]["parts"][0]["text"]
-            assert "approval_request" in text and "pwd" in text and "#1" in text
+            while not any(
+                isinstance(item, dict)
+                and item["type"] == "approvals"
+                and item["pending"]
+                for (item,), _ in phone.await_args_list
+            ):
+                await asyncio.sleep(0.01)
+            assert ws.sent.empty()
             ws.call("answer_approval", approval_ref="#1", decision="decline")
-            answer = (await ws.sent.get())["tool_response"]["functionResponses"][0]
-            assert answer["response"]["settled"]
-            assert hub.answers == [
-                {
-                    "harness": "agy",
-                    "presence_id": "a",
-                    "request_id": "r",
-                    "decision": "decline",
-                }
-            ]
+            ws.call("list_pending_approvals")
+            ws.call("select_session", session_ref="project")
+            await relay.selection_changed()
+            context = (await ws.sent.get())["client_content"]
+            assert "project" in json.dumps(context)
+            assert "pwd" not in json.dumps(context)
+            assert "pending_approvals" not in json.dumps(context)
             assert not hub.stop.is_set()
             hub.stop.set()
             final = (await ws.sent.get())["tool_response"]["functionResponses"][0]
             assert final["id"] == "id-send_to_session"
             assert final["response"]["replies"][0]["content"] == "ready"
+            assert hub.answers == []
+            assert ws.sent.empty()
             assert hub.messages == [{"presence_id": "a", "content": "check"}]
 
     async def run():
@@ -413,10 +495,12 @@ def test_audio_write_1007_ends_relay(monkeypatch, tmp_path):
     asyncio.run(exercise())
 
 
-def test_upgrade_outage_preserves_pending_result(monkeypatch, tmp_path):
+def test_upgrade_outage_preserves_pending_result(monkeypatch, tmp_path, caplog):
     async def exercise():
         first, resumed = Socket(), Socket()
-        outage = InvalidStatus(UpgradeResponse(503, "Unavailable", Headers()))
+        outage = InvalidStatus(
+            UpgradeResponse(503, "Unavailable fixture-key", Headers())
+        )
         async with running(monkeypatch, tmp_path, first, outage, resumed) as (
             relay,
             _,
@@ -433,7 +517,11 @@ def test_upgrade_outage_preserves_pending_result(monkeypatch, tmp_path):
             relay.tools.finish.set()
             setup = (await resumed.sent.get())["setup"]
             assert setup["sessionResumption"] == {"handle": "latest"}
+            assert_selection(await resumed.sent.get())
             assert_response(await resumed.sent.get(), "send_to_session")
+            assert "InvalidStatus" in caplog.text and "503" in caplog.text
+            assert "APIError" in caplog.text and "1006" in caplog.text
+            assert "fixture-key" not in caplog.text
             assert relay.tools.calls == ["send_to_session"]
 
     asyncio.run(exercise())

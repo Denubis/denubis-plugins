@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import ipaddress
+import logging
 import os
 import shlex
 import subprocess
@@ -73,12 +74,18 @@ def _loopback(host: str) -> bool:
 
 
 def main(argv: Sequence[str] | None = None) -> None:
+    logging.basicConfig(
+        level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s"
+    )
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", default=8765, type=int)
     parser.add_argument("--origin", default="http://127.0.0.1:8765")
     parser.add_argument(
         "--socket", type=Path, help="Override DENUBIS_SUPERVISION_SOCKET"
+    )
+    parser.add_argument(
+        "--language", default="en-AU", help="Speech language code (empty to omit)"
     )
     parser.add_argument("--voice", default="Kore")
     parser.add_argument("--allow-non-loopback", action="store_true")
@@ -91,9 +98,18 @@ def main(argv: Sequence[str] | None = None) -> None:
         key = _read_api_key()
         if not key:
             parser.error("GEMINI_API_KEY is required")
-        app = create_app(args.origin, key, args.voice, SupervisionClient(args.socket))
+        app = create_app(
+            args.origin,
+            key,
+            args.voice,
+            SupervisionClient(args.socket),
+            language=args.language,
+        )
     except ValueError as exc:
         parser.error(str(exc))
+    logging.getLogger(__name__).info(
+        "Starting voice bridge on %s port %d", host, args.port
+    )
     web.run_app(app, host=host, port=args.port)
 
 

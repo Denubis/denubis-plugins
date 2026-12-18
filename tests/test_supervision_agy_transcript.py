@@ -78,6 +78,14 @@ def test_full_transcript_reply_pages_and_baseline(tmp_path: Path) -> None:
     assert tail == {
         "latest_step_index": 11,
         "truncated": False,
+        "messages": [
+            {
+                "step_index": 9,
+                "role": "assistant",
+                "created_at": "2026-12-18T13:00:00+11:00",
+                "content": long_reply,
+            }
+        ],
         "replies": [
             {
                 "step_index": 9,
@@ -107,6 +115,7 @@ def test_fallback_requires_absence_and_both_files_may_be_missing(
         "latest_step_index": -1,
         "truncated": False,
         "replies": [],
+        "messages": [],
         "pending_questions": [],
     }
     assert read_transcript(_CONVERSATION, brain_root=tmp_path) == empty
@@ -280,6 +289,7 @@ def test_pending_question_is_independent_of_reply_page(
         "latest_step_index": 7,
         "truncated": fallback,
         "replies": [],
+        "messages": [],
         "pending_questions": [{"step_index": 7, "questions": _QUESTIONS}],
     }
 
@@ -341,3 +351,70 @@ def test_invalid_final_record_without_newline_is_not_a_partial_write(
     with pytest.raises(ProtocolError, match="line 1") as error:
         read_transcript(_CONVERSATION, brain_root=tmp_path)
     assert isinstance(error.value.__cause__, json.JSONDecodeError)
+
+
+def test_messages_isolate_user_and_voice_text_and_page_independently(
+    tmp_path: Path,
+) -> None:
+    def step(index, kind, text):
+        return {"step_index": index, "type": kind, "content": text}
+
+    _write(
+        _logs(tmp_path) / "transcript_full.jsonl",
+        _planner(8, content="Answer"),
+        step(0, "USER_INPUT", "  plain text  "),
+        step(
+            1,
+            "USER_INPUT",
+            "<USER_SETTINGS_CHANGE>secret</USER_SETTINGS_CHANGE>\n"
+            "<USER_REQUEST> first\nline </USER_REQUEST>"
+            "<ADDITIONAL_METADATA>secret</ADDITIONAL_METADATA>",
+        ),
+        step(
+            2,
+            "USER_INPUT",
+            "<USER_REQUEST>  </USER_REQUEST>"
+            "<ADDITIONAL_METADATA>secret</ADDITIONAL_METADATA>",
+        ),
+        step(
+            3,
+            "SYSTEM_MESSAGE",
+            "<SYSTEM_MESSAGE>internal content=secret</SYSTEM_MESSAGE>",
+        ),
+        step(
+            4,
+            "SYSTEM_MESSAGE",
+            "<SYSTEM_MESSAGE>\n[Message] timestamp=123 sender=human "
+            "priority=1 content= Second\nline\n</SYSTEM_MESSAGE>metadata",
+        )
+        | {"created_at": "time"},
+        step(
+            5,
+            "SYSTEM_MESSAGE",
+            "[Message] timestamp=123 sender=human "
+            "priority=1 content=  </SYSTEM_MESSAGE>",
+        ),
+        _planner(6, content="  ", tool_calls=[{"name": "run_command"}]),
+        step(7, "GENERIC", "tool output") | {"source": "MODEL"},
+        step(9, "PLANNER_RESPONSE", "other source"),
+        _planner(10, tool_calls=[{"name": "run_command"}]),
+    )
+
+    def page(**kwargs):
+        return read_transcript(_CONVERSATION, brain_root=tmp_path, **kwargs)["messages"]
+
+    messages = page()
+    assert messages == [
+        {"step_index": 0, "role": "user", "created_at": None, "content": "plain text"},
+        {"step_index": 1, "role": "user", "created_at": None, "content": "first\nline"},
+        {
+            "step_index": 4,
+            "role": "user",
+            "created_at": "time",
+            "content": "Second\nline",
+        },
+        {"step_index": 8, "role": "assistant", "created_at": None, "content": "Answer"},
+    ]
+    assert page(limit=2) == messages[2:]
+    assert page(after_step_index=0, limit=2) == messages[1:3]
+    assert page(limit=0) == page(after_step_index=0, limit=0) == []

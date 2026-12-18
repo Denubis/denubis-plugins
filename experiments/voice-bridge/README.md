@@ -1,7 +1,6 @@
 # Park Voice Bridge
 
-Speak to a registered agy session and hear pending supervision approvals on one
-audio stream. Run from the repository root with uv, Python 3.14+ and Node for
+Speak to one selected agy session and handle human approvals on the page. Run from the repository root with uv, Python 3.14+ and Node for
 the browser tests. These examples use fish.
 
 ## Isolated smoke test
@@ -56,7 +55,7 @@ same absolute socket path for any process launched from a different directory.
 Supply `GEMINI_API_KEY` in the server process environment. If absent, the bridge
 reads just that key from the current repository root's Git-ignored `.env`.
 Check `git check-ignore .env` first. An empty process key prevents startup.
-Keep the key off the phone. Audio, replies and approval details go to Gemini.
+Keep the key off the phone. Gemini receives audio and selected session updates. Approval cards and decisions stay out of the voice relay.
 
 ```fish
 uv run --package voice-bridge voice-bridge --socket "$DENUBIS_SUPERVISION_SOCKET" --voice Kore
@@ -64,18 +63,20 @@ uv run --package voice-bridge voice-bridge --socket "$DENUBIS_SUPERVISION_SOCKET
 
 The defaults are `127.0.0.1:8765` and `--origin http://127.0.0.1:8765`.
 Open that exact URL locally. Keep loopback binding. The WebSocket checks the
-browser Origin, and the most recent browser takes over audio. The relay starts
-on the first WebSocket and survives browser disconnects until the server stops.
+browser Origin, and the most recent browser takes over audio. The hub connects immediately.
+Gemini starts on the first **Talk** and survives browser disconnects until the
+server stops. Speech defaults to Australian English. Use `--language ""` to
+omit the language code.
 
-1. Tap **Talk**, allow microphone access and wait for **connected**. Ask for the
-   sessions, choose a label or unique project, then dictate a harmless prompt.
-2. Tap **Mute** to stop microphone frames while continuing to hear playback.
-   Tap **Talk** to interrupt a summary. A network drop retries after 1, 2, 4,
-   8 and then 10 seconds. Ask for status and open approvals after missed audio.
-3. Verify the project, tool, exact command or path and reason before saying yes
-   or no. Session and approval labels are separate. Spoken confirmation relies
-   on model instructions. For uncertain details, long commands, non-answerable
-   items and question widgets, use agy web remote control or the tmux pane.
+1. Choose a window and pane. Check the recent messages and any waiting questions.
+   Use **Refresh** to reload sessions, messages and approvals.
+2. Tap **Talk**, allow microphone access and wait for **Listening**. Dictate a
+   harmless prompt. **Mute** stops microphone frames while preserving playback.
+   A network drop retries with delays of up to 10 seconds.
+3. Check each approval's window, project, tool, command or path and reason.
+   Click **Approve** or **Decline**. The first answer wins. A new card can
+   chime softly once audio is unlocked. For non-answerable items and question
+   widgets, use agy web remote control or the tmux pane.
 4. On **hub offline**, check the daemon. The bridge rechecks the selected
    conversation and open requests before resuming. Old approval labels and
    interrupted turn cursors expire. After a restart, verify registration,
