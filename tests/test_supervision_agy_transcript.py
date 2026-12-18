@@ -1,0 +1,343 @@
+"""Antigravity transcript file selection, paging, and question lifecycle."""
+
+from __future__ import annotations
+
+import json
+from typing import TYPE_CHECKING, Any
+
+import pytest
+from denubis_supervision.agy_transcript import read_transcript
+from denubis_supervision.protocol import ErrorCode, ProtocolError
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+_CONVERSATION = "097e8577-dc83-4eda-a863-102801533298"
+_QUESTIONS = [
+    {
+        "is_multi_select": False,
+        "options": ["Alpha", "Beta"],
+        "question": "Park voice probe test choice?",
+    }
+]
+
+
+def _logs(root: Path) -> Path:
+    path = root / _CONVERSATION / ".system_generated" / "logs"
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def _write(path: Path, *steps: dict[str, Any]) -> None:
+    path.write_text(
+        "".join(f"{json.dumps(step)}\n" for step in steps), encoding="utf-8"
+    )
+
+
+def _planner(step_index: int, **fields: Any) -> dict[str, Any]:
+    return dict(
+        step_index=step_index, source="MODEL", type="PLANNER_RESPONSE", **fields
+    )
+
+
+@pytest.mark.parametrize(
+    "paging",
+    [
+        {"limit": -1},
+        {"limit": True},
+        {"limit": False},
+        {"limit": 1.5},
+        {"after_step_index": True},
+        {"after_step_index": 1.5},
+        {"after_step_index": "bad"},
+    ],
+)
+def test_invalid_paging_on_empty_transcript(
+    tmp_path: Path, paging: dict[str, Any]
+) -> None:
+    (_logs(tmp_path) / "transcript_full.jsonl").touch()
+    with pytest.raises(ProtocolError) as error:
+        read_transcript(_CONVERSATION, brain_root=tmp_path, **paging)
+    assert error.value.code == ErrorCode.INVALID_REQUEST
+
+
+def test_full_transcript_reply_pages_and_baseline(tmp_path: Path) -> None:
+    logs = _logs(tmp_path)
+    long_reply = "CHOICE_RECORDED " * 4096
+    _write(
+        logs / "transcript_full.jsonl",
+        _planner(9, created_at="2026-12-18T13:00:00+11:00", content=long_reply),
+        _planner(5, content="Earlier reply"),
+        _planner(7, tool_calls=[{"name": "ask_question"}]),
+        _planner(10, content="  \t"),
+        {"step_index": 11, "source": "SYSTEM", "type": "SYSTEM_MESSAGE"},
+    )
+    _write(logs / "transcript.jsonl", _planner(9, content="CHOICE_RECORD ..."))
+
+    tail = read_transcript(_CONVERSATION, brain_root=tmp_path, limit=1)
+    assert tail == {
+        "latest_step_index": 11,
+        "truncated": False,
+        "replies": [
+            {
+                "step_index": 9,
+                "created_at": "2026-12-18T13:00:00+11:00",
+                "content": long_reply,
+            }
+        ],
+        "pending_questions": [],
+    }
+    forward = read_transcript(
+        _CONVERSATION, brain_root=tmp_path, after_step_index=4, limit=1
+    )
+    assert [reply["step_index"] for reply in forward["replies"]] == [5]
+    after_first = read_transcript(
+        _CONVERSATION, brain_root=tmp_path, after_step_index=5
+    )
+    assert [reply["step_index"] for reply in after_first["replies"]] == [9]
+    baseline = read_transcript(_CONVERSATION, brain_root=tmp_path, limit=0)
+    assert baseline["latest_step_index"] == 11
+    assert baseline["replies"] == []
+
+
+def test_fallback_requires_absence_and_both_files_may_be_missing(
+    tmp_path: Path,
+) -> None:
+    empty = {
+        "latest_step_index": -1,
+        "truncated": False,
+        "replies": [],
+        "pending_questions": [],
+    }
+    assert read_transcript(_CONVERSATION, brain_root=tmp_path) == empty
+
+    logs = _logs(tmp_path)
+    _write(logs / "transcript.jsonl", _planner(5, content="Short reply"))
+    fallback = read_transcript(_CONVERSATION, brain_root=tmp_path)
+    assert fallback["truncated"] is True
+    assert fallback["latest_step_index"] == 5
+    assert fallback["replies"][0]["content"] == "Short reply"
+
+    _write(logs / "transcript_full.jsonl")
+    assert read_transcript(_CONVERSATION, brain_root=tmp_path) == empty
+
+
+def test_unfinished_final_record_is_deferred_until_written(tmp_path: Path) -> None:
+    transcript = _logs(tmp_path) / "transcript_full.jsonl"
+    _write(transcript, _planner(5, content="First reply"))
+    record = json.dumps(_planner(9, content="Ça va"), ensure_ascii=False).encode()
+    fragment_end = record.index("Ç".encode()) + 1
+    with transcript.open("ab") as stream:
+        stream.write(record[:fragment_end])
+
+    partial = read_transcript(_CONVERSATION, brain_root=tmp_path)
+    assert partial["latest_step_index"] == 5
+
+    with transcript.open("ab") as stream:
+        stream.write(record[fragment_end:])
+
+    complete = read_transcript(_CONVERSATION, brain_root=tmp_path)
+    assert complete["latest_step_index"] == 9
+    assert complete["replies"][-1]["content"] == "Ça va"
+
+
+@pytest.mark.parametrize(
+    "fragment",
+    [
+        b'{"step_index":',
+        b'{"content":"reply',
+        b'{"multi":fal',
+        b'{"time":2e-',
+        b'{"content":"\\u00',
+    ],
+)
+def test_unfinished_final_json_record_is_deferred(
+    tmp_path: Path, fragment: bytes
+) -> None:
+    transcript = _logs(tmp_path) / "transcript_full.jsonl"
+    _write(transcript, _planner(5, content="First reply"))
+    with transcript.open("ab") as stream:
+        stream.write(fragment)
+
+    partial = read_transcript(_CONVERSATION, brain_root=tmp_path)
+    assert partial["latest_step_index"] == 5
+
+
+@pytest.mark.parametrize("later_record", [b"", b'{"step_index":3}\n'])
+def test_framed_corruption_in_preferred_file_fails(
+    tmp_path: Path, later_record: bytes
+) -> None:
+    logs = _logs(tmp_path)
+    (logs / "transcript_full.jsonl").write_bytes(
+        b'{"step_index":1}\n{bad}\n' + later_record
+    )
+    _write(logs / "transcript.jsonl", _planner(5, content="Fallback reply"))
+
+    with pytest.raises(ProtocolError, match=r"transcript_full\.jsonl.*line 2") as error:
+        read_transcript(_CONVERSATION, brain_root=tmp_path)
+    assert error.value.code == ErrorCode.INTERNAL_ERROR
+    assert isinstance(error.value.__cause__, json.JSONDecodeError)
+
+
+def test_read_error_in_preferred_file_fails(tmp_path: Path) -> None:
+    logs = _logs(tmp_path)
+    (logs / "transcript_full.jsonl").mkdir()
+    _write(logs / "transcript.jsonl", _planner(5, content="Fallback reply"))
+
+    with pytest.raises(ProtocolError, match=r"transcript_full\.jsonl") as error:
+        read_transcript(_CONVERSATION, brain_root=tmp_path)
+    assert error.value.code == ErrorCode.INTERNAL_ERROR
+    assert isinstance(error.value.__cause__, IsADirectoryError)
+
+
+@pytest.mark.parametrize(
+    "conversation_id", ["", ".", "..", "../other", "a/b", "a\\b", "a\0"]
+)
+def test_invalid_conversation_id_is_rejected(
+    tmp_path: Path, conversation_id: str
+) -> None:
+    with pytest.raises(ProtocolError) as error:
+        read_transcript(conversation_id, brain_root=tmp_path)
+    assert error.value.code == ErrorCode.INVALID_REQUEST
+
+
+@pytest.mark.parametrize("link_kind", ["conversation", "logs", "full", "fallback"])
+def test_symlinks_cannot_escape_brain_root(tmp_path: Path, link_kind: str) -> None:
+    root = tmp_path / "brain"
+    root.mkdir()
+    external = tmp_path / "external"
+    external_logs = _logs(external)
+    external_transcript = external_logs / "transcript_full.jsonl"
+    _write(external_transcript, _planner(9, content="Outside the brain root"))
+    if link_kind == "conversation":
+        (root / _CONVERSATION).symlink_to(
+            external / _CONVERSATION, target_is_directory=True
+        )
+    elif link_kind == "logs":
+        logs = root / _CONVERSATION / ".system_generated" / "logs"
+        logs.parent.mkdir(parents=True)
+        logs.symlink_to(external_logs, target_is_directory=True)
+    else:
+        transcript_name = (
+            "transcript_full.jsonl" if link_kind == "full" else "transcript.jsonl"
+        )
+        (_logs(root) / transcript_name).symlink_to(external_transcript)
+
+    with pytest.raises(ProtocolError) as error:
+        read_transcript(_CONVERSATION, brain_root=root)
+    assert error.value.code == ErrorCode.INVALID_REQUEST
+
+
+@pytest.mark.parametrize("link_kind", ["conversation", "logs", "full"])
+def test_symlinks_cannot_read_a_different_conversation(
+    tmp_path: Path, link_kind: str
+) -> None:
+    other_conversation = tmp_path / "other-conversation"
+    other_logs = other_conversation / ".system_generated" / "logs"
+    other_logs.mkdir(parents=True)
+    other_transcript = other_logs / "transcript_full.jsonl"
+    _write(other_transcript, _planner(9, content="Another conversation's reply"))
+    if link_kind == "conversation":
+        (tmp_path / _CONVERSATION).symlink_to(
+            other_conversation, target_is_directory=True
+        )
+    elif link_kind == "logs":
+        logs = tmp_path / _CONVERSATION / ".system_generated" / "logs"
+        logs.parent.mkdir(parents=True)
+        logs.symlink_to(other_logs, target_is_directory=True)
+    else:
+        (_logs(tmp_path) / other_transcript.name).symlink_to(other_transcript)
+
+    with pytest.raises(ProtocolError) as error:
+        read_transcript(_CONVERSATION, brain_root=tmp_path)
+    assert error.value.code == ErrorCode.INVALID_REQUEST
+
+
+def _ask_step(
+    *sibling_tools: dict[str, Any], stringify: bool = False
+) -> dict[str, Any]:
+    questions = json.dumps(_QUESTIONS) if stringify else _QUESTIONS
+    return _planner(
+        7,
+        tool_calls=[
+            *sibling_tools,
+            {"name": "ask_question", "args": {"questions": questions}},
+        ],
+    )
+
+
+@pytest.mark.parametrize("fallback", [False, True], ids=["full", "fallback"])
+def test_pending_question_is_independent_of_reply_page(
+    tmp_path: Path, fallback: bool
+) -> None:
+    filename = "transcript.jsonl" if fallback else "transcript_full.jsonl"
+    _write(_logs(tmp_path) / filename, _ask_step(stringify=fallback))
+
+    result = read_transcript(
+        _CONVERSATION, brain_root=tmp_path, after_step_index=8, limit=0
+    )
+    assert result == {
+        "latest_step_index": 7,
+        "truncated": fallback,
+        "replies": [],
+        "pending_questions": [{"step_index": 7, "questions": _QUESTIONS}],
+    }
+
+
+@pytest.mark.parametrize(
+    ("status", "result_content"),
+    [("DONE", "A1: Alpha"), ("CANCELED", "Step was canceled")],
+)
+def test_multi_tool_question_stays_pending_until_its_result(
+    tmp_path: Path, status: str, result_content: str
+) -> None:
+    transcript = _logs(tmp_path) / "transcript_full.jsonl"
+    ask = _ask_step({"name": "run_command"})
+    sibling = {"step_index": 8, "source": "MODEL", "type": "GENERIC", "status": "DONE"}
+    _write(transcript, ask, sibling)
+    pending = read_transcript(_CONVERSATION, brain_root=tmp_path)
+    assert pending["latest_step_index"] == 8
+    assert pending["replies"] == []
+    assert pending["pending_questions"] == [{"step_index": 7, "questions": _QUESTIONS}]
+
+    result = sibling | {
+        "step_index": 9,
+        "status": status,
+        "content": f"Created At: ...\nCompleted At: ...\n{result_content}",
+    }
+    _write(transcript, ask, sibling, result)
+    settled = read_transcript(_CONVERSATION, brain_root=tmp_path)
+    assert settled["latest_step_index"] == 9
+    assert settled["pending_questions"] == []
+    assert settled["replies"] == []
+
+
+@pytest.mark.parametrize(
+    "next_step",
+    [
+        _planner(9, content="CHOICE_RECORDED"),
+        {"step_index": 9, "source": "USER", "type": "USER_INPUT"},
+        {"step_index": 9, "source": "SYSTEM", "type": "SYSTEM_MESSAGE"},
+    ],
+    ids=["planner", "user", "system"],
+)
+def test_next_turn_settles_question(tmp_path: Path, next_step: dict[str, Any]) -> None:
+    transcript = _logs(tmp_path) / "transcript_full.jsonl"
+    _write(transcript, _ask_step())
+    assert read_transcript(_CONVERSATION, brain_root=tmp_path)["pending_questions"]
+
+    _write(transcript, _ask_step(), next_step)
+    assert (
+        read_transcript(_CONVERSATION, brain_root=tmp_path)["pending_questions"] == []
+    )
+
+
+@pytest.mark.parametrize("tail", [b"{bad}", b'{"step_index": 9}trailing'])
+def test_invalid_final_record_without_newline_is_not_a_partial_write(
+    tmp_path: Path, tail: bytes
+) -> None:
+    transcript = _logs(tmp_path) / "transcript_full.jsonl"
+    transcript.write_bytes(tail)
+    with pytest.raises(ProtocolError, match="line 1") as error:
+        read_transcript(_CONVERSATION, brain_root=tmp_path)
+    assert isinstance(error.value.__cause__, json.JSONDecodeError)

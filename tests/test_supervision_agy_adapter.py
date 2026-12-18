@@ -765,3 +765,50 @@ def test_supervision_ctl_script_runs_from_readonly_plugin_dir_without_venv(
     assert proc.returncode == 0, proc.stderr
     assert "supervision-ctl" in proc.stdout
     assert not (ro_plugin / ".venv").exists()
+
+
+@pytest.mark.parametrize("failure", ["ls", "token", "process", "response"])
+def test_agy_voice_send_never_returns_private_diagnostics(failure: str) -> None:
+    presence = _make_presence()
+    secrets = EphemeralSecretStore()
+    secret = "target-private-value"
+    if failure == "ls":
+        presence["endpoint_addr"] = " "
+    secrets.set(
+        presence["presence_id"],
+        "antigravity_csrf_token",
+        " " if failure == "token" else secret,
+    )
+    sent = []
+
+    def runner(cmd: tuple[str, ...], env: Mapping[str, str]) -> str:
+        sent.append(cmd)
+        private = env["ANTIGRAVITY_CSRF_TOKEN"]
+        if failure == "process":
+            raise OSError(private)
+        return json.dumps({"response": {}, "error": private})
+
+    adapter = AgyAdapter(secret_store=secrets, agy_runner=runner)
+    result = adapter.send_voice_message(presence, content="check")
+    assert not result.ok and result.error_code == ErrorCode.SERVICE_UNAVAILABLE
+    assert secret not in json.dumps(result.to_dict())
+    assert len(sent) == int(failure in {"process", "response"})
+
+
+@pytest.mark.parametrize(
+    "output",
+    [
+        "",
+        "invalid",
+        '{"response": {}}',
+        '{"response": {"sendMessage": {}}}',
+        '{"response": {"sendMessage": {"recipientId":"different","content":"check"}}}',
+    ],
+)
+def test_voice_send_requires_agentapi_acknowledgement(output: str) -> None:
+    presence = _make_presence()
+    secrets = EphemeralSecretStore()
+    secrets.set(presence["presence_id"], "antigravity_csrf_token", "private")
+    adapter = AgyAdapter(secret_store=secrets, agy_runner=lambda _cmd, _env: output)
+    result = adapter.send_voice_message(presence, content="check")
+    assert not result.ok and result.error_code == ErrorCode.SERVICE_UNAVAILABLE

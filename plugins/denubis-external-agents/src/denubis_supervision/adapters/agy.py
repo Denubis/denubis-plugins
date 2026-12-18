@@ -10,6 +10,7 @@ import subprocess
 import threading
 import time
 import uuid
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from functools import partial
@@ -41,6 +42,7 @@ from denubis_supervision.tmux import (
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
+    from contextlib import AbstractContextManager
 
     from denubis_supervision.daemon import EphemeralSecretStore
 
@@ -62,11 +64,11 @@ class AgyCommandError(RuntimeError):
 
 @dataclass
 class AgyPendingToolCall:
-    """In-flight PreToolUse call for a bound agy supervisee."""
+    """In-flight PreToolUse call for an agy presence."""
 
     tool_call_id: str
     presence_id: str
-    edge_id: str
+    edge_id: str | None
     pane_id: str
     tool_name: str
     tool_args: dict[str, Any]
@@ -82,6 +84,7 @@ class AgyPendingToolCall:
     )
     answered: bool = False
     awaiting_dialog: bool = False
+    input_reserved: bool = False
     opened: float = field(default_factory=time.monotonic)
     cleared: threading.Event = field(default_factory=threading.Event)
 
@@ -115,46 +118,56 @@ class AgyPendingToolCall:
 
 
 class AgyApprovalCoordinator:
-    """Thread-safe tracker for open PreToolUse calls on bound agy supervisees."""
+    """Thread-safe tracker for agy PreToolUse calls."""
 
     def __init__(self) -> None:
         self._lock = threading.RLock()
         self._calls: dict[str, AgyPendingToolCall] = {}
-        self._native: dict[tuple[str, str | None], AgyPendingToolCall] = {}
+        self._native: dict[str, AgyPendingToolCall] = {}
+        self._human_occurrences: dict[str, tuple[str, str]] = {}
 
     def moved_on(
         self,
         presence_id: str,
         conversation_id: str | None = None,
         next_id: str | None = None,
-    ) -> None:
+    ) -> bool:
         """Clear native calls on Stop or a later tool in their conversation."""
+        changed = False
         with self._lock:
-            for key, call in list(self._native.items()):
+            for call in list(self._native.values()):
                 if call.presence_id != presence_id:
                     continue
                 if next_id is not None and (
                     call.conversation_id != conversation_id
                     or call.tool_call_id == next_id
+                    # Legacy bound force-asks can coexist when intake omits
+                    # their conversation. Only the worker's Stop relates them.
+                    or (
+                        conversation_id is None
+                        and call.edge_id is not None
+                        and call.forced
+                    )
                 ):
                     continue
-                del self._native[key]
-                if call.state == "open":
-                    call.state = "cleared"
-                    call.cleared.set()
+                self._close_call(call, "cleared")
+                changed = True
+        return changed
 
     def open_call(
         self,
         *,
         tool_call_id: str,
         presence_id: str,
-        edge_id: str,
+        edge_id: str | None,
         pane_id: str,
         tool_name: str,
         tool_args: Mapping[str, Any],
         effective_decision: str,
         conversation_id: str | None = None,
         covered: bool = False,
+        awaiting_dialog: bool | None = None,
+        escalated_to_human: bool = False,
         rewritten_args: Mapping[str, Any] | None = None,
         target_path: str | None = None,
         approver_output: dict[str, Any] | None = None,
@@ -168,7 +181,7 @@ class AgyApprovalCoordinator:
             tool_args=dict(tool_args),
             conversation_id=conversation_id,
             effective_decision=effective_decision,
-            rewritten_args=dict(rewritten_args) if rewritten_args else None,
+            rewritten_args=dict(rewritten_args) if rewritten_args is not None else None,
             target_path=target_path,
             approver_output=approver_output,
         )
@@ -178,6 +191,7 @@ class AgyApprovalCoordinator:
                 previous
                 and previous.state == "open"
                 and not previous.answered
+                and previous.presence_id == presence_id
                 and previous.edge_id == edge_id
                 and previous.conversation_id == conversation_id
                 and previous.tool_name == tool_name
@@ -187,15 +201,35 @@ class AgyApprovalCoordinator:
                 and previous.approver_output == entry.approver_output
             ):
                 return previous
-            if effective_decision == "ask" and not entry.forced:
-                entry.awaiting_dialog = covered
-                self._native[presence_id, conversation_id] = entry
+            if previous is not None and previous.state == "open":
+                self._close_call(previous, "cleared")
+            if effective_decision == "ask" and (not entry.forced or escalated_to_human):
+                self._native[entry.producer_key] = entry
+            entry.awaiting_dialog = (
+                covered and not entry.forced
+                if awaiting_dialog is None
+                else awaiting_dialog
+            )
             self._calls[tool_call_id] = entry
+            if escalated_to_human:
+                self.mark_escalated(tool_call_id)
         return entry
 
     def get(self, tool_call_id: str) -> AgyPendingToolCall | None:
         with self._lock:
             return self._calls.get(tool_call_id)
+
+    def human_occurrence(
+        self, producer_key: str
+    ) -> tuple[str, AgyPendingToolCall | None] | None:
+        """Resolve an escalated occurrence without redirecting to a reused ID."""
+        with self._lock:
+            owner = self._human_occurrences.get(producer_key)
+            if owner is None:
+                return None
+            presence_id, tool_call_id = owner
+            call = self._calls[tool_call_id]
+            return presence_id, call if call.producer_key == producer_key else None
 
     def clear_call(
         self,
@@ -207,9 +241,12 @@ class AgyApprovalCoordinator:
         with self._lock:
             if tool_call_id is not None:
                 entry = self._calls.get(tool_call_id)
-                if entry is not None and entry.state == "open":
-                    entry.state = "cleared"
-                    entry.cleared.set()
+                if (
+                    entry is not None
+                    and entry.state == "open"
+                    and (presence_id is None or entry.presence_id == presence_id)
+                ):
+                    self._close_call(entry, "cleared")
                     cleared_ids.append(entry.tool_call_id)
                 return cleared_ids
             for entry in self._calls.values():
@@ -217,10 +254,14 @@ class AgyApprovalCoordinator:
                     continue
                 if presence_id is not None and entry.presence_id != presence_id:
                     continue
-                entry.state = "cleared"
-                entry.cleared.set()
+                self._close_call(entry, "cleared")
                 cleared_ids.append(entry.tool_call_id)
         return cleared_ids
+
+    def _close_call(self, call: AgyPendingToolCall, state: str) -> None:
+        self._native.pop(call.producer_key, None)
+        call.state = state
+        call.cleared.set()
 
     def apply_to_current(
         self, call: AgyPendingToolCall, operation: Callable[[], None]
@@ -231,14 +272,30 @@ class AgyApprovalCoordinator:
             operation()
             return True
 
+    def send_to_current(
+        self, call: AgyPendingToolCall, send: Callable[[], None]
+    ) -> str:
+        """Claim input exactly once, keeping the occurrence current through send."""
+        with self._lock:
+            if self._calls.get(call.tool_call_id) is not call or call.state != "open":
+                return "already_settled"
+            if call.input_reserved:
+                return "reserved"
+            call.input_reserved = True
+            try:
+                send()
+            except InputGuardError:
+                call.input_reserved = False
+                raise
+            return "sent"
+
     def mark_settled(
         self, tool_call_id: str, expected: AgyPendingToolCall | None = None
     ) -> None:
         with self._lock:
             entry = self._calls.get(tool_call_id)
             if entry is not None and (expected is None or entry is expected):
-                entry.state = "settled"
-                entry.cleared.set()
+                self._close_call(entry, "settled")
 
     def mark_escalated(self, tool_call_id: str) -> bool:
         with self._lock:
@@ -246,6 +303,10 @@ class AgyApprovalCoordinator:
             if entry is None or entry.state != "open":
                 return False
             entry.escalated_to_human = True
+            self._human_occurrences[entry.producer_key] = (
+                entry.presence_id,
+                tool_call_id,
+            )
             return True
 
     def list_open(
@@ -255,14 +316,21 @@ class AgyApprovalCoordinator:
         presence_id: str | None = None,
         escalated_only: bool = False,
         include_key: bool = False,
+        include_unbound: bool = True,
     ) -> list[dict[str, Any]]:
         with self._lock:
             items = [
                 entry.to_summary()
                 | ({"agy_key": entry.producer_key} if include_key else {})
+                | (
+                    {"can_answer": not entry.input_reserved}
+                    if include_key and escalated_only
+                    else {}
+                )
                 for entry in self._calls.values()
                 if entry.state == "open"
                 and not entry.awaiting_dialog
+                and (include_unbound or entry.edge_id is not None)
                 and (edge_id is None or entry.edge_id == edge_id)
                 and (presence_id is None or entry.presence_id == presence_id)
                 and (not escalated_only or entry.escalated_to_human)
@@ -422,8 +490,11 @@ class AgyAdapter:
         presence_id = str(presence.get("presence_id", ""))
         ls_addr = presence.get("endpoint_addr")
         conv_id = presence.get("vendor_session_id")
-        csrf_token = self._secret_store.get(presence_id, "antigravity_csrf_token")
-        if not ls_addr or not conv_id or not csrf_token:
+        csrf_token = self._secret_store.get(presence_id, "antigravity_csrf_token") or ""
+        if not all(
+            isinstance(value, str) and value.strip() and "\x00" not in value
+            for value in (ls_addr, conv_id, csrf_token)
+        ):
             return AdapterResult(
                 ok=False,
                 status="refused",
@@ -569,7 +640,7 @@ class AgyAdapter:
 
     def recorded_requests(self, presence: dict[str, Any]) -> list[dict[str, Any]]:
         return self._approvals.list_open(
-            presence_id=presence["presence_id"], include_key=True
+            presence_id=presence["presence_id"], include_key=True, include_unbound=False
         )
 
     def pending_approvals(self, presence: dict[str, Any]) -> AdapterResult:
@@ -578,7 +649,11 @@ class AgyAdapter:
         return AdapterResult(
             ok=True,
             status="ok",
-            payload={"pending": self._approvals.list_open(presence_id=presence_id)},
+            payload={
+                "pending": self._approvals.list_open(
+                    presence_id=presence_id, include_unbound=False
+                )
+            },
         )
 
     def send(
@@ -592,6 +667,37 @@ class AgyAdapter:
         """Deliver a bounded dispatch via multi-LS agentapi send-message."""
         title = f"supervision:{mandate}:{dispatch_id}"
         return self._send_agentapi_message(presence, title=title, content=prompt_text)
+
+    def send_voice_message(
+        self, presence: dict[str, Any], *, content: str
+    ) -> AdapterResult:
+        """Send once. Neither CLI output nor exceptions may cross the socket."""
+        failure = AdapterResult(
+            ok=False,
+            status="error",
+            error_code=ErrorCode.SERVICE_UNAVAILABLE.value,
+            message="Antigravity voice message delivery could not be confirmed",
+        )
+        try:
+            result = self._send_agentapi_message(
+                presence, title="human:voice", content=content
+            )
+        except Exception:
+            # The runner sees the target environment and may echo secrets.
+            return failure
+        if not result.ok:
+            return failure
+        output = result.payload["response"]
+        response = output.get("response")
+        if output.get("error") or not isinstance(response, dict):
+            return failure
+        receipt = response.get("sendMessage")
+        if (
+            not isinstance(receipt, dict)
+            or receipt.get("recipientId") != result.payload["conversation_id"]
+        ):
+            return failure
+        return AdapterResult(ok=True, status="confirmed")
 
     def wake(self, presence: dict[str, Any], *, pointer: str) -> AdapterResult:
         """Deliver a fixed wake pointer via multi-LS agentapi send-message."""
@@ -768,7 +874,7 @@ class AgyAdapter:
                 message=f"no open agy PreToolUse tool_call_id: {lookup_id}",
             )
         if call.presence_id != presence.get("presence_id") or (
-            human_override and not call.escalated_to_human
+            human_override and (not call.escalated_to_human or call.awaiting_dialog)
         ):
             return AdapterResult(
                 ok=False,
@@ -777,12 +883,7 @@ class AgyAdapter:
                 message="agy approval no longer matches its active presence",
             )
         if not human_override:
-            mandate_err = _validate_approval_mandate(
-                approval_mandate,
-                target_path=call.target_path,
-                edge_id=call.edge_id,
-                now=datetime.now(UTC),
-            )
+            mandate_err = self._validate_call_mandate(call, approval_mandate)
             if mandate_err is not None:
                 return mandate_err
         pane_id = call.pane_id or str(presence.get("tmux_pane") or "")
@@ -795,6 +896,65 @@ class AgyAdapter:
             )
         return call, pane_id
 
+    @staticmethod
+    def _validate_call_mandate(
+        call: AgyPendingToolCall, approval_mandate: Mapping[str, Any] | None
+    ) -> AdapterResult | None:
+        if call.edge_id is None:
+            return AdapterResult(
+                ok=False,
+                status="refused",
+                error_code=ErrorCode.MANDATE_VIOLATION.value,
+                message="unbound agy approval requires a human answer",
+            )
+        return _validate_approval_mandate(
+            approval_mandate,
+            target_path=call.target_path,
+            edge_id=call.edge_id,
+            now=datetime.now(UTC),
+        )
+
+    def _send_approval(
+        self, call: AgyPendingToolCall, pane_id: str, decision: str
+    ) -> AdapterResult | None:
+        try:
+            status = self._approvals.send_to_current(
+                call, lambda: self._send_guarded_decision(pane_id, decision)
+            )
+        except InputGuardError as exc:
+            return AdapterResult(
+                ok=False,
+                status="refused",
+                error_code=ErrorCode.REFUSED.value,
+                message=str(exc),
+            )
+        except (OSError, TmuxError) as exc:
+            return AdapterResult(
+                ok=False,
+                status="uncertain",
+                error_code=ErrorCode.SERVICE_UNAVAILABLE.value,
+                message=f"cannot confirm agy input: {exc}",
+            )
+        if status == "already_settled":
+            return self._closed_approval()
+        if status == "reserved":
+            return AdapterResult(
+                ok=False,
+                status="refused",
+                error_code=ErrorCode.REFUSED.value,
+                message="agy approval already has an input attempt",
+            )
+        return None
+
+    @staticmethod
+    def _closed_approval() -> AdapterResult:
+        return AdapterResult(
+            ok=False,
+            status="already_settled",
+            error_code=ErrorCode.REFUSED.value,
+            message="agy approval occurrence was replaced or cleared",
+        )
+
     def approve(
         self,
         presence: dict[str, Any],
@@ -805,35 +965,41 @@ class AgyAdapter:
         approval_mandate: Mapping[str, Any] | None = None,
         human_override: bool = False,
         expected_call: AgyPendingToolCall | None = None,
+        input_context: AbstractContextManager[None] | None = None,
+        on_approval_change: Callable[[], None] | None = None,
     ) -> AdapterResult:
         """Execute single-action agy decision via atomic 6-field input_guard."""
-        validated = self._validate_open_call(
-            presence,
-            request_id=request_id,
-            decision=decision,
-            vendor_request_id=vendor_request_id,
-            approval_mandate=approval_mandate,
-            human_override=human_override,
-        )
-        if isinstance(validated, AdapterResult):
-            return validated
-        call, pane_id = validated
-        try:
-            if expected_call is not None and call is not expected_call:
-                raise InputGuardError("agy approval occurrence was replaced")
-            if not self._approvals.apply_to_current(
-                call,
-                lambda: self._send_guarded_decision(pane_id, decision),
+        with input_context if input_context is not None else nullcontext():
+            if expected_call is not None and (
+                self._approvals.get(expected_call.tool_call_id) is not expected_call
+                or expected_call.state != "open"
             ):
-                raise InputGuardError("agy approval occurrence was replaced or cleared")
-        except InputGuardError as exc:
-            return AdapterResult(
-                ok=False,
-                status="refused",
-                error_code=ErrorCode.REFUSED.value,
-                message=str(exc),
+                return self._closed_approval()
+            validated = self._validate_open_call(
+                presence,
+                request_id=request_id,
+                decision=decision,
+                vendor_request_id=vendor_request_id,
+                approval_mandate=approval_mandate,
+                human_override=human_override,
             )
-        if not self._confirm_settlement(call, decision=decision):
+            if isinstance(validated, AdapterResult):
+                return validated
+            call, pane_id = validated
+            if expected_call is not None and call is not expected_call:
+                return self._closed_approval()
+            send_error = self._send_approval(call, pane_id, decision)
+        if on_approval_change is not None and (
+            send_error is None or send_error.status == "uncertain"
+        ):
+            on_approval_change()
+        if send_error is not None:
+            return send_error
+        try:
+            confirmed = self._confirm_settlement(call, decision=decision)
+        except OSError, TmuxError:
+            confirmed = False
+        if not confirmed:
             return AdapterResult(
                 ok=False,
                 status="uncertain",
@@ -843,6 +1009,8 @@ class AgyAdapter:
                 ),
             )
         self._approvals.mark_settled(call.tool_call_id, call)
+        if on_approval_change is not None:
+            on_approval_change()
         return AdapterResult(
             ok=True,
             status="confirmed",

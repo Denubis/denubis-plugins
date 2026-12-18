@@ -92,7 +92,13 @@ class SupervisionClient:
         read_timeout = self.io_timeout if io_timeout is None else io_timeout
         response_limit = (
             MAX_LARGE_RESPONSE_BYTES
-            if method in {"tail_edge", "inspect_edge", "record_approval"}
+            if method
+            in {
+                "tail_edge",
+                "inspect_edge",
+                "record_approval",
+                "read_presence_replies",
+            }
             else MAX_RESPONSE_BYTES
         )
         try:

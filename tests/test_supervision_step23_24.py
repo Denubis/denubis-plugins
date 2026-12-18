@@ -9,9 +9,12 @@ import sys
 import threading
 import time
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from pathlib import Path
 from typing import Any
 
+import pytest
+from denubis_supervision.adapters import agy_input_guard
 from denubis_supervision.adapters.agy import AgyAdapter, AgyApprovalCoordinator
 from denubis_supervision.adapters.agy_input_guard import (
     InputGuardError,
@@ -517,6 +520,81 @@ def test_agy_input_guard_bridge_43_col_and_refusals(tmp_path: Path) -> None:
         raise AssertionError("expected InputGuardError when fg process changed")
     except InputGuardError as exc:
         assert "foreground process changed" in str(exc)
+
+
+@pytest.mark.parametrize(
+    ("refused", "expected"), [(True, "refused"), (False, "uncertain")]
+)
+def test_agy_input_guard_distinguishes_dispatch_uncertainty(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    refused: bool,
+    expected: str,
+) -> None:
+    fake_proc = _mock_proc_root(tmp_path)
+    attempts: list[tuple[str, ...]] = []
+    effects: list[str] = []
+
+    def run(
+        command: tuple[str, ...], **_kwargs: Any
+    ) -> subprocess.CompletedProcess[str]:
+        if command[1] == "capture-pane":
+            return subprocess.CompletedProcess(command, 0, "1. Yes\n2. No", "")
+        if command[1] == "display-message":
+            return subprocess.CompletedProcess(
+                command, 0, "$1\t@1\t%42\t4000\tagy\t0\n", ""
+            )
+        assert command[1] == "if-shell"
+        attempts.append(command)
+        if refused:
+            return subprocess.CompletedProcess(
+                command,
+                0,
+                "source process changed or synchronize-panes enabled; input refused\n",
+                "",
+            )
+        effects.append(command[6])
+        return subprocess.CompletedProcess(command, -15, "", "")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    foreground_identity = agy_input_guard.foreground_identity
+
+    def inspect_fake_proc(pane_pid: int, *, proc_root: Path) -> tuple[int, int] | None:
+        assert proc_root == Path("/proc")
+        return foreground_identity(pane_pid, proc_root=fake_proc)
+
+    monkeypatch.setattr(
+        agy_input_guard,
+        "foreground_identity",
+        inspect_fake_proc,
+    )
+    approvals = AgyApprovalCoordinator()
+    adapter = AgyAdapter(
+        secret_store=EphemeralSecretStore(),
+        approval_coordinator=approvals,
+    )
+    call = approvals.open_call(
+        tool_call_id="call",
+        presence_id="presence",
+        edge_id=None,
+        pane_id="%42",
+        tool_name="write_file",
+        tool_args={"Path": "/repo/example"},
+        effective_decision="ask",
+        escalated_to_human=True,
+    )
+    answer = partial(
+        adapter.approve,
+        {"presence_id": "presence"},
+        request_id="call",
+        decision="accept",
+        human_override=True,
+        expected_call=call,
+    )
+    assert answer().status == expected
+    assert answer().status == "refused"
+    assert len(attempts) == (2 if refused else 1)
+    assert len(effects) == (0 if refused else 1)
 
 
 def test_agy_input_guard_recognizes_native_command_confirmation() -> None:

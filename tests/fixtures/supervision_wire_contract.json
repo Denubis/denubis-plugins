@@ -1424,12 +1424,15 @@
           "doctor",
           "grant_approval_mandate",
           "human_answer_agy_approval",
+          "human_answer_approval",
           "inspect_edge",
           "interrupt_edge",
+          "list_human_approvals",
           "list_pending_agy_approvals",
           "list_workers",
           "new_session",
           "ping",
+          "read_presence_replies",
           "reconcile_live_panes",
           "record_approval",
           "record_return",
@@ -1441,12 +1444,14 @@
           "review_pass",
           "review_result",
           "review_return",
+          "send_presence_message",
           "settle_dispatch",
           "start_supervisor",
           "status",
           "steer_edge",
           "tail_edge",
-          "wait_event"
+          "wait_event",
+          "wait_presence_event"
         ]
       },
       {
@@ -1726,6 +1731,29 @@
           "required": true
         }
       ],
+      "human_answer_approval": [
+        {
+          "name": "decision",
+          "required": true
+        },
+        {
+          "name": "harness",
+          "required": true
+        },
+        {
+          "name": "presence_id",
+          "required": true
+        },
+        {
+          "default": null,
+          "name": "reason",
+          "required": false
+        },
+        {
+          "name": "request_id",
+          "required": true
+        }
+      ],
       "inspect_edge": [
         {
           "name": "edge_id",
@@ -1748,6 +1776,13 @@
           "required": true
         }
       ],
+      "list_human_approvals": [
+        {
+          "default": null,
+          "name": "presence_id",
+          "required": false
+        }
+      ],
       "list_pending_agy_approvals": [
         {
           "default": null,
@@ -1757,6 +1792,11 @@
         {
           "default": false,
           "name": "escalated_only",
+          "required": false
+        },
+        {
+          "default": false,
+          "name": "include_unbound",
           "required": false
         },
         {
@@ -1787,6 +1827,22 @@
         }
       ],
       "ping": [],
+      "read_presence_replies": [
+        {
+          "default": null,
+          "name": "after_step_index",
+          "required": false
+        },
+        {
+          "default": 10,
+          "name": "limit",
+          "required": false
+        },
+        {
+          "name": "presence_id",
+          "required": true
+        }
+      ],
       "reconcile_live_panes": [],
       "record_approval": [
         {
@@ -2209,6 +2265,16 @@
           "required": false
         }
       ],
+      "send_presence_message": [
+        {
+          "name": "content",
+          "required": true
+        },
+        {
+          "name": "presence_id",
+          "required": true
+        }
+      ],
       "settle_dispatch": [
         {
           "name": "delivery_state",
@@ -2354,6 +2420,28 @@
         },
         {
           "default": 300.0,
+          "name": "timeout",
+          "required": false
+        }
+      ],
+      "wait_presence_event": [
+        {
+          "default": null,
+          "name": "after_event_id",
+          "required": false
+        },
+        {
+          "default": null,
+          "name": "approval_fingerprint",
+          "required": false
+        },
+        {
+          "default": null,
+          "name": "presence_id",
+          "required": false
+        },
+        {
+          "default": 25.0,
           "name": "timeout",
           "required": false
         }
