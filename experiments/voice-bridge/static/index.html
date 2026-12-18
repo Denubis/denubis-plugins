@@ -1,0 +1,365 @@
+<!doctype html>
+<html lang="en-AU">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Park Voice Bridge</title>
+  <style>
+    body {
+      margin: 0;
+      min-height: 100dvh;
+      display: grid;
+      place-items: center;
+      background: #141d1a;
+      color: #edf4ef;
+      font: 1rem system-ui, sans-serif;
+    }
+    main {
+      width: min(22rem, calc(100% - 3rem));
+      display: grid;
+      gap: 1.25rem;
+      text-align: center;
+    }
+    #status::before {
+      content: "";
+      display: inline-block;
+      width: .65rem;
+      height: .65rem;
+      margin-inline-end: .5rem;
+      border-radius: 50%;
+      background: #f1c47a;
+    }
+    #status[data-state="connected"]::before { background: #92d8a8; }
+    #status[data-state="hub_offline"]::before,
+    #status[data-state="relay_stopped"]::before { background: #ff9a90; }
+    button {
+      min-height: 6rem;
+      border: 2px solid transparent;
+      border-radius: 1.25rem;
+      background: #b7edc7;
+      color: #142a1d;
+      font: 650 1.75rem system-ui, sans-serif;
+      touch-action: manipulation;
+    }
+    button[data-live="true"] {
+      border-color: #b7edc7;
+      background: #263b30;
+      color: #edf4ef;
+    }
+    button:focus-visible { outline: 3px solid #edf4ef; outline-offset: 4px; }
+    button:disabled { opacity: .65; }
+  </style>
+</head>
+<body>
+  <main>
+    <div id="status" role="status" data-state="reconnecting">reconnecting</div>
+    <button id="talk" type="button">Talk</button>
+  </main>
+
+  <script id="audio-worklets" type="text/plain">
+    const CAPTURE_RATE = 16000;
+    const CAPTURE_FRAME_SAMPLES = CAPTURE_RATE / 50;
+    const PLAYBACK_RATE = 24000;
+
+    class CaptureProcessor extends AudioWorkletProcessor {
+      constructor() {
+        super();
+        this.generation = null;
+        this.frame = new DataView(new ArrayBuffer(CAPTURE_FRAME_SAMPLES * 2));
+        this.frameLength = 0;
+        this.ticks = 0;
+        this.sum = 0;
+        this.port.onmessage = ({data}) => {
+          this.generation = data;
+          this.frameLength = 0;
+          this.ticks = 0;
+          this.sum = 0;
+        };
+      }
+
+      writeSample(sample) {
+        const clipped = Math.max(-1, Math.min(1, sample));
+        const pcm = Math.round(clipped * (clipped < 0 ? 32768 : 32767));
+        this.frame.setInt16(this.frameLength * 2, pcm, true);
+        this.frameLength += 1;
+        if (this.frameLength === CAPTURE_FRAME_SAMPLES) {
+          const buffer = this.frame.buffer;
+          this.port.postMessage({generation: this.generation, buffer}, [buffer]);
+          this.frame = new DataView(new ArrayBuffer(CAPTURE_FRAME_SAMPLES * 2));
+          this.frameLength = 0;
+        }
+      }
+
+      process(inputs) {
+        const input = inputs[0][0];
+        if (this.generation === null || !input) return true;
+        // Split each input sample's duration across the output windows it overlaps.
+        for (const sample of input) {
+          let remaining = CAPTURE_RATE;
+          while (remaining > 0) {
+            const ticks = Math.min(remaining, sampleRate - this.ticks);
+            this.sum += sample * ticks;
+            this.ticks += ticks;
+            remaining -= ticks;
+            if (this.ticks === sampleRate) {
+              this.writeSample(this.sum / sampleRate);
+              this.ticks = 0;
+              this.sum = 0;
+            }
+          }
+        }
+        // The node's output stays silent. Its port is the only capture output.
+        return true;
+      }
+    }
+
+    class PlaybackProcessor extends AudioWorkletProcessor {
+      constructor() {
+        super();
+        this.samples = new Float32Array(PLAYBACK_RATE);
+        this.flush();
+        this.port.onmessage = ({data}) => {
+          if (data === "flush") {
+            this.flush();
+          } else {
+            this.enqueue(data);
+          }
+        };
+      }
+
+      flush() {
+        this.read = 0;
+        this.length = 0;
+        this.phase = 0;
+      }
+
+      enqueue(buffer) {
+        const pcm = new DataView(buffer);
+        const needed = this.length + Math.floor(pcm.byteLength / 2);
+        if (needed > this.samples.length) this.grow(needed);
+        const capacity = this.samples.length;
+        for (let offset = 0; offset + 1 < pcm.byteLength; offset += 2) {
+          const write = (this.read + this.length) % capacity;
+          this.samples[write] = pcm.getInt16(offset, true) / 32768;
+          this.length += 1;
+        }
+      }
+
+      grow(needed) {
+        const previous = this.samples;
+        const grown = new Float32Array(Math.max(previous.length * 2, needed));
+        const first = Math.min(this.length, previous.length - this.read);
+        grown.set(previous.subarray(this.read, this.read + first));
+        grown.set(previous.subarray(0, this.length - first), first);
+        this.samples = grown;
+        this.read = 0;
+      }
+
+      process(_inputs, outputs) {
+        const output = outputs[0][0];
+        const capacity = this.samples.length;
+        for (let index = 0; index < output.length && this.length > 0; index += 1) {
+          const current = this.samples[this.read];
+          const next = this.length > 1 ? this.samples[(this.read + 1) % capacity] : current;
+          output[index] = current + (next - current) * (this.phase / sampleRate);
+          this.phase += PLAYBACK_RATE;
+          const consumed = Math.floor(this.phase / sampleRate);
+          if (consumed >= this.length) {
+            this.flush();
+          } else {
+            this.read = (this.read + consumed) % capacity;
+            this.length -= consumed;
+            this.phase %= sampleRate;
+          }
+        }
+        return true;
+      }
+    }
+
+    registerProcessor("capture-pcm", CaptureProcessor);
+    registerProcessor("playback-pcm", PlaybackProcessor);
+  </script>
+
+  <script type="module">
+    const status = document.getElementById("status");
+    const talk = document.getElementById("talk");
+    const labels = new Map([
+      ["connected", "connected"],
+      ["reconnecting", "reconnecting"],
+      ["hub_offline", "hub offline"],
+      ["relay_stopped", "relay stopped"],
+    ]);
+    const reconnectStart = 1000;
+    const reconnectLimit = 10000;
+    const superseded = 4001;
+    const relayStopped = 4002;
+    let audio = null;
+    let socket = null;
+    let retryTimer = null;
+    let retryDelay = reconnectStart;
+    let muted = true;
+    let captureGeneration = 0;
+
+    function setStatus(state) {
+      const label = labels.get(state);
+      if (label && status.dataset.state !== state) {
+        status.dataset.state = state;
+        status.textContent = label;
+      }
+    }
+
+    function updateCapture() {
+      captureGeneration += 1;
+      const canSend = !muted && socket?.readyState === WebSocket.OPEN;
+      audio?.capture?.port.postMessage(canSend ? captureGeneration : null);
+    }
+
+    function setMuted(value) {
+      muted = value;
+      talk.textContent = muted ? "Talk" : "Mute";
+      talk.dataset.live = String(!muted);
+      updateCapture();
+    }
+
+    function sendCapture({data: {generation, buffer}}) {
+      if (!muted && generation === captureGeneration && socket?.readyState === WebSocket.OPEN) {
+        socket.send(buffer);
+      }
+    }
+
+    function receive(data) {
+      if (data instanceof ArrayBuffer) {
+        audio.playback.port.postMessage(data, [data]);
+        return;
+      }
+      let message;
+      try {
+        message = JSON.parse(data);
+      } catch {
+        return;
+      }
+      if (message?.type === "barge_in") audio.playback.port.postMessage("flush");
+      if (message?.type === "status") setStatus(message.state);
+    }
+
+    function connect() {
+      const url = new URL("/ws", location.href);
+      url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+      const connection = new WebSocket(url);
+      socket = connection;
+      connection.binaryType = "arraybuffer";
+      connection.addEventListener("open", () => {
+        if (socket !== connection) return;
+        retryDelay = reconnectStart;
+        updateCapture();
+      });
+      connection.addEventListener("message", ({data}) => {
+        if (socket === connection) receive(data);
+      });
+      connection.addEventListener("close", ({code}) => {
+        if (socket !== connection) return;
+        socket = null;
+        updateCapture();
+        audio.playback.port.postMessage("flush");
+        if (code === superseded) {
+          stop();
+          return;
+        }
+        if (code === relayStopped) {
+          stop("relay_stopped");
+          return;
+        }
+        setStatus("reconnecting");
+        retryTimer = setTimeout(() => {
+          retryTimer = null;
+          connect();
+        }, retryDelay);
+        retryDelay = Math.min(retryDelay * 2, reconnectLimit);
+      });
+    }
+
+    async function loadWorklets(context) {
+      const source = document.getElementById("audio-worklets").textContent;
+      const url = URL.createObjectURL(new Blob([source], {type: "text/javascript"}));
+      try {
+        await context.audioWorklet.addModule(url);
+      } finally {
+        URL.revokeObjectURL(url);
+      }
+    }
+
+    function stopTracks(stream) {
+      for (const track of stream.getTracks()) track.stop();
+    }
+
+    function stop(state = "reconnecting") {
+      clearTimeout(retryTimer);
+      retryTimer = null;
+      retryDelay = reconnectStart;
+      const connection = socket;
+      socket = null;
+      connection?.close();
+      const graph = audio;
+      audio = null;
+      setMuted(true);
+      setStatus(state);
+      talk.disabled = false;
+      if (!graph) return;
+      if (graph.stream) stopTracks(graph.stream);
+      graph.capture?.port.close();
+      graph.playback?.port.close();
+      graph.context?.close().catch(console.error);
+    }
+
+    async function acquireMicrophone(graph) {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {echoCancellation: true, noiseSuppression: true, autoGainControl: true},
+      });
+      if (audio === graph) graph.stream = stream;
+      else stopTracks(stream);
+    }
+
+    async function startAudio(graph) {
+      const context = new AudioContext();
+      graph.context = context;
+      await Promise.all([context.resume(), acquireMicrophone(graph), loadWorklets(context)]);
+      if (audio !== graph) return;
+      graph.playback = new AudioWorkletNode(context, "playback-pcm", {
+        numberOfInputs: 0, outputChannelCount: [1],
+      });
+      graph.playback.connect(context.destination);
+      graph.capture = new AudioWorkletNode(context, "capture-pcm", {
+        channelCount: 1, channelCountMode: "explicit", outputChannelCount: [1],
+      });
+      graph.capture.port.onmessage = sendCapture;
+      context.createMediaStreamSource(graph.stream).connect(graph.capture);
+      graph.capture.connect(context.destination);
+      talk.disabled = false;
+      setMuted(false);
+      connect();
+    }
+
+    talk.addEventListener("click", async () => {
+      if (talk.disabled) return;
+      if (audio) {
+        setMuted(!muted);
+        if (!muted) audio.context.resume().catch(console.error);
+        return;
+      }
+      talk.disabled = true;
+      const graph = {};
+      audio = graph;
+      try {
+        await startAudio(graph);
+      } catch (error) {
+        if (audio === graph) {
+          console.error(error);
+          stop();
+        }
+      }
+    });
+    window.addEventListener("pagehide", () => stop());
+  </script>
+</body>
+</html>

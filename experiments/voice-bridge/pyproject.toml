@@ -1,0 +1,30 @@
+[project]
+name = "voice-bridge"
+version = "0.1.0"
+description = "Phone audio relay for supervised sessions"
+requires-python = ">=3.14"
+dependencies = ["aiohttp", "google-genai", "denubis-supervision"]
+
+[project.scripts]
+voice-bridge = "voice_bridge.__main__:main"
+
+[tool.uv.sources]
+denubis-supervision = { workspace = true }
+
+[dependency-groups]
+dev = ["pytest>=8.0"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/voice_bridge"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"static/index.html" = "voice_bridge/static/index.html"
+
+# ADR 0032: the root pyproject.toml (../../pyproject.toml) governs this package.
+# No local [tool.ruff], [tool.ty], [tool.complexipy] or [tool.vulture] tables.
+# Ruff and ty discover the root settings. scripts/lint.sh runs ty with
+# --all-packages and the root paths for complexipy and vulture include us.
