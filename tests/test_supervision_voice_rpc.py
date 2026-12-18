@@ -1517,7 +1517,7 @@ def test_codex_voice_handles_cannot_cross_workers_with_same_vendor_id(
             ]
 
 
-def test_presence_messages_report_stop_cursor_and_delivered_voice(agy_voice):
+def test_presence_messages_report_stop_cursor_and_typed_text_only(agy_voice):
     target = {"presence_id": agy_voice.presence_id}
     stop = agy_voice.rpc(
         "record_event", **target, kind="stop", producer_key="agy:stop:old"
@@ -1525,16 +1525,30 @@ def test_presence_messages_report_stop_cursor_and_delivered_voice(agy_voice):
     _write_transcript(
         agy_voice.transcript_path(),
         {
+            "step_index": 0,
+            "source": "USER_EXPLICIT",
+            "type": "USER_INPUT",
+            "content": "<USER_REQUEST>\nHello\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\n"
+            "The current local time is: 2026-12-18T12:22:43+11:00.\n"
+            "</ADDITIONAL_METADATA>",
+        },
+        # agy records a human:voice delivery as a system message, untitled.
+        {
             "step_index": 1,
+            "source": "SYSTEM",
             "type": "SYSTEM_MESSAGE",
-            "content": "<SYSTEM_MESSAGE>[Message] timestamp=123 sender=human "
-            "priority=1 content=Hello</SYSTEM_MESSAGE>",
+            "content": "The following is a <SYSTEM_MESSAGE> not actually sent by "
+            "the user. It is provided by the system as important information to "
+            "pay attention to.\n\n<SYSTEM_MESSAGE>\n[Message] "
+            "timestamp=2026-12-18T01:23:33Z sender=system "
+            "priority=MESSAGE_PRIORITY_HIGH content=Hello again\n</SYSTEM_MESSAGE>",
         },
     )
     page = agy_voice.rpc("read_presence_replies", **target)
     assert page["latest_event_id"] == stop["event_id"]
+    assert page["latest_step_index"] == 1
     assert page["messages"] == [
-        {"step_index": 1, "role": "user", "created_at": None, "content": "Hello"}
+        {"step_index": 0, "role": "user", "created_at": None, "content": "Hello"}
     ]
     assert page["replies"] == []
 

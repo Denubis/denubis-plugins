@@ -40,6 +40,87 @@ def _planner(step_index: int, **fields: Any) -> dict[str, Any]:
     )
 
 
+def _typed(step_index: int, text: str, created_at: str) -> dict[str, Any]:
+    """A request typed into the agy pane, as agy records it."""
+    return {
+        "step_index": step_index,
+        "source": "USER_EXPLICIT",
+        "type": "USER_INPUT",
+        "created_at": created_at,
+        "content": f"<USER_REQUEST>\n{text}\n</USER_REQUEST>\n"
+        "<ADDITIONAL_METADATA>\n"
+        "The current local time is: 2026-12-18T15:31:31+11:00.\n"
+        "</ADDITIONAL_METADATA>",
+    }
+
+
+def _delivery(
+    step_index: int, sender: str, body: str, priority: str = "MESSAGE_PRIORITY_HIGH"
+) -> dict[str, Any]:
+    """A message agy delivered into the conversation, as agy records it."""
+    return {
+        "step_index": step_index,
+        "source": "SYSTEM",
+        "type": "SYSTEM_MESSAGE",
+        "created_at": "2026-12-18T04:21:51Z",
+        "content": "The following is a <SYSTEM_MESSAGE> not actually sent by the "
+        "user. It is provided by the system as important information to pay "
+        "attention to.\n\n<SYSTEM_MESSAGE>\n[Message] "
+        f"timestamp=2026-12-18T04:21:44Z sender={sender} priority={priority} "
+        f"content={body}\n</SYSTEM_MESSAGE>",
+    }
+
+
+_PARENT = "9c0e1a2b-3c4d-4e5f-8a6b-7c8d9e0f1a2b"
+_WAKE = (
+    "[supervision] event=01a27e15-b040-7789-a31f-13b87823114a "
+    "edge=01a27e13-76d7-7539-9917-86836fc8e6b6 kind={kind} "
+    "turn=01a27e13-bb2d-7170-a18c-b85344c51efe"
+)
+# One example of each [Message] delivery observed in local agy transcripts.
+# agy records the human:voice title nowhere in the transcript, so a voice
+# delivery has the same sender and envelope as a supervisor's own dispatch.
+_DELIVERIES = {
+    "supervision-wake-permission-request": (
+        "system",
+        _WAKE.format(kind="permission_request"),
+    ),
+    "supervision-wake-stop": ("system", _WAKE.format(kind="stop")),
+    "task-finished": (
+        f"{_CONVERSATION}/task-6635",
+        f'Task id "{_CONVERSATION}/task-6635" finished with result:\n'
+        "Duration: 7s\nCommand exited with code 0.\n\nCommand output:\n"
+        '{"ok": true, "request_id": "01a28762-523a-7152-b424-819d6581e00d"}',
+    ),
+    "parent-agent-message": (
+        _PARENT,
+        "Run an independent read-only falsification review of the worktree.\n"
+        "Do NOT edit any files.",
+    ),
+    "subagent-idle": (
+        "system",
+        "Subagent 232a8762-4a63-4b52-8d8f-16da25a976cb has gone idle. This was "
+        "the subagent's most recent response: Peer review report delivered to "
+        f"parent agent `{_CONVERSATION}`. Ready for any follow-up.",
+    ),
+    "supervisor-dispatch": (
+        "system",
+        "Reply with the word matrix immediately followed by 1fc8600c. Use no tools.",
+    ),
+    "human-voice-delivery": (
+        "system",
+        "Reply with ONLY the exact token PROBE_TITLE_962ffb49 and nothing else. "
+        "Do not call any tools.",
+    ),
+    "notice": (
+        "system",
+        "[Notice] All your subagents and background tasks have been stopped due "
+        "to server restart.",
+        "MESSAGE_PRIORITY_LOW",
+    ),
+}
+
+
 @pytest.mark.parametrize(
     "paging",
     [
@@ -353,7 +434,46 @@ def test_invalid_final_record_without_newline_is_not_a_partial_write(
     assert isinstance(error.value.__cause__, json.JSONDecodeError)
 
 
-def test_messages_isolate_user_and_voice_text_and_page_independently(
+@pytest.mark.parametrize("delivery", _DELIVERIES.values(), ids=_DELIVERIES.keys())
+def test_delivered_messages_are_not_conversation_messages(
+    tmp_path: Path, delivery: tuple[str, ...]
+) -> None:
+    _write(
+        _logs(tmp_path) / "transcript_full.jsonl",
+        _typed(4, "Show me the last few messages.", "2026-12-18T04:20:00Z"),
+        _planner(5, created_at="2026-12-18T04:20:30Z", content="Here they are."),
+        _delivery(6, *delivery),
+    )
+
+    assert read_transcript(_CONVERSATION, brain_root=tmp_path) == {
+        "latest_step_index": 6,
+        "truncated": False,
+        "replies": [
+            {
+                "step_index": 5,
+                "created_at": "2026-12-18T04:20:30Z",
+                "content": "Here they are.",
+            }
+        ],
+        "messages": [
+            {
+                "step_index": 4,
+                "role": "user",
+                "created_at": "2026-12-18T04:20:00Z",
+                "content": "Show me the last few messages.",
+            },
+            {
+                "step_index": 5,
+                "role": "assistant",
+                "created_at": "2026-12-18T04:20:30Z",
+                "content": "Here they are.",
+            },
+        ],
+        "pending_questions": [],
+    }
+
+
+def test_messages_keep_typed_text_and_replies_and_page_independently(
     tmp_path: Path,
 ) -> None:
     def step(index, kind, text):
@@ -381,23 +501,13 @@ def test_messages_isolate_user_and_voice_text_and_page_independently(
             "SYSTEM_MESSAGE",
             "<SYSTEM_MESSAGE>internal content=secret</SYSTEM_MESSAGE>",
         ),
-        step(
-            4,
-            "SYSTEM_MESSAGE",
-            "<SYSTEM_MESSAGE>\n[Message] timestamp=123 sender=human "
-            "priority=1 content= Second\nline\n</SYSTEM_MESSAGE>metadata",
-        )
-        | {"created_at": "time"},
-        step(
-            5,
-            "SYSTEM_MESSAGE",
-            "[Message] timestamp=123 sender=human "
-            "priority=1 content=  </SYSTEM_MESSAGE>",
-        ),
+        _delivery(4, *_DELIVERIES["human-voice-delivery"]),
+        _delivery(5, *_DELIVERIES["supervision-wake-permission-request"]),
         _planner(6, content="  ", tool_calls=[{"name": "run_command"}]),
         step(7, "GENERIC", "tool output") | {"source": "MODEL"},
         step(9, "PLANNER_RESPONSE", "other source"),
         _planner(10, tool_calls=[{"name": "run_command"}]),
+        _typed(11, " Second\nline ", "time"),
     )
 
     def page(**kwargs):
@@ -407,13 +517,13 @@ def test_messages_isolate_user_and_voice_text_and_page_independently(
     assert messages == [
         {"step_index": 0, "role": "user", "created_at": None, "content": "plain text"},
         {"step_index": 1, "role": "user", "created_at": None, "content": "first\nline"},
+        {"step_index": 8, "role": "assistant", "created_at": None, "content": "Answer"},
         {
-            "step_index": 4,
+            "step_index": 11,
             "role": "user",
             "created_at": "time",
             "content": "Second\nline",
         },
-        {"step_index": 8, "role": "assistant", "created_at": None, "content": "Answer"},
     ]
     assert page(limit=2) == messages[2:]
     assert page(after_step_index=0, limit=2) == messages[1:3]

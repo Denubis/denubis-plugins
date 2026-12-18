@@ -117,14 +117,6 @@ def _message(step: dict[str, Any]) -> dict[str, Any] | None:
         case "USER_INPUT":
             _, tag, body = content.partition("<USER_REQUEST>")
             content = (body.partition("</USER_REQUEST>")[0] if tag else content).strip()
-        case "SYSTEM_MESSAGE":
-            envelope = content.partition("</SYSTEM_MESSAGE>")[0]
-            delivery = re.search(
-                r"(?:^|<SYSTEM_MESSAGE>)\s*\[Message\]\s+[^\n]*?\bcontent=", envelope
-            )
-            if not delivery:
-                return None
-            content = envelope[delivery.end() :].strip()
         case _:
             return None
     if not content:
