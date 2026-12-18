@@ -21,6 +21,7 @@ from collections.abc import Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
+from uuid import uuid4
 
 from denubis_supervision.adapters.base import (
     AdapterResult,
@@ -1208,7 +1209,7 @@ def _request_thread(request: Mapping[str, Any]) -> Any:
     return params.get("threadId") if isinstance(params, Mapping) else None
 
 
-type _PendingView = Literal["offer", "inspect", "details"]
+type _PendingView = Literal["offer", "inspect", "details", "human"]
 
 
 def _pending_entry(
@@ -1218,11 +1219,12 @@ def _pending_entry(
     bound: str,
     changes: Sequence[Any],
     view: _PendingView,
+    visible: bool = True,
 ) -> dict[str, Any]:
     """Show one held request as the supervisor sees it."""
     entry = (
         _listing_request(request, changes)
-        if view == "details"
+        if view in ("details", "human")
         else _format_pending_approval(request)
     )
     thread = _request_thread(request)
@@ -1237,6 +1239,16 @@ def _pending_entry(
         entry["target_paths"] = targets or "unavailable"
         if view == "inspect":
             entry["changes"] = changes
+    if view == "human":
+        entry["occurrence"] = request["occurrence"]
+        entry["can_answer"] = (
+            visible
+            and belongs
+            and not request["uncertain"]
+            and request.get("method") in _APPROVAL_METHODS
+        )
+    if not visible:
+        entry["not_visible"] = _NOT_VISIBLE
     return entry
 
 
@@ -1297,6 +1309,9 @@ def _event_from_server_message(
 
 _OFFER_HISTORY = 1024
 
+type _RequestKey = tuple[str, int | str]
+type _RequestReplay = tuple[tuple[Any, ...], str, bool]
+
 
 def _offer_identity(row: Mapping[str, Any]) -> tuple[Any, ...]:
     return (
@@ -1304,6 +1319,58 @@ def _offer_identity(row: Mapping[str, Any]) -> tuple[Any, ...]:
         row["request_id"],
         row.get("item_id"),
         row.get("turn_id"),
+    )
+
+
+def _human_approval_entry(
+    presence_id: str, edge_id: str, row: Mapping[str, Any]
+) -> dict[str, Any]:
+    method = row["method"]
+    summary = {
+        _COMMAND_METHOD: "Command execution",
+        _FILE_CHANGE_METHOD: "File change",
+        _USER_INPUT_METHOD: "User input",
+    }.get(method)
+    target = row.get("command")
+    if method == _FILE_CHANGE_METHOD:
+        paths = row.get("target_paths")
+        target = ", ".join(paths) if isinstance(paths, list) else None
+    return {
+        "request_id": json.dumps(
+            [presence_id, edge_id, row["request_id"], row["occurrence"]],
+            separators=(",", ":"),
+        ),
+        "edge_id": edge_id,
+        "tool_name": method,
+        "summary": summary,
+        "command_or_path": target,
+        "approver_reason": row.get("reason"),
+        "age_seconds": row["age_seconds"],
+        "can_answer": row["can_answer"],
+    }
+
+
+def _watched_approval_error(
+    exc: CodexRpcError | OSError, *, human_override: bool = True
+) -> AdapterResult:
+    if not human_override:
+        return AdapterResult(
+            ok=False,
+            status="refused",
+            error_code=ErrorCode.REFUSED.value,
+            message=str(exc),
+        )
+    status = exc.status if isinstance(exc, CodexRpcError) else "disconnected"
+    if status == "already_settled":
+        return AdapterResult(ok=False, status=status, message=str(exc))
+    transport = status not in {"refused", "escalated"}
+    return AdapterResult(
+        ok=False,
+        status=status,
+        error_code=(
+            ErrorCode.SERVICE_UNAVAILABLE if transport else ErrorCode.REFUSED
+        ).value,
+        message=str(exc),
     )
 
 
@@ -1316,12 +1383,14 @@ class CodexSocketWatcher:
         thread_id: str,
         *,
         on_event: Callable[[dict[str, Any]], None] | None = None,
+        on_approval_change: Callable[[], None] | None = None,
         rpc_timeout: float = 15.0,
         frame_timeout: float = _WATCH_FRAME_TIMEOUT,
     ) -> None:
         self.socket_path = str(socket_path)
         self.thread_id = thread_id
         self._on_event = on_event
+        self._on_approval_change = on_approval_change
         self._rpc_timeout = rpc_timeout
         self._frame_timeout = frame_timeout
         self._lock = threading.Lock()
@@ -1343,9 +1412,16 @@ class CodexSocketWatcher:
         self._unseen: dict[tuple[str, int | str], dict[str, Any]] = {}
         # Keep only identifiers across gaps in the worker's replay. Eviction
         # means unknown, never answered. Neither cache holds commands or edits.
-        self._replaying: dict[tuple[str, int | str], tuple[Any, ...]] = {}
+        self._replaying: dict[_RequestKey, _RequestReplay] = {}
         self._ended: deque[tuple[Any, ...]] = deque(maxlen=_OFFER_HISTORY)
+        self._ended_approvals: deque[tuple[_RequestKey, str]] = deque(
+            maxlen=_OFFER_HISTORY
+        )
         self._thread: threading.Thread | None = None
+
+    def _notify_approval_change(self, changed: bool = True) -> None:
+        if changed and self._on_approval_change is not None:
+            self._on_approval_change()
 
     def set_event_callback(self, cb: Callable[[dict[str, Any]], None] | None) -> None:
         """Update the asynchronous event callback."""
@@ -1400,16 +1476,16 @@ class CodexSocketWatcher:
         self._client = None
         with self._state_lock:
             self._subscribed = False
+            changed = bool(self._pending)
             for key, req in self._pending.items():
                 if _request_thread(req) not in (None, self.thread_id):
                     self._unseen[key] = req
                 else:
-                    self._replaying[key] = _offer_identity(
-                        _format_pending_approval(req)
-                    )
+                    self._replaying[key] = self._replay_record(req)
                     if len(self._replaying) > _OFFER_HISTORY:
                         del self._replaying[next(iter(self._replaying))]
             self._pending.clear()
+        self._notify_approval_change(changed)
 
     def is_subscribed(self, thread_id: object) -> bool:
         with self._state_lock:
@@ -1423,12 +1499,15 @@ class CodexSocketWatcher:
                 return False
             if thread_id and thread_id != self.thread_id:
                 with self._state_lock:
+                    changed = bool(self._pending or self._unseen)
                     self.thread_id = thread_id
                     self._subscribed = False
                     self._pending.clear()
                     self._unseen.clear()
                     self._replaying.clear()
                     self._ended.clear()
+                    self._ended_approvals.clear()
+                self._notify_approval_change(changed)
             if self._client is None:
                 return False
             if self._subscribed:
@@ -1454,7 +1533,9 @@ class CodexSocketWatcher:
             raise
         with self._state_lock:
             self._lineage.remember(resumed.get("thread"))
+            changed = bool(self._pending) and not self._subscribed
             self._subscribed = True
+        self._notify_approval_change(changed)
         events: list[dict[str, Any]] = []
         for msg in self._client.events[before:]:
             ev = self._process_message_locked(msg)
@@ -1490,6 +1571,7 @@ class CodexSocketWatcher:
             thread = _read_thread(client, str(link))
             with self._state_lock:
                 self._lineage.record(str(link), thread)
+            self._notify_approval_change()
             for msg in client.events[before:]:
                 if (ev := self._process_message_locked(msg)) is not None:
                     events.append(ev)
@@ -1504,16 +1586,47 @@ class CodexSocketWatcher:
         with self._state_lock:
             return self._lineage.belongs(thread_id, bound) is True
 
+    @staticmethod
+    def _replay_record(req: Mapping[str, Any]) -> _RequestReplay:
+        return (
+            _offer_identity(_format_pending_approval(req)),
+            req["occurrence"],
+            bool(req.get("uncertain")),
+        )
+
+    def _record_request(self, msg: dict[str, Any]) -> None:
+        changes = self._file_changes_seen(msg)
+        key = _id_key(msg["id"])
+        identity = _offer_identity(_format_pending_approval(msg))
+        with self._state_lock:
+            previous = self._pending.get(key)
+            unseen = self._unseen.pop(key, None)
+            replay = self._replaying.pop(key, None)
+            earlier = previous or unseen
+            if earlier is not None:
+                replay = self._replay_record(earlier)
+            same_live_request = (
+                previous is not None
+                and previous.get("method") == msg.get("method")
+                and previous.get("params") == msg.get("params")
+            )
+            replaced = previous is not None and not same_live_request
+            if replay is not None and (replaced or replay[0] != identity):
+                self._ended_approvals.append((key, replay[1]))
+            occurrence = previous["occurrence"] if same_live_request else uuid4().hex
+            self._pending[key] = dict(
+                msg,
+                observed=time.monotonic(),
+                changes=changes,
+                occurrence=occurrence,
+                uncertain=bool(replay and replay[0] == identity and replay[2]),
+            )
+        self._notify_approval_change()
+
     def _process_message_locked(self, msg: dict[str, Any]) -> dict[str, Any] | None:
         method = msg.get("method")
         if "id" in msg and isinstance(method, str):
-            changes = self._file_changes_seen(msg)
-            with self._state_lock:
-                self._replaying.pop(_id_key(msg["id"]), None)
-                self._unseen.pop(_id_key(msg["id"]), None)
-                self._pending[_id_key(msg["id"])] = dict(
-                    msg, observed=time.monotonic(), changes=changes
-                )
+            self._record_request(msg)
             return self._request_event(msg)
         params = msg.get("params", {})
         if method == "serverRequest/resolved":
@@ -1521,10 +1634,15 @@ class CodexSocketWatcher:
                 req_id = params.get("requestId")
                 if type(req_id) in (int, str):
                     with self._state_lock:
-                        self._finish_request(_id_key(req_id), params.get("threadId"))
+                        changed = self._finish_request(
+                            _id_key(req_id), params.get("threadId")
+                        )
+                    self._notify_approval_change(changed)
         elif method == "thread/started" and isinstance(params, Mapping):
             with self._state_lock:
                 self._lineage.remember(params.get("thread"))
+                changed = bool(self._pending or self._unseen)
+            self._notify_approval_change(changed)
         elif method in _FILE_CHANGE_ITEM_EVENTS:
             self._update_file_changes(msg)
         event = _event_from_server_message(msg, self.socket_path, self.thread_id)
@@ -1532,25 +1650,25 @@ class CodexSocketWatcher:
             self._note_stop(event)
         return event
 
-    def _finish_request(
-        self, key: tuple[str, int | str], thread: str | None = None
-    ) -> None:
+    def _finish_request(self, key: _RequestKey, thread: str | None = None) -> bool:
         req = self._pending.get(key) or self._unseen.get(key)
-        identity = (
-            _offer_identity(_format_pending_approval(req))
-            if req
-            else self._replaying.get(key)
-        )
-        if not identity or (thread and thread != (identity[0] or self.thread_id)):
-            return
+        replay = self._replay_record(req) if req else self._replaying.get(key)
+        if replay is None:
+            return False
+        identity, occurrence, _ = replay
+        if thread and thread != (identity[0] or self.thread_id):
+            return False
         self._pending.pop(key, None)
         self._unseen.pop(key, None)
         self._replaying.pop(key, None)
         self._ended.append(identity)
+        self._ended_approvals.append((key, occurrence))
+        return True
 
     def _note_stop(self, event: dict[str, Any]) -> None:
         """Name a stop's parent; the worker's own turn ending retires hidden rows."""
         payload = event["payload"]
+        changed = False
         with self._state_lock:
             thread, turn = event["thread_id"], event["vendor_turn_id"]
             for key, req in [*self._pending.items(), *self._unseen.items()]:
@@ -1560,16 +1678,17 @@ class CodexSocketWatcher:
                     and _request_thread(req) == thread
                     and params.get("turn_id") == turn
                 ):
-                    self._finish_request(key)
-            for key, identity in list(self._replaying.items()):
+                    changed |= self._finish_request(key)
+            for key, (identity, _, _) in list(self._replaying.items()):
                 if (
                     turn
                     and (identity[0] or self.thread_id) == thread
                     and identity[3] == turn
                 ):
-                    self._finish_request(key)
+                    changed |= self._finish_request(key)
             if not payload["parent_thread_id"]:
                 payload["parent_thread_id"] = self._lineage.parent(payload["thread_id"])
+        self._notify_approval_change(changed)
 
     def _file_changes_seen(self, request: Mapping[str, Any]) -> list[Any]:
         if request.get("method") != _FILE_CHANGE_METHOD or self._client is None:
@@ -1578,6 +1697,7 @@ class CodexSocketWatcher:
 
     def _update_file_changes(self, event: Mapping[str, Any]) -> None:
         # Shown paths follow the item; approval rechecks the socket's own record.
+        changed = False
         with self._state_lock:
             for req in self._pending.values():
                 identity = (
@@ -1586,8 +1706,10 @@ class CodexSocketWatcher:
                     else None
                 )
                 changes = _matching_file_change(event, identity) if identity else None
-                if changes is not None:
+                if changes is not None and changes != req["changes"]:
                     req["changes"] = changes
+                    changed = True
+        self._notify_approval_change(changed)
 
     def _emit_events(self, events: Sequence[dict[str, Any]]) -> None:
         cb = self._on_event
@@ -1668,8 +1790,14 @@ class CodexSocketWatcher:
         """
         target = thread_id or self.thread_id
         with self._state_lock:
+            if view == "human" and target != self.thread_id:
+                return []
             held = [
-                (req, self._lineage.belongs(_request_thread(req), target), visible)
+                (
+                    dict(req),
+                    self._lineage.belongs(_request_thread(req), target),
+                    visible and (view != "human" or self._subscribed),
+                )
                 for requests, visible in (
                     (self._pending, True),
                     (self._unseen if unseen else {}, False),
@@ -1679,22 +1807,30 @@ class CodexSocketWatcher:
             ]
         entries = []
         for req, belongs, visible in held:
-            if belongs is None:
+            if belongs is None and view != "human":
                 continue
-            entry = _pending_entry(
-                req,
-                belongs=belongs,
-                bound=target,
-                changes=req.get("changes", []),
-                view=view,
+            entries.append(
+                _pending_entry(
+                    req,
+                    belongs=bool(belongs),
+                    bound=target,
+                    changes=req.get("changes", []),
+                    view=view,
+                    visible=visible,
+                )
             )
-            entries.append(entry if visible else dict(entry, not_visible=_NOT_VISIBLE))
         return entries
 
-    def is_unseen(self, request_id: str | int) -> bool:
-        """True when a reconnect hid this request from the daemon."""
+    def unavailable_approval(self, request_id: str | int) -> str | None:
+        """Keep the direct approval path from bypassing a reconnect's guard."""
         with self._state_lock:
-            return _id_key(request_id) in self._unseen
+            key = _id_key(request_id)
+            if key in self._unseen:
+                return _NOT_VISIBLE
+            replay = self._replaying.get(key)
+            if replay is not None and replay[2]:
+                return "previous approval response was not confirmed"
+            return None
 
     def get_pending(self, request_id: str | int) -> dict[str, Any] | None:
         """Return the raw pending serverRequest matching `request_id`, if present."""
@@ -1702,6 +1838,36 @@ class CodexSocketWatcher:
         with self._state_lock:
             req = self._pending.get(key)
             return dict(req) if req is not None else None
+
+    def answerable_request(
+        self, key: _RequestKey, bound: str, occurrence: str | None
+    ) -> dict[str, Any]:
+        """Read the occurrence that can still be answered on this subscription."""
+        with self._state_lock:
+            if bound != self.thread_id:
+                raise CodexRpcError("refused", "approval belongs to another worker")
+            if occurrence is not None and (key, occurrence) in self._ended_approvals:
+                raise CodexRpcError("already_settled", "approval is already closed")
+            if key in self._unseen:
+                raise CodexRpcError("refused", _NOT_VISIBLE)
+            if not self._subscribed:
+                raise CodexRpcError("disconnected", "approval watcher is disconnected")
+            pending = self._pending.get(key)
+            if pending is None or (
+                occurrence is not None and occurrence != pending["occurrence"]
+            ):
+                raise CodexRpcError(
+                    "refused", "approval occurrence is no longer visible"
+                )
+            if pending["uncertain"]:
+                raise CodexRpcError(
+                    "uncertain", "previous approval response was not confirmed"
+                )
+            if self._lineage.belongs(_request_thread(pending), bound) is not True:
+                raise CodexRpcError(
+                    "refused", "approval thread ownership is unverified"
+                )
+            return dict(pending)
 
     def file_change_context(self, params: Mapping[str, Any]) -> list[Any]:
         """Correlate changes observed on the pending request's subscribed socket."""
@@ -1718,35 +1884,42 @@ class CodexSocketWatcher:
         decision: str,
         *,
         timeout: float = 15.0,
+        bound: str | None = None,
+        occurrence: str | None = None,
+        capture_followup: bool = True,
     ) -> dict[str, Any]:
         """Answer a pending approval on the persistent socket and await resolution."""
         emitted: list[dict[str, Any]] = []
-        target_id = request_id
-        key = _id_key(target_id)
-        with self._lock:
-            if self._client is None:
-                raise CodexRpcError("disconnected", "watcher socket is not connected")
-            with self._state_lock:
-                pending = self._pending.get(key)
-            if pending is None:
-                raise CodexRpcError("refused", "approval request_id is not pending")
-            params = pending.get("params", {})
-            raw_tid = (
-                params.get("threadId")
-                if isinstance(params, Mapping)
-                else self.thread_id
-            )
-            thread_id = str(raw_tid)
-            deadline = time.monotonic() + timeout
-            self._client.wire.deadline = deadline
-            self._client.wire.send_json(
-                {"id": pending["id"], "result": {"decision": decision}}
-            )
-            self._wait_resolved_locked(self._client, thread_id, key, emitted)
-            post_msg = self._capture_post_approval_locked(
-                self._client, thread_id, deadline, emitted
-            )
-        self._emit_events(emitted)
+        key = _id_key(request_id)
+        try:
+            with self._lock:
+                worker = bound or self.thread_id
+                pending = self.answerable_request(key, worker, occurrence)
+                client = self._client
+                if client is None:
+                    raise CodexRpcError(
+                        "disconnected", "watcher socket is not connected"
+                    )
+                thread_id = str(_request_thread(pending))
+                deadline = time.monotonic() + timeout
+                client.wire.deadline = deadline
+                self._approval_barrier(client, thread_id, emitted)
+                self.answerable_request(key, worker, pending["occurrence"])
+                self._send_watched_approval(
+                    client,
+                    thread_id,
+                    key,
+                    pending["occurrence"],
+                    decision=decision,
+                    emitted=emitted,
+                )
+                post_msg = (
+                    self._post_watched_approval(client, thread_id, deadline, emitted)
+                    if capture_followup
+                    else None
+                )
+        finally:
+            self._emit_events(emitted)
         return {
             "vendor_request_id": pending["id"],
             "thread_id": thread_id,
@@ -1754,15 +1927,75 @@ class CodexSocketWatcher:
             "post_approval_message": post_msg,
         }
 
+    def _approval_barrier(
+        self, client: CodexRpcClient, thread_id: str, emitted: list[dict[str, Any]]
+    ) -> None:
+        # Process native resolution already queued on the owning connection.
+        before = len(client.events)
+        try:
+            try:
+                client.call("thread/read", {"threadId": thread_id})
+            finally:
+                for msg in client.events[before:]:
+                    if (ev := self._process_message_locked(msg)) is not None:
+                        emitted.append(ev)
+        except CodexRpcError, OSError:
+            self._disconnect_locked()
+            raise
+
+    def _send_watched_approval(
+        self,
+        client: CodexRpcClient,
+        thread_id: str,
+        key: _RequestKey,
+        occurrence: str,
+        *,
+        decision: str,
+        emitted: list[dict[str, Any]],
+    ) -> None:
+        try:
+            client.wire.send_json({"id": key[1], "result": {"decision": decision}})
+            self._wait_resolved_locked(client, thread_id, key, occurrence, emitted)
+        except (CodexRpcError, OSError) as exc:
+            with self._state_lock:
+                pending = self._pending.get(key)
+                if pending is not None and pending["occurrence"] == occurrence:
+                    pending["uncertain"] = True
+            self._disconnect_locked()
+            raise CodexRpcError(
+                "uncertain", f"approval response was not confirmed: {exc}"
+            ) from exc
+
+    def _post_watched_approval(
+        self,
+        client: CodexRpcClient,
+        thread_id: str,
+        deadline: float,
+        emitted: list[dict[str, Any]],
+    ) -> str | None:
+        try:
+            return self._capture_post_approval_locked(
+                client, thread_id, deadline, emitted
+            )
+        except (CodexRpcError, OSError) as exc:
+            self._disconnect_locked()
+            _LOG.debug(
+                "Codex approval confirmed before post-approval transport ended: %s", exc
+            )
+            return None
+
     def _wait_resolved_locked(
         self,
         client: CodexRpcClient,
         thread_id: str,
-        key: tuple[str, int | str],
+        key: _RequestKey,
+        occurrence: str,
         emitted: list[dict[str, Any]],
     ) -> None:
         while True:
             msg = client.wire.recv_json()
+            with self._state_lock:
+                pending = self._pending.get(key)
             if "method" in msg:
                 client.ingest(msg)
             ev = self._process_message_locked(msg)
@@ -1777,7 +2010,9 @@ class CodexSocketWatcher:
                 and type(req_id) in (int, str)
                 and _id_key(req_id) == key
             ):
-                return
+                if pending is not None and pending["occurrence"] == occurrence:
+                    return
+                raise CodexRpcError("refused", "approval changed before confirmation")
 
     def _capture_post_approval_locked(
         self,
@@ -1832,6 +2067,7 @@ class CodexAdapter:
         runtime_dir: Path | None = None,
         server_launcher: Callable[[Path], Any] | None = None,
         on_event: Callable[[dict[str, Any]], None] | None = None,
+        on_approval_change: Callable[[], None] | None = None,
         watcher_frame_timeout: float = _WATCH_FRAME_TIMEOUT,
         process_owner: ProcessOwner | None = None,
         server_start_timeout: float = 10.0,
@@ -1844,6 +2080,7 @@ class CodexAdapter:
         self._runtime_dir = runtime_dir or _default_runtime_dir()
         self._server_launcher = server_launcher
         self._on_event = on_event
+        self._on_approval_change = on_approval_change
         self._watcher_frame_timeout = watcher_frame_timeout
         self._watchers: dict[str, CodexSocketWatcher] = {}
         self._server_procs: dict[str, OwnedProcess] = {}
@@ -1864,6 +2101,15 @@ class CodexAdapter:
             watchers = list(self._watchers.values())
         for watcher in watchers:
             watcher.set_event_callback(cb)
+
+    def set_approval_change_callback(self, cb: Callable[[], None] | None) -> None:
+        """Attach the service's approval snapshot notification callback."""
+        self._on_approval_change = cb
+
+    def _notify_approval_change(self) -> None:
+        cb = self._on_approval_change
+        if cb is not None:
+            cb()
 
     def _get_live_watcher(self, endpoint: str) -> CodexSocketWatcher | None:
         with self._watchers_lock:
@@ -2017,6 +2263,7 @@ class CodexAdapter:
                     endpoint,
                     thread_id,
                     on_event=self._on_event,
+                    on_approval_change=self._notify_approval_change,
                     rpc_timeout=self._rpc_timeout,
                     frame_timeout=self._watcher_frame_timeout,
                 )
@@ -2365,15 +2612,93 @@ class CodexAdapter:
     def pending_for_listing(self, presence: dict[str, Any]) -> AdapterResult:
         return self.pending_approvals(presence, details=True)
 
-    def recorded_requests(self, presence: dict[str, Any]) -> list[dict[str, Any]]:
+    def recorded_requests(
+        self, presence: dict[str, Any], *, human: bool = False
+    ) -> list[dict[str, Any]]:
         # The reader holds its transport lock during recv. Pending state has
         # its own lock and is retired by serverRequest/resolved or disconnect.
         endpoint = presence.get("endpoint_addr")
         watcher = self._get_live_watcher(endpoint) if endpoint else None
         return (
-            watcher.list_pending(presence.get("vendor_session_id"), view="details")
+            watcher.list_pending(
+                presence.get("vendor_session_id"), view="human" if human else "details"
+            )
             if watcher
             else []
+        )
+
+    def human_approval_requests(
+        self,
+        presence: dict[str, Any],
+        *,
+        edge_id: str | Callable[[dict[str, Any]], str | None],
+    ) -> list[dict[str, Any]]:
+        """Project the bound worker's recorded requests without using its socket."""
+        if not presence.get("vendor_session_id"):
+            return []
+        projected = []
+        for row in self.recorded_requests(presence, human=True):
+            owner = edge_id(row) if callable(edge_id) else edge_id
+            if isinstance(owner, str):
+                projected.append(
+                    _human_approval_entry(presence["presence_id"], owner, row)
+                )
+        return projected
+
+    def human_answer_approval(
+        self,
+        presence: dict[str, Any],
+        *,
+        edge_id: str | set[str],
+        request_id: str,
+        decision: str,
+        resolve_edge: Callable[[dict[str, Any]], str | None] | None = None,
+    ) -> AdapterResult:
+        """Answer exactly the worker, binding and occurrence in a human handle."""
+        try:
+            handle = json.loads(request_id)
+        except json.JSONDecodeError:
+            handle = None
+        edges = {edge_id} if isinstance(edge_id, str) else edge_id
+        if (
+            not isinstance(handle, list)
+            or len(handle) != 4
+            or handle[0] != presence["presence_id"]
+            or not isinstance(handle[1], str)
+            or handle[1] not in edges
+            or type(handle[2]) not in (int, str)
+            or not isinstance(handle[3], str)
+            or not handle[3]
+        ):
+            return AdapterResult(
+                ok=False,
+                status="refused",
+                error_code=ErrorCode.REFUSED.value,
+                message="invalid approval handle for this worker and binding",
+            )
+        if resolve_edge is not None:
+            row = next(
+                (
+                    row
+                    for row in self.recorded_requests(presence, human=True)
+                    if row["occurrence"] == handle[3]
+                ),
+                None,
+            )
+            if row is not None and resolve_edge(row) != handle[1]:
+                return AdapterResult(
+                    ok=False,
+                    status="refused",
+                    error_code=ErrorCode.REFUSED.value,
+                    message="approval belongs to another binding",
+                )
+        return self.approve(
+            presence,
+            request_id=request_id,
+            decision=decision,
+            vendor_request_id=json.dumps(handle[2]),
+            human_override=True,
+            occurrence=handle[3],
         )
 
     def pending_approvals(
@@ -2863,6 +3188,8 @@ class CodexAdapter:
         decision: str,
         vendor_request_id: str | None = None,
         approval_mandate: Mapping[str, Any] | None = None,
+        human_override: bool = False,
+        occurrence: str | None = None,
     ) -> AdapterResult:
         """Answer one exact pending approval with single-action accept or decline."""
         if decision not in _ALLOWED_APPROVAL_DECISIONS:
@@ -2874,21 +3201,26 @@ class CodexAdapter:
                     f"standing or unsupported approval decision refused: {decision!r}"
                 ),
             )
-        mandate = approval_mandate or presence.get("approval_mandate")
-        valid, reason = _validate_approval_mandate(mandate)
-        if not valid or not isinstance(mandate, Mapping):
-            return AdapterResult(
-                ok=False,
-                status="refused",
-                error_code=ErrorCode.MANDATE_VIOLATION.value,
-                message=reason or "invalid approval_mandate",
-            )
+        cwd_root = ""
+        if not human_override:
+            mandate = approval_mandate or presence.get("approval_mandate")
+            valid, reason = _validate_approval_mandate(mandate)
+            if not valid or not isinstance(mandate, Mapping):
+                return AdapterResult(
+                    ok=False,
+                    status="refused",
+                    error_code=ErrorCode.MANDATE_VIOLATION.value,
+                    message=reason or "invalid approval_mandate",
+                )
+            cwd_root = str(mandate["cwd_root"])
         return self._execute_approval(
             presence,
             request_id=request_id,
             decision=decision,
             vendor_request_id=vendor_request_id,
-            cwd_root=str(mandate["cwd_root"]),
+            cwd_root=cwd_root,
+            human_override=human_override,
+            occurrence=occurrence,
         )
 
     def _validate_pending_approval(
@@ -2900,6 +3232,7 @@ class CodexAdapter:
         decision: str,
         cwd_root: str,
         changes: Sequence[Any] = (),
+        human_override: bool = False,
     ) -> AdapterResult | None:
         if pending is None:
             return AdapterResult(
@@ -2918,7 +3251,14 @@ class CodexAdapter:
                 message="item/tool/requestUserInput must be escalated to human",
                 payload={"escalate_to_human": True, "request_id": request_id},
             )
-        if decision == "accept":
+        if human_override and pending.get("method") not in _APPROVAL_METHODS:
+            return AdapterResult(
+                ok=False,
+                status="refused",
+                error_code=ErrorCode.REFUSED.value,
+                message="request is not a supported command or file approval",
+            )
+        if decision == "accept" and not human_override:
             refusal = _check_affirmable(pending, cwd_root, changes=changes)
             if refusal is not None:
                 return AdapterResult(
@@ -2938,21 +3278,32 @@ class CodexAdapter:
         target_id: int | str,
         decision: str,
         cwd_root: str,
+        human_override: bool,
+        occurrence: str | None,
     ) -> AdapterResult | None:
-        pending = watcher.get_pending(target_id)
+        try:
+            pending = (
+                watcher.answerable_request(_id_key(target_id), thread_id, occurrence)
+                if human_override
+                else watcher.get_pending(target_id)
+            )
+        except CodexRpcError as exc:
+            return _watched_approval_error(exc)
         if pending is None:
-            if watcher.is_unseen(target_id):
+            if unavailable := watcher.unavailable_approval(target_id):
                 return AdapterResult(
                     ok=False,
                     status="refused",
                     error_code=ErrorCode.REFUSED.value,
-                    message=_NOT_VISIBLE,
+                    message=unavailable,
                     payload={"request_id": request_id},
                 )
             return None
         changes = (
             watcher.file_change_context(pending["params"])
-            if decision == "accept" and pending.get("method") == _FILE_CHANGE_METHOD
+            if not human_override
+            and decision == "accept"
+            and pending.get("method") == _FILE_CHANGE_METHOD
             else []
         )
         rejection = self._validate_pending_approval(
@@ -2962,20 +3313,21 @@ class CodexAdapter:
             decision=decision,
             cwd_root=cwd_root,
             changes=changes,
+            human_override=human_override,
         )
         if rejection is not None:
             return rejection
         try:
             resolved = watcher.respond_approval(
-                target_id, decision, timeout=self._post_approval_timeout
+                target_id,
+                decision,
+                timeout=self._post_approval_timeout,
+                bound=thread_id,
+                occurrence=pending["occurrence"],
+                capture_followup=not human_override,
             )
-        except CodexRpcError as exc:
-            return AdapterResult(
-                ok=False,
-                status="refused",
-                error_code=ErrorCode.REFUSED.value,
-                message=str(exc),
-            )
+        except (CodexRpcError, OSError) as exc:
+            return _watched_approval_error(exc, human_override=human_override)
         return AdapterResult(
             ok=True,
             status="resolved",
@@ -2996,6 +3348,8 @@ class CodexAdapter:
         decision: str,
         vendor_request_id: str | None,
         cwd_root: str,
+        human_override: bool,
+        occurrence: str | None,
     ) -> AdapterResult:
         try:
             endpoint, thread_id = self._endpoint_and_thread(presence)
@@ -3018,9 +3372,37 @@ class CodexAdapter:
                 target_id=target_id,
                 decision=decision,
                 cwd_root=cwd_root,
+                human_override=human_override,
+                occurrence=occurrence,
             )
             if watcher_res is not None:
                 return watcher_res
+        if human_override:
+            return AdapterResult(
+                ok=False,
+                status="unavailable",
+                error_code=ErrorCode.SERVICE_UNAVAILABLE.value,
+                message="approval watcher is unavailable",
+            )
+        return self._approve_on_new_connection(
+            endpoint,
+            thread_id=thread_id,
+            request_id=request_id,
+            target_id=target_id,
+            decision=decision,
+            cwd_root=cwd_root,
+        )
+
+    def _approve_on_new_connection(
+        self,
+        endpoint: str,
+        *,
+        thread_id: str,
+        request_id: str,
+        target_id: str | int,
+        decision: str,
+        cwd_root: str,
+    ) -> AdapterResult:
         try:
             sock, client = self._connect(endpoint)
         except (CodexAdapterError, CodexRpcError, OSError) as exc:

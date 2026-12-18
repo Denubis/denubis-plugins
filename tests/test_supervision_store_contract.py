@@ -13,13 +13,14 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from threading import Barrier, Event
 from typing import TYPE_CHECKING, Any
+from unittest.mock import MagicMock
 
 import pytest
 from denubis_supervision import schema
 from denubis_supervision.adapters.base import AdapterResult
 from denubis_supervision.adapters.claude import ClaudeAdapter, HeldPermissionCoordinator
 from denubis_supervision.mcp_server import SupervisionMCPServer
-from denubis_supervision.protocol import ErrorCode, Request
+from denubis_supervision.protocol import ErrorCode, ProtocolError, Request
 from denubis_supervision.service import (
     InMemoryStore,
     PostgresStore,
@@ -426,6 +427,167 @@ def test_edge_event_listing_is_newest_first(
 def test_zero_event_limit_returns_nothing(store: SupervisionStore, edge: dict) -> None:
     store.create_event_or_get(_event(edge, "worker-complete"))
     assert store.list_events_for_edge(edge["edge_id"], limit=0) == []
+
+
+def test_presence_event_listing_uses_timestamp_and_id(
+    store: SupervisionStore, edge: dict
+) -> None:
+    presence = edge["supervisee_presence_id"]
+    events = (
+        (4, "silent", "stop", LATER),
+        (3, "second", "error", LATER),
+        (2, "first", "stop", LATER),
+        (6, "cursor", "completion", EARLIER),
+        (5, "before", "error", EARLIER),
+    )
+    for number, key, kind, received_at in events:
+        event_id = str(uuid.UUID(int=number))
+        store.create_event_or_get(
+            dict(
+                _event(edge, key),
+                event_id=event_id,
+                edge_id=edge["edge_id"] if key == "second" else None,
+                kind=kind,
+                received_at=received_at,
+                wake_suppressed=key in {"cursor", "silent"},
+            )
+        )
+        if isinstance(store, PostgresStore):
+            store._execute(
+                store._q("UPDATE {s}.events SET received_at = %s WHERE event_id = %s"),
+                (received_at, event_id),
+            )
+    store.create_event_or_get(
+        dict(
+            _event(edge, "foreign"),
+            kind="stop",
+            edge_id=None,
+            presence_id=edge["supervisor_presence_id"],
+        )
+    )
+
+    baseline = store.list_events_for_presence(presence, limit=1)
+    assert [row["producer_key"] for row in baseline] == ["second"]
+    assert [
+        row["producer_key"]
+        for row in store.list_events_for_presence(presence, wake_only=False)
+    ] == ["silent", "second", "first", "cursor", "before"]
+    subsequent = store.list_events_for_presence(
+        presence,
+        kinds=("stop", "error"),
+        after_event_id=str(uuid.UUID(int=6)),
+    )
+    assert [row["producer_key"] for row in subsequent] == ["first", "second"]
+    assert (
+        store.list_events_for_presence(
+            presence,
+            kinds=("stop", "error"),
+            after_event_id=str(uuid.UUID(int=6)),
+            limit=1,
+        )
+        == subsequent[:1]
+    )
+    assert (
+        store.list_events_for_presence(
+            presence, after_event_id=subsequent[0]["event_id"]
+        )
+        == subsequent[1:]
+    )
+    bound_event = store.get_event(baseline[0]["event_id"])
+    assert bound_event is not None and bound_event["delivered_to_supervisor_at"] is None
+
+
+@pytest.mark.parametrize("cursor", ["missing", "foreign", "malformed"])
+def test_presence_event_listing_rejects_unknown_cursor(
+    store: SupervisionStore, edge: dict, cursor: str
+) -> None:
+    foreign, _ = store.create_event_or_get(
+        dict(_event(edge, "other"), presence_id=edge["supervisor_presence_id"])
+    )
+    event_id = {
+        "missing": str(uuid.uuid7()),
+        "foreign": foreign["event_id"],
+        "malformed": "not-an-event-id",
+    }[cursor]
+    with pytest.raises(ProtocolError) as error:
+        store.list_events_for_presence(
+            edge["supervisee_presence_id"], after_event_id=event_id, kinds=()
+        )
+    assert error.value.code == ErrorCode.NOT_FOUND
+
+
+@pytest.mark.parametrize(
+    ("with_cursor", "oldest_first"), [(True, False), (False, False), (False, True)]
+)
+def test_postgres_presence_event_listing_sql(
+    monkeypatch: pytest.MonkeyPatch, with_cursor: bool, oldest_first: bool
+) -> None:
+    store = PostgresStore("dbname=unused", schema_name="scratch")
+    conn = MagicMock()
+    cursor = conn.__enter__.return_value.cursor.return_value.__enter__.return_value
+    monkeypatch.setattr(store, "_connect", lambda: conn)
+    presence = str(uuid.uuid7())
+    event_id = uuid.uuid7()
+    received_at = datetime.fromisoformat(EARLIER)
+    cursor.fetchone.return_value = {"received_at": received_at}
+    cursor.fetchall.return_value = [{"event_id": event_id, "received_at": received_at}]
+
+    rows = store.list_events_for_presence(
+        presence,
+        kinds=("stop", "error"),
+        after_event_id=str(event_id) if with_cursor else None,
+        wake_only=with_cursor,
+        oldest_first=oldest_first,
+        limit=1,
+    )
+
+    assert rows == [{"event_id": str(event_id), "received_at": EARLIER}]
+    queries = cursor.execute.call_args_list
+    if with_cursor:
+        first_query, first_params = queries[0].args
+        assert first_query.as_string() == (
+            'SELECT received_at FROM "scratch".events '
+            "WHERE presence_id = %s AND event_id = %s"
+        )
+        assert first_params == (presence, event_id)
+        assert len(queries) == 2
+    else:
+        assert len(queries) == 1
+    query, params = queries[-1].args
+    listing = query.as_string()
+    assert listing.startswith('SELECT * FROM "scratch".events WHERE presence_id = %s')
+    assert "kind = ANY(%s::text[])" in listing
+    assert "NOT wake_suppressed" in listing
+    assert "(received_at, event_id) > (%s, %s)" in listing
+    order = "ASC" if with_cursor or oldest_first else "DESC"
+    assert listing.endswith(f"ORDER BY received_at {order}, event_id {order} LIMIT %s")
+    assert params == (
+        presence,
+        ["stop", "error"],
+        ["stop", "error"],
+        with_cursor,
+        received_at if with_cursor else None,
+        received_at if with_cursor else None,
+        event_id if with_cursor else None,
+        1,
+    )
+
+
+def test_postgres_presence_event_listing_does_not_query_after_unknown_cursor(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = PostgresStore("dbname=unused", schema_name="scratch")
+    conn = MagicMock()
+    cursor = conn.__enter__.return_value.cursor.return_value.__enter__.return_value
+    monkeypatch.setattr(store, "_connect", lambda: conn)
+    cursor.fetchone.return_value = None
+
+    with pytest.raises(ProtocolError) as error:
+        store.list_events_for_presence(
+            str(uuid.uuid7()), after_event_id=str(uuid.uuid7()), kinds=()
+        )
+    assert error.value.code == ErrorCode.NOT_FOUND
+    assert cursor.execute.call_count == 1
 
 
 @pytest.mark.parametrize("field", ["endpoint_addr", "vendor_session_id"])

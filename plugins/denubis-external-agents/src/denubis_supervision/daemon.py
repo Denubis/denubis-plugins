@@ -39,7 +39,7 @@ from denubis_supervision.service import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Callable, Mapping, Sequence
 
 EPHEMERAL_SECRET_KEYS = frozenset({"antigravity_csrf_token", "antigravity_project_id"})
 
@@ -183,12 +183,17 @@ def build_default_adapters(
     *,
     permission_coordinator: HeldPermissionCoordinator | None = None,
     on_event: Any | None = None,
+    on_approval_change: Callable[[], None] | None = None,
     process_owner: ProcessOwner | None = None,
 ) -> dict[str, Any]:
     """Instantiate default Codex, Antigravity, and Claude harness adapters."""
     coordinator = permission_coordinator or HeldPermissionCoordinator()
     return {
-        "codex": CodexAdapter(on_event=on_event, process_owner=process_owner),
+        "codex": CodexAdapter(
+            on_event=on_event,
+            on_approval_change=on_approval_change,
+            process_owner=process_owner,
+        ),
         "agy": AgyAdapter(secret_store=secret_store),
         "claude": ClaudeAdapter(permission_coordinator=coordinator),
     }
@@ -228,14 +233,15 @@ class SupervisionDaemon:
                 self.secret_store,
                 permission_coordinator=self.permission_coordinator,
                 on_event=self.service._on_adapter_event,
+                on_approval_change=self.service._notify_change,
                 process_owner=self.process_owner,
             )
         codex = self.service.adapters.get("codex")
         if isinstance(codex, CodexAdapter):
             codex.set_process_owner(self.process_owner)
-        self.service._wire_adapter_callbacks()
         if self.service.permission_coordinator is None:
             self.service.permission_coordinator = self.permission_coordinator
+        self.service._wire_adapter_callbacks()
         self._ready = threading.Event()
         self._server: _UnixNDJSONServer | None = None
 

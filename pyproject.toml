@@ -28,6 +28,7 @@ dev = [
 
 [tool.uv.workspace]
 members = [
+    "experiments/voice-bridge",
     "plugins/denubis-plan-and-execute/scripts/workflow_statusline",
     "plugins/denubis-crash-recovery/scripts/crash_recovery",
     "plugins/denubis-token-estimator/scripts/agent_logs",
@@ -39,6 +40,7 @@ markers = [
     "live: Opt-in live Postgres / tmux / harness integration tests (set DENUBIS_LIVE_TESTS=1)",
 ]
 testpaths = [
+    "experiments/voice-bridge/tests",
     "tests",
     "plugins/denubis-plan-and-execute/scripts/workflow_statusline/tests",
     "plugins/denubis-crash-recovery/scripts/crash_recovery/tests",
@@ -208,5 +210,5 @@ exclude = ["**/tests/**", "**/test_*.py", "**/.venv/**", "**/.worktrees/**"]
 
 [tool.vulture]
 min_confidence = 80
-paths = ["plugins", "scripts", "tests"]
-exclude = ["*__pycache__*", ".venv", ".worktrees"]
+paths = ["plugins", "scripts", "tests", "experiments/voice-bridge"]
+exclude = ["*__pycache__*", ".venv"]

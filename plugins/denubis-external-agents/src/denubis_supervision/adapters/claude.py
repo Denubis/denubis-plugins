@@ -33,7 +33,7 @@ from denubis_supervision.tmux import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Callable, Sequence
 
 CLAUDE_CAPABILITIES: frozenset[Capability] = UNIVERSAL_CAPABILITIES | frozenset(
     {
@@ -204,6 +204,15 @@ class HeldPermissionCoordinator:
         self._requests: dict[str, HeldPermissionRequest] = {}
         self._order: list[str] = []
 
+        self._on_change: Callable[[], None] | None = None
+
+    def set_approval_change_callback(self, callback: Callable[[], None]) -> None:
+        self._on_change = callback
+
+    def _changed(self) -> None:
+        if self._on_change is not None:
+            self._on_change()
+
     def register_pending(
         self,
         request_id: str,
@@ -228,7 +237,8 @@ class HeldPermissionCoordinator:
             )
             self._requests[request_id] = entry
             self._order.append(request_id)
-            return entry
+        self._changed()
+        return entry
 
     def get(self, request_id: str) -> HeldPermissionRequest | None:
         with self._lock:
@@ -270,11 +280,17 @@ class HeldPermissionCoordinator:
         decision: str,
         reason: str | None = None,
         vendor_request_id: str | None = None,
+        presence_id: str | None = None,
+        edge_id: str | None = None,
     ) -> HeldPermissionRequest | None:
         """Atomically resolve a pending request with allow or deny."""
         with self._lock:
             entry = self._requests.get(request_id)
             if entry is None or entry.state != "pending":
+                return None
+            if presence_id is not None and entry.presence_id != presence_id:
+                return None
+            if edge_id is not None and entry.edge_id != edge_id:
                 return None
             if (
                 vendor_request_id is not None
@@ -286,7 +302,8 @@ class HeldPermissionCoordinator:
             entry.decision = decision
             entry.reason = reason
             entry.resolved.set()
-            return entry
+        self._changed()
+        return entry
 
     def expire(self, request_id: str) -> bool:
         """Only the caller ending a still-pending hold may publish a reminder."""
@@ -296,7 +313,8 @@ class HeldPermissionCoordinator:
                 return False
             entry.state = "expired"
             entry.resolved.set()
-            return True
+        self._changed()
+        return True
 
     def retire_on_native_answer(
         self,
@@ -321,7 +339,8 @@ class HeldPermissionCoordinator:
                 return []
             target.state = "retired"
             target.resolved.set()
-            return [target.request_id]
+        self._changed()
+        return [target.request_id]
 
     def _parse_state_signal(
         self,

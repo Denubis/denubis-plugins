@@ -146,7 +146,7 @@ The standalone command approver lives in its own repository (deployed to `~/.cla
 
 - **Claude Code:** keep standalone `approver.py` in `~/.claude/settings.json` (do not remove it when configuring `denubis-hook-pretooluse-dispatcher`; see `plugins/denubis-00-getting-started/commands/setup.md`). Supervision's held `PermissionRequest` hook registers automatically from `hooks/claude-hooks.json` when `denubis-external-agents` is enabled.
 - **Codex:** approver hook registration is owned by the `approver` repository. Supervision's `hooks/codex-hooks.json` registers when `denubis-external-agents@denubis-plugins` is installed in Codex (review and trust in `/hooks`).
-- **Antigravity (`agy` — required only for remote/auto-settle approvals on supervised `agy` workers):** wrap `~/.claude/hooks/approver/agy_approver.py` with `scripts/agy_approver_intake.py` in `~/.gemini/config/hooks.json` so `agy_approver.py`'s exact stdout/stderr/exit status passes through unchanged while `PreToolUse`/`PostToolUse` decisions are reported fail-open to `supervision-daemon`:
+- **Antigravity (`agy`)** needs the intake wrapper for remote approvals, including unbound sessions, and supervised auto-settlement. Wrap `~/.claude/hooks/approver/agy_approver.py` with `scripts/agy_approver_intake.py` in `~/.gemini/config/hooks.json`. It preserves the approver's stdout, stderr and exit status and reports `PreToolUse` and `PostToolUse` to the daemon fail-open.
 
 ```json
 {
@@ -289,6 +289,61 @@ offers are remembered in `@ysk_forwarded` on the lead's pane. This is the interi
 carrier until the messaging record exists; it writes nothing of its own.
 
 ## Supervision daemon
+
+### Presence messages and human approvals over `hub.sock`
+
+Use `SupervisionClient.call(method, params)` on the private Unix socket. These
+five RPCs have no CLI or MCP commands. The socket trusts the local OS user and
+cannot authenticate a human speaker. An identified review worker receives
+`mandate_violation`. The target `presence_id` is separate from the optional
+`caller_presence_id`. Only the resolved caller can receive secrets supplied
+with a request.
+
+1. **`send_presence_message(presence_id, content)`** sends nonblank text to a
+   live registered agy conversation, bound or unbound. It needs the target's
+   language server address and RAM-only CSRF token. Delivery uses
+   `--title "human:voice"` and appears as a system message. The result contains
+   `ok`, `presence_id`, `conversation_id`, `delivery_mode="title_human_voice"`,
+   `baseline_step_index` and `baseline_event_id`. Both cursors are captured
+   before sending, with `-1` and `null` for empty histories. An unknown or
+   ended target returns `not_found`. Missing server credentials or unconfirmed
+   delivery return `service_unavailable`.
+2. **`wait_presence_event(presence_id=None, after_event_id=None, approval_fingerprint=None, timeout=25.0)`**
+   returns `timed_out`, `event`, `approval_fingerprint` and `approvals_changed`.
+   Pass the baseline event ID for the first subsequent visible Stop or error.
+   A silent continuation does not complete a turn. A changed approval digest
+   can wake the wait with a null event. Supply a presence, a digest or both.
+   A digest alone watches all sessions. A missing or foreign explicit cursor
+   returns `not_found`. Set the client's `io_timeout=timeout + 5.0`.
+3. **`read_presence_replies(presence_id, after_step_index=None, limit=10)`**
+   reads the live agy target's registered transcript. The result contains
+   `presence_id`, `conversation_id`, `latest_step_index`, `truncated`,
+   `replies[{step_index, created_at, content}]` and
+   `pending_questions[{step_index, questions}]`. Pass the baseline step for
+   the first page of later model replies. Omitting it returns the latest page.
+   Both are in ascending order. Pending questions are independent of paging
+   and may appear before Stop, so check on timeout too. Only a missing full
+   transcript permits the shortened log (`truncated=true`). With neither file,
+   the latest index is `-1` and both lists are empty. A partial final write
+   waits for the next read. Corrupt records and file access failures return
+   `internal_error`. The response cap is 64 MiB.
+4. **`list_human_approvals(presence_id=None)`** returns `pending` and an
+   `approval_fingerprint` that ignores age. Use the same presence filter when
+   waiting. Each row gives `harness`, `presence_id`, `request_id`, `edge_id`,
+   `project`, `pane_id`, `tool_name`, `summary`, `command_or_path`,
+   `approver_reason`, `age_seconds` and `can_answer`. This includes escalated
+   agy calls and bound Claude and Codex requests. The legacy
+   `list_pending_agy_approvals` requires `include_unbound=true` to include
+   unbound calls.
+5. **`human_answer_approval(harness, presence_id, request_id, decision, reason=None)`**
+   takes the exact three identifiers from an answerable row. Treat request IDs
+   as opaque. Use only `accept` or `decline` for one action and set
+   `io_timeout=30` for Codex. A confirmed answer returns `settled=true` and
+   `status`. Codex also returns `message`. Antigravity includes `request_id`,
+   `tool_call_id`, `decision` and `pane_id`. A known closed request returns `settled=false`,
+   `status="already_settled"` and `message`. Wrong ownership, guard failures
+   and standing grants are refused. On uncertain delivery or settlement,
+   check the session before taking further action. Never retry blindly.
 
 ### After a daemon restart
 

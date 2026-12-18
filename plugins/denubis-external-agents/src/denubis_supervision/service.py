@@ -37,6 +37,7 @@ from denubis_supervision.adapters.codex import (
     _parse_vendor_request_id,
     command_outside_paths,
 )
+from denubis_supervision.agy_transcript import read_transcript
 from denubis_supervision.delivery import WakeDelivery, stop_deadline
 from denubis_supervision.process_owner import ProcessCleanupError, ProcessOwner
 from denubis_supervision.protocol import ErrorCode, ProtocolError, Request, Response
@@ -77,21 +78,34 @@ from denubis_supervision.wake import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Sequence
+    from collections.abc import Callable, Iterator, Sequence
     from typing import LiteralString
 
     from denubis_supervision.adapters.agy import AgyPendingToolCall
+    from denubis_supervision.adapters.base import AdapterResult
 
 _BASE32_ALPHABET = "abcdefghijklmnopqrstuvwxyz234567"
 _LOGGER = logging.getLogger(__name__)
 _REVIEW_ONLY_TOOLS = frozenset(
     {"supervision_return", "record_return", "record_event", "register_presence"}
 )
+_TARGET_SCOPED_RPCS = frozenset(
+    {
+        "send_presence_message",
+        "read_presence_replies",
+        "list_human_approvals",
+        "human_answer_approval",
+        "wait_presence_event",
+    }
+)
 _READ_ONLY_RPCS = frozenset(
     {
         "list_workers",
+        "read_presence_replies",
         "inspect_edge",
         "list_pending_agy_approvals",
+        "list_human_approvals",
+        "wait_presence_event",
         "ping",
         "review_result",
         "status",
@@ -338,6 +352,19 @@ class SupervisionStore(Protocol):
         permission_turn: str | None = None,
         permission_id: str | int | None = None,
     ) -> list[dict[str, Any]]: ...
+    def list_events_for_presence(
+        self,
+        presence_id: str,
+        *,
+        kinds: Sequence[str] | None = None,
+        after_event_id: str | None = None,
+        wake_only: bool = True,
+        limit: int = 50,
+        oldest_first: bool = False,
+    ) -> list[dict[str, Any]]:
+        """Read newest first by default. Cursor reads always run forwards."""
+        ...
+
     def pending_wakes(self, owner: str) -> list[dict[str, Any]]: ...
     def pop_undelivered_event_for_supervisor(
         self,
@@ -924,6 +951,39 @@ class InMemoryStore(SupervisionStore):
                 key=lambda row: (row["received_at"], row["event_id"]), reverse=True
             )
             return matched[:limit]
+
+    def list_events_for_presence(
+        self,
+        presence_id: str,
+        *,
+        kinds: Sequence[str] | None = None,
+        after_event_id: str | None = None,
+        wake_only: bool = True,
+        limit: int = 50,
+        oldest_first: bool = False,
+    ) -> list[dict[str, Any]]:
+        def order_key(event: Mapping[str, Any]) -> tuple[datetime, str]:
+            return _parse_dt(event["received_at"]), event["event_id"]
+
+        with self._lock:
+            boundary = None
+            if after_event_id is not None:
+                cursor = self.events.get(after_event_id)
+                if cursor is None or cursor["presence_id"] != presence_id:
+                    raise ProtocolError(
+                        ErrorCode.NOT_FOUND, "event cursor not found for presence"
+                    )
+                boundary = order_key(cursor)
+            matched = [
+                event
+                for event in self.events.values()
+                if event["presence_id"] == presence_id
+                and (kinds is None or event["kind"] in kinds)
+                and (not wake_only or self._owns_wake(event))
+                and (boundary is None or order_key(event) > boundary)
+            ]
+            matched.sort(key=order_key, reverse=boundary is None and not oldest_first)
+            return [dict(event) for event in matched[:limit]]
 
     def pending_wakes(self, owner: str) -> list[dict[str, Any]]:
         with self._lock:
@@ -1847,6 +1907,66 @@ class PostgresStore(SupervisionStore):
             )
             return [_normalize_row(row) for row in cur.fetchall()]
 
+    def list_events_for_presence(
+        self,
+        presence_id: str,
+        *,
+        kinds: Sequence[str] | None = None,
+        after_event_id: str | None = None,
+        wake_only: bool = True,
+        limit: int = 50,
+        oldest_first: bool = False,
+    ) -> list[dict[str, Any]]:
+        try:
+            cursor_id = (
+                uuid.UUID(after_event_id) if after_event_id is not None else None
+            )
+        except ValueError as exc:
+            raise ProtocolError(
+                ErrorCode.NOT_FOUND, "event cursor not found for presence"
+            ) from exc
+        direction = self._sql.SQL(
+            "ASC" if cursor_id is not None or oldest_first else "DESC"
+        )
+        kinds_param = list(kinds) if kinds is not None else None
+        with self._connect() as conn, conn.cursor() as cur:
+            received_at = None
+            if cursor_id is not None:
+                cur.execute(
+                    self._q(
+                        "SELECT received_at FROM {s}.events "
+                        "WHERE presence_id = %s AND event_id = %s"
+                    ),
+                    (presence_id, cursor_id),
+                )
+                cursor = cur.fetchone()
+                if cursor is None:
+                    raise ProtocolError(
+                        ErrorCode.NOT_FOUND, "event cursor not found for presence"
+                    )
+                received_at = cursor["received_at"]
+            cur.execute(
+                self._sql.SQL(
+                    "SELECT * FROM {s}.events WHERE presence_id = %s "
+                    "AND (%s::text[] IS NULL OR kind = ANY(%s::text[])) "
+                    "AND (NOT %s OR NOT wake_suppressed) "
+                    "AND (%s::timestamptz IS NULL OR "
+                    "(received_at, event_id) > (%s, %s)) "
+                    "ORDER BY received_at {direction}, event_id {direction} LIMIT %s"
+                ).format(s=self._schema_id, direction=direction),
+                (
+                    presence_id,
+                    kinds_param,
+                    kinds_param,
+                    wake_only,
+                    received_at,
+                    received_at,
+                    cursor_id,
+                    limit,
+                ),
+            )
+            return [_normalize_row(row) for row in cur.fetchall()]
+
     def pending_wakes(self, owner: str) -> list[dict[str, Any]]:
         with self._connect() as conn, conn.cursor() as cur:
             cur.execute(
@@ -2277,8 +2397,13 @@ class SupervisionService:
         tmux: TmuxController | None = None,
         bound_reviewer_spawner: Callable[..., BoundReviewer] = spawn_bound_reviewer,
         review_staging_root: Path | None = None,
+        brain_root: Path | None = None,
     ) -> None:
         self.store = store
+        self._brain_root = brain_root
+        self._send_locks: WeakValueDictionary[str, threading.Lock] = (
+            WeakValueDictionary()
+        )
         self.daemon_epoch = daemon_epoch
         self.default_review_cap = default_review_cap
         self.adapters: dict[str, Any] = dict(adapters) if adapters is not None else {}
@@ -2292,12 +2417,13 @@ class SupervisionService:
         self._review_staging_root = review_staging_root
         self._sibling_slots = threading.BoundedSemaphore(8)
         self._binding_guard = threading.Lock()
-        self._binding_locks: WeakValueDictionary[str, threading.Lock] = (
+        self._binding_locks: WeakValueDictionary[str, threading.RLock] = (
             WeakValueDictionary()
         )
         self._agy_watch_lock = threading.Lock()
         self._agy_watches: dict[str, tuple[AgyPendingToolCall, float, float]] = {}
         self._event_cond = threading.Condition()
+        self._change_count = 0
         self._presence_lock = threading.Lock()
         self._outages: dict[str, str] = {}
         self._unwatched_outages: set[str] = set()
@@ -2314,7 +2440,10 @@ class SupervisionService:
         self._process_owner = owner
 
     def _wire_adapter_callbacks(self) -> None:
-        for adapter in self.adapters.values():
+        for adapter in (*self.adapters.values(), self.permission_coordinator):
+            on_change = getattr(adapter, "set_approval_change_callback", None)
+            if callable(on_change):
+                on_change(self._notify_change)
             setter = getattr(adapter, "set_event_callback", None)
             if callable(setter):
                 setter(self._on_adapter_event)
@@ -2655,8 +2784,7 @@ class SupervisionService:
             )
             self._expire_bound_reviews()
             self.store.retire_all_instances_and_edges(_now_iso(), "daemon_restarted")
-        with self._event_cond:
-            self._event_cond.notify_all()
+        self._notify_change()
         return self.daemon_epoch
 
     @staticmethod
@@ -2844,8 +2972,7 @@ class SupervisionService:
         self._restart_supervisor(presence_id)
         for edge in self.store.list_active_edges_for_supervisee(presence_id):
             self.store.retire_edge(str(edge["edge_id"]), _now_iso(), "pane_gone")
-        with self._event_cond:
-            self._event_cond.notify_all()
+        self._notify_change()
         try:
             self._process_owner.stop_presence(presence_id)
         except ProcessCleanupError as exc:
@@ -2892,8 +3019,7 @@ class SupervisionService:
             worker = self.store.get_presence(pid)
             if worker:
                 self._offer_pending(worker)
-        with self._event_cond:
-            self._event_cond.notify_all()
+        self._notify_change()
         return {
             "supervisor_presence_id": supervisor_presence_id,
             "retired_instances": retired_instances,
@@ -2944,10 +3070,10 @@ class SupervisionService:
             raise ProtocolError(ErrorCode.EDGE_EXPIRED, f"worker pane gone: {edge_id}")
         return edge
 
-    def _binding_lock(self, worker_id: str) -> threading.Lock:
+    def _binding_lock(self, worker_id: str) -> threading.RLock:
         """Order grant changes and live decisions for one worker only."""
         with self._binding_guard:
-            return self._binding_locks.setdefault(worker_id, threading.Lock())
+            return self._binding_locks.setdefault(worker_id, threading.RLock())
 
     def bind_edge(
         self,
@@ -3027,7 +3153,9 @@ class SupervisionService:
             "retired_at": None,
             "retire_reason": None,
         }
-        return self.store.create_edge(record), True
+        edge = self.store.create_edge(record)
+        self._notify_change()
+        return edge, True
 
     def grant_approval_mandate(
         self,
@@ -3176,6 +3304,7 @@ class SupervisionService:
                 ErrorCode.REFUSED,
                 getattr(res, "message", None) or "adapter refused approval",
             )
+        self._notify_change()
         if post_approval_message is None:
             payload = getattr(res, "payload", None)
             if isinstance(payload, Mapping) and payload.get("post_approval_message"):
@@ -3924,11 +4053,7 @@ class SupervisionService:
             )
         continuing = False
         if kind == "stop" and producer_key.startswith("agy:"):
-            coordinator = getattr(
-                self.adapters.get("agy"), "approval_coordinator", None
-            )
-            if coordinator:
-                coordinator.moved_on(resolved_presence)
+            self._clear_agy_on_stop(resolved_presence)
             continuing = bool((payload_json or {}).get("continuationActive"))
         stored = self._record_resolved_event(
             producer_key=producer_key,
@@ -4251,14 +4376,313 @@ class SupervisionService:
                 "running", presence_id=resolved_presence
             )
         if created:
-            with self._event_cond:
-                self._event_cond.notify_all()
+            self._notify_change()
             if (
                 schedule_wake
                 and resolved_edge is not None
                 and kind in _WAIT_EVENT_KINDS
             ):
                 self._schedule_push_wake(stored)
+
+    def _clear_agy_on_stop(self, presence_id: str) -> None:
+        coordinator = getattr(self.adapters.get("agy"), "approval_coordinator", None)
+        if coordinator and coordinator.moved_on(presence_id):
+            self._notify_change()
+
+    def _change_version(self) -> int:
+        with self._event_cond:
+            return self._change_count
+
+    def _wait_for_change(self, before: int, deadline: float) -> None:
+        # Snapshot reads may acquire other locks or make database calls.
+        # A change during those reads must trigger a fresh read without sleeping.
+        with self._event_cond:
+            if before == self._change_count:
+                self._event_cond.wait(timeout=max(0.0, deadline - time.monotonic()))
+
+    def _notify_change(self) -> None:
+        with self._event_cond:
+            self._change_count += 1
+            self._event_cond.notify_all()
+
+    @staticmethod
+    def _tool_readback(row: dict[str, Any]) -> dict[str, Any]:
+        args = row.get("rewritten_args")
+        if args is None:
+            args = row["tool_args"]
+        target = (
+            args.get("command")
+            or args.get("CommandLine")
+            or args.get("TargetFile")
+            or _extract_target_path(args)
+            or row.get("target_path")
+        )
+        return {
+            "request_id": row.get("agy_key", row["request_id"]),
+            "edge_id": row["edge_id"],
+            "tool_name": row["tool_name"],
+            "summary": json.dumps(args, sort_keys=True, ensure_ascii=False),
+            "command_or_path": target,
+            "approver_reason": (row.get("approver_output") or {}).get("reason"),
+            "age_seconds": row["age_seconds"],
+            "can_answer": row.get("can_answer", True),
+        }
+
+    def _human_requests(
+        self, presence: dict[str, Any], edge_ids: set[str]
+    ) -> list[dict[str, Any]]:
+        pid = presence["presence_id"]
+        harness = presence["harness"]
+        adapter = self.adapters.get(harness)
+        if harness == "agy" and (
+            calls := getattr(adapter, "approval_coordinator", None)
+        ):
+            rows = calls.list_open(
+                presence_id=pid, escalated_only=True, include_key=True
+            )
+        elif not edge_ids:
+            return []
+        elif harness == "claude" and self.permission_coordinator is not None:
+            rows = self.permission_coordinator.list_pending(presence_id=pid)
+        elif harness == "codex" and hasattr(adapter, "human_approval_requests"):
+            return adapter.human_approval_requests(
+                presence,
+                edge_id=next(iter(edge_ids))
+                if len(edge_ids) == 1
+                else partial(self._codex_permission_edge, presence),
+            )
+        else:
+            return []
+        return [
+            self._tool_readback(row)
+            for row in rows
+            if row["edge_id"] in (edge_ids or {None})
+        ]
+
+    @staticmethod
+    def _validate_presence_filter(presence_id: str | None) -> None:
+        if presence_id is not None and (
+            not isinstance(presence_id, str) or not presence_id.strip()
+        ):
+            raise ProtocolError(
+                ErrorCode.INVALID_REQUEST, "presence_id must be a non-blank string"
+            )
+
+    def list_human_approvals(self, *, presence_id: str | None = None) -> dict[str, Any]:
+        """Project visible requests and derive their digest from the same rows."""
+        self._validate_presence_filter(presence_id)
+        edges: dict[str, set[str]] = {}
+        for edge in self.store.list_active_edges():
+            edges.setdefault(edge["supervisee_presence_id"], set()).add(edge["edge_id"])
+        pending = []
+        for presence in self.store.list_active_presences():
+            pid = presence["presence_id"]
+            if presence_id is not None and pid != presence_id:
+                continue
+            for request in self._human_requests(presence, edges.get(pid, set())):
+                pending.append(
+                    {
+                        **request,
+                        "harness": presence["harness"],
+                        "presence_id": pid,
+                        "project": presence["project_realpath"],
+                        "pane_id": presence["tmux_pane"],
+                    }
+                )
+        pending.sort(key=lambda row: (row["presence_id"], row["request_id"]))
+        stable = [
+            {k: v for k, v in row.items() if k != "age_seconds"} for row in pending
+        ]
+        digest = hashlib.sha256(json.dumps(stable, sort_keys=True).encode()).hexdigest()
+        return {"pending": pending, "approval_fingerprint": digest}
+
+    def _answer_claude_hold(
+        self,
+        presence_id: str,
+        edge_ids: set[str],
+        request_id: str,
+        decision: str,
+        reason: str | None,
+    ) -> dict[str, Any]:
+        holds = self.permission_coordinator
+        if holds is None:
+            raise ProtocolError(ErrorCode.REFUSED, "Claude holds unavailable")
+        entry = holds.get(request_id)
+        if entry is None or entry.presence_id != presence_id:
+            raise ProtocolError(ErrorCode.REFUSED, "unknown or foreign Claude request")
+        if entry.state != "pending":
+            return {
+                "settled": False,
+                "status": "already_settled",
+                "message": "Claude hold ended",
+            }
+        if entry.edge_id not in edge_ids:
+            raise ProtocolError(ErrorCode.REFUSED, "Claude binding changed")
+        resolved = holds.resolve(
+            request_id,
+            presence_id=presence_id,
+            edge_id=entry.edge_id,
+            decision="allow" if decision == "accept" else "deny",
+            reason=reason,
+        )
+        if resolved is None:
+            return {
+                "settled": False,
+                "status": "already_settled",
+                "message": "Claude hold ended",
+            }
+        return {"settled": True, "status": "confirmed"}
+
+    def human_answer_approval(
+        self,
+        *,
+        harness: str,
+        presence_id: str,
+        request_id: str,
+        decision: str,
+        reason: str | None = None,
+    ) -> dict[str, Any]:
+        if decision not in ("accept", "decline"):
+            raise ProtocolError(
+                ErrorCode.REFUSED, "only single-action decisions are allowed"
+            )
+        presence = self._require_live_presence(presence_id)
+        if presence["harness"] != harness:
+            raise ProtocolError(
+                ErrorCode.REFUSED, "approval harness does not match presence"
+            )
+        if harness == "agy":
+            return self._human_answer_agy_approval(presence_id, request_id, decision)
+        with self._binding_lock(presence_id):
+            edge_ids = self._active_binding_ids(presence_id)
+            if harness == "claude":
+                return self._answer_claude_hold(
+                    presence_id, edge_ids, request_id, decision, reason
+                )
+            if harness != "codex" or not edge_ids:
+                raise ProtocolError(ErrorCode.REFUSED, "expected a bound Codex worker")
+            result = self._require_adapter("codex").human_answer_approval(
+                presence,
+                edge_id=edge_ids,
+                request_id=request_id,
+                decision=decision,
+                resolve_edge=partial(self._codex_permission_edge, presence)
+                if len(edge_ids) > 1
+                else None,
+            )
+        if not result.ok and result.status != "already_settled":
+            raise ProtocolError(
+                ErrorCode(result.error_code or ErrorCode.REFUSED),
+                result.message or result.status,
+            )
+        return {
+            "settled": result.ok,
+            "status": result.status,
+            "message": result.message or result.status,
+        }
+
+    def _agy_conversation(self, presence_id: str) -> tuple[dict[str, Any], str]:
+        presence = self._require_agy_presence(presence_id, None)
+        conversation_id = presence.get("vendor_session_id")
+        if not isinstance(conversation_id, str) or not conversation_id.strip():
+            raise ProtocolError(ErrorCode.REFUSED, "no registered agy conversation")
+        return presence, conversation_id
+
+    def send_presence_message(
+        self, *, presence_id: str, content: str
+    ) -> dict[str, Any]:
+        """Capture both cursors before delivery, including when Stop races the CLI."""
+        if not isinstance(content, str) or not content.strip() or "\x00" in content:
+            raise ProtocolError(ErrorCode.INVALID_REQUEST, "invalid message content")
+        with self._binding_guard:
+            lock = self._send_locks.setdefault(presence_id, threading.Lock())
+        with lock:
+            presence, conversation_id = self._agy_conversation(presence_id)
+            baseline = read_transcript(
+                conversation_id, brain_root=self._brain_root, limit=0
+            )
+            events = self.store.list_events_for_presence(
+                presence_id, wake_only=True, limit=1
+            )
+            result = self._require_adapter("agy").send_voice_message(
+                presence, content=content
+            )
+            if not result.ok:
+                raise ProtocolError(
+                    ErrorCode.SERVICE_UNAVAILABLE, "agy voice delivery unconfirmed"
+                )
+            return {
+                "ok": True,
+                "presence_id": presence_id,
+                "conversation_id": conversation_id,
+                "baseline_step_index": baseline["latest_step_index"],
+                "baseline_event_id": events[0]["event_id"] if events else None,
+                "delivery_mode": "title_human_voice",
+            }
+
+    def read_presence_replies(
+        self, *, presence_id: str, after_step_index: int | None = None, limit: int = 10
+    ) -> dict[str, Any]:
+        """Read replies and pending questions from the registered conversation."""
+        _, conversation_id = self._agy_conversation(presence_id)
+        transcript = read_transcript(
+            conversation_id,
+            brain_root=self._brain_root,
+            after_step_index=after_step_index,
+            limit=limit,
+        )
+        return {
+            "presence_id": presence_id,
+            "conversation_id": conversation_id,
+            **transcript,
+        }
+
+    def wait_presence_event(
+        self,
+        *,
+        presence_id: str | None = None,
+        after_event_id: str | None = None,
+        approval_fingerprint: str | None = None,
+        timeout: float = 25.0,
+    ) -> dict[str, Any]:
+        """Wait for a visible stop/error or a change to the supplied approval digest."""
+        self._validate_presence_filter(presence_id)
+        if presence_id is None and (
+            approval_fingerprint is None or after_event_id is not None
+        ):
+            raise ProtocolError(
+                ErrorCode.INVALID_REQUEST,
+                "provide a presence or an approval digest without a cursor",
+            )
+        deadline = time.monotonic() + max(0.0, float(timeout))
+        while True:
+            before = self._change_version()
+            events = (
+                self.store.list_events_for_presence(
+                    presence_id,
+                    kinds=("stop", "error"),
+                    oldest_first=True,
+                    after_event_id=after_event_id,
+                    wake_only=True,
+                    limit=1,
+                )
+                if presence_id is not None
+                else []
+            )
+            snapshot = self.list_human_approvals(presence_id=presence_id)
+            digest = snapshot["approval_fingerprint"]
+            changed = (
+                approval_fingerprint is not None and digest != approval_fingerprint
+            )
+            remaining = deadline - time.monotonic()
+            if events or changed or remaining <= 0:
+                return {
+                    "timed_out": not events and not changed,
+                    "event": events[0] if events else None,
+                    "approval_fingerprint": digest,
+                    "approvals_changed": changed,
+                }
+            self._wait_for_change(before, deadline)
 
     def _find_matching_wait_event(
         self, edge_id: str, after_event_id: str | None
@@ -4295,26 +4719,26 @@ class SupervisionService:
         deadline = time.monotonic() + max(0.0, float(timeout))
         if self._bound_review_start(edge_id) is None:
             self._require_active_edge(edge_id, allow_unverified=True)
-        with self._event_cond:
-            while True:
-                if self._bound_review_start(edge_id) is None:
-                    matched = self._find_matching_wait_event(edge_id, after_event_id)
-                    edge = self.store.get_edge(edge_id)
-                    if edge is None or (
-                        edge["retired_at"] is not None
-                        and (matched is None or _pointer_kind(matched) == "hold_ended")
-                    ):
-                        raise ProtocolError(
-                            ErrorCode.EDGE_EXPIRED, f"edge expired: {edge_id}"
-                        )
-                else:
-                    matched = self._matching_bound_review_event(edge_id, after_event_id)
-                if matched is not None:
-                    break
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    return {"timed_out": True, "edge_id": edge_id}
-                self._event_cond.wait(timeout=remaining)
+        while True:
+            before = self._change_version()
+            if self._bound_review_start(edge_id) is None:
+                matched = self._find_matching_wait_event(edge_id, after_event_id)
+                edge = self.store.get_edge(edge_id)
+                if edge is None or (
+                    edge["retired_at"] is not None
+                    and (matched is None or _pointer_kind(matched) == "hold_ended")
+                ):
+                    raise ProtocolError(
+                        ErrorCode.EDGE_EXPIRED, f"edge expired: {edge_id}"
+                    )
+            else:
+                matched = self._matching_bound_review_event(edge_id, after_event_id)
+            if matched is not None:
+                break
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return {"timed_out": True, "edge_id": edge_id}
+            self._wait_for_change(before, deadline)
         event_id = str(matched["event_id"])
         kind = _pointer_kind(matched)
         turn_id = matched.get("vendor_turn_id")
@@ -4592,6 +5016,12 @@ class SupervisionService:
         if instance is not None:
             result_dict["instance_id"] = str(instance["instance_id"])
 
+    def _active_binding_ids(self, presence_id: str) -> set[str]:
+        return {
+            edge["edge_id"]
+            for edge in self.store.list_active_edges_for_supervisee(presence_id)
+        }
+
     def _resolve_active_edge_for_supervisee(self, presence_id: str) -> str | None:
         active_edges = self.store.list_active_edges_for_supervisee(presence_id)
         if not active_edges:
@@ -4781,8 +5211,7 @@ class SupervisionService:
 
     def _record_edge_retirement(self, edge_id: str, reason: str) -> None:
         self.store.retire_edge(edge_id, _now_iso(), reason)
-        with self._event_cond:
-            self._event_cond.notify_all()
+        self._notify_change()
 
     def retire_edge(
         self,
@@ -4816,7 +5245,8 @@ class SupervisionService:
             return result
         presence = self.store.get_presence(str(edge["supervisee_presence_id"]))
         confirmed = self._confirm_retiring_pane(presence, edge_id)
-        self._record_edge_retirement(edge_id, reason)
+        with self._binding_lock(edge["supervisee_presence_id"]):
+            self._record_edge_retirement(edge_id, reason)
         pane_id = (
             str(presence["tmux_pane"])
             if presence is not None and presence.get("tmux_pane")
@@ -5051,9 +5481,7 @@ class SupervisionService:
         ):
             return True
         if self._resolve_active_edge_for_supervisee(call.presence_id) != call.edge_id:
-            coordinator.apply_to_current(
-                call, lambda: coordinator.clear_call(call.tool_call_id)
-            )
+            self._clear_stale_agy_call(call)
             return True
         if not expired or not call.forced:
             try:
@@ -5068,22 +5496,35 @@ class SupervisionService:
     def _publish_agy_call(self, call: AgyPendingToolCall) -> None:
         def publish() -> None:
             call.awaiting_dialog = False
-            self._record_resolved_event(
-                producer_key=call.producer_key,
-                resolved_presence=call.presence_id,
-                edge_id=call.edge_id,
-                kind="permission_request",
-                payload_json=call.to_summary(),
-            )
+            if call.edge_id is not None:
+                self._record_resolved_event(
+                    producer_key=call.producer_key,
+                    resolved_presence=call.presence_id,
+                    edge_id=call.edge_id,
+                    kind="permission_request",
+                    payload_json=call.to_summary(),
+                )
 
         with self._binding_lock(call.presence_id):
+            if call.answered:
+                return
             if (
-                call.answered
-                or self._resolve_active_edge_for_supervisee(call.presence_id)
+                self._resolve_active_edge_for_supervisee(call.presence_id)
                 != call.edge_id
             ):
+                self._clear_stale_agy_call(call)
                 return
-            self.adapters["agy"].approval_coordinator.apply_to_current(call, publish)
+            if self.adapters["agy"].approval_coordinator.apply_to_current(
+                call, publish
+            ):
+                self._notify_change()
+
+    def _clear_stale_agy_call(self, call: AgyPendingToolCall) -> None:
+        coordinator = self.adapters["agy"].approval_coordinator
+        if coordinator.apply_to_current(
+            call, lambda: coordinator.clear_call(call.tool_call_id)
+        ):
+            self._notify_change()
 
     def _has_covering_approval_mandate(
         self, edge_id: str, target_path: str | None
@@ -5107,7 +5548,7 @@ class SupervisionService:
         wait_for_dialog: bool = True,
         poll_timeout: float = 3.0,
     ) -> dict[str, Any]:
-        """Track a bound agy supervisee PreToolUse call and trigger server bridge."""
+        """Track identifiable agy approvals and route them to their owner."""
         resolved_presence = self._resolve_presence_id(
             presence_id, vendor_session_id=conversation_id, tmux_pane=tmux_pane
         )
@@ -5115,27 +5556,38 @@ class SupervisionService:
         coordinator = getattr(agy_adapter, "approval_coordinator", None)
         if resolved_presence is None or agy_adapter is None or coordinator is None:
             return {"bound": False, "action": "noop"}
-        edge_id = self._resolve_active_edge_for_supervisee(resolved_presence)
-        if edge_id is None:
-            return {"bound": False, "action": "noop"}
-        presence = self._require_live_presence(resolved_presence)
-        pane_id = str(tmux_pane or presence.get("tmux_pane") or "")
+        presence = self._require_agy_presence(resolved_presence, tmux_pane)
         args_map = dict(tool_args or {})
-        target_path = _extract_target_path(rewritten_args or args_map)
-        covered = effective_decision == "ask" and self._has_covering_approval_mandate(
-            edge_id, target_path
+        target_path = _extract_target_path(
+            rewritten_args if rewritten_args is not None else args_map
         )
         with self._binding_lock(resolved_presence):
-            coordinator.moved_on(resolved_presence, conversation_id, tool_call_id)
+            if coordinator.moved_on(resolved_presence, conversation_id, tool_call_id):
+                self._notify_change()
+            edge_id = self._resolve_active_edge_for_supervisee(resolved_presence)
+            if edge_id is None and effective_decision != "ask":
+                return {"bound": False, "action": "noop"}
             if effective_decision == "deny":
                 return {"bound": True, "action": "denied_by_approver"}
+            covered = (
+                edge_id is not None
+                and effective_decision == "ask"
+                and self._has_covering_approval_mandate(edge_id, target_path)
+            )
+            escalated = effective_decision == "ask" and not covered
             call = coordinator.open_call(
                 covered=covered,
+                awaiting_dialog=(
+                    (approver_output or {}).get("decision") != "force_ask"
+                    if edge_id is None
+                    else None
+                ),
+                escalated_to_human=escalated,
                 tool_call_id=tool_call_id,
                 conversation_id=conversation_id,
                 presence_id=resolved_presence,
                 edge_id=edge_id,
-                pane_id=pane_id,
+                pane_id=presence["tmux_pane"],
                 tool_name=tool_name,
                 tool_args=args_map,
                 effective_decision=effective_decision,
@@ -5143,22 +5595,42 @@ class SupervisionService:
                 approver_output=approver_output,
                 target_path=target_path,
             )
-        if effective_decision == "allow":
+            if escalated and not call.awaiting_dialog:
+                self._notify_change()
+        return self._route_agy_call(
+            call,
+            covered=covered,
+            wait_for_dialog=wait_for_dialog,
+            poll_timeout=poll_timeout,
+        )
+
+    def _route_agy_call(
+        self,
+        call: AgyPendingToolCall,
+        *,
+        covered: bool,
+        wait_for_dialog: bool,
+        poll_timeout: float,
+    ) -> dict[str, Any]:
+        edge_id = call.edge_id
+        result = {"bound": edge_id is not None, "edge_id": edge_id}
+        if call.effective_decision == "allow":
             threading.Thread(
-                target=agy_adapter.auto_settle_allowed_call,
+                target=self.adapters["agy"].auto_settle_allowed_call,
                 args=(call,),
                 kwargs={"poll_timeout": poll_timeout},
                 daemon=True,
             ).start()
-            return {"bound": True, "action": "server_auto_settle", "edge_id": edge_id}
+            return result | {"action": "server_auto_settle"}
         if covered:
             if call.forced and not wait_for_dialog:
                 self._publish_agy_call(call)
             else:
                 self._watch_agy_ask_dialog(call, poll_timeout)
-            return {"bound": True, "action": "supervisor_wake", "edge_id": edge_id}
-        coordinator.mark_escalated(tool_call_id)
-        return {"bound": True, "action": "escalate_human", "edge_id": edge_id}
+            return result | {"action": "supervisor_wake"}
+        if call.awaiting_dialog:
+            self._watch_agy_ask_dialog(call, poll_timeout)
+        return result | {"action": "escalate_human"}
 
     def report_agy_post_tool_use(
         self,
@@ -5177,6 +5649,8 @@ class SupervisionService:
             presence_id, vendor_session_id=conversation_id, tmux_pane=tmux_pane
         )
         cleared = coordinator.clear_call(tool_call_id, presence_id=resolved)
+        if cleared:
+            self._notify_change()
         return {"cleared": cleared}
 
     def _handle_list_pending_agy_approvals(
@@ -5191,6 +5665,7 @@ class SupervisionService:
                 edge_id=params.get("edge_id"),
                 presence_id=params.get("presence_id"),
                 escalated_only=bool(params.get("escalated_only", False)),
+                include_unbound=bool(params.get("include_unbound", False)),
             )
         }
 
@@ -5207,20 +5682,84 @@ class SupervisionService:
             )
         if (
             not call.escalated_to_human
+            or call.awaiting_dialog
             or params.get("presence_id", call.presence_id) != call.presence_id
             or params.get("edge_id", call.edge_id) != call.edge_id
         ):
             raise ProtocolError(ErrorCode.REFUSED, "agy escalation no longer matches")
-        presence = self._require_live_presence(call.presence_id)
-        res = agy_adapter.approve(
+        return _adapter_result_to_dict(
+            self._approve_agy_for_human(call, str(params["decision"]))
+        )
+
+    @contextlib.contextmanager
+    def _agy_human_input_context(self, call: AgyPendingToolCall) -> Iterator[None]:
+        with self._binding_lock(call.presence_id):
+            if call.edge_id not in (
+                self._active_binding_ids(call.presence_id) or {None}
+            ):
+                raise ProtocolError(ErrorCode.REFUSED, "agy approval binding changed")
+            yield
+
+    def _require_agy_presence(
+        self, presence_id: str, pane_id: str | None
+    ) -> dict[str, Any]:
+        presence = self._require_live_presence(presence_id)
+        if presence["harness"] != "agy" or (
+            pane_id and presence["tmux_pane"] != pane_id
+        ):
+            raise ProtocolError(ErrorCode.REFUSED, "agy approval presence changed")
+        return presence
+
+    def _approve_agy_for_human(
+        self, call: AgyPendingToolCall, decision: str
+    ) -> AdapterResult:
+        presence = self._require_agy_presence(call.presence_id, call.pane_id)
+        return self._require_adapter("agy").approve(
             presence,
-            request_id=tool_call_id,
-            decision=str(params["decision"]),
-            vendor_request_id=tool_call_id,
+            request_id=call.tool_call_id,
+            decision=decision,
             human_override=True,
             expected_call=call,
+            input_context=self._agy_human_input_context(call),
+            on_approval_change=self._notify_change,
         )
-        return _adapter_result_to_dict(res)
+
+    def _human_answer_agy_approval(
+        self, presence_id: str, request_id: str, decision: str
+    ) -> dict[str, Any]:
+        coordinator = self._require_adapter("agy").approval_coordinator
+        occurrence = coordinator.human_occurrence(request_id)
+        if occurrence is None:
+            raise ProtocolError(ErrorCode.NOT_FOUND, "unknown agy approval occurrence")
+        owner, call = occurrence
+        if owner != presence_id:
+            raise ProtocolError(
+                ErrorCode.REFUSED, "agy approval belongs to another presence"
+            )
+        if call is None or call.state != "open":
+            return {
+                "settled": False,
+                "status": "already_settled",
+                "message": "agy approval occurrence was replaced or cleared",
+            }
+        result = self._approve_agy_for_human(call, decision)
+        if result.status == "already_settled":
+            return {
+                "settled": False,
+                "status": result.status,
+                "message": result.message,
+            }
+        if not result.ok:
+            raise ProtocolError(
+                ErrorCode(result.error_code or ErrorCode.REFUSED.value),
+                result.message or "agy approval refused",
+            )
+        return {
+            **result.payload,
+            "settled": True,
+            "status": result.status,
+            "request_id": request_id,
+        }
 
     def _store_review_result(self, record: dict[str, Any]) -> None:
         with self._review_results_lock:
@@ -5368,8 +5907,7 @@ class SupervisionService:
             if worker["ended_at"] is None:
                 changes.ended[worker_id] = None
             changes.retired[edge_id] = None
-        with self._event_cond:
-            self._event_cond.notify_all()
+        self._notify_change()
         return cleanup_errors
 
     def _finish_bound_review(
@@ -6022,6 +6560,11 @@ class SupervisionService:
             "report_agy_post_tool_use": lambda p: self.report_agy_post_tool_use(**p),
             "list_pending_agy_approvals": self._handle_list_pending_agy_approvals,
             "human_answer_agy_approval": self._handle_human_answer_agy_approval,
+            "send_presence_message": lambda p: self.send_presence_message(**p),
+            "read_presence_replies": lambda p: self.read_presence_replies(**p),
+            "wait_presence_event": lambda p: self.wait_presence_event(**p),
+            "list_human_approvals": lambda p: self.list_human_approvals(**p),
+            "human_answer_approval": lambda p: self.human_answer_approval(**p),
             "wait_event": lambda p: self.wait_event(**p),
             "tail_edge": self._handle_tail_edge,
             "doctor": lambda p: self.doctor(**p),
@@ -6581,6 +7124,16 @@ class SupervisionService:
         try:
             if request.method == "doctor":
                 caller_id = self._diagnostic_caller(request)
+            elif request.method in _TARGET_SCOPED_RPCS:
+                # Target metadata must never register or replace the caller.
+                caller_id = self._resolve_presence_id(
+                    request.caller_presence_id,
+                    vendor_session_id=request.params.get("caller_vendor_session_id")
+                    or request.params.get("vendor_session_id"),
+                    tmux_pane=request.params.get("caller_tmux_pane")
+                    or request.params.get("tmux_pane"),
+                    allow_unverified=request.method in _READ_ONLY_RPCS,
+                )
             elif request.method == "list_workers":
                 caller_id = self._listing_caller(
                     request.caller_presence_id, request.params
@@ -6621,7 +7174,8 @@ class SupervisionService:
             )
             resolved_out = (
                 str(result["presence_id"])
-                if isinstance(result, Mapping)
+                if request.method not in _TARGET_SCOPED_RPCS
+                and isinstance(result, Mapping)
                 and isinstance(result.get("presence_id"), str)
                 else caller_id
             )

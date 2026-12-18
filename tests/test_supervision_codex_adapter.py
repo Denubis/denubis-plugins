@@ -24,9 +24,9 @@ import pytest
 from supervision_fake_tmux import FakeTmux
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Callable, Iterator
 
-from denubis_supervision.adapters.base import Adapter, Capability
+from denubis_supervision.adapters.base import Adapter, AdapterResult, Capability
 from denubis_supervision.adapters.codex import (
     DEFAULT_REASONING_EFFORT,
     FALLBACK_MODEL,
@@ -41,8 +41,10 @@ from denubis_supervision.adapters.codex import (
     resolve_model,
     strip_question_tools,
 )
+from denubis_supervision.client import SupervisionClient
+from denubis_supervision.daemon import SupervisionDaemon
 from denubis_supervision.process_owner import ProcessOwner
-from denubis_supervision.protocol import ErrorCode, Request
+from denubis_supervision.protocol import ErrorCode, Request, Response
 from denubis_supervision.service import InMemoryStore, SupervisionService
 from denubis_supervision.tmux import TmuxController, TmuxError
 
@@ -147,6 +149,7 @@ class FakeCodexAppServer:
         self.complete_first_turn_immediately: bool = True
         self.drop_on_turn_start: bool = False
         self.fail_resume_after_turn_start: bool = False
+        self.drop_approval_response: bool = False
         self.rate_limits: dict[str, Any] = {
             "primary": {"windowDurationMins": 300, "usedPercent": 10},
             "secondary": {
@@ -228,6 +231,9 @@ class FakeCodexAppServer:
             # Client response to a server request (e.g. approval decision).
             with self.lock:
                 self.client_responses.append(msg)
+            if self.drop_approval_response:
+                conn.shutdown(socket.SHUT_RDWR)
+                return
             req_id = msg.get("id")
             decision = msg.get("result", {}).get("decision")
             thread_id = self._find_pending_thread(req_id)
@@ -1955,3 +1961,332 @@ def test_codex_push_carries_unanswerable_hook(fake_server: FakeCodexAppServer) -
         assert "mandate_id" not in body
     finally:
         assert adapter.retire(supervisor, kill_pane=False).ok
+
+
+def _watched_worker(
+    adapter: CodexAdapter, server: FakeCodexAppServer, name: str
+) -> dict[str, Any]:
+    server.threads[name] = {"id": name, "status": {"type": "idle"}, "turns": []}
+    presence = _presence(server, name)
+    presence["presence_id"] = name
+    adapter.watch_bound_worker(presence)
+    _wait_for_subscriber(server, name)
+    return presence
+
+
+def _push_approval(
+    server: FakeCodexAppServer,
+    thread: str,
+    request_id: str | int,
+    *,
+    owner: str | None = None,
+    item: str = "item-1",
+    method: str = "item/commandExecution/requestApproval",
+) -> None:
+    assert server.push_to_subscribers(
+        thread,
+        {
+            "id": request_id,
+            "method": method,
+            "params": {
+                "threadId": owner or thread,
+                "turnId": "turn-1",
+                "itemId": item,
+                "command": "pwd",
+                "cwd": "/outside/mandate",
+                "reason": "Codex requested this command",
+                "availableDecisions": ["accept", "decline"],
+            },
+        },
+    )
+
+
+def _human_rows(
+    adapter: CodexAdapter, presence: dict[str, Any], size: int
+) -> list[dict[str, Any]]:
+    deadline = time.monotonic() + 2
+    while True:
+        rows = adapter.human_approval_requests(presence, edge_id="edge-1")
+        if len(rows) == size or time.monotonic() >= deadline:
+            assert len(rows) == size
+            return rows
+        time.sleep(0.01)
+
+
+def _answer(
+    adapter: CodexAdapter, presence: dict[str, Any], request_id: str
+) -> AdapterResult:
+    return adapter.human_answer_approval(
+        presence, edge_id="edge-1", request_id=request_id, decision="accept"
+    )
+
+
+def test_human_codex_approvals_route_by_worker_and_preserve_typed_ids(
+    fake_server: FakeCodexAppServer, tmp_path: Path
+) -> None:
+    second = FakeCodexAppServer(tmp_path / "other" / "codex.sock")
+    second.start()
+    adapter = CodexAdapter()
+    try:
+        first_worker = _watched_worker(adapter, fake_server, "first")
+        second_worker = _watched_worker(adapter, second, "second")
+        fake_server.threads["child"] = {"id": "child", "parentThreadId": "first"}
+        _push_approval(fake_server, "first", 1)
+        _push_approval(fake_server, "first", "1", owner="child")
+        _push_approval(second, "second", 1)
+        first_rows = _human_rows(adapter, first_worker, 2)
+        [second_row] = _human_rows(adapter, second_worker, 1)
+        assert first_rows[0]["command_or_path"] == "pwd"
+        assert first_rows[0]["approver_reason"] == "Codex requested this command"
+        assert not _answer(adapter, second_worker, first_rows[0]["request_id"]).ok
+        refused = adapter.approve(
+            first_worker,
+            request_id="1",
+            decision="accept",
+            approval_mandate=_valid_mandate(),
+        )
+        assert refused.error_code == ErrorCode.MANDATE_VIOLATION.value
+        assert _answer(adapter, second_worker, second_row["request_id"]).ok
+        assert _answer(adapter, first_worker, first_rows[0]["request_id"]).ok
+        assert _answer(adapter, first_worker, first_rows[1]["request_id"]).ok
+        assert [message["id"] for message in fake_server.client_responses] == [1, "1"]
+        assert [message["id"] for message in second.client_responses] == [1]
+    finally:
+        adapter.close_watchers()
+        second.stop()
+
+
+def test_human_codex_approval_distinguishes_retirement_and_transport_failure(
+    fake_server: FakeCodexAppServer,
+) -> None:
+    adapter = CodexAdapter(rpc_timeout=1, post_approval_timeout=1)
+    try:
+        presence = _watched_worker(adapter, fake_server, "worker")
+        _push_approval(fake_server, "worker", 1)
+        [first] = _human_rows(adapter, presence, 1)
+        fake_server.push_to_subscribers(
+            "worker",
+            {
+                "method": "serverRequest/resolved",
+                "params": {"threadId": "worker", "requestId": 1},
+            },
+        )
+        _human_rows(adapter, presence, 0)
+        _push_approval(fake_server, "worker", 1, item="replacement-item")
+        [replacement] = _human_rows(adapter, presence, 1)
+        assert first["request_id"] != replacement["request_id"]
+        assert (
+            _answer(adapter, presence, first["request_id"]).status == "already_settled"
+        )
+        assert fake_server.client_responses == []
+        fake_server.pending_on_resume["worker"] = [fake_server.pushed_requests[-1]]
+        fake_server.drop_approval_response = True
+        failed = _answer(adapter, presence, replacement["request_id"])
+        assert not failed.ok and failed.status == "uncertain"
+        assert failed.error_code == ErrorCode.SERVICE_UNAVAILABLE.value
+        assert not _answer(adapter, presence, replacement["request_id"]).ok
+        [replayed] = _human_rows(adapter, presence, 1)
+        assert replayed["request_id"] != replacement["request_id"]
+        assert not replayed["can_answer"]
+        assert not _answer(adapter, presence, replayed["request_id"]).ok
+        assert len(fake_server.client_responses) == 1
+    finally:
+        adapter.close_watchers()
+
+
+def test_codex_approval_notifications_follow_state_changes_outside_watcher_lock(
+    fake_server: FakeCodexAppServer,
+) -> None:
+    adapter = CodexAdapter()
+    try:
+        presence = _watched_worker(adapter, fake_server, "worker")
+        watcher = adapter._watchers[str(fake_server.socket_path)]
+        changes: queue.Queue[tuple[bool, list[dict[str, Any]]]] = queue.Queue()
+
+        def on_change() -> None:
+            availability: queue.Queue[bool] = queue.Queue()
+
+            def probe_state_lock() -> None:
+                available = watcher._state_lock.acquire(blocking=False)
+                if available:
+                    watcher._state_lock.release()
+                availability.put(available)
+
+            probe = threading.Thread(target=probe_state_lock)
+            probe.start()
+            probe.join()
+            changes.put(
+                (
+                    availability.get_nowait(),
+                    adapter.human_approval_requests(presence, edge_id="edge-1"),
+                )
+            )
+
+        adapter.set_approval_change_callback(on_change)
+        _push_approval(fake_server, "worker", 1, method="item/tool/requestUserInput")
+        lock_available, [row] = changes.get(timeout=2)
+        assert lock_available and not row["can_answer"]
+        assert not _answer(adapter, presence, row["request_id"]).ok
+        assert fake_server.client_responses == []
+        fake_server.push_to_subscribers(
+            "worker",
+            {
+                "method": "turn/completed",
+                "params": {"threadId": "worker", "turn": {"id": "turn-1"}},
+            },
+        )
+        assert changes.get(timeout=2) == (True, [])
+        assert _answer(adapter, presence, row["request_id"]).status == "already_settled"
+    finally:
+        adapter.close_watchers()
+
+
+def _wait_for_codex_change(
+    client: SupervisionClient,
+    waiting: threading.Event,
+    fingerprint: str,
+    transition: Callable[[], object],
+) -> dict[str, Any]:
+    waiting.clear()
+    results: queue.Queue[Response] = queue.Queue()
+    args = {"approval_fingerprint": fingerprint, "timeout": 2}
+    waiter = threading.Thread(
+        target=lambda: results.put(client.call("wait_presence_event", args)),
+        daemon=True,
+    )
+    waiter.start()
+    try:
+        assert waiting.wait(1), "RPC did not reach the condition wait"
+        assert client.call("ping", {}).ok
+        start = time.monotonic()
+        transition()
+        response = results.get(timeout=0.5)
+        assert time.monotonic() - start < 0.5
+        assert response.ok and response.result is not None, response
+        assert response.result["approvals_changed"]
+        assert not response.result["timed_out"]
+        assert response.result["event"] is None
+        return response.result
+    finally:
+        waiter.join(3)
+
+
+def _answer_codex_over_socket(
+    client: SupervisionClient, row: dict[str, Any]
+) -> dict[str, Any]:
+    response = client.call(
+        "human_answer_approval",
+        {
+            "harness": "codex",
+            "presence_id": row["presence_id"],
+            "request_id": row["request_id"],
+            "decision": "accept",
+        },
+        io_timeout=30,
+    )
+    assert response.ok and response.result is not None, response
+    return response.result
+
+
+def _confirm_codex_over_socket(
+    client: SupervisionClient,
+    server: FakeCodexAppServer,
+    service: SupervisionService,
+    original: dict[str, Any],
+    presence: dict[str, Any],
+) -> None:
+    worker_id = presence["presence_id"]
+    _push_approval(server, "rpc-thread", 1, item="voice-first")
+    deadline = time.monotonic() + 2
+    while not any(
+        event["payload_json"].get("item_id") == "voice-first"
+        for event in service.store.list_events_for_edge(original["edge_id"])
+    ):
+        assert time.monotonic() < deadline, (
+            "Codex offer did not reach the original edge"
+        )
+        time.sleep(0.01)
+    second = service.bind_edge(
+        original["instance_id"], worker_id, mandate="investigate"
+    )
+    assert second["edge_id"] != original["edge_id"]
+    listed = client.call("list_human_approvals", {"presence_id": worker_id})
+    assert listed.ok and listed.result is not None
+    [row] = listed.result["pending"]
+    assert row["edge_id"] == original["edge_id"]
+    answer = _answer_codex_over_socket(client, row)
+    assert answer["settled"] and answer["status"] == "resolved"
+    duplicate = _answer_codex_over_socket(client, row)
+    assert not duplicate["settled"] and duplicate["status"] == "already_settled"
+    assert server.client_responses == [{"id": 1, "result": {"decision": "accept"}}]
+
+
+def test_daemon_wait_wakes_on_codex_open_and_native_resolution(
+    fake_server: FakeCodexAppServer, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    adapter = CodexAdapter()
+    service = SupervisionService(
+        InMemoryStore(),
+        tmux=FakeTmux(100, {"%1": ("@1", 201), "%2": ("@1", 202)}),
+    )
+    socket_path = tmp_path / "bridge" / "hub.sock"
+    daemon = SupervisionDaemon(socket_path, service, adapters={"codex": adapter})
+    thread = threading.Thread(target=daemon.serve_forever, daemon=True)
+    thread.start()
+    client = SupervisionClient(socket_path)
+    waiting = threading.Event()
+    original_wait = service._event_cond.wait
+
+    def observed_wait(timeout: float | None = None) -> bool:
+        waiting.set()
+        return original_wait(timeout)
+
+    monkeypatch.setattr(service._event_cond, "wait", observed_wait)
+
+    try:
+        assert daemon.wait_until_ready()
+        fake_server.threads["rpc-thread"] = {
+            "id": "rpc-thread",
+            "status": {"type": "idle"},
+            "turns": [],
+        }
+        original, presence = _bind_codex_rpc_edge(
+            service, fake_server, codex_supervisor=False
+        )
+        _wait_for_subscriber(fake_server, "rpc-thread")
+        initial = client.call("list_human_approvals", {})
+        assert initial.ok and initial.result is not None
+        assert initial.result["pending"] == []
+        opened = _wait_for_codex_change(
+            client,
+            waiting,
+            initial.result["approval_fingerprint"],
+            lambda: _push_approval(fake_server, "rpc-thread", 1),
+        )
+        listed = client.call("list_human_approvals", {})
+        assert listed.ok and listed.result is not None
+        [row] = listed.result["pending"]
+        assert row["presence_id"] == presence["presence_id"] and row["can_answer"]
+        resolved = _wait_for_codex_change(
+            client,
+            waiting,
+            opened["approval_fingerprint"],
+            lambda: fake_server.push_to_subscribers(
+                "rpc-thread",
+                {
+                    "method": "serverRequest/resolved",
+                    "params": {"threadId": "rpc-thread", "requestId": 1},
+                },
+            ),
+        )
+        assert (
+            resolved["approval_fingerprint"] == initial.result["approval_fingerprint"]
+        )
+        retry = _answer_codex_over_socket(client, row)
+        assert not retry["settled"] and retry["status"] == "already_settled"
+        assert fake_server.client_responses == []
+        _confirm_codex_over_socket(client, fake_server, service, original, presence)
+    finally:
+        daemon.shutdown()
+        thread.join(5)
+        assert not thread.is_alive()
