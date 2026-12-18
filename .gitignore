@@ -13,6 +13,11 @@ __pycache__/
 RESUME*.md
 codex-prompts/
 
+# Local secrets and environment overrides: never committed.
+.env
+.env.*
+!.env.example
+
 # Literature-scout raw API responses: evidence the reports cite by path, kept on
 # disk for re-verification but too large and too churny to commit.
 docs/research/*/responses/
