@@ -30,12 +30,24 @@ trade-off is unsettled. The name of a UI mode or tool is not the gate: apply
 
 Routine answers and already-grounded lookups do not need workflow ceremony.
 
-## State worth preserving
+## Working ledger and tangent tracking
 
-Use a task tracker or durable project file only when the work is long enough that losing
-the current outcome, owned changes, last evidence, or next unresolved condition would
-make recovery materially harder. A checklist in a skill is not by itself a reason to
-create one task per sentence. Track outcomes and blockers, not narration.
+Bind an on-disk `todo` and `worklog` at entry whenever work spans multiple steps,
+decisions, or turns (whether software, research, manuscript revision, or session
+planning):
+
+1. Reuse the active plan's (`docs/implementation-plans/.../{todo,worklog}.md`) or
+   project's designated files when they exist, or create task-scoped `<task>-todo.md`
+   and `<task>-worklog.md` in `.notes/` without waiting for a note-maintenance proposal
+   (ADR 2026-12-10-bbs-live-worklog-needs-no-approval). Ephemeral harness checklist
+   widgets (`TodoWrite`, `TaskCreate`, `update_plan`, `update_steps`) never substitute
+   for the on-disk files.
+2. Before switching to any tangent or side-question, record it in the active `todo`
+   alongside the paused parent step (or park it there if staying on the current step).
+3. When a sub-goal or tangent finishes, log verified outcomes and evidence in `worklog`
+   (and record verbatim human rulings in `docs/decisions/` when durable), update `todo`,
+   and re-read `todo` to state and resume the paused parent goal rather than following
+   chat recency. Track outcomes, decisions, tangents, and blockers, not narration.
 
 ## Evidence boundary
 

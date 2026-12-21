@@ -103,6 +103,8 @@ and consequences section. One ADR per decision.
   (amends, for Codex, item 5 of 2026-11-23-bbs-question-search-runs-after-queueing and item 6 of 2026-11-08-bbs-questions-go-in-question-zone)
 - [2026-11-24-bbs-compact-nag-compaction-is-not-a-pause — A session compact-nag compacts says in its handover reply that it will carry on by itself, and no resume prompt is sent once another turn has begun](2026-11-24-bbs-compact-nag-compaction-is-not-a-pause.md)
   (proposed; amends 2026-11-16-bbs-compact-nag-resumes-after-its-compaction)
+- [2026-12-10-bbs-live-worklog-needs-no-approval — A session may create and update its active task list and worklog continuously during work without asking first](2026-12-10-bbs-live-worklog-needs-no-approval.md)
+  (widens 2026-11-10-bbs-pre-compaction-worklog-needs-no-approval)
 
 ## Status lifecycle
 

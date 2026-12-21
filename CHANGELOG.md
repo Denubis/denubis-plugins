@@ -1,5 +1,28 @@
 # Changelog
 
+## [denubis-plan-and-execute] 4.4.1
+
+Replaced the `"only when the work is long enough"` opt-out in `using-plan-and-execute` with an on-disk working-ledger (`todo` + `worklog`) and push/pop tangent-tracking loop across multi-step software, research, manuscript, and planning sessions (`ADR 2026-12-10-bbs-live-worklog-needs-no-approval`).
+
+**Changed:**
+- `plugins/denubis-plan-and-execute/skills/using-plan-and-execute/SKILL.md` now binds an on-disk `todo` and `worklog` at entry to multi-step or multi-turn work (reusing active plan or project-designated files, or creating `<task>-todo.md` and `<task>-worklog.md` in `.notes/` without waiting for a note-maintenance proposal), clarifies that ephemeral harness checklist tools never substitute for the on-disk files, and requires recording tangents on disk before switching and re-reading `todo` on completion to resume the paused parent goal.
+
+**Tests:** `tests/test_marketplace_sync.py`, `tests/test_codex_marketplace.py`, and `tests/test_test_quality.py` under `uv run --frozen --all-packages pytest`, plus `claude plugin validate . --strict`.
+
+**Not verified:** live tangent-recovery adherence across long interactive sessions (left to live UAT).
+
+## [denubis-project-notes] 0.3.4
+
+Removed the withdrawn synchronous Terra pre-ask history check from `scanning-project-notes` on Codex (`ADR 2026-11-24-bbs-codex-question-search-runs-after-showing`), and exempted the session's active task `<task>-todo.md` and `<task>-worklog.md` working ledgers in `.notes/` from the note-maintenance approval gate (`ADR 2026-12-10-bbs-live-worklog-needs-no-approval`).
+
+**Changed:**
+- `plugins/denubis-project-notes/skills/scanning-project-notes/SKILL.md` now directs Codex sessions to ask one clear question at a time through Codex's own question tool while `denubis-hook-question-zone` searches decision records and chat logs in the background afterwards, and lists creating or updating the session's active task `todo` and `worklog` in `.notes/` alongside open-question tickets and verbatim human rulings as proposal-gate exceptions.
+- `plugins/denubis-project-notes/skills/recording-project-notes/SKILL.md` now records active task-scoped `<task>-todo.md` and `<task>-worklog.md` working ledgers in `.notes/` as exempt from the approval gate while keeping semantic project notes (`feedback_*`, `project_*`, `user_*`, `reference_*`) gated.
+
+**Tests:** `tests/test_marketplace_sync.py`, `tests/test_codex_marketplace.py`, and `tests/test_test_quality.py` under `uv run --frozen --all-packages pytest`, plus `claude plugin validate . --strict`.
+
+**Not verified:** live Codex open-question prompt flow under `scanning-project-notes` (covered by `denubis-hook-question-zone` tests and interactive UAT).
+
 ## [denubis-hook-instruction-budget] 0.1.3
 
 Codex instruction-budget measurement now includes non-empty `developer_instructions` from `config.toml` in the combined global budget without consuming Codex's project-doc truncation limit.
