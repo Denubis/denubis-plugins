@@ -1,5 +1,19 @@
 # Changelog
 
+## [denubis-hook-instruction-budget] 0.1.3
+
+Codex instruction-budget measurement now includes non-empty `developer_instructions` from `config.toml` in the combined global budget without consuming Codex's project-doc truncation limit.
+
+**Changed:**
+- `plugins/denubis-hook-instruction-budget/hooks/instruction-budget.py` now parses top-level `developer_instructions` from Codex `config.toml` via stdlib `tomllib` (with a multiline- and basic/literal-string-aware fallback parser if `tomllib` is unavailable or fails to parse the file), keeping PEP 723 `dependencies = []`.
+- Non-empty, non-whitespace-only `developer_instructions` is recorded as a `scope="global"` `InstructionSource` (`config.toml#developer_instructions`) counted in `total_lines` and `total_bytes`, and excluded from `project_bytes` and `project_truncated`.
+- Missing or unreadable `config.toml` and absent, empty, or whitespace-only `developer_instructions` emit no synthetic source and exit cleanly with status 0.
+- Documented `developer_instructions` accounting in `plugins/denubis-hook-instruction-budget/README.md`.
+
+**Tests:** `tests/test_instruction_budget_guard.py`, `tests/test_marketplace_sync.py`, `tests/test_codex_marketplace.py`, and `tests/test_hook_uv_script_contract.py` under `uv run --frozen --all-packages pytest`, plus `ruff check` and `ty check`. Covers `developer_instructions` line and byte accounting, over-budget `systemMessage` alarms on both the 200-line and 32,768-byte limits, exclusion from `project_bytes`/`project_truncated`, absent/empty/whitespace-only silence, multiline and malformed-TOML fallback parsing, and clean CLI exit.
+
+**Not verified:** live Codex `SessionStart` execution with a real `~/.codex/config.toml` containing `developer_instructions`.
+
 ## [denubis-plan-and-execute] 4.4.0
 
 Added Antigravity CLI (`agy`) support to `workflow-statusline` and a matching `byobu-agy-quota` weekly quota pill, gave all three Byobu quota cells distinct dark brand-tinted pill backgrounds with high-contrast pace foregrounds, switched Codex's separator to `§`, and shortened reset labels.

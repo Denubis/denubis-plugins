@@ -12,10 +12,12 @@ policy catches context and adherence pressure before mechanical truncation.
 
 Claude measurement includes `CLAUDE.md`, `CLAUDE.local.md`, `.claude/CLAUDE.md`,
 unconditional `.claude/rules/*.md`, and recursive `@file` imports. Codex
-measurement includes the global override/default file and one configured
-override/default/fallback file at each directory from the project root to the
-working directory. A Codex project chain above its configured loader cap is
-reported separately from the combined policy alarm.
+measurement includes non-empty `developer_instructions` from `config.toml`
+(counted in the global budget, not the project-doc truncation budget), the
+global override/default file, and one configured override/default/fallback file
+at each directory from the project root to the working directory. A Codex
+project chain above its configured loader cap is reported separately from the
+combined policy alarm.
 
 The hook returns only `systemMessage`. It does not add `additionalContext`, block
 startup, or run after resume and compaction events.

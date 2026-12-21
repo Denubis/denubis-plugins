@@ -7,6 +7,7 @@ import json
 import os
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -24,6 +25,20 @@ HOOK_PATH = (
     / "instruction-budget.py"
 )
 PLUGIN_ROOT = HOOK_PATH.parents[1]
+
+# Codex accepts TOML 1.1, whose inline tables may span lines. Python 3.14's tomllib
+# reads TOML 1.0 and rejects the whole file, so the hook reads the settings itself.
+# The keys inside the table share names with the top-level settings.
+TOML_1_1_TABLE = """
+[profiles.fast]
+features = {
+  web_search = true,
+}
+developer_instructions = "Not a top-level setting."
+project_doc_max_bytes = 10
+project_doc_fallback_filenames = ["CLAUDE.md"]
+"""
+DEVELOPER_SOURCE = "codex/config.toml#developer_instructions"
 
 
 @pytest.fixture
@@ -147,6 +162,65 @@ def test_claude_counts_recursive_import_content(
         "shared.md",
     ]
     assert report.over_line_limit is True
+
+
+@pytest.mark.parametrize(
+    ("content", "imported"),
+    [
+        pytest.param(
+            b"```\n@one.md\n```\n@two.md\n",
+            ["home/.claude/two.md"],
+            id="backtick-fence",
+        ),
+        pytest.param(
+            b"  ~~~text\n@one.md\n  ~~~\n@two.md\n",
+            ["home/.claude/two.md"],
+            id="indented-tilde-fence",
+        ),
+        pytest.param(
+            b"Not `@one.md` but @two.md\n",
+            ["home/.claude/two.md"],
+            id="inline-code",
+        ),
+        pytest.param(
+            b"Read @one.md, then (see @two.md).\n",
+            ["home/.claude/one.md", "home/.claude/two.md"],
+            id="trailing-punctuation",
+        ),
+        pytest.param(b"@~/notes.md\n", ["home/notes.md"], id="home-relative"),
+        pytest.param(b"@{root}/shared.md\n", ["shared.md"], id="absolute"),
+        pytest.param(b"\xff\n@one.md\n", [], id="not-utf-8"),
+    ],
+)
+def test_claude_import_reference_rules(
+    hook_module: ModuleType,
+    tmp_path: Path,
+    content: bytes,
+    imported: list[str],
+) -> None:
+    home = tmp_path / "home"
+    project = tmp_path / "project"
+    global_instructions = home / ".claude" / "CLAUDE.md"
+    for path in (
+        global_instructions.with_name("one.md"),
+        global_instructions.with_name("two.md"),
+        home / "notes.md",
+        tmp_path / "shared.md",
+    ):
+        _write_lines(path, 1)
+    global_instructions.write_bytes(content.replace(b"{root}", os.fsencode(tmp_path)))
+
+    report = hook_module.inspect_instruction_budget(
+        provider="claude",
+        cwd=project,
+        home=home,
+        project_root=project,
+    )
+
+    assert [source.path for source in report.sources] == [
+        global_instructions,
+        *(tmp_path / name for name in imported),
+    ]
 
 
 def test_codex_global_load_does_not_consume_project_truncation_budget(
@@ -351,3 +425,341 @@ def test_provider_manifests_run_the_shared_alarm_only_at_startup(
         f"Always-on {provider} instruction budget exceeded" in output["systemMessage"]
     )
     assert "201 lines" in output["systemMessage"]
+
+
+def test_codex_developer_instructions_counted_in_total_budget(
+    hook_module: ModuleType,
+    tmp_path: Path,
+) -> None:
+    home = tmp_path / "home"
+    config_root = home / ".codex"
+    project = tmp_path / "project"
+    config_root.mkdir(parents=True)
+    dev_text = "".join(f"rule {i}\n" for i in range(30))
+    config_root.joinpath("config.toml").write_text(
+        f'developer_instructions = """\n{dev_text}"""\n',
+        encoding="utf-8",
+    )
+    _write_lines(config_root / "AGENTS.md", 20)
+    _write_lines(project / "AGENTS.md", 40)
+
+    report = hook_module.inspect_instruction_budget(
+        provider="codex",
+        cwd=project,
+        home=home,
+        project_root=project,
+        config_root=config_root,
+    )
+
+    dev_bytes = len(dev_text.encode("utf-8"))
+    assert report.total_lines == 90
+    assert report.total_bytes == dev_bytes + 40 + 80
+    assert report.within_limits is True
+    dev_sources = [
+        source
+        for source in report.sources
+        if source.path == config_root / "config.toml#developer_instructions"
+    ]
+    assert len(dev_sources) == 1
+    assert dev_sources[0].scope == "global"
+    assert dev_sources[0].lines == 30
+    assert dev_sources[0].bytes == dev_bytes
+
+
+def test_codex_developer_instructions_triggers_over_budget_line_warning(
+    hook_module: ModuleType,
+    tmp_path: Path,
+) -> None:
+    home = tmp_path / "home"
+    config_root = home / ".codex"
+    project = tmp_path / "project"
+    config_root.mkdir(parents=True)
+    dev_text = "d\n" * 100
+    config_root.joinpath("config.toml").write_text(
+        f'developer_instructions = """\n{dev_text}"""\n',
+        encoding="utf-8",
+    )
+    _write_lines(config_root / "AGENTS.md", 50)
+    _write_lines(project / "AGENTS.md", 51)
+
+    report = hook_module.inspect_instruction_budget(
+        provider="codex",
+        cwd=project,
+        home=home,
+        project_root=project,
+        config_root=config_root,
+    )
+    output = hook_module.warning_output(report)
+
+    assert report.total_lines == 201
+    assert report.over_line_limit is True
+    assert output is not None
+    assert set(output) == {"systemMessage"}
+    assert "201 lines" in output["systemMessage"]
+    assert "config.toml#developer_instructions" in output["systemMessage"]
+
+
+def test_codex_developer_instructions_triggers_over_budget_byte_warning(
+    hook_module: ModuleType,
+    tmp_path: Path,
+) -> None:
+    home = tmp_path / "home"
+    config_root = home / ".codex"
+    project = tmp_path / "project"
+    config_root.mkdir(parents=True)
+    dev_text = "d" * 15_000
+    config_root.joinpath("config.toml").write_text(
+        f'developer_instructions = "{dev_text}"\n',
+        encoding="utf-8",
+    )
+    (config_root / "AGENTS.md").write_text("g" * 10_000, encoding="utf-8")
+    project.mkdir()
+    (project / "AGENTS.md").write_text("p" * 10_000, encoding="utf-8")
+
+    report = hook_module.inspect_instruction_budget(
+        provider="codex",
+        cwd=project,
+        home=home,
+        project_root=project,
+        config_root=config_root,
+    )
+    output = hook_module.warning_output(report)
+
+    assert report.total_bytes == 35_000
+    assert report.over_byte_limit is True
+    assert output is not None
+    assert set(output) == {"systemMessage"}
+    assert "35,000 bytes" in output["systemMessage"]
+    assert "config.toml#developer_instructions" in output["systemMessage"]
+
+
+def test_codex_developer_instructions_does_not_consume_project_truncation_budget(
+    hook_module: ModuleType,
+    tmp_path: Path,
+) -> None:
+    home = tmp_path / "home"
+    config_root = home / ".codex"
+    project = tmp_path / "project"
+    config_root.mkdir(parents=True)
+    config_root.joinpath("config.toml").write_text(
+        f'developer_instructions = "{"d" * 20_000}"\n',
+        encoding="utf-8",
+    )
+    project.mkdir()
+    (project / "AGENTS.md").write_text("p" * 20_000, encoding="utf-8")
+
+    report = hook_module.inspect_instruction_budget(
+        provider="codex",
+        cwd=project,
+        home=home,
+        project_root=project,
+        config_root=config_root,
+    )
+
+    assert report.total_bytes == 40_000
+    assert report.project_bytes == 20_000
+    assert report.over_byte_limit is True
+    assert report.project_truncated is False
+
+
+@pytest.mark.parametrize(
+    "config_content",
+    [
+        None,
+        "project_doc_max_bytes = 32768\n",
+        'developer_instructions = ""\n',
+        'developer_instructions = """\n   \n\t\n"""\n',
+    ],
+)
+def test_codex_absent_empty_or_whitespace_developer_instructions_adds_no_source(
+    hook_module: ModuleType,
+    tmp_path: Path,
+    config_content: str | None,
+) -> None:
+    home = tmp_path / "home"
+    config_root = home / ".codex"
+    project = tmp_path / "project"
+    project.mkdir()
+    if config_content is not None:
+        config_root.mkdir(parents=True)
+        config_root.joinpath("config.toml").write_text(config_content, encoding="utf-8")
+
+    report = hook_module.inspect_instruction_budget(
+        provider="codex",
+        cwd=project,
+        home=home,
+        project_root=project,
+        config_root=config_root,
+    )
+
+    assert report.sources == ()
+    assert report.total_lines == 0
+    assert report.total_bytes == 0
+    assert report.within_limits is True
+    assert hook_module.warning_output(report) is None
+
+
+def test_codex_fallback_parser_reads_multiline_developer_instructions(
+    hook_module: ModuleType,
+    tmp_path: Path,
+) -> None:
+    home = tmp_path / "home"
+    config_root = home / ".codex"
+    project = tmp_path / "project"
+    config_root.mkdir(parents=True)
+    project.mkdir()
+    dev_text = "# Heading\nUse uv run --frozen.\n"
+    config_text = (
+        f'developer_instructions = """\n{dev_text}"""\n'
+        "project_doc_max_bytes = 40000\n"
+        f"{TOML_1_1_TABLE}"
+    )
+    with pytest.raises(tomllib.TOMLDecodeError):
+        tomllib.loads(config_text)
+    config_root.joinpath("config.toml").write_text(config_text, encoding="utf-8")
+
+    report = hook_module.inspect_instruction_budget(
+        provider="codex",
+        cwd=project,
+        home=home,
+        project_root=project,
+        config_root=config_root,
+    )
+
+    assert report.project_limit == 40_000
+    assert report.total_lines == 2
+    assert report.total_bytes == len(dev_text.encode("utf-8"))
+    assert [source.path for source in report.sources] == [
+        config_root / "config.toml#developer_instructions"
+    ]
+
+
+def test_codex_malformed_toml_falls_back_cleanly_for_basic_developer_instructions(
+    hook_module: ModuleType,
+    tmp_path: Path,
+) -> None:
+    home = tmp_path / "home"
+    config_root = home / ".codex"
+    project = tmp_path / "project"
+    config_root.mkdir(parents=True)
+    project.mkdir()
+    config_root.joinpath("config.toml").write_text(
+        'developer_instructions = "Use # headings\\nSecond line"\nnot valid toml ===\n',
+        encoding="utf-8",
+    )
+
+    report = hook_module.inspect_instruction_budget(
+        provider="codex",
+        cwd=project,
+        home=home,
+        project_root=project,
+        config_root=config_root,
+    )
+
+    assert report.total_lines == 2
+    assert report.total_bytes == len(b"Use # headings\nSecond line")
+    assert [source.path for source in report.sources] == [
+        config_root / "config.toml#developer_instructions"
+    ]
+
+
+@pytest.mark.parametrize(
+    ("top_level", "project_limit", "measured"),
+    [
+        pytest.param(
+            "project_doc_max_bytes = 40000\n",
+            40_000,
+            {},
+            id="stops-at-first-table",
+        ),
+        pytest.param(
+            "developer_instructions = 'Match \\d+ in C:\\new' # note\n",
+            32_768,
+            {DEVELOPER_SOURCE: (1, len(b"Match \\d+ in C:\\new"))},
+            id="literal-string",
+        ),
+        pytest.param(
+            "developer_instructions = '''\nMatch \\d+.\nIn C:\\new.\n'''\n",
+            32_768,
+            {DEVELOPER_SOURCE: (2, len(b"Match \\d+.\nIn C:\\new.\n"))},
+            id="multi-line-literal-string",
+        ),
+        pytest.param(
+            'project_doc_fallback_filenames = ["TEAM.md", "CLAUDE.md"] # note\n',
+            32_768,
+            {"project/CLAUDE.md": (20, 40)},
+            id="fallback-filenames",
+        ),
+        pytest.param(
+            'developer_instructions = """\n'
+            "project_doc_max_bytes = 10\n"
+            "[heading]\n"
+            '"""\n'
+            "project_doc_max_bytes = 40000\n",
+            40_000,
+            {DEVELOPER_SOURCE: (2, len(b"project_doc_max_bytes = 10\n[heading]\n"))},
+            id="key-like-lines-inside-multi-line-string",
+        ),
+    ],
+)
+def test_codex_toml_1_1_config_is_measured(
+    hook_module: ModuleType,
+    tmp_path: Path,
+    top_level: str,
+    project_limit: int,
+    measured: dict[str, tuple[int, int]],
+) -> None:
+    config_root = tmp_path / "codex"
+    project = tmp_path / "project"
+    config_root.mkdir()
+    config_root.joinpath("config.toml").write_text(
+        top_level + TOML_1_1_TABLE,
+        encoding="utf-8",
+    )
+    _write_lines(project / "CLAUDE.md", 20)
+
+    report = hook_module.inspect_instruction_budget(
+        provider="codex",
+        cwd=project,
+        home=tmp_path / "home",
+        project_root=project,
+        config_root=config_root,
+    )
+
+    assert {
+        str(source.path.relative_to(tmp_path)): (source.lines, source.bytes)
+        for source in report.sources
+    } == measured
+    assert report.project_limit == project_limit
+
+
+def test_codex_cli_exits_cleanly_when_developer_instructions_empty_or_absent(
+    tmp_path: Path,
+) -> None:
+    home = tmp_path / "home"
+    config_root = home / ".codex"
+    project = tmp_path / "project"
+    config_root.mkdir(parents=True)
+    project.mkdir()
+    config_root.joinpath("config.toml").write_text(
+        'developer_instructions = "   \\n"\n',
+        encoding="utf-8",
+    )
+    environment = {
+        **os.environ,
+        "HOME": str(home),
+        "CODEX_HOME": str(config_root),
+    }
+
+    result = subprocess.run(
+        [sys.executable, str(HOOK_PATH), "--provider", "codex"],
+        input=json.dumps({"hook_event_name": "SessionStart", "cwd": str(project)}),
+        cwd=project,
+        env=environment,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == ""
