@@ -1,5 +1,24 @@
 # Changelog
 
+## denubis-external-agents 0.28.0
+
+Adds presence chat, transcript reading, event waiting, and unified human-approval RPCs to
+`supervision-daemon`, and tightens dispatch prompt hygiene in `supervising-codex`.
+
+**New:**
+- Added five hub-socket RPCs (`send_presence_message`, `read_presence_replies`,
+  `wait_presence_event`, `list_human_approvals`, and `human_answer_approval`) and
+  `denubis_supervision.agy_transcript` for reading live Antigravity conversation replies,
+  typed user messages, and pending questions without scraping terminals.
+- `list_human_approvals` excludes Claude and Codex worker/helper requests already covered by
+  a live supervisor approval mandate.
+
+**Changed:**
+- `supervising-codex` dispatch guidance now requires exclusions to name concrete targets or
+  actions rather than blanket bans ("no server calls", "no databases", "no git") that
+  collide with read-only local tools, and instructs workers to stop and report any
+  tool-versus-constraint contradiction instead of improvising a fallback.
+
 ## denubis-external-agents 0.27.1
 
 A supervisor can approve a Codex worker's command that mentions a file outside the allowed

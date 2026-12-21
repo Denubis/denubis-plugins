@@ -250,7 +250,12 @@ Documents are the supervisor's job, and they change when the facts change, not a
 
 1. **Dispatch** (`send`) with one bounded task, explicit mandate, and acceptance checks.
    Name the goal it serves, the plan and decision records that bind it, the `todo` and
-   `worklog` to maintain, and any refactor that belongs to the task.
+   `worklog` to maintain, and any refactor that belongs to the task. State every
+   exclusion by concrete target or action (for example a specific port, file, or write
+   action) rather than blanket bans ("no server calls", "no databases", "no git") that
+   collide with read-only local tools the brief asks for, and instruct the worker to
+   stop and report any tool-versus-constraint contradiction instead of improvising a
+   fallback.
 2. **End your turn and let the wake come to you.** Once the worker has its task and you
    have no work of your own, stop. `sleep`, `tail` and `workers` in a loop hold the wake
    back: it waits for your command to finish while the worker waits for you. Idle
