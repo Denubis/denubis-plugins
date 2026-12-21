@@ -13,8 +13,9 @@ stay idle across many turns, because nothing asks the model to stop them.
 
 ## What it does
 
-**The report-received rule.** When a teammate or subagent sends the main conversation a
-message, the plugin marks it as reported. If its idle notice arrives while the mark
+**When the hook sees a message.** The plugin marks a teammate or subagent when it sees a
+message from that agent to the main conversation. The message may not have appeared in
+the conversation yet. If the agent’s idle notice arrives while the mark
 stands, the plugin takes the notice out of the conversation: the model never sees it and
 no turn starts. The mark lasts until the main conversation next sends that agent a
 message. From then on the agent is working on something new, so its next idle notice is
@@ -38,9 +39,8 @@ idle notice. On 2026-10-24 a subagent's idle notice arrived at 22:59:24.29Z, and
 report was taken from the queue at 22:59:24.99Z. Marking only on arrival let that notice
 through.
 
-**A one-line prefix for unreported idle notices.** An idle notice from a teammate whose
-report has not arrived, or whose mark was cleared, reaches the model with this line in
-front of it:
+**A one-line prefix for unreported idle notices.** An idle notice from a teammate with
+no mark reaches the model with this line in front of it:
 
 ```text
 [quiet-agents] An agent went idle. If this adds nothing the human has not been told, it gets no reply; do not restate pending decisions. If its task is complete and you have no further work for it, stop it with TaskStop in this turn.

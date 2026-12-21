@@ -1,5 +1,10 @@
 # Changelog
 
+## [denubis-hook-quiet-agents] 0.1.7
+
+**Fixed:**
+- The next prompt’s context names the agents that went idle and says the hook saw a message from each. Those messages may still be waiting to appear in the conversation.
+
 ## denubis-external-agents 0.28.0
 
 Adds presence chat, transcript reading, event waiting, and unified human-approval RPCs to

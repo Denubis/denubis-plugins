@@ -70,7 +70,9 @@ const NOTICE_CONTEXT =
   "This turn was started by an agent notification, not by the human. If the notification adds nothing the human has not already been told, it gets no reply. Do not restate decisions already pending with the human, do not write 'waiting on you', and do not summarise the agent's work again. If the agent reports its task complete and you have no further work for it, stop it with TaskStop in this turn, unless it has already ended: an agent whose notification reports it completed, failed or killed has nothing left to stop, and TaskStop on it fails."
 
 const idleContext = (names: readonly string[]): string =>
-  `quiet-agents: these agents went idle since your last turn, their reports already received: ${names.join(', ')}.`
+  names.length === 1
+    ? `quiet-agents: ${names[0]} went idle. The hook saw a message from ${names[0]}. It may not have appeared in this conversation yet.`
+    : `quiet-agents: ${names.join(', ')} went idle. The hook saw a message from each agent. These messages may not have appeared in this conversation yet.`
 
 const TIDY_SECTION = {
   id: 'quiet-agents:tidy',
@@ -751,7 +753,7 @@ const judgeDelivery = async ($: EngineInterface, e: Frozen<SessionReceiveInput>)
 
   await showStatus($, after)
   return {
-    result: { consumed: `quiet-agents: idle notice from ${teammate}; its report was already received` },
+    result: { consumed: idleContext([teammate]) },
     stops: [],
   }
 }
