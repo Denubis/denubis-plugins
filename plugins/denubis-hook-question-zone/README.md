@@ -95,12 +95,12 @@ The model reads a note at its next request. A note can come after a turn's last 
 or while the session is idle, and then nothing would carry it. So once no turn of the
 model's is running and no clarity read or search is running or waiting its turn, the
 plugin sends one short prompt. Its turn's first request carries every unread note. The
-plugin waits no more than 5 minutes for them. The prompt says only that questions came
-back or left the queue, so each note reaches the model once, and a burst of asks costs
-one message the person sees; a read or search still running after the 5-minute wait can
-add one more when it ends. A search waiting its turn behind another counts as running,
-so searches that take questions out of the queue one after another send one prompt when
-the last ends, not one each. A note
+plugin waits no more than 5 minutes for them. The prompt asks the model to read the
+plugin's notes about questions it asked. Each note reaches the model once, and a burst
+of asks costs one message the person sees. A read or search still running after the
+5-minute wait can add one more when it ends. A search waiting its turn behind another
+counts as running, so searches that take questions out of the queue one after another
+send one prompt when the last ends, not one each. A note
 counts as read once a request of the model's main loop (`turn.step`) starts after it. A
 prompt is sent for a note at most once, so a turn that fails before its first request
 cannot set off a run of prompts.
@@ -222,13 +222,17 @@ subagent or teammate.
 **The model's standing rule.** The system prompt ends with a short section. It says that
 every question for the person goes through `ask`, that the model never writes a question
 to the person in chat, never says it is waiting, and never mentions, lists or reminds the
-person of waiting questions. There is one exception, from the person's ruling of
+person of waiting questions, with two exceptions. The first follows the person's ruling of
 2026-10-22: "So when I engage after a long absence, then discuss, without referent, the
 set of open questions and pose the first one to me." When the person asks where things
 stand, or returns after a long absence, the model describes each decision still open and
 what its answer will change, in plain words and without referring to earlier messages.
 The questions themselves stay in the queue, where the person takes the first one next;
-one not yet queued goes through `ask`. The `ask` tool's reply carries the same exception.
+one not yet queued goes through `ask`. The second applies when a note from the plugin
+says a phone is attached and names a question still listed in the system prompt. The
+model states that question's open decision in chat once, in plain words, and says what
+its answer will change. The question stays in the queue. The `ask` tool's reply carries
+both exceptions.
 For a question that comes back from its read, or leaves the queue because a search found
 an earlier answer, the section, the `ask` tool's description and the note itself tell the
 model what to do. If a reader could not follow it, it rewrites it and asks again; if the
@@ -250,6 +254,15 @@ read, so the model does not ask them again. A question whose search still runs i
 as in front of the person. The engine composes the system prompt for every request it
 sends, so the list stays current. An in-process teammate's copy of the lead's prompt does
 not get the section, because only the main session may ask.
+
+**When a phone is attached.** The plugin uses the host's `mobile` surface to detect a
+phone. It sends a note about the first waiting question once its clarity read and any
+search have finished and the question still waits. A phone attaching, a question joining
+the queue, a search ending, or a question leaving the queue can trigger the check. The
+plugin wakes an idle session through its existing wake prompt so it can state the
+decision in the conversation. The plugin opens no pane. Attach and detach events include
+their surface and client ID in Claude Code's debug log. The log also records the
+surfaces at each check and the question named in each phone note.
 
 The queue lives in the session's state. It survives a reload of the plugin and starts
 empty in a new session. A read or search still running when the plugin reloads ends with

@@ -76,6 +76,7 @@ type EngineOptions = {
   // The queue the session's state holds as the plugin loads: what an earlier
   // load of this version kept there, read through a reload.
   stored?: { checking: readonly Entry[]; waiting: readonly Stored[]; taken: readonly Entry[] }
+  surfaces?: readonly RenderSurface[]
   // Refuse a spawn past this many running subagents, as the engine does.
   slots?: Slots
   // The transcript file's path, as the engine reports it at the session's
@@ -84,6 +85,21 @@ type EngineOptions = {
 }
 
 const INTRO: PromptComposeSection = { id: 'intro', text: 'engine prompt', scope: 'shared' }
+
+const runningAgent = (id: string, description: string, type: string): AgentInfo => ({
+  id,
+  description,
+  type,
+  status: 'running',
+  kind: 'local_agent',
+  taskStatus: 'running',
+  label: description,
+  startTime: 0,
+  cwd: '/',
+  tokenCount: 0,
+  tokenSamples: [],
+  hasRow: false,
+})
 
 // How a subagent's final report reaches the main conversation: a hidden
 // prompt from a peer, opening with the agent's id (agent-notice-log.jsonl,
@@ -124,6 +140,7 @@ const engine = async (
     isHolding = false,
     endSearchDuring,
     stored,
+    surfaces = ['terminal'],
     slots,
     transcript,
   }: EngineOptions = {},
@@ -131,19 +148,23 @@ const engine = async (
   const agents: { agent: string; model: string | undefined; tools: readonly string[] | undefined }[] = []
   const spawned: Spawned[] = []
   const toasts: string[] = []
+  const logs: { text: string; to: string | undefined }[] = []
+  const paneCalls: string[] = []
   const messages: { text: string; origin: PromptOrigin }[] = []
   const delivered: { text: string; origin: PromptOrigin }[] = []
-  const listed: AgentInfo[] = [
-    { id: 'a-worker', description: 'Unrelated work', type: 'general-purpose', status: 'running' },
-  ]
+  const listed = [runningAgent('a-worker', 'Unrelated work', 'general-purpose')]
   const lines: string[] = []
   const held: { isSearch: boolean; endRun: () => Promise<unknown> }[] = []
   const box = { text: draft, cursor: draft.length }
   const clock = mock.clock(on)
   const session = mock.session(on)
+  let attachedSurfaces = surfaces
   let runningChecks = 0
 
   on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('session.surfaces', () => ({ value: attachedSurfaces }))
+  on('session.attach', (_, e) => ({ clientId: e.clientId }))
+  on('session.detach', (_, e) => ({ clientId: e.clientId }))
   on('tool.register', (_, e) => ({ value: { tool: `mcp__${PLUGIN}__${e.name}` } }))
   on('agent.register', (_, e) => {
     agents.push({ agent: `${PLUGIN}:${e.name}`, model: e.model, tools: e.tools })
@@ -173,7 +194,7 @@ const engine = async (
     }
     const agentId = `a-check-${spawned.length}`
     const turn = { agentId, durationMs: 1, turnId: `t-${agentId}` }
-    const agent: AgentInfo = { id: agentId, description: e.description, type: subagentType, status: 'running', spawnedBy: PLUGIN }
+    const agent = { ...runningAgent(agentId, e.description, subagentType), spawnedBy: PLUGIN }
     listed.push(agent)
     runningChecks += 1
     const freeSlot = () => {
@@ -186,7 +207,7 @@ const engine = async (
       await ('answer' in end
         ? $.turn.complete({ ...turn, answer: end.answer, reason: 'answer', isAborted: false })
         : $.turn.complete({ ...turn, answer: '', reason: end.ended, isAborted: end.ended === 'aborted' }))
-      listed.splice(listed.indexOf(agent), 1, { ...agent, status: 'completed' })
+      listed.splice(listed.indexOf(agent), 1, { ...agent, status: 'completed', taskStatus: 'completed' })
       if (slots?.freed !== 'before the end') {
         freeSlot()
       }
@@ -211,7 +232,19 @@ const engine = async (
     toasts.push(e.text)
     return { value: undefined }
   })
-  on('ui.log', () => ({ value: undefined }))
+  on('ui.log', (_, e) => {
+    logs.push({ text: e.text, to: e.to })
+    return { value: undefined }
+  })
+  on('ui.open', (_, e, next) => {
+    paneCalls.push(`open ${e.id}`)
+    return next(e)
+  })
+  // The kit's mount raises ui.render for the component it was asked to draw.
+  on('ui.render', { component: 'Pane' }, (_, e, next) => {
+    paneCalls.push(`render ${e.requestId}`)
+    return next(e)
+  })
   // When a held search ends inside a box call; a test may change it between
   // takes.
   const during = { endSearch: endSearchDuring }
@@ -229,9 +262,10 @@ const engine = async (
     return { value }
   })
   // Whether the box refuses to be filled, as when another plugin holds it.
-  const fill = { isRefused: false }
+  const fill: { isRefused: boolean; beforeRefusal?: () => Promise<void> } = { isRefused: false }
   on('prompt.fill', async (_, e) => {
     if (fill.isRefused) {
+      await fill.beforeRefusal?.()
       await endSearchNow('prompt.fill')
       return { isFilled: false }
     }
@@ -334,6 +368,19 @@ const engine = async (
     return result
   }
 
+  // Each event states the surfaces the host should report. The kit's own
+  // attach/detach roster, if any, does not supply that answer.
+  const attach = async (surface: RenderSurface, clientId: string, roster: readonly RenderSurface[]) => {
+    attachedSurfaces = roster
+    await $.session.attach({ surface, clientId })
+    await clock.settle()
+  }
+  const detach = async (surface: RenderSurface, clientId: string, roster: readonly RenderSurface[]) => {
+    attachedSurfaces = roster
+    await $.session.detach({ surface, clientId, reason: 'detach' })
+    await clock.settle()
+  }
+
   // The oldest held run of one kind ends, and what follows it settles.
   const endNext = async (isSearch: boolean): Promise<void> => {
     const at = held.findIndex(run => run.isSearch === isSearch)
@@ -381,6 +428,8 @@ const engine = async (
     searches,
     reads,
     toasts,
+    logs,
+    paneCalls,
     messages,
     delivered,
     lines,
@@ -388,6 +437,8 @@ const engine = async (
     fill,
     during,
     ask,
+    attach,
+    detach,
     endNextCheck,
     endNextSearch,
     pass,
@@ -404,6 +455,7 @@ const BAND = {
   component: 'AbovePrompt',
   props: {
     hasSurvey: false,
+    isCollapsed: false,
     isWorking: false,
     maxRows: 10,
     bodyColumns: 80,
@@ -459,9 +511,34 @@ const bandWarnings = async ($: Engine): Promise<string[]> => {
   )
 }
 
+for (const [label, answer] of [
+  ['bare', 'NOT_ANSWERED'],
+  ['with search details', `  NOT_ANSWERED
+
+  I checked the decision records and searched past chats.
+
+  - No matching decision turned up.
+  - The chat index still reported 11 files (about 0.5 MB) not yet indexed.`],
+  ['emphasised', '\n  **NOT_ANSWERED:** no match'],
+  ['inline code', '`NOT_ANSWERED`: details'],
+  ['underscored', '__NOT_ANSWERED__. details'],
+  ['fenced', '\n  ```text\n  NOT_ANSWERED.\n  ```'],
+] as const) {
+  test(`a negative search leaves the question waiting without a warning (${label})`, async ($, on) => {
+    const zone = await engine($, on, { checkEnds: searchFinds(() => answer) })
+    await zone.ask(RELEASE)
+    expect(await band($)).toEqual([waitingBand(1), waitingBand(1)])
+    expect(await bandWarnings($)).toEqual([])
+    expect(zone.notes()).toEqual([])
+  })
+}
+
 // A search for an earlier answer that does not finish cleanly, and the words
 // its warning should carry where the cause gives any.
 const SEARCH_FAILURES: { why: string; end: CheckEnd; shows?: string }[] = [
+  { why: 'a later verdict', end: { answer: 'Search report\nNOT_ANSWERED' }, shows: 'its reply could not be read' },
+  { why: 'a longer word', end: { answer: 'NOT_ANSWERED_YET' }, shows: 'its reply could not be read' },
+  { why: 'a coverage warning', end: { answer: '**HISTORY_WARNING**: missing chats' }, shows: 'missing chats' },
   {
     why: 'its coverage was partial',
     end: { answer: 'HISTORY_WARNING: History coverage is partial: six files were not searched.' },
@@ -474,7 +551,7 @@ const SEARCH_FAILURES: { why: string; end: CheckEnd; shows?: string }[] = [
   },
   { why: 'the engine refused to start it', end: { refused: 'past a host limit' }, shows: 'past a host limit' },
   { why: 'its run ended in an error', end: { ended: 'error' } },
-  { why: 'its reply could not be read', end: { answer: 'The person has probably not answered this.' } },
+  { why: 'its reply could not be read', end: { answer: 'The person has probably not answered this.' }, shows: 'its reply could not be read' },
 ]
 
 for (const { why, end, shows } of SEARCH_FAILURES) {
@@ -542,6 +619,185 @@ const FROM_PLUGIN = { kind: 'plugin', name: PLUGIN } as const
 
 // Which of `texts` carry `words`.
 const saying = (texts: readonly string[], words: string): string[] => texts.filter(text => text.includes(words))
+
+const PHONE = ['terminal', 'mobile'] as const
+const GO_AHEAD = readerSays(() => 'CLEAR GO-AHEAD')
+const phoneNotes = (zone: Awaited<ReturnType<typeof engine>>): string[] => saying(zone.notes(), 'phone is attached')
+
+test('a go-ahead queued with a phone attached appends one note and wakes the idle session without opening a pane', async ($, on) => {
+  const zone = await engine($, on, { surfaces: PHONE, checkEnds: GO_AHEAD })
+  await zone.ask(RELEASE)
+
+  expect(zone.notes()).toEqual([expect.stringContaining(RELEASE.question)])
+  expect(zone.notes()[0]).toContain(RELEASE.context)
+  expect(phoneNotes(zone)).toHaveLength(1)
+  expect(zone.messages).toHaveLength(1)
+  expect(zone.messages[0]?.text).not.toContain(RELEASE.question)
+  expect(zone.paneCalls).toEqual([])
+})
+
+for (const { kind, answer } of [
+  { kind: 'without finding an answer', answer: 'NOT_ANSWERED' },
+  { kind: 'with a warning', answer: 'HISTORY_WARNING: The chat index could not be read.' },
+]) {
+  test(`a phone note waits for the first question's search to end ${kind}`, async ($, on) => {
+    const zone = await engine($, on, { surfaces: PHONE, isHolding: true, checkEnds: searchFinds(() => answer) })
+    await zone.ask(RELEASE)
+    await zone.endNextCheck()
+
+    expect(zone.notes()).toEqual([])
+    expect(zone.messages).toEqual([])
+
+    await zone.endNextSearch()
+    expect(phoneNotes(zone)).toEqual([expect.stringContaining(RELEASE.question)])
+  })
+}
+
+test('a search that finds the first answer skips its phone note and advances to the next ready question', async ($, on) => {
+  const zone = await engine($, on, {
+    surfaces: PHONE,
+    isHolding: true,
+    checkEnds: spawn => {
+      if (spawn.isSearch) {
+        return { answer: FOUND }
+      }
+      return { answer: spawn.prompt.includes(RELEASE.question) ? 'CLEAR' : 'CLEAR GO-AHEAD' }
+    },
+  })
+  await zone.ask(RELEASE)
+  await zone.ask(NAMING)
+  await zone.endNextCheck()
+  await zone.endNextCheck()
+  expect(zone.notes()).toEqual([])
+
+  await zone.endNextSearch()
+  expect(listed(await pluginSections($), [RELEASE, NAMING])).toEqual([NAMING.question])
+  expect(phoneNotes(zone)).toEqual([expect.stringContaining(NAMING.question)])
+})
+
+test('a mobile attach notes the first waiting question and withdrawing it notes the next', async ($, on) => {
+  const zone = await engine($, on, { checkEnds: GO_AHEAD })
+  await zone.ask(RELEASE)
+  await zone.ask(NAMING)
+  expect(zone.notes()).toEqual([])
+
+  await zone.attach('mobile', 'phone-1', PHONE)
+  expect(phoneNotes(zone)).toEqual([expect.stringContaining(RELEASE.question)])
+  expect(saying(phoneNotes(zone), NAMING.question)).toEqual([])
+
+  await withdraw($, RELEASE.question)
+  await zone.pass(0)
+  expect(phoneNotes(zone)).toEqual([
+    expect.stringContaining(RELEASE.question),
+    expect.stringContaining(NAMING.question),
+  ])
+})
+
+test('a composer submission notes the question it returns to waiting', async ($, on) => {
+  const zone = await engine($, on, { checkEnds: GO_AHEAD })
+  await zone.ask(RELEASE)
+  await take($)
+  await zone.attach('mobile', 'phone-1', PHONE)
+  expect(phoneNotes(zone)).toEqual([])
+
+  await zone.turn.start()
+  zone.box.text = ''
+  await send($, zone.box, 'Something else.')
+  await zone.pass(0)
+
+  expect(phoneNotes(zone)).toEqual([expect.stringContaining(RELEASE.question)])
+  expect(zone.messages).toEqual([])
+})
+
+test('a refused take notes the restored first question when a phone attached during the take', async ($, on) => {
+  const zone = await engine($, on, { checkEnds: GO_AHEAD })
+  await zone.ask(RELEASE)
+  await zone.ask(NAMING)
+  zone.fill.isRefused = true
+  zone.fill.beforeRefusal = async () => {
+    await zone.attach('mobile', 'phone-1', PHONE)
+    expect(phoneNotes(zone)).toEqual([])
+  }
+
+  await take($)
+
+  expect(zone.box.text).toBe('')
+  expect(phoneNotes(zone)).toEqual([expect.stringContaining(RELEASE.question)])
+  expect(saying(phoneNotes(zone), NAMING.question)).toEqual([])
+})
+
+test('a question withdrawn before its phone note is never named', async ($, on) => {
+  const zone = await engine($, on, { checkEnds: GO_AHEAD })
+  await zone.ask(RELEASE)
+  await zone.ask(NAMING)
+  await withdraw($, RELEASE.question)
+  await zone.attach('mobile', 'phone-1', PHONE)
+
+  expect(phoneNotes(zone)).toEqual([expect.stringContaining(NAMING.question)])
+  expect(saying(phoneNotes(zone), RELEASE.question)).toEqual([])
+})
+
+test('later attaches and questions behind the first do not repeat or advance its phone note', async ($, on) => {
+  const zone = await engine($, on, { surfaces: PHONE, checkEnds: GO_AHEAD })
+  await zone.ask(RELEASE)
+  await zone.attach('mobile', 'phone-2', PHONE)
+  await zone.detach('mobile', 'phone-2', ['terminal'])
+  await zone.attach('mobile', 'phone-2', PHONE)
+  await zone.ask(NAMING)
+
+  expect(phoneNotes(zone)).toEqual([expect.stringContaining(RELEASE.question)])
+  expect(saying(phoneNotes(zone), NAMING.question)).toEqual([])
+})
+
+test('taking a question with a phone attached advances the note, and putting it back does not repeat it', async ($, on) => {
+  const zone = await engine($, on, { surfaces: PHONE, checkEnds: GO_AHEAD })
+  await zone.ask(RELEASE)
+  await zone.ask(NAMING)
+  await take($)
+
+  expect(phoneNotes(zone)).toEqual([expect.stringContaining(RELEASE.question), expect.stringContaining(NAMING.question)])
+
+  zone.box.text = ''
+  await send($, zone.box, 'Something else.')
+  await zone.attach('mobile', 'phone-2', PHONE)
+  expect(phoneNotes(zone)).toHaveLength(2)
+})
+
+test('a mobile attach notes the first question read from the 0.3.0 queue shape', async ($, on) => {
+  const zone = await engine($, on, { stored: { checking: [], waiting: [RELEASE, NAMING], taken: [] } })
+  expect(listed(await pluginSections($), [RELEASE, NAMING])).toEqual([RELEASE.question, NAMING.question])
+
+  await zone.attach('mobile', 'phone-1', PHONE)
+  expect(phoneNotes(zone)).toEqual([expect.stringContaining(RELEASE.question)])
+  expect(listed(await pluginSections($), [RELEASE, NAMING])).toEqual([RELEASE.question, NAMING.question])
+})
+
+for (const surfaces of [['terminal'], ['terminal', 'desktop']] as const) {
+  test(`with ${surfaces.join(' and ')} attached a question generates no note, wake or pane`, async ($, on) => {
+    const zone = await engine($, on, { surfaces, checkEnds: GO_AHEAD })
+    await zone.ask(RELEASE)
+    await zone.attach('desktop', 'desktop-1', ['terminal', 'desktop'])
+
+    expect(zone.notes()).toEqual([])
+    expect(zone.messages).toEqual([])
+    expect(zone.paneCalls).toEqual([])
+  })
+}
+
+test('the surface checks, attach, detach and phone note are logged only to debug', async ($, on) => {
+  const zone = await engine($, on, { checkEnds: GO_AHEAD })
+  await zone.ask(RELEASE)
+  await zone.attach('mobile', 'phone-1', PHONE)
+  await zone.detach('mobile', 'phone-1', ['terminal'])
+
+  expect(zone.logs).toEqual([
+    { to: 'debug', text: expect.stringMatching(/surfaces.*terminal/) },
+    { to: 'debug', text: expect.stringMatching(/attach.*mobile.*phone-1/) },
+    { to: 'debug', text: expect.stringMatching(/surfaces.*terminal.*mobile/) },
+    { to: 'debug', text: expect.stringContaining(RELEASE.question) },
+    { to: 'debug', text: expect.stringMatching(/detach.*mobile.*phone-1/) },
+  ])
+})
 
 test('ask returns at once; the entry is listed while it is checked and joins the queue when the check passes', async ($, on) => {
   const zone = await engine($, on, { isHolding: true })
@@ -1582,4 +1838,12 @@ test('a check that hangs holds the wake prompt back five minutes at most', async
 
   expect(zone.messages).toHaveLength(1)
   expect(saying(zone.notes(), RELEASE.question)).toHaveLength(1)
+})
+
+test('a fenced answer keeps the citation and the quoted words', async ($, on) => {
+  const zone = await engine($, on, { checkEnds: searchFinds(() => '\n  ```\n  ANSWERED. record:14\n"Yes"\n  ```') })
+  await zone.ask(RELEASE)
+  expect(zone.notes()[0]).toContain('record:14\n"Yes"')
+  expect(zone.notes()[0]).not.toContain('```')
+  expect(await band($)).toEqual([ENGINE_BAND, ENGINE_BAND])
 })

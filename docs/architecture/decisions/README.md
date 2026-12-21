@@ -109,6 +109,8 @@ and consequences section. One ADR per decision.
   (ruled "I don't know? but yes, …"; narrows which agents 2026-11-15-bbs-quiet-agents-names-agents-once's reminder names)
 - [2026-12-07-bbs-task-notices-left-alone — quiet-agents leaves every background task's notice alone: no framing context beside it, and never a drop](2026-12-07-bbs-task-notices-left-alone.md)
   (ruled "... yes, I don't think I ever authorised monitor and shell-task?" for monitor and shell-task notices; a background agent's completion notice is the assistant's interim decision, not approved by the person; amends 2026-12-07-bbs-repeated-task-notices-pass, whose exemption becomes a special case of it)
+- [2026-12-11-bbs-phone-questions-in-chat — State a waiting question's decision once in chat when a phone is attached](2026-12-11-bbs-phone-questions-in-chat.md)
+  (amends the silence rule and its exceptions in 2026-11-08-bbs-questions-go-in-question-zone)
 
 ## Status lifecycle
 

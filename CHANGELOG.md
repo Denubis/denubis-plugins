@@ -1,5 +1,35 @@
 # Changelog
 
+## [denubis-hook-question-zone] 0.4.0
+
+A question waiting in the queue is no longer left unmentioned when a person is on a phone.
+
+**Added:**
+- When Claude Code reports a `mobile` surface attached and the first waiting question is
+  ready, the plugin sends the session one note naming that question and asking it to
+  state the question's open decision in chat once. The question stays in the queue. When
+  it leaves the queue while the phone is attached, the next ready question is noted in
+  its turn. The plugin opens no pane, and with no phone attached it sends no such note.
+- The standing rule and the `ask` tool's reply carry the matching exception to the
+  silence rule.
+- Attach and detach events, the surfaces read at each check, and each phone note sent
+  are logged to the debug log.
+
+**Changed:**
+- A search that reports `NOT_ANSWERED` and explains what it searched leaves the question waiting without a history warning.
+- The wake prompt now asks the model to read the plugin's notes about questions it
+  asked.
+
+**Decision record:** `2026-12-11-bbs-phone-questions-in-chat` amends
+`2026-11-08-bbs-questions-go-in-question-zone`.
+
+**Tests:** `claude plugin test plugins/denubis-hook-question-zone` passed (86 pass, 0
+fail, from 62), with the host's surface list supplied by the test.
+
+**Not verified:** the mod has not run live with a phone. Whether Claude Code reports a
+Remote Control phone as a `mobile` surface, whether the model then states the question,
+and what the phone shows have not been observed.
+
 ## [denubis-hook-quiet-agents] 0.1.7
 
 **Fixed:**

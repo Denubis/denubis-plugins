@@ -33,6 +33,7 @@ declare module 'claude-code' {
   interface PluginState {
     'denubis-hook-question-zone': {
       queue: Shaped<QuestionZoneQueue>
+      phoneNoted: Shaped<readonly string[]>
     }
   }
 
