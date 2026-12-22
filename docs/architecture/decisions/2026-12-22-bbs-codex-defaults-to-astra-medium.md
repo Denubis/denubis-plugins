@@ -5,7 +5,7 @@
 family is Astra and the effort is medium; its way of finding the latest release stands.
 Amends [ADR 0006](0006-astra-fable-require-explicit-model-and-effort.md): an automated
 dispatcher may use Astra at medium as the default. Released as `denubis-external-agents`
-0.29.0.
+0.29.0 and `denubis-basic-agents` 3.2.0, and applied in `instructions/overlays/`.
 
 ## Authority evidence
 
@@ -15,6 +15,10 @@ right now, codex should default 6.3 astra medium."
 ```sh
 sed -n '4048p' /home/brian/.claude/projects/-home-brian-people-Brian-brian-ed3d-plugins/360d1dac-28fc-42b8-9d48-db649f5eaecf.jsonl
 ```
+
+Brian was answering a message, line 4041 of that transcript, that announced a new effort for
+Opus workers and ended: "**Unchanged:** Sol stays at xhigh, and you still name the model and
+effort for any Astra or Fable worker."
 
 An earlier ruling still governs Astra or Fable named without an effort. Asked on
 2026-10-10 "Should a named Astra or Fable with no effort now launch at medium, replacing
@@ -31,6 +35,11 @@ whatever the host's Codex configuration held.
 
 "6.3" is read as the newest Astra on the day of the ruling, not as a pin, because ADR 0027
 answers Brian's wish for a rule that needs no edit at each release.
+
+Because the ruling answered "Sol stays at xhigh", it is read as replacing Sol at `xhigh`
+wherever a Codex worker starts without a named model. That includes the workers a Codex
+session starts natively and the Codex reviewer a Claude session starts. This reading is the
+assistant's.
 
 ## Decision
 
@@ -54,7 +63,8 @@ answers Brian's wish for a rule that needs no edit at each release.
   reviewer, `codex_supervisor.py --spawn` and `codex-peer-review.sh`. None of them takes a
   model or effort from the host's Codex configuration.
 - `plugins/denubis-external-agents/src/denubis_supervision/codex_defaults.py` is the only
-  code that states the rule.
+  code that states the rule. No code sets the model of a Codex session's native workers.
+  `denubis-basic-agents:using-generic-agents` and the global instructions tell the session.
 - Astra at any effort other than the default, and Fable at all, still need Brian to name
   the model and effort for the task.
 - Refusing any other effort without a model follows from ADR 0006, not from the ruling of
@@ -65,6 +75,12 @@ answers Brian's wish for a rule that needs no edit at each release.
 
 ## Consequences
 
+- The global instruction files take the rule only when
+  `instructions/build_instructions.py --install` runs.
+- A default Codex worker is now itself an Astra session. The Codex instructions tell Astra
+  sessions to hand non-trivial work to workers "unless told to do the work directly". The
+  Scope item of `denubis-basic-agents:briefing-a-worker` therefore has every brief state that
+  the worker does the work itself.
 - A caller that gave only an effort used to get Sol. It must now name the model it means.
 - A program sees arguments, not who chose them. A caller that names Astra or Fable with an
   effort still owns checking that Brian asked for both.

@@ -1,1 +1,1 @@
-- **Swarm worker pin:** In `/swarm` sessions, pin swarm workers to `Gemini 4 Hydrogen (XHigh)` (`gemini-4-hydrogen-xhigh`) via `model: "gemini-4-hydrogen-xhigh"` on `swarm{action:"add"}` and `swarm{action:"model"}` unless the user explicitly specifies another model.
+- **Swarm worker pin:** In `/swarm` sessions, pin swarm workers to the latest Gemini Hydrogen (XHigh) that `swarm{action:"models"}` lists, via `model` on `swarm{action:"add"}` and `swarm{action:"model"}` unless the user explicitly specifies another model.

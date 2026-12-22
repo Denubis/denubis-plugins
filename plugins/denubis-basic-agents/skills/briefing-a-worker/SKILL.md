@@ -26,6 +26,9 @@ Cover each of these in plain sentences:
 4. **Scope.** The files the worker owns, who else is working nearby, and each exclusion as
    a concrete file, port or action. A blanket ban such as "no git" collides with commands
    the task needs.
+   State that the worker does this work itself. The global instructions tell Fable and Astra
+   sessions to hand non-trivial work to workers unless told to do it directly, and a default
+   Codex worker is an Astra session, so without that sentence it may hand the job on again.
 5. **Workspace, scratch and commit authority**, as set out below.
 6. **Skills to load**, by full name, including this one if the worker will dispatch others.
 7. **Standing rules**, copied in:

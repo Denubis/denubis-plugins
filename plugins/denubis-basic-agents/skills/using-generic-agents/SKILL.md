@@ -20,10 +20,10 @@ Use these when you need a general-purpose executor without domain-specific defau
 
 | Functional role | Claude Code implementation | Codex implementation |
 |---|---|---|
-| General-purpose | `general-purpose`, using latest Opus | Native general-purpose subagent using latest Sol at `xhigh` |
-| Deep-judgment | `deep-judgment`, using latest Opus | Native subagent using latest Sol at `xhigh` |
+| General-purpose | `general-purpose`, using latest Opus | Native general-purpose subagent using latest Astra at `medium` |
+| Deep-judgment | `deep-judgment`, using latest Opus | Native subagent using latest Astra at `medium` |
 
-The model default is **latest Sol at `xhigh`, or latest Opus at `high`**, according
+The model default is **latest Astra at `medium`, or latest Opus at `high`**, according
 to the current provider. Name the family, never a fixed version, in anything that chooses a
 worker's model ([decided 2026-12-22](../../../../docs/architecture/decisions/2026-12-22-bbs-no-pinned-agent-models.md)).
 Before dispatch, find the family's latest release in the runtime model roster or current
@@ -40,10 +40,11 @@ Default to the general-purpose role. Use the deep-judgment role when the task ne
 sustained analysis or a consequential qualitative judgment. The legacy
 `haiku-general-purpose` definition has no sanctioned dispatch.
 
-### Astra and Fable require a specific human request
+### Fable, and Astra at another effort, require a specific human request
 
-Never select Astra or Fable automatically. The human must explicitly request the model
-and effort for the particular task, for example "Go run this at Astra on medium".
+Latest Astra at `medium` is the default on Codex and needs no request. Otherwise never
+select Astra or Fable automatically. The human must explicitly request the model and
+effort for the particular task, for example "Go run this at Astra on high".
 A generic request for review, deeper judgment, the strongest model, or a different model
 does not authorize either. Neither parent-model inheritance nor a configured default
 supplies that authorization. A request naming only Astra or Fable is incomplete: ask
@@ -51,8 +52,8 @@ for the effort level before dispatching. Do not infer, increase, or default that
 Carry the human's exact request in the scoped brief. If the host cannot select and
 confirm both settings, stop that dispatch and report the limitation.
 
-These are operator defaults, not capability rankings or a request to
-choose the most expensive model. A request for an "Opus subagent" means the deep-judgment
+These are operator defaults, not capability rankings or a request to choose the most
+expensive model. A request for an "Opus subagent" means the deep-judgment
 role on the current provider unless the human explicitly requests a Claude process.
 Use the runtime's actual delegation API and explicit model/effort controls. In Codex,
 where a full-history fork cannot override model settings, use a scoped brief with an
@@ -71,7 +72,15 @@ Model fields and identifiers: [Claude subagents](https://code.claude.com/docs/en
 and the [OpenAI model catalogue](https://developers.openai.com/api/docs/models).
 Task-specific human instructions override these defaults.
 
-Current default authority (Brian, 2026-10-19):
+Codex default authority (Brian, 2026-12-22):
+
+> honestly, right now, codex should default 6.3 astra medium.
+
+Exact source: `/home/brian/.claude/projects/-home-brian-people-Brian-brian-ed3d-plugins/360d1dac-28fc-42b8-9d48-db649f5eaecf.jsonl:4048`.
+Resolver: `sed -n '4048p' /home/brian/.claude/projects/-home-brian-people-Brian-brian-ed3d-plugins/360d1dac-28fc-42b8-9d48-db649f5eaecf.jsonl`.
+Evidence and readings: [ADR 2026-12-22-bbs-codex-defaults-to-astra-medium](../../../../docs/architecture/decisions/2026-12-22-bbs-codex-defaults-to-astra-medium.md).
+
+Opus authority (Brian, 2026-10-19). The ruling above replaces its Sol default:
 
 > please go fix that. and let's just set it as "latest sol, currently 6-1 at xhigh, or latest opus, currently 5.5 at xhigh"
 

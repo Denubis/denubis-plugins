@@ -1,5 +1,21 @@
 # Changelog
 
+## [denubis-basic-agents] 3.2.0
+
+**Changed** (`2026-12-22-bbs-codex-defaults-to-astra-medium`):
+- `using-generic-agents` runs Codex workers on the latest Astra at `medium` by default,
+  instead of the latest Sol at `xhigh`. Fable, and Astra at another effort, still need the
+  human to name the model and effort.
+- `briefing-a-worker` has each brief state that the worker does the work itself. The global
+  instructions tell Astra sessions to hand work on, and a default Codex worker is one.
+
+**Not verified:** no Codex session was run with the changed skills.
+
+## [denubis-extending-agents] 2.1.4
+
+**Changed:** the invocation gate in `writing-claude-directives` allows Codex's default, the
+latest Astra at `medium` (`2026-12-22-bbs-codex-defaults-to-astra-medium`).
+
 ## [denubis-basic-agents] 3.1.1
 
 **Changed:**

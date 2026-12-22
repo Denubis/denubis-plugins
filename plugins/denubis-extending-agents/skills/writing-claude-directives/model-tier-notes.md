@@ -46,10 +46,12 @@ Authority records:
 
 ### Astra and Fable invocation gate
 
-Astra and Fable require a human instruction explicitly selecting both model and effort
-for the particular task. No skill, agent, hook, command, or unattended run may infer
+Latest Astra at `medium` is Codex's default and needs no instruction
+([ruled 2026-12-22](../../../../docs/architecture/decisions/2026-12-22-bbs-codex-defaults-to-astra-medium.md)).
+Fable, and Astra at another effort, require a human instruction explicitly selecting both
+model and effort for the particular task. No skill, agent, hook, command, or unattended run may infer
 either selection from difficulty, review needs, a parent model, or configured defaults.
-For example, "Go run this at Astra on medium" supplies both. A request naming the model
+For example, "Go run this at Astra on high" supplies both. A request naming the model
 without effort requires a question; do not fill the gap from defaults. The Fable
 consultation skill disables model invocation. This rule also applies to advisors and
 subagents of a session already running either model.
