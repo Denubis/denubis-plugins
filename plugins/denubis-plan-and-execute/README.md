@@ -112,9 +112,23 @@ Bundled agents are provider-specific role adapters for bounded implementation, r
 analysis. Their report is a lead; the main session inspects their diff or cited evidence
 and reruns relevant checks.
 
-Optional project guidance lives at .ed3d/design-plan-guidance.md and
-.ed3d/implementation-plan-guidance.md. /how-to-customize describes these files.
-/flesh-it-out provides standalone clarification.
+A project can shape this work with three optional files in `.ed3d/` at its root. A skill
+that finds no file carries on without it.
+
+- `design-plan-guidance.md`: `starting-a-design-plan` reads it before it clarifies the
+  request. Put in it the project's terms and what they mean here, architectural
+  constraints, the technologies to use or avoid, choices already made that a design should
+  not reopen, who the work is for, and what is in or out of scope by default.
+- `implementation-plan-guidance.md`: `starting-an-implementation-plan` reads it before the
+  plan is written. Put in it the coding standards, testing requirements, commit
+  conventions, and local patterns that a plan should build in. Code review does not open
+  this file: a reviewer is given the plan's requirements, so a rule that reviews should
+  check has to reach the plan.
+- `worktree-setup.md`: `using-git-worktrees` reads it after it creates a worktree and runs
+  the steps that apply. Put in it the install command if a plain lockfile sync is not
+  enough, databases to create or migrate, which services all worktrees share and which
+  need their own copy, and the exact name of any local configuration file to copy. Files
+  that every worktree needs can be listed in `.worktreeinclude` instead.
 
 ## Runtime wrappers and statusline
 

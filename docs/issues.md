@@ -40,7 +40,7 @@ The skill-skills upstream sync is Part 1 of a planned multi-part upstream alignm
 Sequence, do NOT batch:
 1. Part 2 design via `/starting-a-design-plan`
 2. Part 3 design
-3. Part 4 via `/flesh-it-out` first (to define what it is), then design
+3. Part 4 via the `design-clarify` skill first (to define what it is), then design
 
 **Related:**
 
@@ -65,7 +65,7 @@ The pattern is well-defined; the solution is demonstrated. The main design quest
 
 **Proposed approach:**
 
-Could skip a full design plan — `/flesh-it-out` + `/writing-skills` may suffice. Alternative: fold into ISSUE-03's Part 2 scope if the Part 2 design session wants to bundle small deferred skills.
+Could skip a full design plan — the `design-clarify` skill + `/writing-skills` may suffice. Alternative: fold into ISSUE-03's Part 2 scope if the Part 2 design session wants to bundle small deferred skills.
 
 **Related:**
 
