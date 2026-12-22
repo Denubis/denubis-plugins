@@ -38,6 +38,7 @@ from denubis_supervision.adapters.codex import (
     command_outside_paths,
 )
 from denubis_supervision.agy_transcript import read_transcript
+from denubis_supervision.codex_defaults import LaunchSettingsError
 from denubis_supervision.delivery import WakeDelivery, stop_deadline
 from denubis_supervision.process_owner import ProcessCleanupError, ProcessOwner
 from denubis_supervision.protocol import ErrorCode, ProtocolError, Request, Response
@@ -6361,6 +6362,20 @@ class SupervisionService:
         ).start()
         return initial
 
+    @staticmethod
+    def _review_settings(
+        reviewer_harness: str, adapter: Any, params: Mapping[str, Any]
+    ) -> tuple[str | None, str | None]:
+        """The reviewer's model and effort; None leaves the harness's own setting."""
+        model = params.get("target_model") or params.get("model")
+        effort = params.get("effort")
+        if reviewer_harness != "codex":
+            return model, effort
+        try:
+            return adapter.launch_settings(model, effort)
+        except LaunchSettingsError as exc:
+            raise ProtocolError(ErrorCode.REFUSED, str(exc)) from exc
+
     def _handle_review_pass(
         self,
         params: dict[str, Any],
@@ -6376,7 +6391,7 @@ class SupervisionService:
         reviewer_harness = str(
             params.get("target_harness") or params["reviewer_harness"]
         )
-        self._require_adapter(reviewer_harness)
+        adapter = self._require_adapter(reviewer_harness)
         caller = self._caller_presence(caller_presence_id)
         resolved_supervisor = params.get("supervisor_harness") or (
             caller["harness"] if caller is not None else None
@@ -6397,6 +6412,7 @@ class SupervisionService:
             or (caller["tmux_window"] if caller is not None else "")
         )
         wait_sync = bool(params.get("wait", False))
+        model, effort = self._review_settings(reviewer_harness, adapter, params)
         try:
             if self.review_pass_runner is None and not wait_sync:
                 if caller is not None:
@@ -6406,8 +6422,8 @@ class SupervisionService:
                             reviewer_harness=reviewer_harness,
                             source_root=source_root,
                             prompt=str(params.get("prompt", "")),
-                            model=params.get("target_model") or params.get("model"),
-                            effort=params.get("effort"),
+                            model=model,
+                            effort=effort,
                             include=tuple(params.get("paths") or ()),
                             include_confirmed=bool(
                                 params.get("include_confirmed", False)
@@ -6419,8 +6435,8 @@ class SupervisionService:
                     reviewer_harness=reviewer_harness,
                     source_root=source_root,
                     prompt=str(params.get("prompt", "")),
-                    model=params.get("target_model") or params.get("model"),
-                    effort=params.get("effort"),
+                    model=model,
+                    effort=effort,
                     include=tuple(params.get("paths") or ()),
                     include_confirmed=bool(params.get("include_confirmed", False)),
                     supervisor_presence_id=(
@@ -6439,8 +6455,8 @@ class SupervisionService:
                 source_root=source_root,
                 target_window=target_window,
                 prompt=str(params.get("prompt", "")),
-                model=params.get("target_model") or params.get("model"),
-                effort=params.get("effort"),
+                model=model,
+                effort=effort,
                 include=tuple(params.get("paths") or ()),
                 include_confirmed=bool(params.get("include_confirmed", False)),
                 timeout=timeout,

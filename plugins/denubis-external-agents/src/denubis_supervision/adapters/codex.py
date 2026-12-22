@@ -28,6 +28,11 @@ from denubis_supervision.adapters.base import (
     Capability,
     is_within_cwd_root,
 )
+from denubis_supervision.codex_defaults import (
+    LaunchSettingsError,
+    resolve_default_model,
+    resolve_effort,
+)
 from denubis_supervision.process_owner import (
     OwnedProcess,
     ProcessCleanupError,
@@ -45,9 +50,6 @@ from denubis_supervision.tmux import (
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
 
-DEFAULT_MODEL_FAMILY = "-sol"
-FALLBACK_MODEL = "gpt-6-sol"
-DEFAULT_REASONING_EFFORT = "xhigh"
 QUESTION_TOOLS: frozenset[str] = frozenset(
     {"request_user_input_async", "send_user_message_async"}
 )
@@ -227,58 +229,6 @@ def _default_launch_app_server(
 def should_halt_at_stop(mandate: str) -> bool:
     """Return True when a worker Stop must halt for human decision without coding."""
     return mandate != "execute"
-
-
-def resolve_effort(model: str | None, requested: str | None) -> str:
-    """Resolve reasoning effort: xhigh default for Sol; ask-first for Astra/Fable."""
-    if (
-        requested is None
-        and model is not None
-        and any(name in model.casefold() for name in ("astra", "fable"))
-    ):
-        raise CodexAdapterError(
-            "Astra/Fable require an explicit effort from the human request (ADR 0006)"
-        )
-    return requested if requested is not None else DEFAULT_REASONING_EFFORT
-
-
-def default_sol_model(catalogue: Mapping[str, Any] | None) -> str | None:
-    """Return the listed `-sol` slug with the lowest numeric priority (ADR 0027)."""
-    if not isinstance(catalogue, Mapping):
-        return None
-    models = catalogue.get("models")
-    if not isinstance(models, list):
-        return None
-    best: tuple[float, str] | None = None
-    for entry in models:
-        if not isinstance(entry, Mapping):
-            continue
-        slug = entry.get("slug")
-        priority = entry.get("priority")
-        if (
-            not isinstance(slug, str)
-            or DEFAULT_MODEL_FAMILY not in slug
-            or entry.get("visibility") != "list"
-            or isinstance(priority, bool)
-            or not isinstance(priority, int | float)
-        ):
-            continue
-        if best is None or priority < best[0]:
-            best = (float(priority), slug)
-    return best[1] if best is not None else None
-
-
-def resolve_model(
-    catalogue: Mapping[str, Any] | None,
-    requested: str | None = None,
-) -> tuple[str, str]:
-    """Resolve the model slug and a one-line explanation."""
-    if requested is not None:
-        return requested, f"explicit model: {requested}"
-    chosen = default_sol_model(catalogue)
-    if chosen is not None:
-        return chosen, f"default model: {chosen} (lowest-priority listed -sol slug)"
-    return FALLBACK_MODEL, f"default model: {FALLBACK_MODEL} (fallback)"
 
 
 def _strip_model_entry(entry: Any) -> tuple[dict[str, Any], bool]:
@@ -2424,7 +2374,7 @@ class CodexAdapter:
         resolved_effort = resolve_effort(model, effort)
         raw_cat = self._catalogue_loader()
         stripped_cat, _changed, _total = strip_question_tools(raw_cat)
-        resolved_model, _reason = resolve_model(stripped_cat, requested=model)
+        resolved_model = model or resolve_default_model(stripped_cat)[0]
         cat_path = pin_model_catalogue(stripped_cat, self._runtime_dir)
         argv = [
             "codex",
@@ -2447,6 +2397,22 @@ class CodexAdapter:
         ]
         validate_spawn_args("codex", argv)
         return argv, resolved_model, resolved_effort, cat_path
+
+    def launch_settings(self, model: str | None, effort: str | None) -> tuple[str, str]:
+        """The model and effort for a Codex started without a pinned catalogue.
+
+        A review pass uses this. Nothing there depends on the catalogue except the
+        default model, so one that cannot be read means the fallback, not a refusal.
+        """
+        resolved_effort = resolve_effort(model, effort)
+        if model:
+            return model, resolved_effort
+        try:
+            catalogue = self._catalogue_loader()
+        except (CodexAdapterError, OSError) as exc:
+            _LOG.warning("Codex catalogue unreadable for a review pass: %s", exc)
+            catalogue = None
+        return resolve_default_model(catalogue)[0], resolved_effort
 
     def spawn(
         self,
@@ -2480,6 +2446,7 @@ class CodexAdapter:
         except (
             SpawnPolicyError,
             CodexAdapterError,
+            LaunchSettingsError,
             TmuxError,
             OSError,
             ProcessCleanupError,
@@ -2989,6 +2956,7 @@ class CodexAdapter:
             SpawnPolicyError,
             CodexAdapterError,
             CodexRpcError,
+            LaunchSettingsError,
             OSError,
             ProcessCleanupError,
             TmuxError,

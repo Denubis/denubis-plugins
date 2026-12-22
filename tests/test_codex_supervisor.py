@@ -655,8 +655,8 @@ def test_spawn_execs_codex_and_sets_default_pane_label(
             (
                 "exec codex -c check_for_update_on_startup=false "
                 "-s workspace-write -a on-request "
-                f"-c 'model_catalog_json=\"{pinned}\"' --model gpt-6-sol "
-                "-c 'model_reasoning_effort=\"xhigh\"'"
+                f"-c 'model_catalog_json=\"{pinned}\"' --model gpt-6.3-astra "
+                "-c 'model_reasoning_effort=\"medium\"'"
             ),
         ),
         (
@@ -821,7 +821,7 @@ def test_label_cwd_and_model_options_reach_spawn(
     # it pins (tests/test_codex_supervisor_default_model.py owns that rule).
     bare = watch.parse_args(["--spawn"])
     assert watch.run_verb(bare) == 0
-    assert received[-1] == (None, None, None, "xhigh")
+    assert received[-1] == (None, None, None, "medium")
 
 
 @pytest.mark.parametrize("option", ["--model", "--reasoning-effort"])

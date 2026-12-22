@@ -31,6 +31,7 @@ from denubis_supervision.review_pass import (
 )
 from denubis_supervision.service import InMemoryStore, SupervisionService
 from denubis_supervision.tmux import PaneMembership, TmuxController, TmuxError
+from supervision_fake_codex import codex_reviewer_adapter
 from supervision_fake_tmux import FakeTmux
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -314,9 +315,6 @@ def test_async_review_pass_durable_post_teardown_read_and_review_worker_scope(
 
     store = InMemoryStore()
 
-    class _DummyAdapter:
-        harness = "codex"
-
     svc = SupervisionService(
         store,
         tmux=FakeTmux(
@@ -328,7 +326,7 @@ def test_async_review_pass_durable_post_teardown_read_and_review_worker_scope(
                 "%4": ("@1", 203),
             },
         ),
-        adapters={"codex": _DummyAdapter()},
+        adapters={"codex": codex_reviewer_adapter()},
         bound_reviewer_spawner=lambda *args, **kwargs: Reviewer("%2", output),
     )
     sup = svc.register_presence(

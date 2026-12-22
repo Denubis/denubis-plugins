@@ -14,6 +14,7 @@ from denubis_supervision.protocol import ErrorCode, ProtocolError, Request
 from denubis_supervision.review_pass import BoundReviewer
 from denubis_supervision.service import SupervisionService
 from denubis_supervision.tmux import TmuxController
+from supervision_fake_codex import codex_reviewer_adapter
 from supervision_fake_tmux import FakeTmux
 from test_supervision_codex_adapter import FakeCodexAppServer
 from test_supervision_store_contract import store
@@ -82,7 +83,7 @@ def test_restart_groups_three_edges_and_failed_review(
     old = SupervisionService(
         store,
         tmux=panes,
-        adapters={"codex": object()},
+        adapters={"codex": codex_reviewer_adapter()},
         bound_reviewer_spawner=lambda *a, **kw: BoundReviewer("%3", output),
         review_staging_root=tmp_path,
     )

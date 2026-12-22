@@ -69,6 +69,10 @@ extend-exclude = [".worktrees"]
 [tool.ruff.per-file-target-version]
 # The supervisor's separately tested hook-relay interpreter floor is Python 3.12.
 "plugins/denubis-external-agents/scripts/codex_supervisor.py" = "py312"
+# What the supervisor imports from the library.
+"plugins/denubis-external-agents/src/denubis_supervision/__init__.py" = "py312"
+"plugins/denubis-external-agents/src/denubis_supervision/codex_defaults.py" = "py312"
+"plugins/denubis-external-agents/src/denubis_supervision/protocol.py" = "py312"
 "plugins/denubis-external-agents/skills/supervising-codex/hooks/install-codex-hooks.py" = "py39"
 "plugins/denubis-external-agents/scripts/update_codex_profile.py" = "py310"
 # The nine `>=3.11` bibliography scripts and every module they import.

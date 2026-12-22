@@ -5,6 +5,9 @@ Extends ADR 0006, which fixed the default at "Sol/xhigh" without saying how Sol 
 resolved; the Astra/Fable gate in ADR 0006 is unchanged. For Opus only, the effort in the
 line 568 message, "sol-class (opus class) at xhigh", was amended 2026-12-22 by
 [2026-12-22-bbs-opus-workers-default-to-high-effort](2026-12-22-bbs-opus-workers-default-to-high-effort.md).
+Amended the same day by
+[2026-12-22-bbs-codex-defaults-to-astra-medium](2026-12-22-bbs-codex-defaults-to-astra-medium.md):
+Codex's default is the latest Astra at `medium`, found by the method below.
 
 ## Authority evidence
 

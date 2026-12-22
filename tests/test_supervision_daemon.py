@@ -219,6 +219,9 @@ class _StubCodexAdapter:
     def __init__(self, calls: list[tuple[str, dict[str, Any]]]) -> None:
         self._calls = calls
 
+    def launch_settings(self, model: str | None, effort: str | None) -> tuple[str, str]:
+        return model or "gpt-6.3-astra", effort or "medium"
+
     def spawn(
         self,
         target_window: str,

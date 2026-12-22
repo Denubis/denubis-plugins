@@ -21,7 +21,7 @@ from denubis_supervision.process_owner import (
     ProcessOwner,
     read_owner_record,
 )
-from denubis_supervision.protocol import Request
+from denubis_supervision.protocol import ErrorCode, ProtocolError, Request
 from denubis_supervision.review_pass import (
     CLAUDE_READONLY_DISALLOWED_TOOLS,
     DEFAULT_REVIEW_TIMEOUT,
@@ -37,6 +37,7 @@ from denubis_supervision.review_pass import (
 )
 from denubis_supervision.service import InMemoryStore, SupervisionService
 from denubis_supervision.tmux import PaneMembership, TmuxController, TmuxPaneGone
+from supervision_fake_codex import codex_reviewer_adapter
 from supervision_fake_tmux import FakeTmux, ReviewPane
 from test_supervision_store_contract import store as contract_store
 
@@ -44,6 +45,8 @@ __all__ = ["contract_store"]
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
+
+    from denubis_supervision.adapters.codex import CodexAdapter
 
 
 def _init_git_repo(repo: Path) -> None:
@@ -349,7 +352,7 @@ def test_bound_review_has_one_durable_terminal_transition(
     terminal = Terminal()
     service = SupervisionService(
         store,
-        adapters={"codex": object()},
+        adapters={"codex": codex_reviewer_adapter()},
         tmux=terminal,
         bound_reviewer_spawner=lambda *args, **kwargs: Reviewer("%2", output),
         review_staging_root=tmp_path,
@@ -643,7 +646,9 @@ def test_startup_sweep_stops_unbound_review_with_live_caller(
     source.mkdir()
     store = InMemoryStore()
     tmux = TmuxController(lambda _argv: "123\t$0\t@1\t%1\t201\n")
-    service = SupervisionService(store, adapters={"codex": object()}, tmux=tmux)
+    service = SupervisionService(
+        store, adapters={"codex": codex_reviewer_adapter()}, tmux=tmux
+    )
     service.set_process_owner(old_owner)
     caller = _registered_review_caller(service, source, "claude")
     request = Request(
@@ -696,7 +701,9 @@ def test_review_pass_timeout_reaches_reviewer_process(
             observed.append(timeout)
             return super().wait(child, timeout)
 
-    service = SupervisionService(InMemoryStore(), adapters={"codex": object()})
+    service = SupervisionService(
+        InMemoryStore(), adapters={"codex": codex_reviewer_adapter()}
+    )
     service.set_process_owner(ObservedOwner())
     params: dict[str, Any] = {
         "target_harness": "codex",
@@ -719,14 +726,12 @@ def test_review_pass_timeout_reaches_reviewer_process(
 
 @pytest.mark.parametrize("timeout", [0.0, -1.0, float("nan"), float("inf")])
 def test_review_pass_rejects_invalid_rpc_timeout(timeout: float) -> None:
-    from denubis_supervision.protocol import ErrorCode, ProtocolError
-
     def unexpected_review(**kwargs: Any) -> Any:
         pytest.fail("invalid timeout reached a reviewer")
 
     service = SupervisionService(
         InMemoryStore(),
-        adapters={"codex": object()},
+        adapters={"codex": codex_reviewer_adapter()},
         review_pass_runner=unexpected_review,
     )
     with pytest.raises(ProtocolError, match="timeout") as exc:
@@ -739,6 +744,133 @@ def test_review_pass_rejects_invalid_rpc_timeout(timeout: float) -> None:
             }
         )
     assert exc.value.code is ErrorCode.INVALID_REQUEST
+
+
+def _codex_review(
+    tmp_path: Path, adapter: CodexAdapter, **params: str
+) -> tuple[str | None, str | None]:
+    """Run a Codex review pass and return the model and effort it was started on."""
+    seen: list[tuple[str | None, str | None]] = []
+
+    def runner(**kwargs: Any) -> dict[str, Any]:
+        seen.append((kwargs["model"], kwargs["effort"]))
+        return {"ok": True}
+
+    service = SupervisionService(
+        InMemoryStore(), adapters={"codex": adapter}, review_pass_runner=runner
+    )
+    service._handle_review_pass(
+        {
+            "target_harness": "codex",
+            "supervisor_harness": "claude",
+            "cwd": str(tmp_path),
+            "prompt": "Review",
+            **params,
+        }
+    )
+    [settings] = seen
+    return settings
+
+
+@pytest.mark.parametrize(
+    ("params", "settings"),
+    [
+        pytest.param({}, ("gpt-6.4-astra", "medium"), id="nothing named"),
+        pytest.param(
+            {"effort": "medium"}, ("gpt-6.4-astra", "medium"), id="medium named"
+        ),
+        pytest.param(
+            {"target_model": "gpt-6.2-sol"}, ("gpt-6.2-sol", "xhigh"), id="sol named"
+        ),
+        pytest.param(
+            {"target_model": "gpt-6.3-astra", "effort": "high"},
+            ("gpt-6.3-astra", "high"),
+            id="astra and effort named",
+        ),
+    ],
+)
+def test_codex_review_settings(
+    tmp_path: Path, params: dict[str, str], settings: tuple[str, str]
+) -> None:
+    adapter = codex_reviewer_adapter("gpt-6.4-astra")
+    assert _codex_review(tmp_path, adapter, **params) == settings
+
+
+@pytest.mark.parametrize(
+    ("named", "reason"),
+    [
+        ({"target_model": "gpt-6.3-astra"}, "explicit effort"),
+        ({"target_model": "claude-fable-5"}, "explicit effort"),
+        ({"effort": "xhigh"}, "name the model"),
+    ],
+)
+def test_codex_review_refuses_settings_nobody_chose(
+    tmp_path: Path, named: dict[str, str], reason: str
+) -> None:
+    with pytest.raises(ProtocolError, match=reason) as exc:
+        _codex_review(tmp_path, codex_reviewer_adapter(), **named)
+    assert exc.value.code is ErrorCode.REFUSED
+
+
+@pytest.mark.parametrize("wait", [True, False])
+def test_codex_review_process_is_started_on_the_default(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, wait: bool
+) -> None:
+    _fake_review_binary(
+        tmp_path, monkeypatch, "codex", '{"summary": "Reviewed", "findings": []}'
+    )
+    started: list[list[str]] = []
+
+    class RecordingOwner(ProcessOwner):
+        def start(self, argv: Sequence[str], **kwargs: Any) -> OwnedProcess:
+            started.append(list(argv))
+            return super().start(argv, **kwargs)
+
+    service = SupervisionService(
+        InMemoryStore(), adapters={"codex": codex_reviewer_adapter("gpt-6.4-astra")}
+    )
+    service.set_process_owner(RecordingOwner())
+    result = service._handle_review_pass(
+        {
+            "target_harness": "codex",
+            "supervisor_harness": "claude",
+            "cwd": str(tmp_path),
+            "prompt": "Review",
+            "wait": wait,
+        }
+    )
+    deadline = time.monotonic() + 5
+    while result["status"] == "running":
+        assert time.monotonic() < deadline
+        time.sleep(0.01)
+        result = service.get_review_result(pass_id=result["pass_id"])
+    [argv] = started
+    assert argv[argv.index("-m") + 1] == "gpt-6.4-astra"
+    assert 'model_reasoning_effort="medium"' in argv
+
+
+def test_codex_reviewer_pane_is_started_on_the_default(tmp_path: Path) -> None:
+    seen: dict[str, Any] = {}
+
+    def stop_before_launch(*_args: object, **kwargs: Any) -> BoundReviewer:
+        seen.update(kwargs)
+        raise ReviewPassError("stopped before launch")
+
+    source = tmp_path / "source"
+    source.mkdir()
+    service = SupervisionService(
+        InMemoryStore(),
+        adapters={"codex": codex_reviewer_adapter("gpt-6.4-astra")},
+        tmux=FakeTmux(123, {"%1": ("@1", 201)}),
+        bound_reviewer_spawner=stop_before_launch,
+        review_staging_root=tmp_path,
+    )
+    caller = _registered_review_caller(service, source, "claude")
+    with pytest.raises(ProtocolError, match="stopped before launch"):
+        service._handle_review_pass(
+            {"target_harness": "codex", "prompt": "Review"}, caller_presence_id=caller
+        )
+    assert (seen["model"], seen["effort"]) == ("gpt-6.4-astra", "medium")
 
 
 def test_verify_quote_provenance_accepts_verbatim_and_rejects_fabricated(

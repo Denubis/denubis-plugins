@@ -318,6 +318,10 @@ Use `review-pass` for an asynchronous ephemeral proposer/verifier split (`mandat
 - **Non-blocking start:** returns `{pass_id, edge_id, dispatch_id}` promptly (never hits
   client timeouts on long `xhigh` runs); read verified results via `inspect` or
   `review-result` after the wake pointer arrives (still readable after pane teardown).
+- **Codex reviewer's model:** the latest Astra at `medium` unless you name another, never
+  the host's Codex configuration. Workers from `spawn` and `new` follow the same rule.
+  Any other effort for Astra needs the human's explicit words, so an effort other than
+  `medium` is refused unless you also name the model.
 - **Same-harness refusal:** mechanically refused when `supervisor_harness == reviewer_harness`.
 - **Gitignore-filtered `/tmp` staging:** stages a self-contained git repo excluding
   gitignored files; `--include` of gitignored or external paths outside `source_root`

@@ -15,6 +15,7 @@ from denubis_supervision.daemon import SupervisionDaemon
 from denubis_supervision.mcp_server import EXPECTED_TOOL_NAMES, SupervisionMCPServer
 from denubis_supervision.protocol import ErrorCode, Response
 from denubis_supervision.service import InMemoryStore, SupervisionService
+from supervision_fake_codex import codex_reviewer_adapter
 from supervision_fake_tmux import FakeTmux
 
 if TYPE_CHECKING:
@@ -864,7 +865,11 @@ def test_mcp_harness_flag_and_client_info_resolve_without_env_or_session_start(
             "provenance": None,
         }
 
-    service = SupervisionService(InMemoryStore(), review_pass_runner=fake_review_pass)
+    service = SupervisionService(
+        InMemoryStore(),
+        adapters={"codex": codex_reviewer_adapter(), "claude": object()},
+        review_pass_runner=fake_review_pass,
+    )
     daemon = SupervisionDaemon(sock_path, service)
     thread = threading.Thread(target=daemon.serve_forever, daemon=True)
     thread.start()

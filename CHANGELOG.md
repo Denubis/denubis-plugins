@@ -1,5 +1,41 @@
 # Changelog
 
+## [denubis-external-agents] 0.29.0
+
+Codex starts on the latest Astra at `medium` when nobody names a model or effort; it was
+the latest Sol at `xhigh` (ADR 2026-12-22-bbs-codex-defaults-to-astra-medium).
+
+**Upgrade:** a running `supervision-daemon` keeps the old default until its installed copy
+is updated and it is restarted, which ends its supervision links.
+
+**Changed:**
+- `supervision_spawn`, `supervision_new`, `codex_supervisor.py --spawn` and
+  `codex-peer-review.sh` use the listed `-astra` model with the lowest priority in Codex's
+  catalogue.
+- A Codex `review-pass` with no model named uses the same default. It used to run on
+  whatever the host's Codex configuration held. Astra or Fable named without an effort is
+  now refused there too.
+- When the catalogue lists no Astra with a priority, all of these routes start on
+  `gpt-6.3-astra`. When no catalogue can be read, a `review-pass` and `codex-peer-review.sh`
+  also start on `gpt-6.3-astra`. The spawn routes and `supervision_new` still refuse, because
+  they need the catalogue to remove Codex's question tools.
+- An effort other than `medium` named without a model is now refused on all of these
+  routes; it used to apply to Sol. Name the model as well.
+- Unchanged: Astra or Fable named without an effort is refused, and any other model named
+  without one runs at `xhigh`.
+
+**Added:** `codex_supervisor.py --resolve-effort [--model MODEL] [--reasoning-effort
+EFFORT]` prints the effort a start would use, or refuses as it would. The peer-review
+runner takes its effort from it.
+
+**Internal:** `denubis_supervision/codex_defaults.py` replaces three copies of the rule.
+
+**Tests:** `tests/test_codex_supervisor_default_model.py`,
+`tests/test_supervision_codex_adapter.py`, `tests/test_supervision_review_pass.py` and
+`tests/test_codex_peer_review.bats`.
+
+**Not verified:** no live Codex session or review was started on the new default.
+
 ## [denubis-basic-agents] 3.1.0
 
 One skill owns how to brief a delegated worker, whichever harness runs it.

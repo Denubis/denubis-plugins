@@ -1,15 +1,18 @@
-"""The default Codex model is read from the catalogue, not pinned to a release.
+"""What Codex runs on when nobody names a model or an effort.
 
-Brian, 2026-10-10: "how do we generalise this without needing to revise this each
-release but also without having multi-discovery steps?", then "great" to the rule: the
-default is the listed `-sol` slug with the lowest `priority` in the catalogue `--spawn`
-already reads, falling back to the pinned constant when no such slug exists. Effort
-stays xhigh, and an explicit `--model` still wins.
+Brian, 2026-12-22: "honestly, right now, codex should default 6.3 astra medium." The
+model is still read from the catalogue rather than pinned to a release (Brian,
+2026-10-10: "how do we generalise this without needing to revise this each release but
+also without having multi-discovery steps?"): the listed `-astra` slug with the lowest
+`priority`, else the fallback constant. An explicit `--model` still wins. Naming Astra
+or Fable without an effort stays refused (Brian, 2026-10-10: "it's a useful
+doublecheck"). So is an effort other than `medium` with no model, because it would start
+Astra at a level nobody chose for it (ADR 0006).
 
-Observed on codex-cli 0.160.1 (2026-10-10): `codex debug models` lists `gpt-6.1-sol`
-at priority 1, `gpt-6-astra` at 2, `gpt-6-sol` at 3, hidden models share priorities
-with listed ones, and `visibility` is `list` or `hide`. The `priority` ordering is
-observed, not documented.
+Observed on 2026-12-22: `codex debug models` lists `gpt-6.3-astra` at priority 1,
+`gpt-6.2-astra` at 2 and `gpt-6.2-sol` at 3. Hidden models share priorities with listed
+ones, and `visibility` is `list` or `hide`. The `priority` ordering is observed, not
+documented.
 """
 
 from __future__ import annotations
@@ -22,6 +25,13 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
+from denubis_supervision.codex_defaults import (
+    FALLBACK_MODEL,
+    LaunchSettingsError,
+    default_model,
+    resolve_default_model,
+    resolve_effort,
+)
 
 if TYPE_CHECKING:
     from types import ModuleType
@@ -35,17 +45,19 @@ _MODULE_PATH = (
 )
 LIVE_CATALOGUE = ("codex", "debug", "models")
 
-# Cut from `codex debug models` on codex-cli 0.160.1, 2026-10-10, to the fields the
-# rule reads. The hidden model shares gpt-6-sol's priority to show hiding is honoured.
-CATALOGUE = {
+# The fields the rule reads, with slugs and priorities `codex debug models` listed on
+# 2026-12-22. The hidden Astra is newer and first, so hiding must be honoured.
+CATALOGUE: dict[str, object] = {
     "models": [
-        {"slug": "gpt-6-astra", "priority": 0, "visibility": "list"},
-        {"slug": "gpt-6.1-sol", "priority": 1, "visibility": "list"},
-        {"slug": "gpt-6-sol", "priority": 3, "visibility": "list"},
-        {"slug": "memory4-dream", "priority": 3, "visibility": "hide"},
-        {"slug": "gpt-7-sol", "priority": 0, "visibility": "hide"},
-        {"slug": "gpt-5.6-sol", "priority": 5, "visibility": "list"},
+        {"slug": "gpt-6.2-astra", "priority": 2, "visibility": "list"},
+        {"slug": "gpt-6.2-sol", "priority": 3, "visibility": "list"},
+        {"slug": "gpt-6.3-astra", "priority": 1, "visibility": "list"},
+        {"slug": "gpt-7-astra", "priority": 0, "visibility": "hide"},
+        {"slug": "gpt-6-astra", "priority": 7, "visibility": "list"},
     ]
+}
+NO_ASTRA: dict[str, object] = {
+    "models": [{"slug": "gpt-6.2-sol", "priority": 0, "visibility": "list"}]
 }
 
 
@@ -59,40 +71,80 @@ def watch() -> ModuleType:
     return module
 
 
-def test_the_lowest_priority_listed_sol_slug_is_the_default(watch: ModuleType) -> None:
-    assert watch.default_model(CATALOGUE) == "gpt-6.1-sol"
+def test_the_lowest_priority_listed_astra_slug_is_the_default() -> None:
+    assert default_model(CATALOGUE) == "gpt-6.3-astra"
+
+
+def test_a_newer_astra_becomes_the_default_without_an_edit() -> None:
+    newer = {"slug": "gpt-6.4-astra", "priority": 0, "visibility": "list"}
+    models = CATALOGUE["models"]
+    assert isinstance(models, list)
+    assert default_model({"models": [*models, newer]}) == "gpt-6.4-astra"
 
 
 @pytest.mark.parametrize(
-    "models",
+    "catalogue",
     [
-        pytest.param([], id="empty catalogue"),
+        pytest.param(None, id="unreadable catalogue"),
+        pytest.param({}, id="no models list"),
+        pytest.param({"models": []}, id="empty catalogue"),
+        pytest.param(NO_ASTRA, id="no astra family"),
         pytest.param(
-            [{"slug": "gpt-6-astra", "priority": 0, "visibility": "list"}],
-            id="no sol family",
+            {"models": [{"slug": "gpt-7-astra", "priority": 0, "visibility": "hide"}]},
+            id="astra is hidden",
         ),
         pytest.param(
-            [{"slug": "gpt-7-sol", "priority": 0, "visibility": "hide"}],
-            id="sol is hidden",
+            {"models": [{"slug": "gpt-6-astra"}]}, id="no priority or visibility"
         ),
-        pytest.param([{"slug": "gpt-6-sol"}], id="no priority or visibility"),
         pytest.param(
-            [{"slug": "gpt-6-sol", "priority": "1", "visibility": "list"}],
+            {
+                "models": [
+                    {"slug": "gpt-6-astra", "priority": "1", "visibility": "list"}
+                ]
+            },
             id="priority is not a number",
         ),
     ],
 )
-def test_no_candidate_means_no_default(
-    watch: ModuleType, models: list[dict[str, object]]
+def test_no_candidate_means_the_reported_fallback(
+    catalogue: dict[str, object] | None,
 ) -> None:
-    """The caller falls back to the pinned constant; the rule never guesses."""
-    assert watch.default_model({"models": models}) is None
+    model, reason = resolve_default_model(catalogue)
+    assert model == "gpt-6.3-astra"
+    assert "fallback" in reason
 
 
-def test_the_fallback_is_still_a_sol_model(watch: ModuleType) -> None:
-    """The constant the rule falls back to must itself satisfy the Astra/Fable gate."""
-    assert "-sol" in watch.FALLBACK_MODEL
-    assert watch.DEFAULT_REASONING_EFFORT == "xhigh"
+@pytest.mark.parametrize(
+    ("model", "requested", "effort"),
+    [
+        pytest.param(None, None, "medium", id="nothing named"),
+        pytest.param("", None, "medium", id="an empty model names nothing"),
+        pytest.param(None, "medium", "medium", id="only the default effort named"),
+        pytest.param("gpt-6.2-sol", None, "xhigh", id="sol named alone"),
+        pytest.param("gpt-6.2-sol", "low", "low", id="sol with an effort"),
+        pytest.param("gpt-6.3-astra", "xhigh", "xhigh", id="astra with an effort"),
+        pytest.param("claude-fable-5", "medium", "medium", id="fable with an effort"),
+    ],
+)
+def test_effort_follows_what_was_named(
+    model: str | None, requested: str | None, effort: str
+) -> None:
+    assert resolve_effort(model, requested) == effort
+
+
+@pytest.mark.parametrize("model", ["gpt-6.3-astra", "ASTRA", "claude-fable-5"])
+def test_astra_or_fable_named_alone_is_refused(model: str) -> None:
+    with pytest.raises(LaunchSettingsError, match="explicit effort"):
+        resolve_effort(model, None)
+
+
+@pytest.mark.parametrize("model", [None, ""])
+@pytest.mark.parametrize("requested", ["none", "low", "high", "xhigh", "max"])
+def test_another_effort_without_a_model_is_refused(
+    model: str | None, requested: str
+) -> None:
+    with pytest.raises(LaunchSettingsError, match="name the model"):
+        resolve_effort(model, requested)
 
 
 def _spawn_calls(
@@ -100,6 +152,7 @@ def _spawn_calls(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     catalogue: dict[str, object],
+    *named: str,
 ) -> list[tuple[str, ...]]:
     calls: list[tuple[str, ...]] = []
 
@@ -120,42 +173,64 @@ def _spawn_calls(
     monkeypatch.setenv("TMUX_PANE", "%4")
     monkeypatch.setattr(watch, "joined_pane", no_joined_pane)
     monkeypatch.setattr(watch, "run_command", fake_run)
-    status = watch.main(["--spawn", "--cwd", str(workdir)])
+    status = watch.main(["--spawn", "--cwd", str(workdir), *named])
     assert status == 0
     return calls
 
 
-def _spawned_model(calls: list[tuple[str, ...]]) -> str:
+def _spawned_settings(calls: list[tuple[str, ...]]) -> tuple[str, str]:
     command = next(argv[-1] for argv in calls if argv[:2] == ("tmux", "split-window"))
     words = shlex.split(command)
-    return words[words.index("--model") + 1]
+    effort = next(w for w in words if w.startswith("model_reasoning_effort="))
+    return words[words.index("--model") + 1], json.loads(effort.partition("=")[2])
 
 
+@pytest.mark.parametrize(
+    "named",
+    [
+        pytest.param([], id="nothing named"),
+        pytest.param(["--reasoning-effort", "medium"], id="medium named"),
+    ],
+)
 def test_spawn_without_a_model_uses_the_catalogue_default(
     watch: ModuleType,
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
+    named: list[str],
 ) -> None:
-    calls = _spawn_calls(watch, monkeypatch, tmp_path, CATALOGUE)
+    calls = _spawn_calls(watch, monkeypatch, tmp_path, CATALOGUE, *named)
     out = capsys.readouterr().out
-    assert _spawned_model(calls) == "gpt-6.1-sol"
-    assert "gpt-6.1-sol" in out, f"--spawn did not say which model it chose: {out!r}"
+    assert _spawned_settings(calls) == ("gpt-6.3-astra", "medium")
+    assert "gpt-6.3-astra" in out, f"--spawn did not say which model it chose: {out!r}"
     assert calls.count(LIVE_CATALOGUE) == 1, "the catalogue was read more than once"
 
 
-def test_spawn_falls_back_and_says_so_when_no_sol_slug_is_listed(
+def test_spawn_refuses_another_effort_without_a_model(
+    watch: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    def unexpected_command(argv: tuple[str, ...]) -> str:
+        pytest.fail(f"a refused spawn ran {argv!r}")
+
+    monkeypatch.setenv("TMUX_PANE", "%4")
+    monkeypatch.setattr(watch, "run_command", unexpected_command)
+    with pytest.raises(SystemExit) as error:
+        watch.main(["--spawn", "--reasoning-effort", "xhigh"])
+    assert error.value.code == 2
+    assert "name the model" in capsys.readouterr().err
+
+
+def test_spawn_falls_back_and_says_so_when_no_astra_slug_is_listed(
     watch: ModuleType,
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    catalogue = {
-        "models": [{"slug": "gpt-6-astra", "priority": 0, "visibility": "list"}]
-    }
-    calls = _spawn_calls(watch, monkeypatch, tmp_path, catalogue)
+    calls = _spawn_calls(watch, monkeypatch, tmp_path, NO_ASTRA)
     out = capsys.readouterr().out
-    assert _spawned_model(calls) == watch.FALLBACK_MODEL
+    assert _spawned_settings(calls) == (FALLBACK_MODEL, "medium")
     assert "fallback" in out, f"--spawn did not say the default was a fallback: {out!r}"
 
 
@@ -179,7 +254,7 @@ def test_default_model_verb_prints_the_slug_alone(
     status = watch.main(["--default-model"])
     captured = capsys.readouterr()
     assert status == 0
-    assert captured.out == "gpt-6.1-sol\n"
+    assert captured.out == "gpt-6.3-astra\n"
     assert "priority" in captured.err
 
 
@@ -199,5 +274,50 @@ def test_default_model_verb_falls_back_when_no_catalogue_can_be_read(
     status = watch.main(["--default-model"])
     captured = capsys.readouterr()
     assert status == 0
-    assert captured.out == f"{watch.FALLBACK_MODEL}\n"
+    assert captured.out == f"{FALLBACK_MODEL}\n"
     assert "fallback" in captured.err
+
+
+@pytest.mark.parametrize(
+    ("named", "effort"),
+    [
+        pytest.param([], "medium", id="nothing named"),
+        pytest.param(["--reasoning-effort", "medium"], "medium", id="medium named"),
+        pytest.param(["--model", "gpt-6.2-sol"], "xhigh", id="sol named"),
+        pytest.param(
+            ["--model", "gpt-6.3-astra", "--reasoning-effort", "low"],
+            "low",
+            id="both named",
+        ),
+    ],
+)
+def test_resolve_effort_verb_prints_the_effort_alone(
+    watch: ModuleType,
+    capsys: pytest.CaptureFixture[str],
+    named: list[str],
+    effort: str,
+) -> None:
+    """The peer-review runner substitutes this, so stdout is exactly the effort."""
+    assert watch.main(["--resolve-effort", *named]) == 0
+    assert capsys.readouterr().out == f"{effort}\n"
+
+
+@pytest.mark.parametrize(
+    ("named", "reason"),
+    [
+        pytest.param(["--model", "gpt-6.3-astra"], "explicit effort", id="astra alone"),
+        pytest.param(["--reasoning-effort", "high"], "name the model", id="high alone"),
+    ],
+)
+def test_resolve_effort_verb_prints_nothing_when_it_refuses(
+    watch: ModuleType,
+    capsys: pytest.CaptureFixture[str],
+    named: list[str],
+    reason: str,
+) -> None:
+    with pytest.raises(SystemExit) as error:
+        watch.main(["--resolve-effort", *named])
+    assert error.value.code == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert reason in captured.err

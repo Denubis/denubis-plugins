@@ -17,6 +17,7 @@ from denubis_supervision.daemon import SupervisionDaemon
 from denubis_supervision.protocol import ErrorCode, Request
 from denubis_supervision.service import InMemoryStore, SupervisionService
 from denubis_supervision.tmux import TmuxController, TmuxError
+from supervision_fake_codex import codex_reviewer_adapter
 from supervision_fake_tmux import FakeTmux, fake_tmux_script
 
 PLUGIN = Path(__file__).resolve().parents[1] / "plugins" / "denubis-external-agents"
@@ -481,7 +482,7 @@ def test_review_result_skips_unobservable_caller_upsert() -> None:
     service = SupervisionService(
         store,
         tmux=TmuxController(_unreachable),
-        adapters={"codex": object()},
+        adapters={"codex": codex_reviewer_adapter()},
         review_pass_runner=lambda **_kwargs: {"ok": True, "pass_id": "review-id"},
     )
     review = _request(

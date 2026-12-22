@@ -28,17 +28,12 @@ if TYPE_CHECKING:
 
 from denubis_supervision.adapters.base import Adapter, AdapterResult, Capability
 from denubis_supervision.adapters.codex import (
-    DEFAULT_REASONING_EFFORT,
-    FALLBACK_MODEL,
     CodexAdapter,
     CodexAdapterError,
     CodexSocketWatcher,
     _default_launch_app_server,
-    default_sol_model,
     ensure_private_socket_dir,
     pin_model_catalogue,
-    resolve_effort,
-    resolve_model,
     strip_question_tools,
 )
 from denubis_supervision.client import SupervisionClient
@@ -1022,7 +1017,7 @@ def test_request_user_input_is_escalated_and_refused(
     assert fake_server.client_responses == []
 
 
-def test_adr_0010_catalog_stripping_and_adr_0027_sol_and_0006_effort(
+def test_adr_0010_catalog_stripping(
     tmp_path: Path,
 ) -> None:
     raw = {
@@ -1060,16 +1055,191 @@ def test_adr_0010_catalog_stripping_and_adr_0027_sol_and_0006_effort(
 
     pinned = pin_model_catalogue(stripped, tmp_path / "cat")
     assert pinned.is_file()
-    assert default_sol_model(stripped) == "gpt-6.2-sol"
-    chosen, _reason = resolve_model(stripped)
-    assert chosen == "gpt-6.2-sol"
-    fallback, _ = resolve_model({"models": []})
-    assert fallback == FALLBACK_MODEL
 
-    assert resolve_effort("gpt-6.2-sol", None) == DEFAULT_REASONING_EFFORT
-    with pytest.raises(CodexAdapterError, match="Astra/Fable"):
-        resolve_effort("gpt-astra-1", None)
-    assert resolve_effort("gpt-fable-1", "high") == "high"
+
+def _settings_adapter(
+    tmp_path: Path, catalogue: dict[str, Any] | None
+) -> tuple[CodexAdapter, list[tuple[str, ...]]]:
+    """An adapter whose catalogue read returns `catalogue`, or fails when it is None."""
+    tmux_calls: list[tuple[str, ...]] = []
+
+    def fake_tmux_runner(cmd: tuple[str, ...]) -> str:
+        tmux_calls.append(cmd)
+        return "%42\n"
+
+    def load() -> dict[str, Any]:
+        if catalogue is None:
+            raise CodexAdapterError("could not load Codex model catalogue")
+        return catalogue
+
+    adapter = CodexAdapter(
+        tmux=TmuxController(runner=fake_tmux_runner),
+        catalogue_loader=load,
+        runtime_dir=tmp_path / "rt",
+    )
+    return adapter, tmux_calls
+
+
+_ASTRA_AND_SOL: dict[str, Any] = {
+    "models": [
+        {"slug": "gpt-6.2-sol", "visibility": "list", "priority": 0},
+        {"slug": "gpt-6.4-astra", "visibility": "list", "priority": 1},
+        {"slug": "gpt-6.3-astra", "visibility": "list", "priority": 2},
+    ]
+}
+_SOL_ONLY: dict[str, Any] = {
+    "models": [{"slug": "gpt-6.2-sol", "visibility": "list", "priority": 0}]
+}
+
+
+@pytest.mark.parametrize(
+    ("catalogue", "named", "settings"),
+    [
+        pytest.param(_ASTRA_AND_SOL, {}, ("gpt-6.4-astra", "medium"), id="default"),
+        pytest.param(
+            _ASTRA_AND_SOL,
+            {"effort": "medium"},
+            ("gpt-6.4-astra", "medium"),
+            id="medium named",
+        ),
+        pytest.param(_SOL_ONLY, {}, ("gpt-6.3-astra", "medium"), id="no astra"),
+        pytest.param(
+            _ASTRA_AND_SOL,
+            {"model": "gpt-6.2-sol"},
+            ("gpt-6.2-sol", "xhigh"),
+            id="sol named",
+        ),
+    ],
+)
+def test_spawn_settings_when_one_or_neither_is_named(
+    tmp_path: Path,
+    catalogue: dict[str, Any],
+    named: dict[str, str],
+    settings: tuple[str, str],
+) -> None:
+    adapter, tmux_calls = _settings_adapter(tmp_path, catalogue)
+    res = adapter.spawn(
+        "@1",
+        cwd=str(tmp_path),
+        socket_path=tmp_path / "priv" / "app.sock",
+        model=named.get("model"),
+        effort=named.get("effort"),
+    )
+    assert res.ok, res
+    assert (res.payload["model"], res.payload["effort"]) == settings
+    split_cmd = tmux_calls[0][-1]
+    assert f"--model {settings[0]}" in split_cmd
+    assert f'model_reasoning_effort="{settings[1]}"' in split_cmd
+
+
+_REFUSED = pytest.mark.parametrize(
+    ("named", "reason"),
+    [
+        pytest.param({"model": "gpt-6.3-astra"}, "explicit effort", id="astra alone"),
+        pytest.param({"model": "gpt-fable-1"}, "explicit effort", id="fable alone"),
+        pytest.param({"effort": "xhigh"}, "name the model", id="xhigh alone"),
+    ],
+)
+
+
+@_REFUSED
+def test_spawn_refuses_settings_nobody_chose(
+    tmp_path: Path, named: dict[str, str], reason: str
+) -> None:
+    adapter, tmux_calls = _settings_adapter(tmp_path, _ASTRA_AND_SOL)
+    res = adapter.spawn(
+        "@1",
+        cwd=str(tmp_path),
+        socket_path=tmp_path / "priv" / "app.sock",
+        model=named.get("model"),
+        effort=named.get("effort"),
+    )
+    assert not res.ok
+    assert res.status == "refused"
+    assert reason in (res.message or "")
+    assert tmux_calls == []
+
+
+@_REFUSED
+def test_new_session_refuses_settings_nobody_chose(
+    fake_server: FakeCodexAppServer,
+    tmp_path: Path,
+    named: dict[str, str],
+    reason: str,
+) -> None:
+    adapter, tmux_calls = _settings_adapter(tmp_path, _ASTRA_AND_SOL)
+    presence = _presence(fake_server, "thr-old", pane="%9")
+    res = adapter.new(presence, cwd=str(tmp_path), **named)
+    assert res.status == "refused"
+    assert reason in (res.message or "")
+    assert tmux_calls == []
+
+
+@pytest.mark.parametrize("model", [None, "gpt-6.2-sol"])
+def test_workers_are_refused_when_no_catalogue_can_be_read(
+    fake_server: FakeCodexAppServer, tmp_path: Path, model: str | None
+) -> None:
+    """Without the catalogue, a worker would keep Codex's question tools."""
+    adapter, tmux_calls = _settings_adapter(tmp_path, None)
+    spawned = adapter.spawn(
+        "@1",
+        cwd=str(tmp_path),
+        socket_path=tmp_path / "priv" / "app.sock",
+        model=model,
+    )
+    presence = _presence(fake_server, "thr-old", pane="%9")
+    renewed = adapter.new(presence, cwd=str(tmp_path), model=model)
+    for res in (spawned, renewed):
+        assert res.status == "refused"
+        assert "catalogue" in (res.message or "")
+    assert tmux_calls == []
+
+
+@pytest.mark.parametrize("effort", [None, "medium"])
+def test_new_session_without_a_model_uses_the_default(
+    fake_server: FakeCodexAppServer, tmp_path: Path, effort: str | None
+) -> None:
+    fake_server.loaded_threads = ["thr-old"]
+
+    def fake_tmux_runner(cmd: tuple[str, ...]) -> str:
+        if cmd[:2] == ("tmux", "respawn-pane"):
+            fake_server.loaded_threads.append("thr-new-1")
+        return ""
+
+    adapter = CodexAdapter(
+        tmux=TmuxController(runner=fake_tmux_runner),
+        catalogue_loader=lambda: _ASTRA_AND_SOL,
+        runtime_dir=tmp_path / "rt",
+    )
+    presence = _presence(fake_server, "thr-old", pane="%9")
+    res = adapter.new(presence, cwd=str(tmp_path), effort=effort)
+    assert res.ok, res
+    assert res.payload["model"] == "gpt-6.4-astra"
+    assert res.payload["effort"] == "medium"
+
+
+@pytest.mark.parametrize(
+    ("catalogue", "model"),
+    [
+        pytest.param(_ASTRA_AND_SOL, "gpt-6.4-astra", id="listed"),
+        pytest.param(_SOL_ONLY, "gpt-6.3-astra", id="no astra"),
+        pytest.param(None, "gpt-6.3-astra", id="unreadable catalogue"),
+    ],
+)
+def test_launch_settings_default_even_when_no_catalogue_is_readable(
+    tmp_path: Path, catalogue: dict[str, Any] | None, model: str
+) -> None:
+    adapter, _ = _settings_adapter(tmp_path, catalogue)
+    assert adapter.launch_settings(None, None) == (model, "medium")
+
+
+def test_launch_settings_with_a_named_model_reads_no_catalogue(tmp_path: Path) -> None:
+    def unexpected_read() -> dict[str, Any]:
+        pytest.fail("a named model needs no catalogue")
+
+    adapter = CodexAdapter(catalogue_loader=unexpected_read, runtime_dir=tmp_path)
+    assert adapter.launch_settings("gpt-6.2-sol", None) == ("gpt-6.2-sol", "xhigh")
+    assert adapter.launch_settings("gpt-6-astra", "low") == ("gpt-6-astra", "low")
 
 
 def test_spawn_builds_safe_args_and_refuses_bypass(tmp_path: Path) -> None:

@@ -26,6 +26,17 @@ from enum import StrEnum
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+from denubis_supervision.codex_defaults import (
+    DEFAULT_MODEL_FAMILY,
+    DEFAULT_REASONING_EFFORT,
+    FALLBACK_MODEL,
+    NAMED_MODEL_EFFORT,
+    LaunchSettingsError,
+    resolve_default_model,
+    resolve_effort,
+)
+
 if TYPE_CHECKING:
     from types import TracebackType
     from typing import BinaryIO, Self
@@ -57,15 +68,6 @@ CONTEXT_FLOOR_PERCENT = 30
 # Typed into the composer as keystrokes, never pasted. Codex reads a pasted or narrated
 # instruction as a task, so it reads files to answer it and the meter goes down.
 SLASH_COMMANDS = ("/clear", "/compact", "/status")
-# The default model is the listed `-sol` slug with the lowest `priority` in the
-# catalogue `--spawn` reads anyway, so a new Sol release is picked up without an edit
-# here (Brian, 2026-10-10: "how do we generalise this without needing to revise this
-# each release but also without having multi-discovery steps?"). `priority` ordering
-# is observed on codex-cli 0.160.1, not documented; the constant is the fallback when
-# no listed `-sol` slug carries one, and the output says which was used.
-DEFAULT_MODEL_FAMILY = "-sol"
-FALLBACK_MODEL = "gpt-6-sol"
-DEFAULT_REASONING_EFFORT = "xhigh"
 CODEX_SPAWN_COMMAND = (
     # Containment is the sandbox rather than a dialog per command: `workspace-write`
     # bounds writes to the working tree, and `on-request` leaves codex to escalate
@@ -1297,66 +1299,11 @@ def _spawn_directory(pane: str, requested: str | None) -> Path:
     return candidate.resolve()
 
 
-def _spawn_effort(model: str | None, requested: str | None) -> str:
-    # A model of None is the catalogue default, which is always a `-sol` slug or the
-    # fallback constant, so the Astra/Fable gate cannot apply to it.
-    if (
-        requested is None
-        and model is not None
-        and any(name in model.casefold() for name in ("astra", "fable"))
-    ):
-        raise MonitorError(
-            "Astra/Fable require an explicit effort from the human request"
-        )
-    return requested if requested is not None else DEFAULT_REASONING_EFFORT
-
-
-def default_model(catalogue: Mapping[str, object]) -> str | None:
-    """The listed `DEFAULT_MODEL_FAMILY` slug with the lowest `priority`, or None.
-
-    A model counts only when its `visibility` is `list` and its `priority` is a
-    number, so a hidden preview or an entry the rule cannot order never becomes the
-    default. Ties keep catalogue order. None means the caller falls back; the rule
-    never guesses.
-    """
-    models = catalogue.get("models")
-    if not isinstance(models, list):
-        return None
-    best: tuple[float, str] | None = None
-    for model in models:
-        if not isinstance(model, dict):
-            continue
-        slug, priority = model.get("slug"), model.get("priority")
-        if (
-            not isinstance(slug, str)
-            or DEFAULT_MODEL_FAMILY not in slug
-            or model.get("visibility") != "list"
-            or isinstance(priority, bool)
-            or not isinstance(priority, int | float)
-        ):
-            continue
-        if best is None or priority < best[0]:
-            best = (priority, slug)
-    return best[1] if best is not None else None
-
-
-def resolve_default_model(catalogue: Mapping[str, object] | None) -> tuple[str, str]:
-    """The model to use when none was asked for, and one line saying why."""
-    chosen = default_model(catalogue) if catalogue is not None else None
-    if chosen is not None:
-        return chosen, (
-            f"default model: {chosen}, the listed {DEFAULT_MODEL_FAMILY} slug with "
-            "the lowest priority in the catalogue"
-        )
-    reason = (
-        "no catalogue could be read"
-        if catalogue is None
-        else f"the catalogue lists no {DEFAULT_MODEL_FAMILY} slug with a priority"
-    )
-    return (
-        FALLBACK_MODEL,
-        f"default model: {FALLBACK_MODEL}, the fallback, because {reason}",
-    )
+def _resolve_effort(model: str | None, requested: str | None) -> str:
+    try:
+        return resolve_effort(model, requested)
+    except LaunchSettingsError as error:
+        raise MonitorError(str(error)) from error
 
 
 def without_question_tools(catalogue: object) -> tuple[dict[str, object], int, int]:
@@ -1507,7 +1454,7 @@ def spawn_pane(
     result is its pane ID followed by the line saying which catalogue that was and,
     when no model was asked for, the line saying which default was read from it.
     """
-    reasoning_effort = _spawn_effort(model, reasoning_effort)
+    reasoning_effort = _resolve_effort(model, reasoning_effort)
     pane = _caller_pane()
     try:
         existing = joined_pane()
@@ -3007,6 +2954,7 @@ def _report_verb(args: argparse.Namespace) -> str | None:
         (args.compact, lambda: run_slash_command("/compact")),
         (args.quota, report_quota),
         (args.default_model, report_default_model),
+        (args.resolve_effort, lambda: args.reasoning_effort),
     )
     return next((verb() for asked, verb in verbs if asked), None)
 
@@ -3041,6 +2989,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             f"catalogue, else {FALLBACK_MODEL}; the reason goes to stderr"
         ),
     )
+    action.add_argument(
+        "--resolve-effort",
+        action="store_true",
+        help=(
+            "print the reasoning effort --spawn would use for the --model and "
+            "--reasoning-effort given, or refuse as it would"
+        ),
+    )
     parser.add_argument(
         "--model",
         metavar="MODEL",
@@ -3052,7 +3008,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--reasoning-effort",
         choices=("none", "low", "medium", "high", "xhigh", "max"),
-        help=f"reasoning effort for --spawn (default: {DEFAULT_REASONING_EFFORT})",
+        help=(
+            f"reasoning effort for --spawn (default: {DEFAULT_REASONING_EFFORT} for "
+            f"the default model, {NAMED_MODEL_EFFORT} for a named one; required when "
+            "Astra or Fable is named; any other than "
+            f"{DEFAULT_REASONING_EFFORT} requires --model)"
+        ),
     )
     parser.add_argument(
         "--label",
@@ -3131,16 +3092,22 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="print the joined pane's non-blank tail (default 12 lines)",
     )
     args = parser.parse_args(argv)
-    if not args.spawn and (args.model is not None or args.reasoning_effort is not None):
-        parser.error("--model and --reasoning-effort require --spawn")
+    takes_settings = args.spawn or args.resolve_effort
+    if not takes_settings and (
+        args.model is not None or args.reasoning_effort is not None
+    ):
+        parser.error(
+            "--model and --reasoning-effort require --spawn or --resolve-effort"
+        )
     if args.model is not None and not args.model.strip():
         parser.error("--model must not be empty")
     # A model of None stays None: --spawn reads the default from the catalogue it
     # pins, so the choice is made once, from the same read.
-    try:
-        args.reasoning_effort = _spawn_effort(args.model, args.reasoning_effort)
-    except MonitorError as error:
-        parser.error(str(error))
+    if takes_settings:
+        try:
+            args.reasoning_effort = _resolve_effort(args.model, args.reasoning_effort)
+        except MonitorError as error:
+            parser.error(str(error))
     return args
 
 

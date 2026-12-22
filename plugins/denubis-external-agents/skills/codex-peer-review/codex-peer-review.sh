@@ -38,10 +38,8 @@ focus=""
 focus_set=0
 includes=()
 include_confirmed=0
-# Empty until the options are read: an explicit --model wins, otherwise the
-# supervisor reads the default from codex's own catalogue (the listed -sol slug
-# with the lowest priority, else its pinned fallback), so a new Sol release
-# needs no edit here and costs no extra discovery step.
+# Empty until the options are read. What is named wins; the supervisor supplies the
+# rest, so the default model and effort have one owner and need no edit here.
 MODEL=""
 SUPERVISOR="$SCRIPT_DIR/../../scripts/codex_supervisor.py"
 effort=""
@@ -93,24 +91,20 @@ done
 
 target_abs="$(cd "$(dirname "$target")" && pwd)/$(basename "$target")"
 
+# The configuration of the host is never inherited. Effort comes first, because the
+# supervisor refuses some combinations and must see whether a model was named.
+supervisor() {
+  [ -f "$SUPERVISOR" ] || { echo "supervisor not found: $SUPERVISOR" >&2; return 1; }
+  uv run --no-project --no-config python "$SUPERVISOR" "$@"
+}
+effort="$(supervisor --resolve-effort ${MODEL:+--model "$MODEL"} \
+  ${effort:+--reasoning-effort "$effort"})" \
+  || { echo "could not resolve the reasoning effort" >&2; exit 1; }
 if [ -z "$MODEL" ]; then
-  [ -f "$SUPERVISOR" ] || { echo "supervisor not found: $SUPERVISOR" >&2; exit 1; }
-  MODEL="$(uv run --no-project --no-config python "$SUPERVISOR" --default-model)" \
+  MODEL="$(supervisor --default-model)" \
     || { echo "could not resolve the default model" >&2; exit 1; }
   [ -n "$MODEL" ] || { echo "the supervisor printed no default model" >&2; exit 1; }
 fi
-
-# Never inherit a restricted model or effort from host configuration.
-case "${MODEL,,}" in
-  *astra*|*fable*)
-    [ -n "$effort" ] || { echo "Astra/Fable require an explicit effort from the human request" >&2; exit 1; }
-    ;;
-esac
-effort="${effort:-xhigh}"
-case "$effort" in
-  none|low|medium|high|xhigh|max) ;;
-  *) echo "unsupported effort: $effort" >&2; exit 1 ;;
-esac
 
 # Throwaway staging codex reads from (-C points here); not persisted.
 work="$(mktemp -d /tmp/codex-review.XXXXXX)"

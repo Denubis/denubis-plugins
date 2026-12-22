@@ -27,6 +27,18 @@ Fable consultation, and the Ponytail worktree launchers.
 | **Claude Code (`claude`)** | `.mcp.json` (`supervision-mcp --harness claude`) or `supervision-ctl` | `hooks/claude-hooks.json` (`hooks/supervision-claude.py`) | Held `PermissionRequest` hook supports single-action remote approval. |
 | **Codex (`codex`)** | `codex-mcp.json` (`supervision-mcp --harness codex`) or `supervision-ctl` | `hooks/codex-hooks.json` (`hooks/supervision-codex.py`) | Spawned Codex workers are driven via `codex app-server` over a private Unix socket; hand-opened Codex supervisors launch with `codexw` for idle wakes. |
 
+## Which model Codex runs on
+
+When neither a model nor an effort is named, spawned workers, new sessions and Codex
+reviews start on the latest Astra at `medium`, whatever `~/.codex/config.toml` says. The
+latest release is read from Codex's own catalogue, so a new Astra needs no change here.
+Any other model named without an effort runs at `xhigh`. Two things are refused: Astra or
+Fable named without an effort, and an effort other than `medium` without a model. `src/denubis_supervision/codex_defaults.py` holds the rule
+([ADR 2026-12-22](../../docs/architecture/decisions/2026-12-22-bbs-codex-defaults-to-astra-medium.md)),
+and `scripts/codex_supervisor.py --default-model` prints the current model.
+
+`codexw` and `codex-ponytail` are launched by hand and add no model of their own.
+
 ## Codex supervision permissions
 
 By default, a Codex session can use every tool on the plugin’s `sup` MCP

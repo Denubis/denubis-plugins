@@ -138,6 +138,8 @@ and consequences section. One ADR per decision.
   (amends a consequence of 2026-11-18-bbs-plan-approval-requests-checkpoint-commits)
 - [2026-12-22-bbs-opus-workers-default-to-high-effort — Opus workers run at high effort by default, and at xhigh for critical evaluations and the hardest long-running work](2026-12-22-bbs-opus-workers-default-to-high-effort.md)
   (amends 0027 for Opus only)
+- [2026-12-22-bbs-codex-defaults-to-astra-medium — Codex starts on the latest Astra at medium when nobody names a model or effort](2026-12-22-bbs-codex-defaults-to-astra-medium.md)
+  (amends 0006 and 0027)
 
 ## Status lifecycle
 

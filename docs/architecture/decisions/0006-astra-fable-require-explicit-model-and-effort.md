@@ -1,6 +1,8 @@
 # ADR 0006 — Astra and Fable require explicit human model and effort selection
 
 **Status:** Accepted human policy (2026-09-24); implementation awaiting live acceptance.
+Amended by [ADR 2026-12-22](2026-12-22-bbs-codex-defaults-to-astra-medium.md): the latest Astra at `medium` is Codex's default and
+needs no naming. Astra at any other effort, and Fable, still do.
 
 ## Authority evidence
 
