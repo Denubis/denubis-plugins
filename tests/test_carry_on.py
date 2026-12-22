@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from codex_model_list import CHOICES, NO_TERRA, OBSERVED, Pages, answer
 
 HOOKS = Path(__file__).resolve().parents[1] / "plugins/denubis-hook-carry-on/hooks"
 sys.path.insert(0, str(HOOKS))
@@ -577,32 +578,64 @@ def test_native_wake_is_tool_output_and_never_impersonates_a_human() -> None:
     }
 
 
+class ReviewDaemon(Native):
+    """Answers a review. `pages` is what `model/list` returns; None fails it."""
+
+    def __init__(self, pages: Pages | None = (OBSERVED,)):
+        super().__init__()
+        self.pages = pages
+
+    def request(self, method, params, *, timeout=20):
+        self.calls.append((method, params))
+        if method == "model/list":
+            if self.pages is None:
+                raise ProtocolError("model/list: catalogue unavailable")
+            return answer(self.pages, params)
+        if method == "config/read":
+            return {"config": {"mcp_servers": {"private-server": {"enabled": True}}}}
+        if method == "thread/start":
+            return {"thread": {"id": "review"}, "sandbox": {"type": "readOnly"}}
+        if method == "turn/start":
+            return {"turn": {"id": "review-turn"}}
+        if method == "thread/unsubscribe":
+            return {}
+        raise AssertionError(method)
+
+    def collect_review(self, thread_id, turn_id, timeout):
+        return json.dumps(
+            {
+                "decision": "continue",
+                "reason": "Unfinished",
+                "evidence": ["Build pending"],
+                "next_action": "Run build",
+            }
+        )
+
+
+@pytest.mark.parametrize(("pages", "expected"), CHOICES.values(), ids=CHOICES)
+def test_reviewer_runs_on_the_first_visible_terra(pages, expected) -> None:
+    native = ReviewDaemon(pages)
+
+    TerraReviewer(native)(snapshot(), "idle")
+
+    started = [params for method, params in native.calls if method == "thread/start"]
+    assert [params["model"] for params in started] == [expected]
+
+
+@pytest.mark.parametrize(
+    ("pages", "message"),
+    [((NO_TERRA,), "no Terra model"), (None, "catalogue unavailable")],
+)
+def test_without_a_terra_the_review_fails_and_starts_nothing(pages, message) -> None:
+    native = ReviewDaemon(pages)
+
+    with pytest.raises(ReviewError, match=message):
+        TerraReviewer(native)(snapshot(), "idle")
+
+    assert "thread/start" not in [method for method, _ in native.calls]
+
+
 def test_reviewer_disables_effective_mcp_and_cleans_up_ephemeral_thread() -> None:
-    class ReviewDaemon(Native):
-        def request(self, method, params, *, timeout=20):
-            self.calls.append((method, params))
-            if method == "config/read":
-                return {
-                    "config": {"mcp_servers": {"private-server": {"enabled": True}}}
-                }
-            if method == "thread/start":
-                return {"thread": {"id": "review"}, "sandbox": {"type": "readOnly"}}
-            if method == "turn/start":
-                return {"turn": {"id": "review-turn"}}
-            if method == "thread/unsubscribe":
-                return {}
-            raise AssertionError(method)
-
-        def collect_review(self, thread_id, turn_id, timeout):
-            return json.dumps(
-                {
-                    "decision": "continue",
-                    "reason": "Unfinished",
-                    "evidence": ["Build pending"],
-                    "next_action": "Run build",
-                }
-            )
-
     native = ReviewDaemon()
 
     assert TerraReviewer(native)(snapshot(), "idle").decision == "continue"

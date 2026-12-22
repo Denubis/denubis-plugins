@@ -183,6 +183,23 @@ def isolation_config(effective: dict[str, Any]) -> dict[str, Any]:
     return config
 
 
+def latest_terra(proxy: Proxy) -> str:
+    """The latest Terra: the first visible one, as Codex lists by priority."""
+    cursor = None
+    while True:
+        page = proxy.request("model/list", {"cursor": cursor})
+        listed = page.get("data")
+        for entry in listed if isinstance(listed, list) else []:
+            if not isinstance(entry, dict) or entry.get("hidden"):
+                continue
+            model = entry.get("model")
+            if isinstance(model, str) and "-terra" in model:
+                return model
+        cursor = page.get("nextCursor")
+        if cursor is None:
+            raise ReviewError("Codex lists no Terra model for the reviewer")
+
+
 class TerraReviewer:
     def __init__(self, proxy: Proxy, *, timeout: float = 180):
         self.proxy = proxy
@@ -207,7 +224,7 @@ class TerraReviewer:
             response = self.proxy.request(
                 "thread/start",
                 {
-                    "model": "gpt-6.1-terra",
+                    "model": latest_terra(self.proxy),
                     "allowProviderModelFallback": False,
                     "cwd": cwd,
                     "approvalPolicy": "never",

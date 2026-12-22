@@ -1,5 +1,27 @@
 # Changelog
 
+## [denubis-hook-carry-on] 0.1.1
+
+**Changed:** the continuation reviewer runs on the latest Terra that Codex lists. It was
+fixed to `gpt-6.1-terra` (ADR 2026-12-22-bbs-no-pinned-agent-models). When the list cannot
+be read or holds no Terra, no reviewer starts and a review error is recorded.
+
+**Tests:** `tests/test_carry_on.py`, on a model list in the shape a running codex-cli
+0.179.0 daemon returned.
+
+**Not verified:** no live review was started.
+
+## [denubis-hook-question-zone] 0.4.1
+
+**Changed:** on Codex, the history searcher runs on the latest Terra that Codex lists. It
+was fixed to `gpt-6.1-terra` (ADR 2026-12-22-bbs-no-pinned-agent-models). When the list
+cannot be read or holds no Terra, no search starts and the person is warned.
+
+**Tests:** `tests/test_question_zone_codex.py`, on a model list in the shape a running
+codex-cli 0.179.0 daemon returned.
+
+**Not verified:** no live search was started.
+
 ## [denubis-external-agents] 0.29.0
 
 Codex starts on the latest Astra at `medium` when nobody names a model or effort; it was

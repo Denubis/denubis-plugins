@@ -15,6 +15,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
+from codex_model_list import CHOICES, NO_TERRA, OBSERVED, Pages, answer
 from websockets.sync.server import unix_serve
 
 PLUGIN = Path(__file__).resolve().parents[1] / "plugins/denubis-hook-question-zone"
@@ -140,6 +141,7 @@ class Daemon:
 
     ``failure`` makes it hang instead of answering or fail to release the
     thread; ``approval`` makes the turn ask to approve that command instead.
+    ``pages`` is what ``model/list`` returns; without it, that call fails.
     """
 
     def __init__(
@@ -149,8 +151,10 @@ class Daemon:
         history: History | None = None,
         failure: str = "",
         approval: str = "",
+        pages: Pages | None = (OBSERVED,),
     ):
         self.reply = reply
+        self.pages = pages
         self.history = [FRESH, SEARCH] if history is None else history
         self.failure = failure
         self.approval = approval
@@ -174,6 +178,12 @@ class Daemon:
             result = {}
             if method == "initialize":
                 result = {"userAgent": "test"}
+            elif method == "model/list" and self.pages is not None:
+                result = answer(self.pages, message["params"])
+            elif method == "model/list":
+                error = {"message": "catalogue unavailable"}
+                socket.send(json.dumps({"id": message["id"], "error": error}))
+                continue
             elif method == "thread/start":
                 result = {"thread": {"id": "searcher"}}
             elif method == "turn/start":
@@ -829,13 +839,34 @@ def test_command_whose_output_is_not_a_report_is_no_search_evidence(
     assert set(result) == {"systemMessage"}, result
 
 
-def test_search_runs_in_a_fresh_released_terra_thread(tmp_path) -> None:
+@pytest.mark.parametrize(("pages", "expected"), CHOICES.values(), ids=CHOICES)
+def test_search_runs_on_the_first_visible_terra(tmp_path, pages, expected) -> None:
+    with daemon(tmp_path, verdict("not_answered")) as (endpoint, fake):
+        fake.pages = pages
+        invoke(shown(tmp_path), endpoint=endpoint)
+    started = [row for row in fake.requests if row.get("method") == "thread/start"]
+    assert [row["params"]["model"] for row in started] == [expected]
+
+
+@pytest.mark.parametrize(
+    ("pages", "message"),
+    [((NO_TERRA,), "no Terra model"), (None, "catalogue unavailable")],
+)
+def test_without_a_terra_the_search_only_warns(tmp_path, pages, message) -> None:
+    with daemon(tmp_path, verdict("not_answered")) as (endpoint, fake):
+        fake.pages = pages
+        result = invoke(shown(tmp_path), endpoint=endpoint)
+    assert set(result) == {"systemMessage"}
+    assert message in result["systemMessage"]
+    assert "thread/start" not in [row.get("method") for row in fake.requests]
+
+
+def test_search_runs_in_a_fresh_released_thread(tmp_path) -> None:
     with daemon(tmp_path, verdict("not_answered")) as (endpoint, fake):
         invoke(shown(tmp_path), endpoint=endpoint)
     start = next(
         row["params"] for row in fake.requests if row.get("method") == "thread/start"
     )
-    assert start["model"] == "gpt-6.1-terra"
     assert start["cwd"] == str(tmp_path)
     assert start["ephemeral"] is True
     assert "baseInstructions" not in start

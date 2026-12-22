@@ -17,8 +17,8 @@ WebSocket control socket, discovered from `codex app-server daemon version`.
 It does not launch another app-server. An open Codex client must keep the parent
 loaded; an unloaded or closed session is not resumed.
 
-The reviewer is `gpt-6.1-terra` at medium effort, ephemeral, read-only, and isolated
-from project instructions. Hooks, plugins, built-in action tools (including sleep),
+The reviewer is the latest Terra that Codex lists, at medium effort, ephemeral,
+read-only, and isolated from project instructions. Hooks, plugins, built-in action tools (including sleep),
 skills, and configured MCP servers are disabled in its thread. Codex may still expose
 the clock's current-time helper under its native tool selection. The reviewer reads
 conversation evidence and returns `continue`, `wait` for work still running, or
@@ -63,7 +63,7 @@ The installed hook source path and daemon's Codex home were read back on this
 machine. These fish commands use those values and the source-derived data path:
 
 ```fish
-set -x PLUGIN_ROOT /home/brian/.codex/plugins/cache/denubis-plugins/denubis-hook-carry-on/0.1.0
+set -x PLUGIN_ROOT /home/brian/.codex/plugins/cache/denubis-plugins/denubis-hook-carry-on/0.1.1
 set -x PLUGIN_DATA /home/brian/.codex/plugins/data/denubis-hook-carry-on-denubis-plugins
 uv run --script "$PLUGIN_ROOT/hooks/carry-on.py" --status
 uv run --script "$PLUGIN_ROOT/hooks/carry-on.py" --stop

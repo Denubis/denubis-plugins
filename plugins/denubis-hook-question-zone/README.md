@@ -421,9 +421,9 @@ the person has answered. A call with several questions is searched as one. Codex
 owns the question queue and answer UI; the adapter adds no prompt band or standing
 instruction.
 
-Once a question is shown, the hook starts a fresh ephemeral `gpt-6.1-terra` searcher at
-`xhigh`, at the project directory. Normal global/project instruction discovery is
-retained; the asking conversation is not supplied. Configured plugins retain their
+Once a question is shown, the hook starts a fresh ephemeral searcher on the latest
+Terra that Codex lists, at `xhigh`, at the project directory. Normal global/project
+instruction discovery is retained; the asking conversation is not supplied. Configured plugins retain their
 normal selection, including their skills. Hooks, agent delegation, apps, memories and
 the searcher's own question tool are disabled. In one turn the searcher is told first to
 decide whether the question is a go-ahead for something the session is about to do,

@@ -313,6 +313,23 @@ def finding(verdict: Verdict, trace: SearchTrace) -> Finding:
     return Finding(warning=trace.warning)
 
 
+def latest_terra(proxy: Proxy) -> str:
+    """The latest Terra: the first visible one, as Codex lists by priority."""
+    cursor = None
+    while True:
+        page = proxy.request("model/list", {"cursor": cursor})
+        listed = page.get("data")
+        for entry in listed if isinstance(listed, list) else []:
+            if not isinstance(entry, dict) or entry.get("hidden"):
+                continue
+            model = entry.get("model")
+            if isinstance(model, str) and "-terra" in model:
+                return model
+        cursor = page.get("nextCursor")
+        if cursor is None:
+            raise Unavailable("Codex lists no Terra model for the searcher")
+
+
 def check(question: Question, *, timeout: float = REVIEW_SECONDS) -> Finding:
     deadline = time.monotonic() + timeout
     proxy = Proxy(endpoint(deadline), deadline)
@@ -322,7 +339,7 @@ def check(question: Question, *, timeout: float = REVIEW_SECONDS) -> Finding:
         started = proxy.request(
             "thread/start",
             {
-                "model": "gpt-6.1-terra",
+                "model": latest_terra(proxy),
                 "allowProviderModelFallback": False,
                 "cwd": question.cwd,
                 "approvalPolicy": "on-request",

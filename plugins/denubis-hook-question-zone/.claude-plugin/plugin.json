@@ -1,6 +1,6 @@
 {
   "name": "denubis-hook-question-zone",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "Queues the model's questions for the person above the prompt once a fresh reader finds each clear, then searches for an answer they already gave while it waits; one key puts the next question into the prompt box to answer there",
   "author": {
     "name": "Brian Ballsun-Stanton",
