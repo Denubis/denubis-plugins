@@ -143,18 +143,14 @@ ignore = [
     "PLW1510",
 ]
 # --- source-file ignores: documented intentional patterns -------------------
-# bib skills are PEP-723 scripts: heavy/optional deps (httpx, pymupdf, docling,
-# torch) are imported lazily inside the shell functions so the pure functional
-# core stays importable and unit-testable without those (gigabyte) deps. The
-# parsers' branch/statement counts are inherent to the formats they handle.
+# PEP-723 scripts import their heavy or optional deps (pymupdf, docling, torch)
+# inside the functions that use them, so the rest stays importable and
+# unit-testable without those (gigabyte) deps. zotero_auth.py does so for httpx,
+# which its tests swap after the module has loaded.
 "plugins/denubis-academic/skills/using-bibliography/annotate.py" = ["PLC0415"]
 "plugins/denubis-academic/skills/academic-writing/prose_shape.py" = ["PLC0415"]
 "plugins/denubis-academic/skills/using-bibliography/renderer.py" = ["PLC0415"]
 "plugins/denubis-academic/skills/using-bibliography/zotero_auth.py" = ["PLC0415"]
-"plugins/denubis-academic/skills/using-bibliography/ingest.py" = [
-    "PLR0912",
-    "PLR0915",
-]
 # typer requires its Option()/Argument() sentinels CALLED in parameter defaults.
 "plugins/denubis-crash-recovery/scripts/crash_recovery/src/crash_recovery/__main__.py" = [
     "B008",

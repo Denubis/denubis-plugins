@@ -21,19 +21,22 @@ Per the using-bibliography SKILL.md and ~/zettelkasten/AGENTS.md:
 # /// script
 # requires-python = ">=3.11"
 # dependencies = ["pymupdf4llm", "httpx", "docling", "easyocr"]
+# [tool.ty.environment]
+# python-version = "3.11"
+# root = ["."]  # resolve the sibling modules, as uv run does
 # ///
 
 import argparse
 import hashlib
 import json
 import sys
-import tomllib
-from contextlib import nullcontext
+from collections import Counter
+from contextlib import AbstractContextManager, nullcontext
 from pathlib import Path
+from typing import Literal
 
-# httpx is imported lazily inside the shell functions (rpc / probe_zotero) so
-# this module stays importable without the PEP 723 deps, which is what lets the
-# unit tests load it. Mirrors resolve.py's idiom.
+import httpx
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from bbt import parse_attachment_paths
 from renderer import (
@@ -43,6 +46,8 @@ from renderer import (
     render_attachment,
     render_metadata_is_current,
 )
+from zotero_connection import CONFIG_PATH, call_bbt, require_zotero
+from zotero_connection import load_config as load_settings
 from zotero_local_api import (
     LibrarySearch,
     item_citekey,
@@ -51,28 +56,15 @@ from zotero_local_api import (
     warn_unsearched_libraries,
 )
 
-CONFIG_PATH = Path.home() / ".config" / "denubis-academic-research" / "config.toml"
-BBT_ENDPOINT = "http://localhost:23119/better-bibtex/json-rpc"
-PING_ENDPOINT = "http://localhost:23119/connector/ping"
+# What became of one DOI.
+Outcome = Literal["rendered", "cached", "failed"]
 
 
 def load_config() -> dict:
-    if not CONFIG_PATH.exists():
-        sys.exit(
-            f"Config missing: {CONFIG_PATH}\n"
-            "Create it with at minimum:\n"
-            '    zettelkasten_root = "~/zettelkasten"'
-        )
-    with CONFIG_PATH.open("rb") as f:
-        cfg = tomllib.load(f)
-    zk = Path(cfg["zettelkasten_root"]).expanduser()
-    if not zk.is_dir():
-        sys.exit(
-            f"zettelkasten_root does not exist on disk: {zk}\n"
-            "Create the directory first; this script will not create it silently."
-        )
-    result: dict = {"zettelkasten_root": zk}
-    mocr = cfg.get("mocr")
+    """The zettelkasten root, and the [mocr] settings when they are given."""
+    settings = load_settings(CONFIG_PATH)
+    result: dict = {"zettelkasten_root": settings["zettelkasten_root"]}
+    mocr = settings.get("mocr")
     if isinstance(mocr, dict) and mocr.get("repo"):
         result["mocr"] = {
             "repo": Path(mocr["repo"]).expanduser(),
@@ -83,32 +75,11 @@ def load_config() -> dict:
 
 
 def rpc(method: str, params: list, timeout: float = 30.0):
-    import httpx  # noqa: PLC0415
-
-    r = httpx.post(
-        BBT_ENDPOINT,
-        json={"jsonrpc": "2.0", "method": method, "params": params, "id": 1},
-        timeout=timeout,
-    )
-    r.raise_for_status()
-    d = r.json()
-    if "error" in d:
-        raise RuntimeError(d["error"])
-    return d.get("result")
+    return call_bbt(httpx.post, method, params, timeout=timeout)
 
 
 def probe_zotero() -> None:
-    import httpx  # noqa: PLC0415
-
-    try:
-        r = httpx.get(PING_ENDPOINT, timeout=3)
-        if "Zotero is running" not in r.text:
-            sys.exit(f"Zotero ping returned unexpected body: {r.text[:200]}")
-    except Exception as e:
-        sys.exit(
-            f"Zotero local API not reachable on {PING_ENDPOINT} ({e}).\n"
-            "Start Zotero (e.g. `flatpak run org.zotero.Zotero`) and retry."
-        )
+    require_zotero(httpx.get)
 
 
 def find_by_doi(doi: str) -> dict | None:
@@ -194,7 +165,7 @@ def render_pdf(
     )
 
 
-def main() -> int:
+def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "dois", nargs="*", help="DOIs to ingest. Use '-' to read from stdin."
@@ -218,110 +189,133 @@ def main() -> int:
         "quality gate: skips the text-layer tiers (with --allow-mocr, goes "
         "straight to dots.mocr). Implies --force.",
     )
-    args = parser.parse_args()
+    return parser
 
-    if args.dois == ["-"]:
+
+def _library_ids() -> dict[str, int]:
+    """Better BibTeX's library id for each library name."""
+    try:
+        groups = rpc("user.groups", [])
+    except Exception as e:
+        sys.exit(f"user.groups failed: {e}")
+    return {g["name"]: g["id"] for g in groups}
+
+
+def _mocr_context(allow_mocr: bool, settings: dict | None) -> AbstractContextManager:
+    """The dots.mocr server for the whole run, or nothing when it is not in use."""
+    if not allow_mocr:
+        return nullcontext(None)
+    if not settings:
+        print(
+            "  --allow-mocr given but [mocr] is not configured in config.toml; "
+            "escalation unavailable.",
+            flush=True,
+        )
+        return nullcontext(None)
+    return mocr_server(
+        settings["repo"],
+        port=settings["port"],
+        startup_timeout=settings["startup_timeout"],
+    )
+
+
+def _find_attachment(doi: str, library_ids: dict[str, int]) -> tuple[str, Path] | None:
+    """The citekey and attachment to render for `doi`; None, once reported, if none."""
+    item = find_by_doi(doi)
+    if item is None:
+        print("  NOT FOUND in Zotero", flush=True)
+        return None
+    citekey = item_citekey(item)
+    print(f"  cite key: {citekey}", flush=True)
+    print(f"  library:  {item_library(item)}", flush=True)
+    pdf = resolve_pdf(item, library_ids)
+    if pdf is None:
+        print("  no PDF or HTML snapshot attachment in this item", flush=True)
+        return None
+    if not pdf.is_file():
+        print(f"  PDF path on disk missing: {pdf}", flush=True)
+        return None
+    return citekey, pdf
+
+
+def _print_render(meta: dict, out: Path) -> None:
+    label = meta["renderer"] + (" +OCR" if meta.get("ocr") else "")
+    print(
+        f"  rendered {meta['page_count']} pages via {label} "
+        f"({extraction_label(meta)}) → {out}",
+        flush=True,
+    )
+    for limitation in meta.get("limitations") or []:
+        print(f"  limitation: {limitation}", flush=True)
+
+
+def _ingest_one(
+    doi: str,
+    papers_dir: Path,
+    library_ids: dict[str, int],
+    *,
+    args: argparse.Namespace,
+    mocr_session,
+) -> Outcome:
+    """Find one paper and render it unless its render is current."""
+    found = _find_attachment(doi, library_ids)
+    if found is None:
+        return "failed"
+    citekey, pdf = found
+    out = papers_dir / citekey
+    # --force-ocr bypasses the cache too: a scan whose text layer passed the gate
+    # has a CURRENT render and would never reach the OCR tier otherwise.
+    force = args.force or args.force_ocr
+    if not force and current_render_matches(out, pdf):
+        print("  cache current — skipped (use --force to re-render)", flush=True)
+        return "cached"
+    meta = render_pdf(
+        pdf,
+        out,
+        allow_mocr=args.allow_mocr,
+        mocr_session=mocr_session,
+        force_ocr=args.force_ocr,
+    )
+    _print_render(meta, out)
+    return "rendered"
+
+
+def main() -> int:
+    parser = _build_parser()
+    args = parser.parse_args()
+    dois = args.dois
+    if dois == ["-"]:
         dois = [line.strip() for line in sys.stdin if line.strip()]
-    else:
-        dois = args.dois
     if not dois:
         parser.print_help()
         return 2
 
     cfg = load_config()
     papers_dir = cfg["zettelkasten_root"] / "papers"
-
     probe_zotero()
+    library_ids = _library_ids()
 
-    try:
-        groups = rpc("user.groups", [])
-    except Exception as e:
-        sys.exit(f"user.groups failed: {e}")
-    library_map = {g["name"]: g["id"] for g in groups}
-
-    mocr_cfg = cfg.get("mocr")
-    if args.allow_mocr and not mocr_cfg:
-        print(
-            "  --allow-mocr given but [mocr] is not configured in config.toml; "
-            "escalation unavailable.",
-            flush=True,
-        )
-    if args.allow_mocr and mocr_cfg:
-        mocr_ctx = mocr_server(
-            mocr_cfg["repo"],
-            port=mocr_cfg["port"],
-            startup_timeout=mocr_cfg["startup_timeout"],
-        )
-    else:
-        mocr_ctx = nullcontext(None)
-
-    successes = 0
-    failures = 0
-    skipped = 0
-
-    with mocr_ctx as mocr_session:
+    outcomes: Counter[Outcome] = Counter()
+    with _mocr_context(args.allow_mocr, cfg.get("mocr")) as mocr_session:
         for doi in dois:
             print(f"\n=== {doi} ===", flush=True)
             try:
-                item = find_by_doi(doi)
-                if item is None:
-                    print("  NOT FOUND in Zotero", flush=True)
-                    failures += 1
-                    continue
-                citekey = item_citekey(item)
-                library = item_library(item)
-                print(f"  cite key: {citekey}", flush=True)
-                print(f"  library:  {library}", flush=True)
-                pdf = resolve_pdf(item, library_map)
-                if pdf is None:
-                    print(
-                        "  no PDF or HTML snapshot attachment in this item", flush=True
-                    )
-                    failures += 1
-                    continue
-                if not pdf.is_file():
-                    print(f"  PDF path on disk missing: {pdf}", flush=True)
-                    failures += 1
-                    continue
-                out = papers_dir / citekey
-                # --force-ocr bypasses the cache too: a scan whose text layer
-                # passed the gate has a CURRENT render and would never reach
-                # the OCR tier otherwise.
-                force = args.force or args.force_ocr
-                if not force and current_render_matches(out, pdf):
-                    print(
-                        "  cache current — skipped (use --force to re-render)",
-                        flush=True,
-                    )
-                    skipped += 1
-                    continue
-                meta = render_pdf(
-                    pdf,
-                    out,
-                    allow_mocr=args.allow_mocr,
-                    mocr_session=mocr_session,
-                    force_ocr=args.force_ocr,
+                outcome = _ingest_one(
+                    doi, papers_dir, library_ids, args=args, mocr_session=mocr_session
                 )
-                label = meta["renderer"] + (" +OCR" if meta.get("ocr") else "")
-                print(
-                    f"  rendered {meta['page_count']} pages via {label} "
-                    f"({extraction_label(meta)}) → {out}",
-                    flush=True,
-                )
-                for limitation in meta.get("limitations") or []:
-                    print(f"  limitation: {limitation}", flush=True)
-                successes += 1
             except NeedsMocr as e:
                 print(f"  NEEDS MOCR: {e}", flush=True)
-                failures += 1
+                outcome = "failed"
             except Exception as e:
                 print(f"  ERROR: {e}", flush=True)
-                failures += 1
+                outcome = "failed"
+            outcomes[outcome] += 1
 
     print(
-        f"\n=== summary: {successes} rendered, {skipped} cached, {failures} failed ==="
+        f"\n=== summary: {outcomes['rendered']} rendered, "
+        f"{outcomes['cached']} cached, {outcomes['failed']} failed ==="
     )
-    return 0 if failures == 0 else 1
+    return 1 if outcomes["failed"] else 0
 
 
 if __name__ == "__main__":
