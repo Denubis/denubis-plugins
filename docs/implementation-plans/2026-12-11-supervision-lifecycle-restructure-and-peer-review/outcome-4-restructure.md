@@ -183,7 +183,17 @@ there. `daemon.py` and the tests follow the move.
 4. Give `schema._validate_identifier`, which the store uses (`service.py:1064`), a public
    name.
 
-**Watch for.** See "Not settled" for the first database version, which touches this piece.
+5. *Freeze database version 1.* `build_schema_ddl` (`schema.py:105`) builds version 1 from
+   today's lists of allowed values, so a new event kind would change it for new databases and
+   leave existing ones behind. Write version 1's values out in its own text, with only the
+   schema name filled in, and make every later change a migration.
+   - The function's output for one schema name is byte-for-byte the same before and after.
+     Record both hashes in the worklog.
+   - A PostgreSQL test checks that a fully migrated database allows exactly the values in
+     `schema.py`'s lists, so a new value without a migration fails.
+
+   The live database allowed exactly the values in today's lists on 2026-12-23, so nothing in it
+   changes.
 
 ## Piece 3: event keys and wakes
 
@@ -481,22 +491,6 @@ does not apply.
   then the checker.
 
 **What a person needs to judge:** nothing. Automated evidence settles it.
-
-## Not settled
-
-These wait for Brian. None is assumed above. Mail's two questions are under "Order".
-
-- **Freeze the first database version?** `schema.py:114` builds version 1 from today's lists
-  of allowed values. Adding an event kind silently changes version 1 on new machines, while
-  existing ones need a migration.
-  - *Yes:* piece 2 also stores version 1 as fixed text, with one test that it equals today's
-    output and one that a fresh database matches an upgraded one. Mail waits for it.
-  - *No:* mail's migration must work both on databases that already allow the new kind and
-    on those that do not.
-- **Run the PostgreSQL store tests in every commit check?** The accepted design keeps the
-  default suite offline.
-  - *Yes:* piece 1 changes the gate and the commit hook, and the extra step above goes.
-  - *No:* the step stays.
 
 ## Left out on purpose
 

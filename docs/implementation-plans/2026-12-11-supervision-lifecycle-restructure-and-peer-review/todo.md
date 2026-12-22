@@ -12,9 +12,7 @@ Order and roles: "Current state and order of work" in the index.
 - [ ] **Step C, outcomes 5 and 6** (list below).
 - [ ] **Outcome 7:** Brian's check with a real phone.
 
-Waiting on Brian. The first two change outcome 4, as its section "Not settled" explains:
-- whether to freeze the first database version;
-- whether the PostgreSQL store tests run in every commit check;
+Waiting on Brian:
 - whether a lost-sight wake should reach every supervisor of a worker, or only the newest;
 - which shipped worktrees and branches to remove;
 - whether to drop the rehearsal schema `supervision_rehearsal_outcome2_20261211_1208`.
