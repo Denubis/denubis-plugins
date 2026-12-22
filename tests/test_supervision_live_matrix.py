@@ -53,6 +53,7 @@ from denubis_supervision.schema import (
 )
 from denubis_supervision.service import PostgresStore, SupervisionService
 from denubis_supervision.tmux import TmuxController
+from supervision_scratch_schema import scratch_schema
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -129,7 +130,7 @@ class LiveHub:
         self.runtime = runtime
         self.short_runtime = short_runtime
         self.pg = psycopg
-        self.schema = "sup_live_matrix_" + uuid.uuid4().hex[:10]
+        self.schema = ""
         self.repo = runtime / "repo"
         self.repo.mkdir(mode=0o700)
         self.socket = sockets / "h.sock"
@@ -659,7 +660,6 @@ def _failure_screens():
 @contextlib.contextmanager
 def _private_hub() -> Iterator[LiveHub]:
     pg = importlib.import_module("psycopg")
-    sql = importlib.import_module("psycopg.sql")
     for binary in ("tmux", "git", "uv", "agy", "claude", "codex", DAEMON):
         assert shutil.which(binary), f"live harness prerequisite not on PATH: {binary}"
     with _failure_screens() as screens, contextlib.ExitStack() as cleanup:
@@ -681,22 +681,9 @@ def _private_hub() -> Iterator[LiveHub]:
             cleanup.enter_context(tempfile.TemporaryDirectory(prefix="sup-live-"))
         )
         live = LiveHub(scratch, runtime, short_runtime, sockets, pg)
+        live.schema = cleanup.enter_context(scratch_schema("sup_live_matrix"))
         live.screens = screens
         live.install_tools()
-        with pg.connect(_dsn(ROLE_OWNER)) as connection:
-            connection.execute(
-                sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(live.schema))
-            )
-
-        def drop_schema():
-            with pg.connect(_dsn(ROLE_OWNER)) as connection:
-                connection.execute(
-                    sql.SQL("DROP SCHEMA {} CASCADE").format(
-                        sql.Identifier(live.schema)
-                    )
-                )
-
-        cleanup.callback(drop_schema)
         assert apply_migrations(
             _dsn(ROLE_OWNER), schema=live.schema, apply_grants=True
         ) == [1, 2, 3]

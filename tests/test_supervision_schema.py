@@ -12,6 +12,7 @@ import pytest
 from denubis_supervision import daemon, migrate, schema
 from denubis_supervision.service import PostgresStore, SupervisionService
 from supervision_fake_tmux import FakeTmux, fake_tmux_script
+from supervision_scratch_schema import OWNER_DSN, scratch_schema
 
 
 def test_authoritative_value_sets() -> None:
@@ -509,10 +510,8 @@ def postgres_schema():
     if connected is None:
         pytest.fail("DENUBIS_LIVE_TESTS=1 set, but psycopg or Postgres is unreachable")
     psycopg, conn, dsn = connected
-    test_schema = f"sup_test_{uuid.uuid4().hex[:12]}"
-    try:
+    with scratch_schema("sup_test") as test_schema, conn:
         with conn.cursor() as cur:
-            cur.execute(f"CREATE SCHEMA {test_schema}")
             cur.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", (schema.ROLE_APP,))
             has_app_role = cur.fetchone() is not None
             if has_app_role:
@@ -527,11 +526,6 @@ def postgres_schema():
                 cur.execute(schema.build_grants_ddl(test_schema))
             conn.commit()
         yield psycopg, conn, dsn, test_schema, has_app_role
-    finally:
-        with conn.cursor() as cur:
-            cur.execute(f"DROP SCHEMA IF EXISTS {test_schema} CASCADE")
-        conn.commit()
-        conn.close()
 
 
 @pytest.fixture
@@ -539,19 +533,11 @@ def migration_schema():
     if os.environ.get("DENUBIS_LIVE_TESTS") != "1":
         pytest.skip("Set DENUBIS_LIVE_TESTS=1 to run migration 2 tests")
     psycopg = importlib.import_module("psycopg")
-    sql = importlib.import_module("psycopg.sql")
-    name = f"sup_migration_{uuid.uuid4().hex[:12]}"
-    with psycopg.connect(
-        "dbname=agent_record", options=f"-c role={schema.ROLE_OWNER}"
-    ) as conn:
-        conn.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(name)))
-        conn.commit()
-        try:
-            yield conn, name, psycopg
-        finally:
-            conn.rollback()
-            conn.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(name)))
-            conn.commit()
+    with (
+        scratch_schema("sup_migration") as name,
+        psycopg.connect(OWNER_DSN) as conn,
+    ):
+        yield conn, name, psycopg
 
 
 def _migration_insert(
@@ -1040,39 +1026,31 @@ def test_fresh_caller_owned_schema(monkeypatch):
     if os.environ.get("DENUBIS_LIVE_TESTS") != "1":
         pytest.skip("Set DENUBIS_LIVE_TESTS=1 for scratch schema tests")
     psycopg = importlib.import_module("psycopg")
-    sql = importlib.import_module("psycopg.sql")
-    name = f"sup_fresh_{uuid.uuid4().hex[:12]}"
     dsn = "dbname=agent_record"
     monkeypatch.setenv("TMUX", "fixture")
     monkeypatch.setenv("TMUX_PANE", "%1")
     monkeypatch.setattr(migrate, "query_pane", lambda _: None)
-    with psycopg.connect(dsn) as conn:
-        conn.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(name)))
+    with scratch_schema("sup_fresh", dsn) as name, psycopg.connect(dsn) as conn:
         assert conn.execute(
             "SELECT has_schema_privilege(%s, %s, 'CREATE')", (schema.ROLE_OWNER, name)
         ).fetchone() == (False,)
         conn.commit()
-        try:
-            assert migrate.main(["--dsn", dsn, "--schema", name]) == 0
-            owned = conn.execute(
-                "SELECT tablename FROM pg_tables "
-                "WHERE schemaname=%s AND tableowner=current_user",
-                (name,),
-            ).fetchall()
-            assert {row[0] for row in owned} == set(schema.TABLES)
-            for role, privilege in [
-                (schema.ROLE_APP, "INSERT"),
-                (schema.ROLE_READER, "SELECT"),
-            ]:
-                assert conn.execute(
-                    "SELECT has_schema_privilege(%s,%s,'USAGE') "
-                    "AND has_table_privilege(%s,%s,%s)",
-                    (role, name, role, f"{name}.participants", privilege),
-                ).fetchone() == (True,)
-        finally:
-            conn.rollback()
-            conn.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(name)))
-            conn.commit()
+        assert migrate.main(["--dsn", dsn, "--schema", name]) == 0
+        owned = conn.execute(
+            "SELECT tablename FROM pg_tables "
+            "WHERE schemaname=%s AND tableowner=current_user",
+            (name,),
+        ).fetchall()
+        assert {row[0] for row in owned} == set(schema.TABLES)
+        for role, privilege in [
+            (schema.ROLE_APP, "INSERT"),
+            (schema.ROLE_READER, "SELECT"),
+        ]:
+            assert conn.execute(
+                "SELECT has_schema_privilege(%s,%s,'USAGE') "
+                "AND has_table_privilege(%s,%s,%s)",
+                (role, name, role, f"{name}.participants", privilege),
+            ).fetchone() == (True,)
 
 
 @pytest.mark.parametrize("role", [schema.ROLE_APP, schema.ROLE_READER])

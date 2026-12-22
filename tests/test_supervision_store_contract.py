@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import contextlib
-import importlib
 import json
 import os
 import threading
@@ -27,6 +26,7 @@ from denubis_supervision.service import (
     SupervisionService,
 )
 from supervision_fake_tmux import FakeTmux
+from supervision_scratch_schema import OWNER_DSN, scratch_schema
 from test_supervision_codex_adapter import fake_server
 
 if TYPE_CHECKING:
@@ -48,18 +48,9 @@ def store(request: pytest.FixtureRequest) -> Iterator[SupervisionStore]:
     if os.environ.get("DENUBIS_LIVE_TESTS") != "1":
         pytest.skip("Set DENUBIS_LIVE_TESTS=1 to run the PostgreSQL store contract")
 
-    psycopg = importlib.import_module("psycopg")
-    sql = importlib.import_module("psycopg.sql")
-    dsn = f"dbname=agent_record options='-c role={schema.ROLE_OWNER}'"
-    name = f"sup_contract_{uuid.uuid4().hex}"
-    with psycopg.connect(dsn, autocommit=True) as owner:
-        identifier = sql.Identifier(name)
-        owner.execute(sql.SQL("CREATE SCHEMA {}").format(identifier))
-        try:
-            schema.apply_migrations(dsn, schema=name)
-            yield PostgresStore(dsn, schema_name=name)
-        finally:
-            owner.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(identifier))
+    with scratch_schema("sup_contract") as name:
+        schema.apply_migrations(OWNER_DSN, schema=name)
+        yield PostgresStore(OWNER_DSN, schema_name=name)
 
 
 @pytest.fixture
