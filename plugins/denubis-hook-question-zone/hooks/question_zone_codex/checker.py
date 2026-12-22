@@ -241,33 +241,45 @@ def endpoint(deadline: float) -> str:
         raise Unavailable(f"cannot discover existing Codex daemon: {error}") from error
 
 
+def _observe_item(item: object, trace: SearchTrace) -> str | None:
+    """Trace one completed item, and return its text when it is the reply."""
+    if not isinstance(item, dict):
+        raise Unavailable("searcher returned a malformed item")
+    trace.observe(item)
+    if item.get("type") != "agentMessage":
+        return None
+    text = item.get("text")
+    if not isinstance(text, str) or len(text) > 16384:
+        raise Unavailable("searcher returned an invalid or oversized verdict")
+    return text
+
+
+def _final_verdict(turn: dict, response: str | None) -> Verdict:
+    if turn.get("status") != "completed" or response is None:
+        raise Unavailable("searcher turn did not complete with a verdict")
+    return parse_verdict(response)
+
+
+def _next_event(proxy: Proxy) -> dict:
+    while not proxy.events:
+        proxy.route(proxy.receive())
+    return proxy.events.popleft()
+
+
 def collect(proxy: Proxy, turn_id: str) -> tuple[Verdict, SearchTrace]:
     response = None
     trace = SearchTrace()
     while True:
-        if not proxy.events:
-            proxy.route(proxy.receive())
-            continue
-        event = proxy.events.popleft()
+        event = _next_event(proxy)
         params = event["params"]
         if event["method"] == "item/completed" and params.get("turnId") == turn_id:
-            item = params.get("item", {})
-            if not isinstance(item, dict):
-                raise Unavailable("searcher returned a malformed item")
-            trace.observe(item)
-            if item.get("type") == "agentMessage":
-                response = item.get("text")
-                if not isinstance(response, str) or len(response) > 16384:
-                    raise Unavailable(
-                        "searcher returned an invalid or oversized verdict"
-                    )
+            reply = _observe_item(params.get("item", {}), trace)
+            if reply is not None:
+                response = reply
         if event["method"] == "turn/completed":
             turn = params.get("turn", {})
-            if not isinstance(turn, dict) or turn.get("id") != turn_id:
-                continue
-            if turn.get("status") != "completed" or response is None:
-                raise Unavailable("searcher turn did not complete with a verdict")
-            return parse_verdict(response), trace
+            if isinstance(turn, dict) and turn.get("id") == turn_id:
+                return _final_verdict(turn, response), trace
 
 
 def start_turn(proxy: Proxy, question: Question) -> str:

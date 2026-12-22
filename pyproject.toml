@@ -201,6 +201,12 @@ docstring-code-format = true
 
 [tool.ty.environment]
 python-version = "3.14"
+# These two hooks import a package that sits beside the script, as Python does at run time.
+root = [
+    ".",
+    "plugins/denubis-hook-carry-on/hooks",
+    "plugins/denubis-hook-question-zone/hooks",
+]
 
 [tool.ty.src]
 exclude = [".worktrees"]
