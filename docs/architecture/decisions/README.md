@@ -7,6 +7,11 @@ and consequences section. One ADR per decision.
 
 ## Decisions
 
+- [0001 — Wrapper exit-code capture under `set -e`](0001-wrapper-exit-code-capture-under-set-e.md)
+- [0002 — Wrapper tests use `CLAUDE_REAL_BINARY`](0002-bats-tests-use-claude-real-binary-env-var.md)
+- [0003 — Crash marker tracks the live transcript](0003-marker-tracks-live-transcript-via-sessionstart-hook.md)
+- [0004 — Advisors cite by openable pinpoint and callers validate the lookup](0004-advisors-cite-by-openable-pinpoint-only.md)
+- [0005 — Questions are durable tickets in `.notes`, and rulings go to a register there](0005-questions-are-durable-tickets-in-notes.md)
 - [0006 — Astra and Fable require explicit model and effort](0006-astra-fable-require-explicit-model-and-effort.md)
 - [0007 — The Codex supervisor reads session files; hooks cannot confirm a clear](0007-supervisor-reads-codex-session-files.md),
   with frozen evidence in [`0007-evidence-2026-09-28/`](0007-evidence-2026-09-28/)
@@ -88,6 +93,7 @@ and consequences section. One ADR per decision.
   (supersedes the quiet-agents nudge text of 2026-10-24)
 - [2026-11-08-bbs-codex-push-needs-say-so — Codex, like Claude, needs Brian's explicit say-so to push, merge into the main branch, or delete a branch](2026-11-08-bbs-codex-push-needs-say-so.md)
 - [2026-11-09-bbs-codex-continuation-review — Terra reviews Codex stops, inactivity and completion of all workers](2026-11-09-bbs-codex-continuation-review.md)
+- [2026-11-10-bbs-history-failure-warns — History failure warns instead of blocking questions](2026-11-10-bbs-history-failure-warns.md)
 - [2026-11-10-bbs-pre-compaction-worklog-needs-no-approval — Before it compacts, a session may write or update its own worklog note in the notes directory without asking first](2026-11-10-bbs-pre-compaction-worklog-needs-no-approval.md)
 - [2026-11-10-bbs-compact-nag-leaves-engine-threshold — The compact-nag mod leaves Claude Code's own compaction point alone; it notes the need to prepare at 40%, the session asks for a compaction when it is ready, and past 50% each main-session stop gets an urgent note instead of a forced compaction](2026-11-10-bbs-compact-nag-leaves-engine-threshold.md)
   (its 40% and 50% are superseded by 2026-12-22-bbs-compact-nag-follows-the-real-compaction-point)
@@ -98,12 +104,15 @@ and consequences section. One ADR per decision.
 - [2026-11-15-bbs-reminder-rides-next-message — the quiet-agents reminder starts no turn of its own; it rides on the next prompt as context or on the next delivery from an agent as a leading line](2026-11-15-bbs-reminder-rides-next-message.md)
 - [2026-11-15-bbs-plans-run-agents-in-worktrees — implementation plans run independent work with several agents in skill-made worktrees, each piece checked by another agent, squashed into a few coherent commits and joined without asking, and clean up each worktree and agent branch after its join; the final merge into the integration branch waits for the human's authorisation](2026-11-15-bbs-plans-run-agents-in-worktrees.md)
 - [2026-11-16-bbs-compact-nag-resumes-after-its-compaction — After its own compaction of the main session, compact-nag starts the next turn, quoting the session's brief and its handover reply](2026-11-16-bbs-compact-nag-resumes-after-its-compaction.md)
+- [2026-11-18-bbs-plan-approval-requests-checkpoint-commits — Approving a plan's execution is the explicit request for local checkpoint commits on that plan's work branch](2026-11-18-bbs-plan-approval-requests-checkpoint-commits.md)
+- [2026-11-18-bbs-question-check-index-debounce — The question check does not re-index a chat index under five minutes old](2026-11-18-bbs-question-check-index-debounce.md)
 - [2026-11-23-bbs-question-search-runs-after-queueing — A question joins the queue after its clarity read; the search for an earlier answer runs afterwards, never for a go-ahead, and not in Codex](2026-11-23-bbs-question-search-runs-after-queueing.md)
   (amends items 5 and 6 of 2026-11-08-bbs-questions-go-in-question-zone)
 - [2026-11-24-bbs-codex-question-search-runs-after-showing — Codex shows a question with no check before it; the search for an earlier answer runs afterwards in the background, and the searcher is told to skip go-aheads](2026-11-24-bbs-codex-question-search-runs-after-showing.md)
   (amends, for Codex, item 5 of 2026-11-23-bbs-question-search-runs-after-queueing and item 6 of 2026-11-08-bbs-questions-go-in-question-zone)
 - [2026-11-24-bbs-compact-nag-compaction-is-not-a-pause — A session compact-nag compacts says in its handover reply that it will carry on by itself, and no resume prompt is sent once another turn has begun](2026-11-24-bbs-compact-nag-compaction-is-not-a-pause.md)
   (proposed; amends 2026-11-16-bbs-compact-nag-resumes-after-its-compaction)
+- [2026-12-06-bbs-any-to-any-supervision-core — Any-to-any tmux supervision core with Antigravity promoted to first-class peer and Future Mail deferred](2026-12-06-bbs-any-to-any-supervision-core.md)
 - [2026-12-07-bbs-repeated-task-notices-pass — quiet-agents never drops a background task's notice as a repeat; another session's message and an unstamped meta notice are still muted on repeat](2026-12-07-bbs-repeated-task-notices-pass.md)
   (provisional: ruled "yes for now")
 - [2026-12-07-bbs-no-stop-prompt-for-ended-agents — quiet-agents' reminder names no agent Claude Code lists as completed, failed or killed, and the notice context and system-prompt section except an ended agent](2026-12-07-bbs-no-stop-prompt-for-ended-agents.md)
@@ -114,6 +123,17 @@ and consequences section. One ADR per decision.
   (widens 2026-11-10-bbs-pre-compaction-worklog-needs-no-approval)
 - [2026-12-11-bbs-phone-questions-in-chat — State a waiting question's decision once in chat when a phone is attached](2026-12-11-bbs-phone-questions-in-chat.md)
   (amends the silence rule and its exceptions in 2026-11-08-bbs-questions-go-in-question-zone)
+- [2026-12-16-bbs-a-supervisors-grant-covers-codex-helpers — A supervisor's grant covers the helpers its Codex worker started, and a request a reconnect hides is shown, not recovered](2026-12-16-bbs-a-supervisors-grant-covers-codex-helpers.md)
+- [2026-12-17-bbs-one-approve-per-permission-request — A permission request reaches the supervisor whole and is answered with one `approve`](2026-12-17-bbs-one-approve-per-permission-request.md)
+- [2026-12-17-bbs-temporary-files-are-inside-every-grant — A supervisor may approve work on temporary files](2026-12-17-bbs-temporary-files-are-inside-every-grant.md)
+- [2026-12-17-bbs-supervisors-judge-commands-that-mention-outside-paths — A path in a command's text is shown to the supervisor and does not refuse the approval](2026-12-17-bbs-supervisors-judge-commands-that-mention-outside-paths.md)
+- [2026-12-17-bbs-codex-supervisors-use-the-supervision-tools-without-a-prompt — A Codex supervisor uses the supervision tools without Codex asking the human](2026-12-17-bbs-codex-supervisors-use-the-supervision-tools-without-a-prompt.md)
+- [2026-12-17-bbs-supervised-claude-workers-start-in-accept-edits-mode — A Claude worker opened by a supervisor starts in accept-edits mode](2026-12-17-bbs-supervised-claude-workers-start-in-accept-edits-mode.md)
+- [2026-12-17-bbs-supervisors-judge-work-before-accepting-it — A supervisor judges the work, the records and the code before accepting a return](2026-12-17-bbs-supervisors-judge-work-before-accepting-it.md)
+- [2026-12-22-bbs-no-claude-made-agent-worktrees — Claude Code's own worktrees for agents are switched off in software](2026-12-22-bbs-no-claude-made-agent-worktrees.md)
+  (proposed; covers every agent a session starts, not only those a plan runs; narrows 2026-11-15-bbs-plans-run-agents-in-worktrees while the plugin is loaded)
+- [2026-12-22-bbs-compact-nag-follows-the-real-compaction-point — compact-nag times its notes from the point at which Claude Code really compacts, and says what a handover covers](2026-12-22-bbs-compact-nag-follows-the-real-compaction-point.md)
+  (supersedes the 40% and 50% of 2026-11-10-bbs-compact-nag-leaves-engine-threshold)
 
 ## Status lifecycle
 
@@ -154,19 +174,3 @@ found or return the ADR to Proposed until a focused human invocation resolves it
   — what was considered, what was chosen, what consequences followed. ADRs
   may pair with a constraint row that locks the same decision in code; the
   ADR captures the *why* and the constraint row captures the *how to verify*.
-
-- [2026-11-10 — History failure warns instead of blocking questions](2026-11-10-bbs-history-failure-warns.md)
-- [2026-11-18 — Approving a plan's execution is the explicit request for local checkpoint commits on that plan's work branch](2026-11-18-bbs-plan-approval-requests-checkpoint-commits.md)
-- [2026-11-18 — The question check does not re-index a chat index under five minutes old](2026-11-18-bbs-question-check-index-debounce.md)
-- [2026-12-06 — Any-to-any tmux supervision core with Antigravity promoted to first-class peer and Future Mail deferred](2026-12-06-bbs-any-to-any-supervision-core.md)
-- [2026-12-16 — A supervisor's grant covers the helpers its Codex worker started, and a request a reconnect hides is shown, not recovered](2026-12-16-bbs-a-supervisors-grant-covers-codex-helpers.md)
-- [2026-12-17 — A permission request reaches the supervisor whole and is answered with one `approve`](2026-12-17-bbs-one-approve-per-permission-request.md)
-- [2026-12-17 — A supervisor may approve work on temporary files](2026-12-17-bbs-temporary-files-are-inside-every-grant.md)
-- [2026-12-17 — A path in a command's text is shown to the supervisor and does not refuse the approval](2026-12-17-bbs-supervisors-judge-commands-that-mention-outside-paths.md)
-- [2026-12-17 — A Codex supervisor uses the supervision tools without Codex asking the human](2026-12-17-bbs-codex-supervisors-use-the-supervision-tools-without-a-prompt.md)
-- [2026-12-17 — A Claude worker opened by a supervisor starts in accept-edits mode](2026-12-17-bbs-supervised-claude-workers-start-in-accept-edits-mode.md)
-- [2026-12-17 — A supervisor judges the work, the records and the code before accepting a return](2026-12-17-bbs-supervisors-judge-work-before-accepting-it.md)
-- [2026-12-22 — Claude Code's own worktrees for agents are switched off in software](2026-12-22-bbs-no-claude-made-agent-worktrees.md)
-  (proposed; covers every agent a session starts, not only those a plan runs; narrows 2026-11-15-bbs-plans-run-agents-in-worktrees while the plugin is loaded)
-- [2026-12-22 — compact-nag times its notes from the point at which Claude Code really compacts, and says what a handover covers](2026-12-22-bbs-compact-nag-follows-the-real-compaction-point.md)
-  (supersedes the 40% and 50% of 2026-11-10-bbs-compact-nag-leaves-engine-threshold)

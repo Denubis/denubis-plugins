@@ -15,7 +15,14 @@ Commit `37bc034c` is a snapshot that holds all of them as they were when they we
 
 | Document | What it was | Where the subject lives now |
 |---|---|---|
+| `37bc034c:CLAUDE.md` | The project instruction file, written for Claude Code | [`AGENTS.md`](../../AGENTS.md), which every harness reads |
+| `37bc034c:.ed3d/tools.md` | Tool versions and paths observed on Brian's machine in July and August 2026, plus the Context7 rule | The Context7 rule and commands are in [`AGENTS.md`](../../AGENTS.md). Versions are read from the installed tools |
 | `37bc034c:docs/2026-04-16-skill-coherence-review.md` | Decisions and progress log of a review of every skill in April 2026 | The skills themselves |
+| `37bc034c:docs/architecture/constraints.md` | The constraints page as it stood, with the crash-recovery build record and a dated history of every change to the page | [`docs/architecture/constraints.md`](../architecture/constraints.md) holds the constraints in force |
+| `37bc034c:docs/architecture/database.md` | The crash-recovery database described column by column | [`plugins/denubis-crash-recovery/docs/database.md`](../../plugins/denubis-crash-recovery/docs/database.md); `db.py` owns the columns |
+| `37bc034c:docs/architecture/glossary.md` | Definitions of skill, hook, and crash-recovery terms, May to August 2026 | The plugin READMEs, skills, and code that use each term |
+| `37bc034c:docs/architecture/personae.md` | A description of the one person who uses these plugins and how he works, May to September 2026 | [`AGENTS.md`](../../AGENTS.md) records that the marketplace has one developer, and the [repository README](../../README.md) lists its requirements |
+| `37bc034c:docs/architecture/plugins/<plugin>/0-context.md` (every page except `denubis-hook-branch-bg`) | A context diagram and contract summary for each plugin | Each plugin's manifests, skills, sources, and README. The plugin catalogue is in the [repository README](../../README.md) |
 
 These handovers were written for a later session to pick up. None records finished work:
 

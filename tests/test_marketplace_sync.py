@@ -11,9 +11,8 @@ marketplace entry has a corresponding on-disk plugin.json — orphan marketplace
 entries (referring to plugins that no longer exist) are also caught.
 
 Per Ford et al. (Building Evolutionary Architectures), this is a "fitness
-function" — a recurring concern (the repo CLAUDE.md's "Version Updates
-Require Marketplace and Changelog Sync" rule) lifted from reviewer-eye to
-automated test.
+function" — a recurring concern (the "Version sync" contract in the root
+AGENTS.md) lifted from reviewer-eye to automated test.
 """
 
 from __future__ import annotations
@@ -34,8 +33,7 @@ def _plugin_json_paths() -> list[Path]:
 
     Two layouts are accepted because the repo uses both:
     - Root-level: `plugins/<name>/.claude-plugin/plugin.json` (most plugins).
-    - Hook-plugin: `plugins/<name>/hooks/.claude-plugin/plugin.json`
-      (the convention per the repo CLAUDE.md for `denubis-hook-*` plugins).
+    - Hook-plugin: `plugins/<name>/hooks/.claude-plugin/plugin.json`.
     """
     paths: list[Path] = []
     for plugin_dir in sorted(_PLUGINS_DIR.iterdir()):
@@ -94,8 +92,8 @@ def test_at_least_one_plugin_json_discovered() -> None:
 def test_plugin_json_version_matches_marketplace(plugin_json_path: Path) -> None:
     """Every plugin's plugin.json version string MUST match its marketplace.json entry.
 
-    Enforces the repo CLAUDE.md "Version Updates Require Marketplace and Changelog
-    Sync" rule. A future version bump that forgets the marketplace update fails
+    Enforces the manifest half of the "Version sync" contract in the root
+    AGENTS.md. A future version bump that forgets the marketplace update fails
     this test.
     """
     with plugin_json_path.open() as fh:

@@ -11,7 +11,7 @@ same inputs.
 ## Installation
 
 ```bash
-claude plugin install denubis-crash-recovery@brian-ed3d-plugins
+claude plugin install denubis-crash-recovery@denubis-plugins
 ```
 
 After installation, verify with `/plugin` — `denubis-crash-recovery` must
@@ -44,8 +44,17 @@ before the wrapper was installed is tracked in
 Full subcommand reference is under `crash-recovery --help`. The database lives
 at `~/.claude/crash-recovery.db` (override with `CRASH_RECOVERY_DB`). Run
 `crash-recovery init` once to create the schema; the command is idempotent.
+[docs/database.md](docs/database.md) explains the schema and how to change it.
+
+Exit codes are the same across subcommands: 0 is success; 1 is a valid call with no
+result, such as `history` for an unrecorded UUID or `prune` without `--confirm`; 2 is a
+call that was refused, such as `note` for an unknown UUID or `scan` on a network
+filesystem.
 
 ## UAT scenarios
+
+Run these two checks by hand. One needs a reboot and the other a killed process, and no
+automated test covers either from end to end.
 
 ### AC5.6 — Boot_id mismatch after reboot
 
@@ -69,8 +78,7 @@ wrapper PID.
 
    It's wrong if: the session is misclassified as `live`, `concluded`, or shows a different
    reason. A misclassification here means the reboot-safety mechanism didn't engage —
-   investigate `current_boot_id()` (Phase 3) and the rule-table ordering in `classify.py`
-   (Phase 2).
+   investigate `current_boot_id()` and the rule order in `classify.py`.
 
 ### AC6.4 — Idle session killed via SIGKILL
 
@@ -94,28 +102,32 @@ wrapper was killed.
 5. Confirm the liveness file PERSISTED: `ls ~/.claude/run/` — your wrapper's PID
    should still have a `.live` file.
 6. Run: `crash-recovery scan && crash-recovery triage`.
-7. **Expected observation:** the session appears in "Probable system-crash victims" with
-   `classification: hard_crash`. The JSONL's tail looks concluded (the last entry
-   was a clean assistant turn), but the liveness mechanism catches that the wrapper
-   never got a chance to clean up.
+7. **Expected observation:** the session appears in "Needs investigation" with
+   `classification: borderline` and `reason: liveness_dead_pid_concluded_tail`. The
+   liveness file shows that the wrapper never cleaned up, and the finished last turn
+   shows that there is probably nothing to resume, so it is not listed as a crash victim.
 
-   It's wrong if: the session is misclassified as `concluded`. That would mean the
-   classifier is relying on the JSONL tail alone and ignoring the liveness signal —
-   the bug is in Phase 4's scan wiring or Phase 2's rule ordering (`live_pid_present`
-   vs `hard_crash_*` rules).
+   It's wrong if: the session is classified as `concluded`. That would mean the
+   classifier is relying on the JSONL tail alone and ignoring the liveness signal.
+   Check the liveness lookup in `scan.py` and the rule order in `classify.py`.
 
 ## Troubleshooting
 
-- **`scan` exits with `requires Linux` on macOS or BSD.** The `scan`
-  subcommand reads `/proc/sys/kernel/random/boot_id` and is Linux-only by
-  design. The other subcommands (`init`, `render`, `note`, `history`,
-  `prune`, `list-live`) work cross-platform against an existing DB, but the
-  scan and triage flows need Linux.
-- **`scan` exits with `does not provide reliable atomic-rename semantics`.**
-  `~/.claude/run/` is on a network or union filesystem (NFS, CIFS, sshfs,
-  FUSE) that cannot guarantee atomic `rename(2)` for liveness-file writes.
-  Set `CRASH_RECOVERY_RUN_DIR` to a path on a local filesystem such as ext4,
-  btrfs, xfs, zfs, or tmpfs.
+- **A command exits with `requires Linux` on macOS or BSD.** `scan`, `triage`,
+  and `regenerate` all scan, which reads `/proc/sys/kernel/random/boot_id` and is
+  Linux-only by design. The other subcommands (`init`, `render`, `note`, `history`,
+  `prune`, `list-live`) work cross-platform against an existing DB.
+- **A command exits with `does not provide reliable atomic-rename semantics`.**
+  The folder it names is on a network or FUSE filesystem (NFS, CIFS, sshfs) that
+  cannot guarantee atomic `rename(2)`. Use a local filesystem such as ext4, btrfs,
+  xfs, zfs, or tmpfs:
+  - `scan`, `triage`, and `regenerate` check the liveness folder, which
+    `CRASH_RECOVERY_RUN_DIR` sets.
+  - `render` and `regenerate` check the folder of the resume file, which
+    `CRASH_RECOVERY_RESUME_PATH` sets. The message still names
+    `CRASH_RECOVERY_RUN_DIR`.
+
+  Overlayfs and any type that cannot be detected are allowed.
 - **`scan` runs but reports zero sessions.** Check `CRASH_RECOVERY_RUN_DIR`
   and `CRASH_RECOVERY_PROJECTS_ROOT` env vars; check `~/.claude/run/` exists
   and that the `denubis-plan-and-execute` wrapper has been invoked at least
@@ -164,12 +176,3 @@ failure modes:
   appears repeatedly on a healthy system, verify `/proc` is mounted
   (`mount | grep proc`) and that `/proc/sys/kernel/random/boot_id` is
   readable as the wrapper's user.
-
-## Status
-
-v1.0.0 ships the plugin, the SQLite schema, the full classification pipeline
-(`init`, `scan`, `classify`, `render`, `note`, `history`, `prune`,
-`list-live`, `regenerate`, `triage`), and the user-facing triage skill.
-Crash detection is operational end-to-end as of 1.0.0; requires
-`denubis-plan-and-execute >= 2.32.2` for the wrapper that writes liveness
-files.

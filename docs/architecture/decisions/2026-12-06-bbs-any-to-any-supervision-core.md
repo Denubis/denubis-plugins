@@ -169,6 +169,6 @@ Scrubbed empirical summary preserved from the 2026-11-02 and 2026-11-03 live pro
 - Provider hook manifests are split into explicit `hooks/claude-hooks.json` and
   `hooks/codex-hooks.json` (retiring bare `hooks/hooks.json`), with stdlib-only fail-open
   (`<500 ms` connect) PEP 723 hook scripts.
-- All living architecture documentation in
-  [`../plugins/denubis-external-agents/0-context.md`](../plugins/denubis-external-agents/0-context.md)
+- Living supervision documentation in
+  [`plugins/denubis-external-agents/README.md`](../../../plugins/denubis-external-agents/README.md)
   tracks the implemented `denubis_supervision` boundary.

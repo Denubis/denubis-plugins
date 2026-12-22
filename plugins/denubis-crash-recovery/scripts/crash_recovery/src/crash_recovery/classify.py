@@ -34,8 +34,8 @@ scan through the normal walk, independent of the version stamp."""
 
 
 # Derived at module load from db.CLASSIFICATION_VALUES — single authoritative
-# source for the schema-locked value set (see project CLAUDE.md, "Schema
-# Constants from Authoritative Source"). Adding a value in db.py automatically
+# source for the schema-locked value set (see project AGENTS.md, "Schema
+# constants from the authoritative source"). Adding a value in db.py automatically
 # extends this enum; removing one breaks any classify.py reference at import
 # time. Members: LIVE, HARD_CRASH, BORDERLINE, CONCLUDED, IRRECOVERABLE.
 ClassificationValue = StrEnum(

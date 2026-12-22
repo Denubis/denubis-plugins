@@ -2,11 +2,8 @@
 
 Part of [the plan](index.md). Release 1.
 
-Worktrees:
-- `/home/brian/people/Brian/brian-ed3d-plugins/.worktrees/supervision-lifecycle-repair`
-  on `supervision-lifecycle-repair`;
-- `/home/brian/people/Brian/permission-queue/.worktrees/supervision-lifecycle-repair`
-  on `supervision-lifecycle-repair`.
+Worktrees: the plugins worktree on `supervision-lifecycle-repair`, and the
+permission-queue worktree on its own `supervision-lifecycle-repair` branch.
 
 **Goal:** On the existing module structure, these hold:
 - every long-lived child the package starts is a process-group leader with an owner
@@ -102,7 +99,8 @@ design's phasing).
 - **How the hooks get the function.** The three hooks import the function by inserting
   `<plugin root>/src` into `sys.path`, as `scripts/supervision_ctl.py` already does. This
   is the simplest way to give the identity query one owner. The evidence:
-  - The repository `CLAUDE.md` permits a hook to import plugin packages.
+  - The hook launcher contract in `docs/architecture/constraints.md` permits a hook to
+    import plugin packages.
   - ADR 0040 item 5 says anything needed twice "is written once, in the package".
   - `denubis_supervision/__init__.py` imports only `protocol`.
   - The installed Claude, Codex and Antigravity copies all contain `src/denubis_supervision`.

@@ -88,7 +88,7 @@ CREATE TABLE IF NOT EXISTS classification_history (
 
 # Allowed values for ``uncorrelated_markers.reason`` — a closed domain set in
 # exactly one place (``scan.py``). Defined here as the single authoritative
-# source (project CLAUDE.md, "Schema Constants from Authoritative Source"): the
+# source (project AGENTS.md, "Schema constants from the authoritative source"): the
 # CHECK below and the scan-time writer both derive from these names, mirroring
 # how ``CLASSIFICATION_VALUES`` backs the ``classification`` CHECK.
 MARKER_REASON_DEAD_PID = "dead_pid"

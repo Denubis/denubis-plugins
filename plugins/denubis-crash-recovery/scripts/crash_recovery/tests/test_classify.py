@@ -26,8 +26,7 @@ from crash_recovery.jsonl import TailKind, TailSummary
 
 
 def _build_tail_summary(kind: TailKind | None) -> TailSummary:
-    """Synthesise a TailSummary whose kind matches the rule (or any kind if wildcard).
-    """
+    """Synthesise a TailSummary whose kind matches the rule (any kind if wildcard)."""
     use_kind = kind if kind is not None else TailKind.CONCLUDED
     return TailSummary(
         kind=use_kind,
@@ -272,7 +271,7 @@ def test_classification_value_matches_db_schema_source() -> None:
 
     Catches future refactors that re-declare the enum literally and forget to
     keep it in lock-step with the CHECK-constraint value list. See project
-    CLAUDE.md, "Schema Constants from Authoritative Source".
+    AGENTS.md, "Schema constants from the authoritative source".
     """
     assert tuple(v.value for v in ClassificationValue) == CLASSIFICATION_VALUES
 

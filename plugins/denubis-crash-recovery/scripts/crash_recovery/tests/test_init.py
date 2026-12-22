@@ -151,8 +151,8 @@ class TestInitIsIdempotent:
 
         Every allowed value inserts; an unknown reason violates the CHECK. This
         gives the marker ``reason`` column the same schema-level guard that
-        ``classification`` already has (project CLAUDE.md, "Schema Constants from
-        Authoritative Source").
+        ``classification`` already has (project AGENTS.md, "Schema constants from
+        the authoritative source").
         """
         db.init(tmp_db_path)
         conn = db.open_db(tmp_db_path)

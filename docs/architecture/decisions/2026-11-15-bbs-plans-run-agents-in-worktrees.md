@@ -160,8 +160,7 @@ keep their own say-so.
 
 - Applied in `plugins/denubis-plan-and-execute/skills/impl-plan-write/SKILL.md`,
   `starting-an-implementation-plan`, `executing-an-implementation-plan`,
-  `using-git-worktrees` and `finishing-a-development-branch`, with the plugin README and
-  `docs/architecture/plugins/denubis-plan-and-execute/0-context.md`.
+  `using-git-worktrees` and `finishing-a-development-branch`, with the plugin README.
 - A single coupled outcome keeps one implementer and gets no layout beyond saying so.
 - Evaluated with the skill-eval case
   `tests/skill-evals/plan-and-execute/parallel-execution-planning/` and the existing

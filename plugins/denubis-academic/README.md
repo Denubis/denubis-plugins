@@ -38,8 +38,8 @@ workflow. Annotated bibliographies reuse its resolved, page-keyed source cache.
 The bibliography skill requires Zotero, Better BibTeX, `uv`, Python 3.14+, a
 configured zettelkasten root, and rendering dependencies acquired through the
 bundled scripts. Pandoc is additionally required for non-PDF, non-HTML
-attachments. `zotero-api-plus` is optional and required only for its documented
-write and forced-refresh capabilities.
+attachments. Resolving and rendering papers do not need `zotero-api-plus`. Every
+Zotero write, the collection listing, and forced refreshes do.
 
 Start with the
 [`using-bibliography` skill](skills/using-bibliography/SKILL.md); it routes each

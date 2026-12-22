@@ -81,12 +81,12 @@ Could skip a full design plan — `/flesh-it-out` + `/writing-skills` may suffic
 
 **Description:**
 
-The `/maintaining-project-context` skill (in `denubis-extending-agents`) exists to run after completed development work and keep `CLAUDE.md` / `AGENTS.md` files current. It is never invoked, so the repository's one instruction file, `CLAUDE.md`, can fall behind shipped plans.
+The `/maintaining-project-context` skill (in `denubis-extending-agents`) exists to run after completed development work and keep `CLAUDE.md` / `AGENTS.md` files current. It is never invoked, so the repository's one instruction file, `AGENTS.md`, can fall behind shipped plans.
 
 Two sub-concerns:
 
 1. **Workflow gap:** no skill or command explicitly calls `/maintaining-project-context` at plan close (checked again 2026-12-22: no other plugin names it). The skill relies on the user (or an orchestrator) remembering to run it.
-2. **Retroactive drift:** even if the workflow is fixed, the five shipped plans' contexts may not be reflected in `CLAUDE.md`.
+2. **Retroactive drift:** even if the workflow is fixed, the five shipped plans' contexts may not be reflected in `AGENTS.md`.
 
 **Proposed approach:**
 

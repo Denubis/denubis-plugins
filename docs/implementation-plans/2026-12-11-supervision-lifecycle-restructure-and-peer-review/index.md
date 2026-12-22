@@ -271,7 +271,7 @@ Any change to the live schema or its rows stays behind the go-ahead above.
 
 | Assumption | Owner | Check |
 |---|---|---|
-| `uv run --frozen` in the permission-queue worktree resolves the package through the link `.worktrees/brian-ed3d-plugins` | Coordinator, outcome 2 | The import control under Environment. On failure, stop and ask Brian where that worktree may live |
+| `uv run --frozen` in the permission-queue worktree resolves the package through the `brian-ed3d-plugins` link described under Environment | Coordinator, outcome 2 | The import control under Environment. On failure, stop and ask Brian where that worktree may live |
 | `--all-extras` brings `psycopg` into a worktree's environment | Coordinator, each worktree | `python -c 'import psycopg'` under Environment |
 | ruff 0.16.9 honours a negated `per-file-ignores` pattern | Outcome 4 | The probe in outcome 4, with the named alternative |
 | Claude's JSON output reports the resolved model for `--model opus` | Outcome 5 | One live call, step 5; on failure, the stop under Conditional stops |
@@ -368,8 +368,6 @@ contain `src/denubis_supervision`:
 | uv | 0.13.12 |
 | bats | 1.13.0 |
 
-`.ed3d/tools.md` still lists older versions.
-
 ## Acceptance criteria ownership
 
 Each criterion has exactly one primary evidence owner.
@@ -455,8 +453,8 @@ sitting, in this order:
    tracked `uv.lock`; that one-file change is committed on permission-queue `main` as its
    own commit, as `1b482d8` did for 0.25.2, and `git status` there is clean afterwards;
 5. release 1 only: from the permission-queue main checkout, run
-   `.venv/bin/permission-queue-install-unit`, then
-   `.venv/bin/permission-queue-install-unit --check`;
+   `/home/brian/people/Brian/permission-queue/.venv/bin/permission-queue-install-unit`,
+   then the same command with `--check`;
 6. start the unit: `systemctl --user start permission-queue-supervision-daemon.service`;
 7. run `uv tool install --force /home/brian/people/Brian/brian-ed3d-plugins/plugins/denubis-external-agents`,
    which replaces the non-editable `supervision-ctl` on `PATH`;
@@ -473,16 +471,16 @@ updating the installed plugins.
 
 | Work | Implementer and worktree | Starts after | Checker |
 |---|---|---|---|
-| Outcome 1, test bedrock | Sol at `xhigh`, a Codex worker supervised by the coordinating session through `denubis-external-agents:supervising-codex`; `/home/brian/people/Brian/brian-ed3d-plugins/.worktrees/supervision-lifecycle-repair` on `supervision-lifecycle-repair`, cut from `main` | Start | A fresh `denubis-plan-and-execute:code-reviewer` on the latest Opus at `xhigh` |
-| Outcome 2, lifecycle repair | Same role, fresh session; same plugins worktree, plus `/home/brian/people/Brian/permission-queue/.worktrees/supervision-lifecycle-repair` on `supervision-lifecycle-repair`, cut from permission-queue `main` | Outcome 1 checked | Same as outcome 1 |
+| Outcome 1, test bedrock | Sol at `xhigh`, a Codex worker supervised by the coordinating session through `denubis-external-agents:supervising-codex`; the plugins worktree on `supervision-lifecycle-repair`, cut from `main` | Start | A fresh `denubis-plan-and-execute:code-reviewer` on the latest Opus at `xhigh` |
+| Outcome 2, lifecycle repair | Same role, fresh session; same plugins worktree, plus the permission-queue worktree on `supervision-lifecycle-repair`, cut from permission-queue `main` | Outcome 1 checked | Same as outcome 1 |
 | Outcome 3, diagnostics and unit | Same role, fresh session; same two worktrees | Outcome 2 checked | Same as outcome 1 |
 | Release 1 integration: metadata, combined checks | Coordinating session, in the release 1 worktrees | Outcome 3 checked | Same role as outcome 1, on the metadata diff |
-| Outcome 4, restructure | Same role; `/home/brian/people/Brian/brian-ed3d-plugins/.worktrees/supervision-restructure` on `supervision-restructure`, cut from `main` | Release 1 merged and verified live | Same as outcome 1 |
+| Outcome 4, restructure | Same role; the plugins worktree on `supervision-restructure`, cut from `main` | Release 1 merged and verified live | Same as outcome 1 |
 | Release 2 integration: metadata, combined checks | Coordinating session, in the release 2 worktree | Outcome 4 checked | Same role as outcome 1, on the metadata diff |
-| Outcome 5, review transport | Same role; `/home/brian/people/Brian/brian-ed3d-plugins/.worktrees/external-peer-review` on `external-peer-review`, cut from `main` | Release 2 merged and verified live | Same as outcome 1 |
+| Outcome 5, review transport | Same role; the plugins worktree on `external-peer-review`, cut from `main` | Release 2 merged and verified live | Same as outcome 1 |
 | Outcome 6, external peer review skill | Same role, fresh session; same worktree as outcome 5 | Outcome 5 checked | Same as outcome 1 |
 | Release 3 integration: ADR 0027 wording to Brian, metadata, manifest descriptions, combined checks | Coordinating session, in the release 3 worktree; the approved ADR edit is written by outcome 6's implementer | Outcome 6 checked | Same role as outcome 1, on the ADR edit and the metadata and description diff |
-| Outcome 7, question-zone phone repair | Same role; `/home/brian/people/Brian/brian-ed3d-plugins/.worktrees/question-zone-phone-repair` on `question-zone-phone-repair`, cut from `main` | Start, alongside outcome 1 | Same as outcome 1 |
+| Outcome 7, question-zone phone repair | Same role; the plugins worktree on `question-zone-phone-repair`, cut from `main` | Start, alongside outcome 1 | Same as outcome 1 |
 | Release 4 integration: question-zone ADR wording to Brian, metadata, combined checks, phone check | Coordinating session, in the release 4 worktree; the approved ADR edit is written by outcome 7's implementer | Outcome 7 checked | Same role as outcome 1, on the ADR edit and the metadata diff |
 
 **Roles and models.**
@@ -572,19 +570,19 @@ coordinating session runs `git worktree remove <path>` and then `git branch -d <
 from outside the worktree. It confirms each removal with `git worktree list` and
 `git branch --list <branch>`, then records it in the worklog.
 
-| Repository | Worktree | Branch | Removed after |
-|---|---|---|---|
-| plugins | `.worktrees/supervision-lifecycle-repair` | `supervision-lifecycle-repair` | Release 1's plugins merge |
-| permission-queue | `.worktrees/supervision-lifecycle-repair` | `supervision-lifecycle-repair` | Release 1's permission-queue merge |
-| permission-queue | The link `.worktrees/brian-ed3d-plugins`, an untracked symbolic link under the ignored `.worktrees/` (see Environment) | None | Release 1's permission-queue merge, with `rm` and then `ls -la .worktrees` |
-| plugins | `.worktrees/supervision-restructure` | `supervision-restructure` | Release 2's merge |
-| plugins | `.worktrees/external-peer-review` | `external-peer-review` | Release 3's merge |
-| plugins | `.worktrees/question-zone-phone-repair` | `question-zone-phone-repair` | Release 4's merge; or, if outcome 7 stops at its phone check, as Brian names at his ruling |
+| Repository | To remove | Removed after |
+|---|---|---|
+| plugins | Branch `supervision-lifecycle-repair` and its worktree | Release 1's plugins merge |
+| permission-queue | Branch `supervision-lifecycle-repair` and its worktree | Release 1's permission-queue merge |
+| permission-queue | The `brian-ed3d-plugins` link, an untracked symbolic link in the ignored folder that holds that repository's worktrees (see Environment) | Release 1's permission-queue merge, with `rm` and then `ls -la` on that folder |
+| plugins | Branch `supervision-restructure` and its worktree | Release 2's merge |
+| plugins | Branch `external-peer-review` and its worktree | Release 3's merge |
+| plugins | Branch `question-zone-phone-repair` and its worktree | Release 4's merge; or, if outcome 7 stops at its phone check, as Brian names at his ruling |
 
 The rehearsal schema from outcome 2 is dropped after release 1's `doctor` judgment, and
 the drop is recorded. The plan creates no other worktree, branch or schema that outlives
 its check. The names avoid the existing `supervision-infrastructure` and
-`question-history-warning` branches and the four existing `.worktrees/` entries.
+`question-history-warning` branches and the four existing worktrees.
 
 ## Environment
 
@@ -599,8 +597,7 @@ release 4 worktree the narrow check is
 worktree's workspace member as editable.
 - *Positive control:* `uv run --frozen --all-packages python -c 'import denubis_supervision; print(denubis_supervision.__file__)'`
   prints a path under the worktree.
-- *Failure signal:* a path under `/home/brian/people/Brian/brian-ed3d-plugins/plugins/`
-  outside `.worktrees/`.
+- *Failure signal:* a path under the main checkout's own `plugins/` folder.
 
 **PostgreSQL and live runs** need the `daemon` extra:
 `DENUBIS_LIVE_TESTS=1 uv run --frozen --all-packages --all-extras pytest -rs ...`.
@@ -642,15 +639,15 @@ The two settings stop the run writing bytecode or a cache into that checkout. Th
 
 **Running permission-queue in its worktree.**
 permission-queue's `pyproject.toml` loads the package from
-`../brian-ed3d-plugins/plugins/denubis-external-agents`, relative to the checkout. From
-`permission-queue/.worktrees/supervision-lifecycle-repair` that path resolves to
-`permission-queue/.worktrees/brian-ed3d-plugins/...`. Both `uv run --frozen pytest -q`
-and permission-queue's pre-commit pytest hook use that path.
+`plugins/denubis-external-agents` in a folder named `brian-ed3d-plugins` beside the
+checkout. For the `supervision-lifecycle-repair` worktree, that is a `brian-ed3d-plugins`
+folder among permission-queue's worktrees. Both `uv run --frozen pytest -q` and
+permission-queue's pre-commit pytest hook use that path.
 
-*Planned mechanism.* The coordinating session creates the untracked symbolic link
-`permission-queue/.worktrees/brian-ed3d-plugins`, pointing at the plugins release 1
-worktree. Release 1's permission-queue suite and commit hook then run against the
-plugins task branch.
+*Planned mechanism.* The coordinating session creates an untracked symbolic link named
+`brian-ed3d-plugins` beside that worktree, pointing at the plugins release 1 worktree.
+Release 1's permission-queue suite and commit hook then run against the plugins task
+branch.
 
 *Unverified assumption.* `uv run --frozen` accepts the linked path. To check, in the
 permission-queue worktree:

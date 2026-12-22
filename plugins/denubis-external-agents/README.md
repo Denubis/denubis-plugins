@@ -23,7 +23,7 @@ Fable consultation, and the Ponytail worktree launchers.
 
 | Harness | Control surface | Hooks | Notes |
 |---|---|---|---|
-| **Antigravity (`agy`)** | `supervision-ctl` over `/tmp/denubis-supervision-<uid>/hub.sock` | Plugin-root `hooks.json` (`scripts/agy_hook.py`) | **Intentionally ships no `mcp_config.json`** (ADR 2026-12-06, enforced by `tests/test_antigravity_plugins.py`). Calling `supervision-ctl` inside Standard Sandbox Mode avoids `agy` MCP permission loops and auto-registers `ANTIGRAVITY_*` / `TMUX_PANE` on every call. |
+| **Antigravity (`agy`)** | `supervision-ctl` over `/tmp/denubis-supervision-<uid>/hub.sock` | Plugin-root `hooks.json` (`scripts/agy_hook.py`) | **Intentionally ships no `mcp_config.json`** (ADR 2026-12-06, enforced by `tests/test_antigravity_plugins.py`). Calling `supervision-ctl` inside Standard Sandbox Mode avoids `agy` MCP permission loops and auto-registers `ANTIGRAVITY_*` / `TMUX_PANE` on every call. The daemon reads an `agy` pane's screen for two checks only: an open approval dialog and a required sign-in. |
 | **Claude Code (`claude`)** | `.mcp.json` (`supervision-mcp --harness claude`) or `supervision-ctl` | `hooks/claude-hooks.json` (`hooks/supervision-claude.py`) | Held `PermissionRequest` hook supports single-action remote approval. |
 | **Codex (`codex`)** | `codex-mcp.json` (`supervision-mcp --harness codex`) or `supervision-ctl` | `hooks/codex-hooks.json` (`hooks/supervision-codex.py`) | Spawned Codex workers are driven via `codex app-server` over a private Unix socket; hand-opened Codex supervisors launch with `codexw` for idle wakes. |
 

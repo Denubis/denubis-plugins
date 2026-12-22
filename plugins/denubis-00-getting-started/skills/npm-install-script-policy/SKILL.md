@@ -191,7 +191,7 @@ had been blocked first.
 version bump. The two are byte-identical when in sync, which is what makes the
 mistake easy. Always edit the source.
 
-To ship a change (this repo's `CLAUDE.md` requires all three):
+To ship a change ("Version sync" in this repo's `AGENTS.md` requires all three):
 
 1. Edit `SKILL.md` in the source path above.
 2. Bump `version` in `plugins/denubis-00-getting-started/.claude-plugin/plugin.json`.

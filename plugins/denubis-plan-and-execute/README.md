@@ -115,8 +115,9 @@ Optional project guidance lives at .ed3d/design-plan-guidance.md and
 ## Runtime wrappers and statusline
 
 The Claude package includes a `SessionStart` adapter (`hooks/update-live-marker.py`) that
-keeps the crash-recovery plugin's live-transcript marker current. Textual pre-write
-quality detectors are not shipped.
+keeps the crash-recovery plugin's live-transcript marker current in sessions started
+through `claudew`, and does nothing in any other. Textual pre-write quality detectors are
+not shipped.
 
 ### `claudew` (`scripts/claude-wrapper.sh`)
 
@@ -166,5 +167,3 @@ The [workflow-statusline package](scripts/workflow_statusline/README.md) also sh
 Claude, Codex, and Antigravity Byobu quota cells, including installation instructions
 for their 30-second launchers. They read local quota data and show usage, active-hours
 pace, and the reset weekday or time.
-
-See the [architecture context](../../docs/architecture/plugins/denubis-plan-and-execute/0-context.md).

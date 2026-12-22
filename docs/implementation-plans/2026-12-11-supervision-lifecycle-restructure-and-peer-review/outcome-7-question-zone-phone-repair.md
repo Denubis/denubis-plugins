@@ -2,8 +2,8 @@
 
 Part of [the plan](index.md). Release 4, `denubis-hook-question-zone` 0.4.0.
 
-Worktree: `/home/brian/people/Brian/brian-ed3d-plugins/.worktrees/question-zone-phone-repair`,
-branch `question-zone-phone-repair`, cut from `main` at the start of the plan. It runs
+Worktree: the plugins worktree on `question-zone-phone-repair` (the release 4 worktree),
+cut from `main` at the start of the plan. It runs
 alongside outcomes 1–6. The only files its release shares with theirs are `CHANGELOG.md`
 and `.claude-plugin/marketplace.json`. The coordinating session writes those, one release
 at a time (index, Shared files).
@@ -61,7 +61,7 @@ remote surface, with Brian away from the terminal.
   host's own `RenderSurface` name. The host's declaration of `session.attach` gives
   `on("session.attach", { surface: "mobile" }, …)` as its example (`index.d.ts:4674`).
   The plugin declares no list of surfaces "without the band"; the repository's
-  `CLAUDE.md` forbids redeclaring a host value set.
+  `AGENTS.md` forbids redeclaring a host value set.
 - *Which question, and when.* The plugin names only the first question in `waiting`, and
   only once it is ready to be put to the person: at once for a go-ahead, and otherwise
   once its search has ended without taking it out of the queue (nothing found, or a
@@ -206,7 +206,7 @@ example `on('agent.list', () => ({ value: … }))` at `:300`.
      `uv run --frozen pytest -q tests/test_instruction_delivery.py tests/test_codex_marketplace.py tests/test_marketplace_sync.py`.
    - Record both, with `claude --version`.
 2. **The installed host's declarations.** Load the worktree's plugin folder once with
-   `claude --plugin-dir /home/brian/people/Brian/brian-ed3d-plugins/.worktrees/question-zone-phone-repair/plugins/denubis-hook-question-zone`
+   `claude --plugin-dir <release 4 worktree>/plugins/denubis-hook-question-zone`
    in a tmux pane, and exit.
    - Read the declarations the host writes under that folder's `.claude-plugin/types/`.
      Compare them with the 2.1.321 file at `session.attach`, `session.surfaces`, the

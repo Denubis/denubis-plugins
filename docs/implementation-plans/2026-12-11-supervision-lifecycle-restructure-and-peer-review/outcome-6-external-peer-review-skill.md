@@ -112,10 +112,8 @@ its two ty findings at `:140` and `:156`.
     uses `review-lanes.md` because `SKILL.md:55` says the facet questions live there.
 - `plugins/denubis-external-agents/skills/supervising-codex/SKILL.md:22`, `:83` and
   `:118` name the new skill for a cross-model pass.
-- `docs/architecture/plugins/denubis-external-agents/0-context.md`:
-  - `:46`, the `review_pass.py` row, now describing the single path;
-  - `:49`, which becomes the `external-peer-review` row;
-  - `:66`, the cross-model boundary.
+- `plugins/denubis-external-agents/README.md`: the opening summary, which lists
+  cross-model peer review.
 
 **Manifest descriptions.** These are the coordinating session's shared files; it writes
 them at release time from this outcome's text, and the checker reads that diff (index,
@@ -187,7 +185,7 @@ comment is reported to Brian rather than edited.
 
 - **AC-14, old name gone.**
   - Run:
-    `rg -n -i 'codex[-_ ]peer[-_ ]review|peer-review-smoke' plugins/*/skills plugins/*/.claude-plugin plugins/*/.codex-plugin .claude-plugin/marketplace.json .agents/plugins/marketplace.json docs/architecture/plugins/denubis-external-agents/0-context.md tests`.
+    `rg -n -i 'codex[-_ ]peer[-_ ]review|peer-review-smoke' plugins/*/skills plugins/*/.claude-plugin plugins/*/.codex-plugin .claude-plugin/marketplace.json .agents/plugins/marketplace.json plugins/denubis-external-agents/README.md tests`.
   - Positive control: the same command on `main` lists the skill, test and manifest lines,
     recorded in the worklog.
   - Positive signal: no lines on the branch after the coordinator writes the

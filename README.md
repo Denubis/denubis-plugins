@@ -1,9 +1,9 @@
 # denubis-plugins
 
-A shared source repository for customized Claude Code, Codex, and Antigravity CLI
-plugins. Provider-neutral skills live once under `plugins/<name>/skills/`; provider
-manifests, hook registrations, invocation metadata, commands, and agent adapters express
-only the provider-specific transport.
+A shared source repository for customised Claude Code, Codex, and Antigravity CLI
+plugins, plus workspace experiments under `experiments/`. Provider-neutral skills live
+once under `plugins/<name>/skills/`; provider manifests, hook registrations, invocation
+metadata, commands, and agent adapters express only the provider-specific transport.
 
 The repository is forked from [ed3d-plugins](https://github.com/ed3dai/ed3d-plugins).
 
@@ -13,89 +13,74 @@ The repository is forked from [ed3d-plugins](https://github.com/ed3dai/ed3d-plug
 verification, human acceptance, and Git integration work to the procedure that owns the
 next consequential decision.
 
-An approved implementation plan authorizes private feature-branch checkpoints. Those may
-be frequent. Fix rounds and superseded checkpoints remain provisional. After all outcomes
-are assembled, the agent completes mechanical checks, independent sanity checks,
-documentation reconciliation, and diff/status inspection. Human UAT then touches an
-irreducible implication of the finished behavior. Only explicit UAT acceptance authorizes
-folding provisional history into coherent outcome commits. Push, publication, deployment,
-and inherited-history rewriting remain separate authorities.
-
-There is no phase or commit-count quota. A coherent outcome is an independently
-understandable, usable or verifiable change with its consumer, failure path, tests, and
-operator or user documentation where those are real parts of the behavior.
+Its [README](plugins/denubis-plan-and-execute/README.md) describes the workflow from
+design to delivery, and what each approval authorises.
 
 ## Provider support
 
-All 58 skills in the 11 active skill-bearing Claude plugins are exposed from the same
-`SKILL.md` trees to Claude Code, Codex, and Antigravity. Provider manifests and invocation
-metadata are adapters; they do not copy the procedures.
+Every skill is exposed from one `SKILL.md` tree to Claude Code, Codex, and Antigravity.
+Provider manifests and invocation metadata are adapters; they do not copy the procedures.
 
-| Plugin | Shared behavior |
+The tables below say what each plugin is for. The catalogues a harness installs from are
+[`.claude-plugin/marketplace.json`](.claude-plugin/marketplace.json) and
+[`.agents/plugins/marketplace.json`](.agents/plugins/marketplace.json). Setup, limits, and
+behaviour are described by each plugin's own README, where it has one.
+
+### Skill-bearing plugins (Claude Code, Codex, and Antigravity)
+
+| Plugin | Shared behaviour |
 |---|---|
-| `denubis-plan-and-execute` | Design through implementation, verification, UAT, and Git lifecycle |
+| `denubis-plan-and-execute` | Design through implementation, verification, UAT, and Git lifecycle ([README](plugins/denubis-plan-and-execute/README.md)) |
 | `denubis-00-getting-started` | Package-install safety policy and onboarding |
 | `denubis-basic-agents` | Provider-native delegation by functional role |
 | `denubis-research-agents` | Codebase, internet, combined, remote-code, and academic research routing |
-| `denubis-extending-agents` | Claude plugin, agent, skill, directive, and project-context maintenance from any host |
-| `denubis-academic` | Academic revision, manuscript review, and Zotero-backed source work |
-| `denubis-git-commit` | Intentional local commits at authorized boundaries |
-| `denubis-crash-recovery` | Claude session-state triage callable from any host |
-| `denubis-external-agents` | Provenance-bounded Codex and Fable consultation and supervision |
-| `denubis-project-notes` | Project-owned notes and relevant prior-chat retrieval |
-| `denubis-token-estimator` | Reproducible Claude Code and Codex usage measures |
+| `denubis-extending-agents` | Plugin, agent, skill, directive, and project-context maintenance |
+| `denubis-academic` | Academic revision, manuscript review, and Zotero-backed source work ([README](plugins/denubis-academic/README.md)) |
+| `denubis-git-commit` | Intentional local commits and durable-record checks |
+| `denubis-crash-recovery` | Deterministic Claude session-state triage ([README](plugins/denubis-crash-recovery/README.md)) |
+| `denubis-external-agents` | Any-to-any tmux supervision, Codex review, and Fable consultation ([README](plugins/denubis-external-agents/README.md)) |
+| `denubis-project-notes` | Project-owned notes inventory and relevant prior-chat retrieval |
+| `denubis-token-estimator` | Reproducible Claude Code and Codex usage measures ([README](plugins/denubis-token-estimator/README.md)) |
 
-Claude and Codex additionally share native transports for the branch-background hook,
-the concrete code-quality guard, and the GitHub fork guard. Claude alone installs the
-PreToolUse dispatcher because it compensates for Claude's hook aggregation; Codex
-aggregates those hooks natively. Antigravity validates and installs all 11 skill-bearing
-plugins and converts its supported command and agent surfaces. Hook-only plugins are not
-claimed for Antigravity: its current documented hook interface does not expose an
-equivalent blocking pre-tool contract for the two guards.
+### Hook and continuation plugins (Claude Code and Codex)
 
-Codex also has `denubis-hook-carry-on`, a Codex-only continuation plugin. Its local
-watcher connects to the existing Codex daemon and asks a separate Terra session to
-review attempted stops, inactivity, and completion of all workers. It resumes the
-original main session with a concrete authorized action when work remains. See the
-[plugin's setup and lifecycle controls](plugins/denubis-hook-carry-on/README.md) for
-installation, hook trust, diagnostics, and the live verification boundary.
+| Plugin | Claude | Codex | Role |
+|---|---|---|---|
+| `denubis-hook-branch-bg` | Yes | Yes | Colours the terminal by repository and branch (needs an OSC 11 terminal and `/proc`; [details](docs/architecture/plugins/denubis-hook-branch-bg/0-context.md)) |
+| `denubis-hook-code-quality-guard` | Yes | Yes | Blocks two unsafe kinds of code in file edits; code written by a shell command is not checked ([README](plugins/denubis-hook-code-quality-guard/README.md)) |
+| `denubis-hook-gh-fork-guard` | Yes | Yes | Blocks `gh` commands that name a repository other than yours, and at most advises when a command names none ([limits](docs/architecture/constraints.md#hook-boundaries)); on Claude Code it runs through the dispatcher below |
+| `denubis-hook-instruction-budget` | Yes | Yes | Warns when the always-loaded instructions grow too long ([README](plugins/denubis-hook-instruction-budget/README.md)) |
+| `denubis-hook-question-zone` | Yes | Yes | Queues questions for you and looks for an answer you already gave ([README](plugins/denubis-hook-question-zone/README.md)) |
+| `denubis-hook-pretooluse-dispatcher` | Yes | — | Runs several shell-command guards in order and merges their results; Codex merges hook results itself ([README](plugins/denubis-hook-pretooluse-dispatcher/README.md)) |
+| `denubis-hook-quiet-agents` | Yes | — | Quietens repeated notices from idle agents ([README](plugins/denubis-hook-quiet-agents/README.md)) |
+| `denubis-hook-compact-nag` | Yes | — | Prompts a handover shortly before Claude Code would compact the session, and resumes after the compaction it asks for ([README](plugins/denubis-hook-compact-nag/README.md)) |
+| `denubis-hook-agent-worktrees` | Yes | — | Stops Claude Code from making its own worktrees for agents ([README](plugins/denubis-hook-agent-worktrees/README.md)) |
+| `denubis-hook-agent-notice-log` | Yes | — | Logs prompts and agent notices ([README](plugins/denubis-hook-agent-notice-log/README.md)) |
+| `denubis-hook-carry-on` | — | Yes | Resumes a session that stopped with authorised work left ([README](plugins/denubis-hook-carry-on/README.md)) |
 
-The provider boundaries and runtime evidence are recorded in the
+Hook-only plugins are not claimed for Antigravity; `denubis-external-agents` ships its
+own Antigravity `hooks.json` alongside its shared skills. Provider boundaries and runtime
+evidence are recorded in the
 [Codex compatibility matrix](docs/audits/2026-08-16-codex-plugin-compatibility-matrix.md).
 
 ## Install for Codex CLI
 
-Codex reads the repository marketplace at `.agents/plugins/marketplace.json`. From a local
-checkout:
+Codex reads `.agents/plugins/marketplace.json`. From a local checkout:
 
 ```bash
-codex plugin marketplace add /absolute/path/to/denubis-plugins
-codex plugin add denubis-00-getting-started@denubis-plugins
-codex plugin add denubis-plan-and-execute@denubis-plugins
-codex plugin add denubis-basic-agents@denubis-plugins
-codex plugin add denubis-research-agents@denubis-plugins
-codex plugin add denubis-extending-agents@denubis-plugins
-codex plugin add denubis-academic@denubis-plugins
-codex plugin add denubis-git-commit@denubis-plugins
-codex plugin add denubis-crash-recovery@denubis-plugins
-codex plugin add denubis-external-agents@denubis-plugins
-codex plugin add denubis-project-notes@denubis-plugins
-codex plugin add denubis-token-estimator@denubis-plugins
-codex plugin add denubis-hook-code-quality-guard@denubis-plugins
-codex plugin add denubis-hook-gh-fork-guard@denubis-plugins
-codex plugin add denubis-hook-branch-bg@denubis-plugins
+codex plugin marketplace add /absolute/path/to/brian-ed3d-plugins
 codex plugin list --marketplace denubis-plugins --available --json
 ```
 
-`denubis-hook-branch-bg` is useful only in a terminal that supports OSC 11 and on a system
-with `/proc`. Codex applies its normal hook-trust boundary. Start the CLI with `codex`,
-inspect `/hooks`, and trust the installed hook only after its source and command are the
-ones you intend.
+Install the plugins you want with `codex plugin add <name>@denubis-plugins`: any
+skill-bearing plugin, or a hook plugin marked "Yes" for Codex above.
+Codex applies its normal hook-trust boundary: start `codex`, inspect `/hooks`, and trust
+an installed hook only after verifying its source and command.
 
-Per-skill `agents/openai.yaml` files provide human-readable discovery metadata. Commit,
-pull-request creation, local main merges, upstream synchronization, crash triage, and
-external-agent operations are explicit-only; ordinary planning, coding, review, and
-research procedures may be selected when the task matches.
+Per-skill `agents/openai.yaml` files provide discovery metadata. Commit, pull-request
+creation, local main merges, upstream synchronisation, crash triage, and external-agent
+operations are explicit-only; ordinary planning, coding, review, and research procedures
+may be selected when the task matches.
 
 ## Install for Claude Code
 
@@ -105,7 +90,7 @@ Inside Claude Code, add the marketplace:
 /plugin marketplace add https://github.com/Denubis/denubis-plugins.git
 ```
 
-Install only the components you need. A provider-neutral working set is:
+Install only the components you need, for example:
 
 ```text
 /plugin install denubis-plan-and-execute@denubis-plugins
@@ -115,45 +100,37 @@ Install only the components you need. A provider-neutral working set is:
 /plugin install denubis-token-estimator@denubis-plugins
 ```
 
-Claude-specific optional components remain in `.claude-plugin/marketplace.json`. The
-PreToolUse dispatcher and its fork guard require Bash, `jq`, Unix paths, and a separate
-safety review of the guard's actual coverage. The branch-background hook additionally
-requires an OSC 11 terminal and `/proc`.
-[`denubis-hook-agent-worktrees`](plugins/denubis-hook-agent-worktrees/README.md) stops
-Claude Code from making its own worktrees for agents in `.claude/worktrees`.
+Install `denubis-hook-pretooluse-dispatcher` with the Claude `gh` fork guard, which does
+nothing without it. Read [what the guard covers](docs/architecture/constraints.md#hook-boundaries)
+before relying on it.
 
-If an older installation reports `denubis-bib` or still has
-`denubis-bibliography`, follow the
+If an older installation reports `denubis-bib` or still has `denubis-bibliography`,
+follow the
 [academic setup and migration runbook](plugins/denubis-academic/skills/using-bibliography/references/setup-and-migration.md).
 
 ## Install for Antigravity CLI
 
-All 11 skill-bearing bundles carry native `plugin.json` manifests beside their existing
-shared skill trees. Validate and install them with:
+Every skill-bearing plugin carries a native `plugin.json` manifest beside its shared
+skill tree. The installer uses this repository's Python environment, so run `uv sync`
+first if you have not. Validate and install the plugins with:
 
 ```bash
 scripts/install_antigravity_plugins.sh
 ```
 
 The installer projects each bundle to a temporary Antigravity copy, validates every copy
-before installing any, and installs those same copies. Agent model tiers are set to
-`inherit` in the copy, and Claude tool names are translated to Antigravity tool names;
-the shared agent bodies, skills, and commands stay intact. Projection uses the repository's
-existing PyYAML environment through `uv run --no-sync`, so that environment must already
-be prepared. Start a new `agy` session after installation, then use `agy plugin list` to
-inspect the imported set. The source `commands/` tree is carried through for
-preservation, but the verified Antigravity install leaves those commands unloaded;
-no command-to-skill conversion is provided. Codex metadata and Claude hook
-registrations are copied unchanged; Antigravity loads only its supported components.
+before installing any, and installs those copies. Agent model tiers are set to `inherit`
+in the copy and Claude tool names are translated to Antigravity tool names while keeping
+shared skills intact. Antigravity does not load the `commands/` files. Start a new `agy`
+session after installation and run `agy plugin list` to inspect the imported set.
 
-The installer does not remove previously renamed plugins; if an older install still has
+The installer does not remove renamed plugins. If an older install still has
 `denubis-extending-claude`, run `agy plugin uninstall denubis-extending-claude`.
 
 `denubis-external-agents` intentionally omits `mcp_config.json` on Antigravity and uses
-`supervision-ctl` over `/tmp/denubis-supervision-<uid>/hub.sock` instead. See the
-[external-agents setup guide](plugins/denubis-external-agents/README.md) for installing
-`supervision-ctl`, provisioning `agent_record` PostgreSQL, and starting
-`supervision-daemon` on a new machine.
+`supervision-ctl` over `/tmp/denubis-supervision-<uid>/hub.sock` instead. See
+[plugins/denubis-external-agents/README.md](plugins/denubis-external-agents/README.md)
+for setting up `supervision-ctl`, `agent_record` PostgreSQL, and `supervision-daemon`.
 
 ## CLI wrappers and standalone approver
 
@@ -165,44 +142,26 @@ The installer does not remove previously renamed plugins; if an older install st
 
 The standalone command approver lives in a separate repository (deployed to
 `~/.claude/hooks/approver/`) and owns its base Claude Code, Codex, and Antigravity hook
-installations. For how this repository connects to it — including the optional
-`~/.gemini/config/hooks.json` `agy_approver_intake.py` pass-through wrapper for
-supervised `agy` workers — see
-[Approver wiring across harnesses](plugins/denubis-external-agents/README.md#6-approver-wiring-across-harnesses-optional-separate-repo).
+installations. See
+[Approver wiring across harnesses](plugins/denubis-external-agents/README.md#6-approver-wiring-across-harnesses-optional-separate-repo)
+for how this repository connects to it.
 
 ## Requirements
 
 - Git for repository and worktree operations.
-- Python 3.14+ and `uv` for hook scripts, supervision tooling, academic bibliography helpers, and token-estimator scripts (ADR 0038).
+- Python 3.14+ and `uv` for hook scripts, supervision tooling, bibliography helpers, and token-estimator scripts (ADR 0038).
 - Zotero with Better BibTeX for bibliography resolution and rendering.
 - `gh` only for requested pull-request operations.
 
-Project-local configuration, supported language versions, test runners, cache locations,
-database conventions, and architecture ownership come from the project being changed.
-The plugins do not replace those decisions with universal defaults.
+Language versions, test runners, cache locations, database conventions, and architecture
+ownership come from the project being changed. The plugins do not replace those decisions
+with universal defaults.
 
-## Repository layout
+## Working on this repository
 
-```text
-denubis-plugins/
-├── .agents/plugins/marketplace.json       # Codex catalogue
-├── .claude-plugin/marketplace.json        # Claude Code catalogue
-├── plugins/
-│   └── <plugin>/
-│       ├── plugin.json                    # when Antigravity-compatible
-│       ├── .codex-plugin/plugin.json      # when Codex-compatible
-│       ├── .claude-plugin/plugin.json     # Claude Code package
-│       ├── skills/<skill>/SKILL.md        # shared semantic procedure
-│       ├── skills/<skill>/agents/openai.yaml
-│       └── hooks/                         # provider registrations + shared scripts
-├── docs/architecture/
-├── docs/design-plans/
-└── tests/
-```
-
-The [architecture index](docs/architecture/README.md) describes behavior by system
-boundary before subsidiary plugin packaging views. Current design and compatibility
-audits explain decisions; living skills and architecture describe current behavior.
+[AGENTS.md](AGENTS.md) gives the repository layout, commands, and contributor rules.
+[docs/architecture/README.md](docs/architecture/README.md) covers cross-cutting
+boundaries, constraints, and decision records.
 
 ## Attribution and license
 
