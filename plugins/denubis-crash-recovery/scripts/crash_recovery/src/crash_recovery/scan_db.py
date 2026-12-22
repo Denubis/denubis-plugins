@@ -27,6 +27,8 @@ from crash_recovery.classify import (
 from crash_recovery.jsonl import TailKind, TailSummary, parse_tail
 
 if TYPE_CHECKING:
+    import sqlite3
+
     from crash_recovery.scan import ScanContext, SessionFact
 
 
@@ -43,9 +45,7 @@ class WriteContext:
     allocates ``scan_run_id``.
     """
 
-    # typed as object to allow mock connections in tests;
-    # callers always pass sqlite3.Connection
-    conn: object
+    conn: sqlite3.Connection
     ctx: ScanContext
     scan_run_id: int
 
