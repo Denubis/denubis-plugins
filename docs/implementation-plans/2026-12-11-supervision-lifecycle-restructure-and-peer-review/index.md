@@ -37,15 +37,16 @@
   - **permission-queue paths** are named as such, and are relative to
     `/home/brian/people/Brian/permission-queue`.
 
-## Current state and order of work (2026-12-22)
+## Current state and order of work (2026-12-23)
 
 This section governs wherever the older text below differs from it.
 
-- **Shipped:** outcomes 1, 2, 3, 7 and 9. `denubis-external-agents` is at 0.29.1. Outcome 7
+- **Shipped:** outcomes 1, 2, 3, 7 and 9. `denubis-external-agents` is at 0.29.2. Outcome 7
   is in the question-zone plugin's 0.4.0; Brian's check with a real phone is not recorded.
-- **Next: the split, before any new feature.** Brian, 2026-12-22: "yes, no, we're going to be
-  doing proper refactoring before we do any proper code, we have horrible lint, we have
-  horrible code smells."
+- **Next: the split, before any new feature.** It includes one piece of new behaviour that
+  Brian asked for, workers in other tmux windows (outcome 4, piece 5b). Brian, 2026-12-22:
+  "yes, no, we're going to be doing proper refactoring before we do any proper code, we have
+  horrible lint, we have horrible code smells."
   (`ccchat:v1:claude:360d1dac-28fc-42b8-9d48-db649f5eaecf:uuid:130b1556-acf8-43c3-aaf1-f0070e7046a1`)
   Refactoring outside this package has [its own plan](../2026-12-22-refactor-outside-supervision/plan.md).
 - **Rules every outcome below keeps:**
@@ -69,7 +70,7 @@ This section governs wherever the older text below differs from it.
 | C | [5](outcome-5-review-transport.md) then [6](outcome-6-external-peer-review-skill.md) | 3 | `external-peer-review` | A shipped |
 
   Agent mail has no plan yet. The refactoring it needs ends at outcome 4's first hand-over,
-  after piece 5. Mail itself also waits for two rulings: whether a session keeps its address
+  after piece 5b. Mail itself also waits for two rulings: whether a session keeps its address
   after `/clear` (ticket P2), and whether the first version has shared mailboxes (ticket P3).
   Outcome 4, under "Order", says what can be built without them.
 - **Roles.** Codex does the work and a Claude session supervises it critically. Brian,
@@ -259,7 +260,8 @@ Each stops only the step it names. None blocks work before that step.
 - each merge to `main`;
 - stopping the systemd user unit before a release 1–3 merge, starting it afterwards,
   running `permission-queue-install-unit` on this machine, and the retired-unit recovery;
-- running migration 2 against the live `agent_record` schema;
+- running migration 2, and later migration 4 (outcome 4, piece 5b), against the live
+  `agent_record` schema;
 - `uv lock` and `uv sync` in the permission-queue main checkout, and the commit of its
   `uv.lock` there;
 - `uv tool install --force` of the package, whose `~/.local/bin` copies are not editable
@@ -464,7 +466,8 @@ sitting, in this order:
 1. stop the unit: `systemctl --user stop permission-queue-supervision-daemon.service`;
 2. Brian runs the merge: the plugins repository first, then, in release 1, the
    permission-queue merge;
-3. release 1 only: run migration 2 on the live schema (outcome 2, step 7);
+3. run the release's migration on the live schema, where it has one: migration 2 in release 1
+   (outcome 2, step 7), migration 4 at release 2's first hand-over (outcome 4, piece 5b);
 4. in the permission-queue main checkout, `uv lock` and then `uv sync`, so the editable
    distribution reports the new version. `uv lock` rewrites the package's version in the
    tracked `uv.lock`; that one-file change is committed on permission-queue `main` as its
@@ -701,6 +704,7 @@ that repository's tools on their touched files directly:
 | Daemon → tmux | The service observes identity through one injectable observer. It refuses to create or refresh a presence it cannot observe, and checks liveness at start and on use. | Outcome 2 | Outcomes 2 and 3 (`doctor`) |
 | Daemon and `codexw` → child process groups | Every long-lived child leads its own group and has an owner record holding the group id and, where the platform gives one, the leader's start time. Stop signals the group and confirms it is empty. Start sweeps surviving records under outcome 2's signalling rule. | Outcome 2 | Outcome 3 (`doctor --repair`) |
 | Migration command → `agent_record` | Migration 2, applied as `agent_record_owner` from inside tmux, ends unconfirmed and duplicate active rows and adds the partial unique index. | Outcome 2 | The daemon's PostgreSQL store |
+| Migration command → `agent_record` | Migration 4 stores a worker's own window and whether a link across windows was asked for, and the database refuses such a link otherwise. | Outcome 4, piece 5b | The daemon's PostgreSQL store |
 | Operator and sessions → `doctor` | A new RPC verb, CLI verb and MCP tool. Read-only, except under `--repair`. | Outcome 3 | Outcome 6 (skill's daemon-down path) |
 | Install command → systemd user unit | It renders, installs and enables the one unit, and `--check` reports drift. | Outcome 3 (permission-queue) | systemd; Brian |
 | Review request → staged tree → reviewer → stored result | Request: target, one-line focus, method text, include paths and their confirmation. Staging: binary filter, manifest and dry run. Reviewer: default model and effort, Codex isolation flags. Result: harness, model and effort stored, findings with claims, unverified findings excluded and counted, the full text durable. | Outcome 5 | Outcome 6 (skill); `paper-review` |

@@ -3,11 +3,10 @@
 Plan: [index.md](index.md). Completed items move to [worklog.md](worklog.md). The
 coordinating session is the only writer of this file and the worklog.
 
-## Now (2026-12-22)
+## Now (2026-12-23)
 
 Order and roles: "Current state and order of work" in the index.
 
-- [ ] Outcome 1 of the [other plan](../2026-12-22-refactor-outside-supervision/plan.md) merges.
 - [ ] **Step A, outcome 4** (list below).
 - [ ] **Step B, outcome 8.** Waits on step A and Brian's ruling on the approver's reason.
 - [ ] **Step C, outcomes 5 and 6** (list below).
@@ -15,7 +14,6 @@ Order and roles: "Current state and order of work" in the index.
 
 Waiting on Brian. The first two change outcome 4, as its section "Not settled" explains:
 - whether to freeze the first database version;
-- whether to land or drop the branch `cross-window-meta-supervisor`;
 - whether the PostgreSQL store tests run in every commit check;
 - whether a lost-sight wake should reach every supervisor of a worker, or only the newest;
 - which shipped worktrees and branches to remove;
@@ -48,13 +46,15 @@ index.
 
 ## Release 2 (branch `supervision-restructure`)
 
-- [ ] Coordinator: create the worktree from `main` and record the baseline.
+- [ ] Coordinator: record the baseline.
 - [ ] **Outcome 4, restructure** ([outcome-4](outcome-4-restructure.md)).
   - [ ] Piece 1: guard tests and baselines.
   - [ ] Piece 2: the store.
   - [ ] Piece 3: event keys and wakes.
   - [ ] Piece 4: sessions and binding.
   - [ ] Piece 5: requests and caller identity.
+  - [ ] Piece 5b: workers in other windows, when Brian asks. It carries database migration 4, so
+    the release notes open with the upgrade steps, and the live upgrade needs Brian's go-ahead.
   - [ ] Checker, release metadata, combined checks, and the first hand-over. This ends
     the refactoring that mail needs; mail itself also waits for tickets P2 and P3.
   - [ ] Piece 6: the rest of the service, and construction.
@@ -63,8 +63,9 @@ index.
   - [ ] Finishing checks, checker, release metadata, combined checks, second hand-over.
 - [ ] The next item runs at each hand-over.
 - [ ] **Brian's go-ahead steps, in one sitting, in the index's deployment order:** stop the
-  unit; the merge; permission-queue `uv lock`, `uv sync` and the `uv.lock` commit; start the unit;
-  `uv tool install --force`; `supervision-ctl doctor`.
+  unit; the merge; at the first hand-over, migration 4 on the live schema; permission-queue
+  `uv lock`, `uv sync` and the `uv.lock` commit; start the unit; `uv tool install --force`;
+  `supervision-ctl doctor`.
 - [ ] Coordinator: remove the release 2 worktree and branch as Brian names.
 
 ## Release 3 (branch `external-peer-review`)

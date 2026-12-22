@@ -5,7 +5,8 @@ after outcome 1 of the
 [plan for the work outside supervision](../2026-12-22-refactor-outside-supervision/plan.md)
 has merged. Refreshed 2026-12-22 against `46000860`.
 
-**Goal.** The supervision package does exactly what it does today, and:
+**Goal.** The supervision package does exactly what it does today, with one addition that
+Brian asked for (piece 5b), and:
 - every module is under 1,000 lines;
 - each rule is written once, or, where Python and SQL must both hold it, side by side;
 - adding a request type means adding one row and one function;
@@ -40,7 +41,7 @@ package's metadata. One inline suppression remains, at `daemon.py:169`.
 
 ## Order
 
-Eight pieces, one worker, in this order. After each one the tests pass and the branch could
+Nine pieces, one worker, in this order. After each one the tests pass and the branch could
 merge by itself.
 
 | # | Piece | Starts after | Mail waits for it? |
@@ -50,8 +51,9 @@ merge by itself.
 | 3 | Event keys and wakes | 2 | Yes |
 | 4 | Sessions and binding | 3 | Yes |
 | 5 | Requests and caller identity | 4 | Yes |
+| 5b | Workers in other windows, when Brian asks | 5 | Yes: both change the database, and this goes first |
 | | **Hand over for merge: the refactoring mail needs is done** | | |
-| 6 | The rest of the service, and construction | 5 | No |
+| 6 | The rest of the service, and construction | 5b | No |
 | 7 | Adapters, review file and grant rule | 6 | No |
 | 8 | One client for the hooks | 1 | No |
 | | **Hand over for merge: outcome complete** | | |
@@ -61,11 +63,12 @@ merge by itself.
   second worker any time after piece 1. The whole outcome runs beside the rest of the other
   plan once that plan's outcome 1 has merged. The two share no file except the version files,
   which only the coordinating session edits.
-- **Why two hand-overs and not eight.** The running daemon loads this package from the main
+- **Why two hand-overs and not nine.** The running daemon loads this package from the main
   checkout, so each merge needs the stop, merge and start in the index's deployment order,
   and a restart ends every live supervision link.
-- **What mail waits for.** Piece 5 ends the refactoring that mail needs. It does not settle
-  mail's design. Two questions wait for Brian:
+- **What mail waits for.** Piece 5 ends the refactoring that mail needs. Piece 5b takes
+  database migration 4, so mail's own migration comes after it. Neither settles mail's
+  design. Two questions wait for Brian:
   - *Who a mailbox belongs to* waits for ticket P2: "Should a session keep its mail address
     after `/clear`, or get a new one?"
   - *Mail's tables and first scope* wait for ticket P3: "Should the first version of mail
@@ -79,7 +82,7 @@ merge by itself.
 
 ## Rules for every piece
 
-- **Nothing outside may notice.** These stay exactly as they are:
+- **Nothing outside may notice**, except what piece 5b adds. These stay exactly as they are:
   - every request name, argument and reply, and `tests/fixtures/supervision_wire_contract.json`;
   - stored data, including the text of every event key;
   - what the permission-queue repository imports: `client` (`SupervisionClient`,
@@ -108,10 +111,10 @@ merge by itself.
 | Check | Command | Passes when |
 |---|---|---|
 | Behaviour | `uv run --frozen --all-packages pytest -q -rs tests/test_supervision_*.py` | pytest exits 0, with no fewer tests than the baseline and no test skipped that the baseline ran |
-| Requests unchanged | `git diff main -- tests/fixtures/supervision_wire_contract.json` | Empty, with the wire-contract test passing |
+| Requests unchanged | `git diff main -- tests/fixtures/supervision_wire_contract.json` | Empty up to piece 5, and from piece 5b only its setting, with the wire-contract test passing |
 | Outside user | permission-queue's unmodified suite against this worktree, as the index sets out | All pass, with the package path under this worktree |
 | Lint | `scripts/lint.sh` naming every touched file | Exit 0, read as the index says |
-| PostgreSQL (pieces 1 to 4) | `DENUBIS_LIVE_TESTS=1 uv run --frozen --all-packages --all-extras pytest -rs tests/test_supervision_store_contract.py tests/test_supervision_schema.py` | Both stores pass, with no skip line |
+| PostgreSQL (pieces 1 to 4, and 5b) | `DENUBIS_LIVE_TESTS=1 uv run --frozen --all-packages --all-extras pytest -rs tests/test_supervision_store_contract.py tests/test_supervision_schema.py` | Both stores pass, with no skip line |
 
 Run the PostgreSQL check before and after the piece. The default suite skips it, so without
 this step nothing tests the store that production uses. Approval of the plan already covers
@@ -180,8 +183,7 @@ there. `daemon.py` and the tests follow the move.
 4. Give `schema._validate_identifier`, which the store uses (`service.py:1064`), a public
    name.
 
-**Watch for.** See "Not settled" for the parked branch and the first database version. Both
-touch this piece.
+**Watch for.** See "Not settled" for the first database version, which touches this piece.
 
 ## Piece 3: event keys and wakes
 
@@ -263,6 +265,68 @@ has six routes (`:3979`, `:4817`, `:4822`, `:7071`, `:7092`, `:7117`).
 
 **Shows it works.** Add a throwaway request in a test with one row and one function, and
 call it through the service, MCP and the command line.
+
+## Piece 5b: workers in other windows, when Brian asks
+
+**What it adds.** A supervisor may bind a worker in another tmux window on the same server when
+the request says so. Without that, binding is refused as now. This is the one new behaviour
+Brian asked for in this outcome. It comes after piece 5 because it touches the store, binding
+and requests, which are separate modules by then.
+
+**Authority.** Brian, 2026-12-22, to an Antigravity session that had said supervision stops at
+one window: "go amend it, I'm really tired and frustrated", then "this is a \"when I
+really specifically ask for just this\" and then it's in the meta-supervisor mode I required
+above."
+
+```sh
+sed -n '1p;44p;45p;85p' /home/brian/.gemini/antigravity-cli/brain/0054e428-dd7f-4cf8-bacb-fe3df774b728/.system_generated/logs/transcript.jsonl
+```
+
+On where the work belongs, 2026-12-23: "um, it should all be part of the same plan?"
+(`ccchat:v1:claude:360d1dac-28fc-42b8-9d48-db649f5eaecf:uuid:98d05910-754a-40c1-8c88-411fc8901b59`).
+
+**Starting point.** That session wrote the change, a decision record and tests, and never
+committed them. They have had no independent review and no live test. The coordinating session
+hands the implementer that draft as a guide; the change is written again on the new modules.
+
+**Files.** The store, binding and request modules as pieces 2, 4 and 5 leave them,
+`schema.py`, the worker listing in `service.py`, the MCP tool and command definitions,
+`tests/fixtures/supervision_wire_contract.json`, the tests, the `supervising-codex` skill and
+the README. New decision record `2026-12-22-bbs-explicit-cross-window-meta-supervisor.md`,
+with a pointer to it in
+[ADR 0014](../../architecture/decisions/0014-one-supervisor-many-supervisees-all-in-its-own-tmux-window.md)
+and in clause 2 of
+[ADR 0039](../../architecture/decisions/0039-supervision-is-per-instance-on-brians-command-over-named-panes-in-the-supervisors-window-and-nothing-re-arms.md).
+
+**Work.** Each step is its own commit, and each change of behaviour starts with a failing test.
+1. Bring over the decision record and the two pointers. Check every quotation and line number
+   in it at its source.
+2. *Database, migration 4.* A link stores the worker's own window beside the supervisor's, and
+   whether the exception was asked for. The database itself refuses a link across windows
+   without it. Existing links keep working.
+3. *Binding.* `allow_cross_window`, off unless given, is accepted by `bind_edge`,
+   `supervision_bind` and `supervision-ctl bind`. Another tmux server is always refused, and so
+   is supervising yourself.
+4. *Everything else that assumes one window.* Listing workers shows each worker's window, and
+   finding panes that have lost their link looks in the worker's own window. Read every other
+   use of `tmux_window` in the package and say in the worklog why it is right as it is.
+   Launching a worker (`service.py:4943-4976`) and starting a reviewer (`:6087-6112`) stay in
+   the supervisor's own window: the exception is for sessions that are already running.
+5. The skill says when to use the exception: only when Brian specifically asks for it, for the
+   windows Brian names, answering only what a supervisor may answer already.
+
+**What must not change.** Every limit on answering permission requests: a different model
+family ([ADR 0011](../../architecture/decisions/0011-same-family-sessions-use-native-infrastructure.md)), only what the task needs
+([ADR 0013](../../architecture/decisions/0013-a-driving-supervisor-answers-only-what-its-task-narrowly-needs.md)), an expiry and a folder
+([ADR 0022](../../architecture/decisions/0022-mandate-rails-are-expiry-and-directory-only-and-the-blind-approve-is-soft-retired.md)). A link still ends
+with its supervisor or the daemon.
+
+**Shows it works.**
+- The upgrade is rehearsed on copies of the live schema with and without the dedicated roles,
+  and the PostgreSQL check runs before and after.
+- The wire contract changes in the three places that name the new setting, and nowhere else.
+- One live run: a Codex supervisor in one window binds a Claude worker in another, answers one
+  harmless request, and is refused without the setting. The live tests start both sessions.
 
 ## Piece 6: the rest of the service, and construction
 
@@ -429,10 +493,6 @@ These wait for Brian. None is assumed above. Mail's two questions are under "Ord
     output and one that a fresh database matches an upgraded one. Mail waits for it.
   - *No:* mail's migration must work both on databases that already allow the new kind and
     on those that do not.
-- **Land or drop the parked branch `cross-window-meta-supervisor`?** It changes the store's
-  binding insert, the binding rules, the listing, and claims database migration 4.
-  - *Land:* it merges before piece 2 starts, after the review and live tests it still owes.
-  - *Drop:* piece 2 starts straight away and migration 4 is free for mail.
 - **Run the PostgreSQL store tests in every commit check?** The accepted design keeps the
   default suite offline.
   - *Yes:* piece 1 changes the gate and the commit hook, and the extra step above goes.
