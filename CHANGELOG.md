@@ -1,5 +1,32 @@
 # Changelog
 
+## [denubis-token-estimator] 0.4.1
+
+**Changed:** `verify.py` reads Codex logs in one function and works out which thread produced
+which tokens in another. One loop used to do both, with a complexity of 91. The numbers are
+the same: `verify.py --json` gives identical output before and after on a frozen copy of 1,362
+Codex threads and 419 Claude files, and the two versions agree on each of 3,518 live Codex
+logs.
+
+**Tests:** `test_token_estimator_passes.py` covers all five ways a Codex thread is counted. It
+also covers an unreadable line, a missing parent, and the lists of doubtful threads.
+
+**Fixed:** the README gave an old version number.
+
+## [denubis-crash-recovery] 1.2.3
+
+**Changed:** `scan_db.py` declares its database connection as `sqlite3.Connection`, which clears
+four type errors. Scans run as before.
+
+## [denubis-plan-and-execute] 4.5.2
+
+**Fixed:** `docs/workflow-status-line.md` said the session-naming skill starts a Sonnet agent and
+writes a lock file. It does neither, so the status line replaces its name at the next rename. The
+guide now says so, and how to prevent it.
+
+**Fixed:** a status line test failed between 11 pm and midnight, which blocked every commit in
+that hour.
+
 ## [denubis-academic] 0.21.3
 
 **Fixed:** `ty` finds the modules beside `trash_item.py` and `item_collections.py`. It
