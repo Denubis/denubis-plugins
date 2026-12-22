@@ -31,9 +31,7 @@ class ProjectionError(ValueError):
     """The source cannot be projected without an explicit provider decision."""
 
 
-def _replace_field(
-    lines: list[str], field: str, replacement: str, path: Path
-) -> None:
+def _replace_field(lines: list[str], field: str, replacement: str, path: Path) -> None:
     indexes = [i for i, line in enumerate(lines) if line.startswith(f"{field}:")]
     if len(indexes) != 1:
         raise ProjectionError(f"{path}: {field} frontmatter must have one simple line")
@@ -44,7 +42,8 @@ def _replace_field(
     lines[indexes[0]] = f"{field}: {replacement}{newline}"
 
 
-def project_agent(text: str, path: Path) -> str:
+def _read_agent(text: str, path: Path) -> tuple[dict[str, object], str, str]:
+    """Split an agent file into its checked metadata, raw frontmatter and body."""
     if not text.startswith("---\n"):
         raise ProjectionError(f"{path}: frontmatter must start with ---")
     closing = text.find("\n---\n", 4)
@@ -62,32 +61,39 @@ def project_agent(text: str, path: Path) -> str:
         value = metadata.get(required)
         if not isinstance(value, str) or not value.strip():
             raise ProjectionError(f"{path}: frontmatter {required} is missing")
+    return metadata, frontmatter, body
 
+
+def _check_model(model: object, path: Path) -> None:
+    if not isinstance(model, str):
+        raise ProjectionError(f"{path}: model must be a string")
+    if model not in CLAUDE_MODELS and model != AGY_MODEL:
+        raise ProjectionError(f"{path}: unknown model {model!r}")
+
+
+def _agy_tools(tools: object, path: Path) -> str:
+    if isinstance(tools, str):
+        names = [name.strip() for name in tools.split(",")]
+    elif isinstance(tools, list) and all(isinstance(name, str) for name in tools):
+        names = tools
+    else:
+        raise ProjectionError(f"{path}: tools must be a string or string list")
+    if not names or any(not name for name in names):
+        raise ProjectionError(f"{path}: tools list is empty or malformed")
+    unknown = [name for name in names if name not in CLAUDE_TO_AGY_TOOLS]
+    if unknown:
+        raise ProjectionError(f"{path}: unknown tool {unknown[0]!r}")
+    return f"[{', '.join(CLAUDE_TO_AGY_TOOLS[name] for name in names)}]"
+
+
+def project_agent(text: str, path: Path) -> str:
+    metadata, frontmatter, body = _read_agent(text, path)
     lines = frontmatter.splitlines(keepends=True)
     if "model" in metadata:
-        model = metadata["model"]
-        if not isinstance(model, str):
-            raise ProjectionError(f"{path}: model must be a string")
-        if model not in CLAUDE_MODELS and model != AGY_MODEL:
-            raise ProjectionError(f"{path}: unknown model {model!r}")
+        _check_model(metadata["model"], path)
         _replace_field(lines, "model", AGY_MODEL, path)
-
     if "tools" in metadata:
-        tools = metadata["tools"]
-        if isinstance(tools, str):
-            names = [name.strip() for name in tools.split(",")]
-        elif isinstance(tools, list) and all(isinstance(name, str) for name in tools):
-            names = tools
-        else:
-            raise ProjectionError(f"{path}: tools must be a string or string list")
-        if not names or any(not name for name in names):
-            raise ProjectionError(f"{path}: tools list is empty or malformed")
-        unknown = [name for name in names if name not in CLAUDE_TO_AGY_TOOLS]
-        if unknown:
-            raise ProjectionError(f"{path}: unknown tool {unknown[0]!r}")
-        converted = ", ".join(CLAUDE_TO_AGY_TOOLS[name] for name in names)
-        _replace_field(lines, "tools", f"[{converted}]", path)
-
+        _replace_field(lines, "tools", _agy_tools(metadata["tools"], path), path)
     return "---\n" + "".join(lines) + "\n---\n" + body
 
 
