@@ -110,20 +110,17 @@ uv run --script --python ">=3.14" --no-project ~/.gemini/config/plugins/denubis-
 ### 3. Provision PostgreSQL `agent_record` and apply migrations
 
 On first setup, create the database with `createdb agent_record`. For both
-setup and upgrades, stop the daemon and run the following command **inside
-the tmux server that owns the worker panes**. Run from the root of the
-plugins checkout so uv includes the daemon dependencies.
+setup and upgrades, stop the daemon and run the following command from the root of
+the plugins checkout so uv includes the daemon dependencies.
 
 ```fish
 uv run --frozen --all-packages --all-extras supervision-migrate --dsn "dbname=agent_record"
 ```
 
-The command checks tmux on every run. Migration 2 compares active presences
-with live panes, ends unconfirmed rows and older duplicates, and enforces one
-active presence per pane. Check the reported rows and versions before restarting.
 Running the command again skips applied versions. The daemon checks the exact
 version set at startup and never migrates automatically. If the record is newer,
-install matching software before restarting.
+install matching software before restarting. If the record was built by versions
+1 to 3, [rebuild it](#rebuild-the-record).
 
 The daemon and migration command default to schema `public`. For a different database or schema,
 use the same database and `--schema` as the daemon with an operator login.
@@ -133,6 +130,33 @@ exists and has CREATE on the selected schema. Otherwise the connected user
 creates the tables. Fresh setup grants each of `agent_record_app` and
 `agent_record_reader` its permissions if the role exists. The command creates no roles.
 Upgrades retain existing grants.
+
+#### Rebuild the record
+
+A record built by versions 1 to 3 has no upgrade path. The daemon and
+`supervision-migrate` both refuse it. Rebuilding deletes every event, link, approval
+and review result in it. Retire your workers first, then run these from the root of
+the plugins checkout as a PostgreSQL superuser, one at a time, stopping if one fails:
+
+```fish
+systemctl --user stop permission-queue-supervision-daemon.service
+pg_dump --format=custom --exclude-table-data='*.events' --file=$HOME/agent_record-before-rebuild.dump agent_record
+chmod 600 $HOME/agent_record-before-rebuild.dump
+dropdb agent_record
+createdb --owner=agent_record_owner agent_record
+uv run --frozen --all-packages --all-extras supervision-migrate --dsn "dbname=agent_record"
+systemctl --user start permission-queue-supervision-daemon.service
+supervision-ctl doctor
+```
+
+The first and last `systemctl` lines are for the permission-queue service. If you run
+the daemon yourself, stop and start it instead. The dump keeps everything except the
+contents of the `events` tables, including the prompts sent to workers, so keep it
+private. If `agent_record_owner` does not exist, leave out `--owner`.
+
+The new record does not know the sessions that are already open. Each one is registered
+when it next starts, resumes, clears or compacts, or when it uses a supervision command.
+Until then no other session can bind it.
 
 ### 4. Start `supervision-daemon`
 
@@ -532,7 +556,7 @@ Run `supervision-ctl doctor` for a read-only report. If the daemon does not answ
 the command names the socket and exits non-zero. Read the startup refusal on
 daemon stderr or, for the permission-queue user service, run
 `journalctl --user -u permission-queue-supervision-daemon.service -n 50`.
-For missing migrations follow the setup and upgrade command in step 3.
+For missing migrations or a record that needs rebuilding, follow step 3.
 Otherwise inspect `result.ok` in the JSON response. The command exits zero only when all checks pass. The MCP tool
 `supervision_doctor` returns the same report and sets `isError` on failure.
 

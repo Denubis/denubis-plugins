@@ -1234,7 +1234,7 @@ class PostgresStore(SupervisionStore):
             else ""
         )
         return (
-            f"{notice}Run inside tmux from the plugins checkout: "
+            f"{notice}Run from the plugins checkout: "
             "uv run --frozen --all-packages --all-extras "
             f'supervision-migrate --dsn "{quoted}" --schema {self._schema}'
         )

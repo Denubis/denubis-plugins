@@ -5,12 +5,7 @@ from __future__ import annotations
 import importlib
 import re
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Literal
-
-from denubis_supervision.tmux import PaneMembership, TmuxPaneGone, query_pane
-
-if TYPE_CHECKING:
-    from collections.abc import Callable
+from typing import Any, Literal
 
 DB_NAME = "agent_record"
 DEFAULT_SCHEMA = "public"
@@ -60,25 +55,13 @@ def _validate_identifier(name: str) -> str:
     return name
 
 
-def _sql_in(values: tuple[str, ...]) -> str:
-    return ", ".join(f"'{value}'" for value in values)
-
-
-@dataclass(frozen=True)
-class PresenceEnd:
-    """One active row ended by a migration."""
-
-    presence_id: str
-    reason: str
-
-
 @dataclass(frozen=True)
 class Migration:
-    """One versioned DDL migration for agent_record."""
+    """One versioned change. `ddl` names the schema `{s}` and doubles other braces."""
 
     version: int
     name: str
-    apply: Callable[[Any, str, Callable[[str], PaneMembership]], list[PresenceEnd]]
+    ddl: str
 
 
 _ROLE_CHECK_TEMPLATE = (
@@ -102,36 +85,20 @@ def build_roles_ddl(
     return "\n".join(["DO $$", "BEGIN", *blocks, "END", "$$;"])
 
 
-def build_schema_ddl(schema: str = DEFAULT_SCHEMA) -> str:
-    """Build declarative DDL for agent_record tables, FKs, and CHECK constraints."""
-    s = _validate_identifier(schema)
-    harnesses = _sql_in(HARNESSES)
-    mandates = _sql_in(MANDATES)
-    endpoint_kinds = _sql_in(ENDPOINT_KINDS)
-    approval_decisions = _sql_in(APPROVAL_DECISIONS)
-    delivery_states = _sql_in(DELIVERY_STATES)
-    review_dispositions = _sql_in(REVIEW_DISPOSITIONS)
-    event_kinds = _sql_in(EVENT_KINDS)
-
-    return f"""\
-CREATE TABLE IF NOT EXISTS {s}.schema_migrations (
-    version INTEGER PRIMARY KEY,
-    name TEXT NOT NULL,
-    applied_at TIMESTAMPTZ NOT NULL DEFAULT now()
-);
-
-CREATE TABLE IF NOT EXISTS {s}.participants (
+# The allowed values are written out. A new one in the lists above needs a migration.
+_CREATE_RECORD = """\
+CREATE TABLE {s}.participants (
     address TEXT PRIMARY KEY CHECK (address ~ '^ag-[a-z2-7]{{10}}$'),
-    harness TEXT NOT NULL CHECK (harness IN ({harnesses})),
+    harness TEXT NOT NULL CHECK (harness IN ('claude', 'codex', 'agy')),
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     ended_at TIMESTAMPTZ,
     UNIQUE (address, harness)
 );
 
-CREATE TABLE IF NOT EXISTS {s}.participant_presence (
+CREATE TABLE {s}.participant_presence (
     presence_id UUID PRIMARY KEY,
     address TEXT NOT NULL,
-    harness TEXT NOT NULL CHECK (harness IN ({harnesses})),
+    harness TEXT NOT NULL CHECK (harness IN ('claude', 'codex', 'agy')),
     vendor_session_id TEXT,
     project_realpath TEXT NOT NULL,
     tmux_server_pid INTEGER NOT NULL CHECK (tmux_server_pid > 0),
@@ -139,7 +106,9 @@ CREATE TABLE IF NOT EXISTS {s}.participant_presence (
     tmux_pane TEXT NOT NULL CHECK (btrim(tmux_pane) <> ''),
     pid INTEGER NOT NULL CHECK (pid > 0),
     proc_start BIGINT NOT NULL DEFAULT 0,
-    endpoint_kind TEXT NOT NULL CHECK (endpoint_kind IN ({endpoint_kinds})),
+    endpoint_kind TEXT NOT NULL CHECK (
+        endpoint_kind IN ('codex_rpc', 'agy_agentapi', 'claude_inbox', 'none')
+    ),
     endpoint_addr TEXT,
     capabilities JSONB NOT NULL DEFAULT '[]'::jsonb,
     seen_at TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -149,10 +118,12 @@ CREATE TABLE IF NOT EXISTS {s}.participant_presence (
     UNIQUE (presence_id, harness, tmux_server_pid, tmux_window)
 );
 
-CREATE TABLE IF NOT EXISTS {s}.supervisor_instances (
+CREATE TABLE {s}.supervisor_instances (
     instance_id UUID PRIMARY KEY,
     supervisor_presence_id UUID NOT NULL,
-    supervisor_harness TEXT NOT NULL CHECK (supervisor_harness IN ({harnesses})),
+    supervisor_harness TEXT NOT NULL CHECK (
+        supervisor_harness IN ('claude', 'codex', 'agy')
+    ),
     tmux_server_pid INTEGER NOT NULL,
     tmux_window TEXT NOT NULL,
     daemon_epoch INTEGER NOT NULL CHECK (daemon_epoch >= 1),
@@ -179,16 +150,22 @@ CREATE TABLE IF NOT EXISTS {s}.supervisor_instances (
     )
 );
 
-CREATE TABLE IF NOT EXISTS {s}.supervision_edges (
+CREATE TABLE {s}.supervision_edges (
     edge_id UUID PRIMARY KEY,
     instance_id UUID NOT NULL,
     supervisor_presence_id UUID NOT NULL,
-    supervisor_harness TEXT NOT NULL CHECK (supervisor_harness IN ({harnesses})),
+    supervisor_harness TEXT NOT NULL CHECK (
+        supervisor_harness IN ('claude', 'codex', 'agy')
+    ),
     supervisee_presence_id UUID NOT NULL,
-    supervisee_harness TEXT NOT NULL CHECK (supervisee_harness IN ({harnesses})),
+    supervisee_harness TEXT NOT NULL CHECK (
+        supervisee_harness IN ('claude', 'codex', 'agy')
+    ),
     tmux_server_pid INTEGER NOT NULL,
     tmux_window TEXT NOT NULL,
-    mandate TEXT NOT NULL CHECK (mandate IN ({mandates})),
+    mandate TEXT NOT NULL CHECK (
+        mandate IN ('investigate', 'plan', 'review', 'execute', 'verify')
+    ),
     allowed_scope TEXT,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     retired_at TIMESTAMPTZ,
@@ -221,11 +198,15 @@ CREATE TABLE IF NOT EXISTS {s}.supervision_edges (
     UNIQUE (edge_id, supervisor_harness, supervisee_harness)
 );
 
-CREATE TABLE IF NOT EXISTS {s}.approval_mandates (
+CREATE TABLE {s}.approval_mandates (
     mandate_id UUID PRIMARY KEY,
     edge_id UUID NOT NULL,
-    supervisor_harness TEXT NOT NULL CHECK (supervisor_harness IN ({harnesses})),
-    supervisee_harness TEXT NOT NULL CHECK (supervisee_harness IN ({harnesses})),
+    supervisor_harness TEXT NOT NULL CHECK (
+        supervisor_harness IN ('claude', 'codex', 'agy')
+    ),
+    supervisee_harness TEXT NOT NULL CHECK (
+        supervisee_harness IN ('claude', 'codex', 'agy')
+    ),
     task_statement TEXT NOT NULL CHECK (btrim(task_statement) <> ''),
     cwd_root TEXT NOT NULL CHECK (btrim(cwd_root) <> ''),
     expires_at TIMESTAMPTZ NOT NULL,
@@ -241,7 +222,7 @@ CREATE TABLE IF NOT EXISTS {s}.approval_mandates (
     UNIQUE (mandate_id, edge_id)
 );
 
-CREATE TABLE IF NOT EXISTS {s}.approval_audit (
+CREATE TABLE {s}.approval_audit (
     audit_id UUID PRIMARY KEY,
     mandate_id UUID NOT NULL,
     edge_id UUID NOT NULL,
@@ -250,7 +231,7 @@ CREATE TABLE IF NOT EXISTS {s}.approval_audit (
     tool_name TEXT NOT NULL CHECK (btrim(tool_name) <> ''),
     request_summary TEXT NOT NULL,
     task_statement TEXT NOT NULL CHECK (btrim(task_statement) <> ''),
-    decision TEXT NOT NULL CHECK (decision IN ({approval_decisions})),
+    decision TEXT NOT NULL CHECK (decision IN ('accept', 'decline', 'escalate')),
     one_line_reason TEXT NOT NULL CHECK (btrim(one_line_reason) <> ''),
     post_approval_message TEXT,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -258,21 +239,25 @@ CREATE TABLE IF NOT EXISTS {s}.approval_audit (
         REFERENCES {s}.approval_mandates (mandate_id, edge_id)
 );
 
-CREATE TABLE IF NOT EXISTS {s}.dispatches (
+CREATE TABLE {s}.dispatches (
     dispatch_id UUID PRIMARY KEY,
     edge_id UUID NOT NULL REFERENCES {s}.supervision_edges (edge_id),
-    mandate TEXT NOT NULL CHECK (mandate IN ({mandates})),
+    mandate TEXT NOT NULL CHECK (
+        mandate IN ('investigate', 'plan', 'review', 'execute', 'verify')
+    ),
     subject TEXT NOT NULL,
     prompt_text TEXT NOT NULL,
     prompt_sha256 TEXT NOT NULL,
     predecessor_dispatch_id UUID REFERENCES {s}.dispatches (dispatch_id),
     vendor_turn_id TEXT,
-    delivery_state TEXT NOT NULL CHECK (delivery_state IN ({delivery_states})),
+    delivery_state TEXT NOT NULL CHECK (
+        delivery_state IN ('intended', 'confirmed', 'refused', 'uncertain')
+    ),
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     settled_at TIMESTAMPTZ
 );
 
-CREATE TABLE IF NOT EXISTS {s}.returns (
+CREATE TABLE {s}.returns (
     return_id UUID PRIMARY KEY,
     dispatch_id UUID NOT NULL REFERENCES {s}.dispatches (dispatch_id),
     vendor_turn_id TEXT,
@@ -282,7 +267,9 @@ CREATE TABLE IF NOT EXISTS {s}.returns (
     artifact_manifest_sha256 TEXT NOT NULL
         CHECK (btrim(artifact_manifest_sha256) <> ''),
     review_disposition TEXT NOT NULL DEFAULT 'pending'
-        CHECK (review_disposition IN ({review_dispositions})),
+        CHECK (
+            review_disposition IN ('pending', 'accepted', 'changes_requested', 'halted')
+        ),
     demonstrated_gap TEXT,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     UNIQUE (dispatch_id, review_round),
@@ -292,37 +279,54 @@ CREATE TABLE IF NOT EXISTS {s}.returns (
     )
 );
 
-CREATE TABLE IF NOT EXISTS {s}.events (
+CREATE TABLE {s}.events (
     event_id UUID PRIMARY KEY,
     producer_key TEXT NOT NULL UNIQUE,
     presence_id UUID NOT NULL REFERENCES {s}.participant_presence (presence_id),
     edge_id UUID REFERENCES {s}.supervision_edges (edge_id),
-    kind TEXT NOT NULL CHECK (kind IN ({event_kinds})),
+    kind TEXT NOT NULL CHECK (
+        kind IN (
+            'session_start', 'stop', 'permission_request', 'completion', 'error',
+            'crash'
+        )
+    ),
     vendor_turn_id TEXT,
     payload_json JSONB NOT NULL DEFAULT '{{}}'::jsonb,
     observed_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     received_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-    delivered_to_supervisor_at TIMESTAMPTZ
+    delivered_to_supervisor_at TIMESTAMPTZ,
+    wake_suppressed BOOLEAN NOT NULL DEFAULT false
 );
 
-CREATE INDEX IF NOT EXISTS idx_supervision_edges_active_supervisee
+CREATE UNIQUE INDEX idx_participant_presence_active_pane
+    ON {s}.participant_presence (tmux_server_pid, tmux_pane)
+    WHERE ended_at IS NULL;
+
+CREATE INDEX idx_supervision_edges_active_supervisee
     ON {s}.supervision_edges (supervisee_presence_id)
     WHERE retired_at IS NULL;
 
-CREATE INDEX IF NOT EXISTS idx_supervision_edges_active_supervisor
+CREATE INDEX idx_supervision_edges_active_supervisor
     ON {s}.supervision_edges (supervisor_presence_id)
     WHERE retired_at IS NULL;
 
-CREATE INDEX IF NOT EXISTS idx_supervisor_instances_active_supervisor
+CREATE INDEX idx_supervisor_instances_active_supervisor
     ON {s}.supervisor_instances (supervisor_presence_id)
     WHERE ended_at IS NULL;
 
-CREATE INDEX IF NOT EXISTS idx_events_edge_received
+CREATE INDEX idx_events_edge_received
     ON {s}.events (edge_id, received_at DESC);
 
-CREATE INDEX IF NOT EXISTS idx_returns_dispatch
+CREATE UNIQUE INDEX idx_events_stop_wake
+    ON {s}.events (presence_id, edge_id, vendor_turn_id)
+    WHERE kind = 'stop' AND vendor_turn_id <> '' AND NOT wake_suppressed;
+
+CREATE INDEX idx_returns_dispatch
     ON {s}.returns (dispatch_id);
 """
+
+# Versions 1 to 3 built records that no longer have an upgrade path.
+MIGRATIONS: tuple[Migration, ...] = (Migration(4, "create_record", _CREATE_RECORD),)
 
 
 def build_grants_ddl(
@@ -381,128 +385,22 @@ def build_grants_ddl(
     return "\n".join(lines)
 
 
-def _apply_initial_schema(
-    cursor: Any, schema_name: str, _observe: Callable[[str], PaneMembership]
-) -> list[PresenceEnd]:
-    cursor.execute(build_schema_ddl(schema_name))
-    return []
-
-
-def _active_pane_reason(
-    presence: dict[str, Any],
-    observe: Callable[[str], PaneMembership],
-    confirmed: set[tuple[int, str]],
-) -> str | None:
-    pane = presence["tmux_pane"]
-    try:
-        membership = observe(pane)
-    except TmuxPaneGone:
-        return "unconfirmed_tmux_identity"
-    if not membership.matches_presence(presence):
-        return "unconfirmed_tmux_identity"
-    key = (membership.server_pid, membership.pane_id)
-    if key in confirmed:
-        return "duplicate_active_pane"
-    confirmed.add(key)
-    return None
-
-
-def _apply_active_pane_index(
-    cursor: Any, schema_name: str, observe: Callable[[str], PaneMembership]
-) -> list[PresenceEnd]:
-    sql = importlib.import_module("psycopg.sql")
-    identifier = sql.Identifier(schema_name)
-    cursor.execute(
-        sql.SQL(
-            "LOCK TABLE {}.participant_presence IN SHARE ROW EXCLUSIVE MODE"
-        ).format(identifier)
-    )
-    cursor.execute(
-        sql.SQL(
-            "SELECT presence_id, tmux_server_pid, tmux_window, tmux_pane, pid "
-            "FROM {}.participant_presence WHERE ended_at IS NULL "
-            "ORDER BY seen_at DESC, presence_id DESC"
-        ).format(identifier)
-    )
-    confirmed: set[tuple[int, str]] = set()
-    ended: list[PresenceEnd] = []
-    for presence_id, server, window, pane, pid in cursor.fetchall():
-        reason = _active_pane_reason(
-            {
-                "tmux_server_pid": server,
-                "tmux_window": window,
-                "tmux_pane": pane,
-                "pid": pid,
-            },
-            observe,
-            confirmed,
-        )
-        if reason is not None:
-            cursor.execute(
-                sql.SQL(
-                    "UPDATE {}.participant_presence SET ended_at = now() "
-                    "WHERE presence_id = %s"
-                ).format(identifier),
-                (presence_id,),
-            )
-            ended.append(PresenceEnd(str(presence_id), reason))
-    cursor.execute(
-        sql.SQL(
-            "CREATE UNIQUE INDEX idx_participant_presence_active_pane "
-            "ON {}.participant_presence (tmux_server_pid, tmux_pane) "
-            "WHERE ended_at IS NULL"
-        ).format(identifier)
-    )
-    return ended
-
-
-def _apply_stop_wakes(
-    cursor: Any, schema_name: str, _observe: Callable[[str], PaneMembership]
-) -> list[PresenceEnd]:
-    sql = importlib.import_module("psycopg.sql")
-    cursor.execute(
-        sql.SQL("""
-        ALTER TABLE {s}.events ADD COLUMN wake_suppressed bool NOT NULL DEFAULT false;
-        -- The version-2 hotfix used transaction time for both timestamps.
-        -- History-only rows must never compete with a pending or delivered owner.
-        UPDATE {s}.events SET wake_suppressed = true
-        WHERE kind = 'stop' AND edge_id IS NOT NULL AND vendor_turn_id <> ''
-          AND delivered_to_supervisor_at = received_at;
-        WITH ranked AS (
-            SELECT event_id, row_number() OVER (
-                PARTITION BY presence_id, edge_id, vendor_turn_id
-                ORDER BY delivered_to_supervisor_at NULLS LAST, received_at, event_id
-            ) AS position
-            FROM {s}.events
-            WHERE kind = 'stop' AND edge_id IS NOT NULL AND vendor_turn_id <> ''
-              AND NOT wake_suppressed
-        )
-        UPDATE {s}.events SET wake_suppressed = true
-        FROM ranked WHERE events.event_id = ranked.event_id AND ranked.position > 1;
-        CREATE UNIQUE INDEX idx_events_stop_wake
-            ON {s}.events (presence_id, edge_id, vendor_turn_id)
-            WHERE kind = 'stop' AND vendor_turn_id <> '' AND NOT wake_suppressed
-    """).format(s=sql.Identifier(schema_name))
-    )
-    return []
-
-
-MIGRATIONS: tuple[Migration, ...] = (
-    Migration(1, "initial_agent_record_supervision_core", _apply_initial_schema),
-    Migration(2, "one_active_presence_per_tmux_pane", _apply_active_pane_index),
-    Migration(3, "one_stop_wake_per_turn", _apply_stop_wakes),
-)
-
-
 class SchemaVersionError(RuntimeError):
     """The installed daemon cannot use the selected record."""
 
 
 def missing_versions(name: str, applied: set[int]) -> list[int]:
     required = {m.version for m in MIGRATIONS}
-    if unknown := applied - required:
+    unknown = sorted(applied - required)
+    if unknown and unknown[0] < min(required):
         raise SchemaVersionError(
-            f"Schema {name} has newer or unrecognised migrations {sorted(unknown)}. "
+            f"Schema {name} was built by migrations {unknown}, which this version "
+            "cannot upgrade. Stop the daemon and follow 'Rebuild the record' in the "
+            "denubis-external-agents README."
+        )
+    if unknown:
+        raise SchemaVersionError(
+            f"Schema {name} has newer or unrecognised migrations {unknown}. "
             "Install matching supervision software before starting the daemon."
         )
     return sorted(required - applied)
@@ -513,9 +411,6 @@ def apply_migrations(
     *,
     schema: str = DEFAULT_SCHEMA,
     apply_grants: bool | frozenset[str] = False,
-    observe: Callable[[str], PaneMembership] = query_pane,
-    through_version: int | None = None,
-    report_ended: Callable[[PresenceEnd], None] | None = None,
 ) -> list[int]:
     """Apply pending agent_record migrations to a Postgres connection or DSN.
 
@@ -531,7 +426,6 @@ def apply_migrations(
         conn = conn_or_dsn
 
     applied: list[int] = []
-    ended: list[PresenceEnd] = []
     pg_sql = importlib.import_module("psycopg.sql")
     schema_id = pg_sql.Identifier(s)
     try:
@@ -553,11 +447,9 @@ def apply_migrations(
             pending = missing_versions(s, existing)
 
             for migration in MIGRATIONS:
-                if through_version is not None and migration.version > through_version:
-                    break
                 if migration.version not in pending:
                     continue
-                ended.extend(migration.apply(cur, s, observe))
+                cur.execute(migration.ddl.format(s=s).encode("ascii"))
                 cur.execute(
                     pg_sql.SQL(
                         "INSERT INTO {s}.schema_migrations (version, name) "
@@ -575,7 +467,4 @@ def apply_migrations(
     finally:
         if owns_conn:
             conn.close()
-    if report_ended is not None:
-        for presence in ended:
-            report_ended(presence)
     return applied

@@ -686,7 +686,7 @@ def _private_hub() -> Iterator[LiveHub]:
         live.install_tools()
         assert apply_migrations(
             _dsn(ROLE_OWNER), schema=live.schema, apply_grants=True
-        ) == [1, 2, 3]
+        ) == [4]
         assert live.sql("SELECT current_setting('server_version_num'),current_user")[
             0
         ] == ("180007", ROLE_READER)

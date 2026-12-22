@@ -11,7 +11,7 @@ from unittest.mock import MagicMock
 import pytest
 from denubis_supervision import daemon, migrate, schema
 from denubis_supervision.service import PostgresStore, SupervisionService
-from supervision_fake_tmux import FakeTmux, fake_tmux_script
+from supervision_fake_tmux import FakeTmux
 from supervision_scratch_schema import OWNER_DSN, scratch_schema
 
 
@@ -50,7 +50,7 @@ def test_schema_importable_without_psycopg() -> None:
             "import importlib\n"
             "import sys\n"
             'assert "psycopg" not in sys.modules, "probe started with psycopg loaded"\n'
-            "importlib.import_module(sys.argv[1]).build_schema_ddl('test_s')\n"
+            "importlib.import_module(sys.argv[1]).build_grants_ddl('test_s')\n"
             'assert "psycopg" not in sys.modules, "schema import loaded psycopg"\n',
             schema.__name__,
         ],
@@ -58,20 +58,11 @@ def test_schema_importable_without_psycopg() -> None:
         text=True,
     )
     assert probe.returncode == 0, probe.stderr
-    ddl = schema.build_schema_ddl("test_s")
-    assert "CREATE TABLE IF NOT EXISTS test_s.participants" in ddl
-    assert "CREATE TABLE IF NOT EXISTS test_s.participant_presence" in ddl
-    assert "CREATE TABLE IF NOT EXISTS test_s.supervisor_instances" in ddl
-    assert "CREATE TABLE IF NOT EXISTS test_s.supervision_edges" in ddl
-    assert "CREATE TABLE IF NOT EXISTS test_s.approval_mandates" in ddl
-    assert "CREATE TABLE IF NOT EXISTS test_s.approval_audit" in ddl
-    assert "CREATE TABLE IF NOT EXISTS test_s.dispatches" in ddl
-    assert "CREATE TABLE IF NOT EXISTS test_s.returns" in ddl
-    assert "CREATE TABLE IF NOT EXISTS test_s.events" in ddl
 
 
 def test_ddl_contains_declarative_invariants_and_roles() -> None:
-    ddl = schema.build_schema_ddl("agent_s")
+    [created] = schema.MIGRATIONS
+    ddl = created.ddl.format(s="agent_s")
     assert "CHECK (supervisor_presence_id <> supervisee_presence_id)" in ddl
     assert "CHECK (supervisor_harness <> supervisee_harness)" in ddl
     assert "task_statement TEXT NOT NULL" in ddl
@@ -521,7 +512,7 @@ def postgres_schema():
                     f"TO {schema.ROLE_APP}, {schema.ROLE_READER}"
                 )
         conn.commit()
-        assert schema.apply_migrations(conn, schema=test_schema) == [1, 2, 3]
+        assert schema.apply_migrations(conn, schema=test_schema) == [4]
         if has_app_role:
             with conn.cursor() as cur:
                 cur.execute(schema.build_grants_ddl(test_schema))
@@ -532,7 +523,7 @@ def postgres_schema():
 @pytest.fixture
 def migration_schema():
     if os.environ.get("DENUBIS_LIVE_TESTS") != "1":
-        pytest.skip("Set DENUBIS_LIVE_TESTS=1 to run migration 2 tests")
+        pytest.skip("Set DENUBIS_LIVE_TESTS=1 to run migration tests")
     psycopg = importlib.import_module("psycopg")
     with (
         scratch_schema("sup_migration") as name,
@@ -558,204 +549,72 @@ def _migration_insert(
     return presence_id
 
 
-@pytest.fixture
-def legacy_presence_rows(migration_schema, tmp_path, monkeypatch):
-    from denubis_supervision.tmux import PaneMembership
-    from supervision_fake_tmux import fake_tmux_path
-
-    conn, name, psycopg = migration_schema
-    sql = psycopg.sql
-    ident = sql.Identifier(name)
-    conn.execute(schema.build_schema_ddl(name))
-    initial = schema.MIGRATIONS[0]
-    conn.execute(
-        sql.SQL(
-            "INSERT INTO {}.schema_migrations (version, name) VALUES (%s, %s)"
-        ).format(ident),
-        (initial.version, initial.name),
-    )
-    conn.execute(
-        sql.SQL(
-            "INSERT INTO {}.participants (address, harness) "
-            "VALUES ('ag-aaaaaaaaaa', 'codex')"
-        ).format(ident)
-    )
-    early = "2026-01-01T00:00:00Z"
-    late = "2026-01-02T00:00:00Z"
-    old = _migration_insert(conn, sql, name, pane="%8", pid=222, seen_at=early)
-    live = _migration_insert(conn, sql, name, pane="%8", pid=222, seen_at=late)
-    wrong_pid = _migration_insert(conn, sql, name, pane="%8", pid=333, seen_at=late)
-    conn.commit()
-    monkeypatch.setenv(
-        "PATH", fake_tmux_path(tmp_path, PaneMembership(100, "$1", "@1", "%8", 222))
-    )
-    return conn, name, psycopg, old, live, wrong_pid
-
-
 @pytest.mark.live
 def test_migration_runner_applies_each_pending_version_once(migration_schema) -> None:
     conn, name, _ = migration_schema
-    assert schema.apply_migrations(conn, schema=name) == [1, 2, 3]
+    assert schema.apply_migrations(conn, schema=name) == [4]
     assert schema.apply_migrations(conn, schema=name) == []
 
 
 @pytest.mark.live
-def test_migration_keeps_only_the_newest_confirmed_active_presence(
-    legacy_presence_rows,
-) -> None:
-    conn, name, psycopg, old, live, wrong_pid = legacy_presence_rows
+def test_a_pane_has_one_active_presence(migration_schema) -> None:
+    conn, name, psycopg = migration_schema
     schema.apply_migrations(conn, schema=name)
-    rows = conn.execute(
+    conn.execute(
         psycopg.sql.SQL(
-            "SELECT presence_id, ended_at IS NULL FROM {}.participant_presence"
+            "INSERT INTO {}.participants (address, harness) "
+            "VALUES ('ag-aaaaaaaaaa', 'codex')"
         ).format(psycopg.sql.Identifier(name))
-    ).fetchall()
-    assert dict(rows) == {old: False, live: True, wrong_pid: False}
-
-
-@pytest.mark.live
-def test_migration_index_refuses_a_second_active_presence(legacy_presence_rows) -> None:
-    conn, name, psycopg, *_ = legacy_presence_rows
-    schema.apply_migrations(conn, schema=name)
+    )
+    _migration_insert(
+        conn, psycopg.sql, name, pane="%8", pid=222, seen_at="2026-01-02T00:00:00Z"
+    )
     with pytest.raises(psycopg.errors.UniqueViolation) as violation:
         _migration_insert(
             conn, psycopg.sql, name, pane="%8", pid=222, seen_at="2026-01-03T00:00:00Z"
         )
-    assert violation.value.sqlstate == "23505"
     assert (
         violation.value.diag.constraint_name == "idx_participant_presence_active_pane"
     )
 
 
 @pytest.mark.live
-@pytest.mark.parametrize("failure", ["missing", "timeout"])
-def test_migration_command_rolls_back_when_tmux_cannot_finish_observing(
-    legacy_presence_rows, tmp_path, failure: str
-) -> None:
-    conn, name, psycopg, old, live, wrong_pid = legacy_presence_rows
-    sql = psycopg.sql
-    ident = sql.Identifier(name)
-    missing_pane = _migration_insert(
-        conn, sql, name, pane="%7", pid=444, seen_at="2026-01-03T00:00:00Z"
-    )
-    conn.commit()
-    # Tmux answers the preflight and the first row before the outage.
-    after_first_row = '/bin/rm "$0"' if failure == "missing" else ":"
-    fake_tmux_script(
-        tmp_path / "tmux",
-        f"""case "$4" in
-    %99) printf '100\t$1\t@1\t%%99\t999\n' ;;
-    %7) printf '100\t\t\t\t\n'; {after_first_row} ;;
-    %8) exec /bin/sleep 30 ;;
-esac""",
-    )
-    result = subprocess.run(
-        [
-            sys.executable,
-            "-m",
-            "denubis_supervision.migrate",
-            "--dsn",
-            "dbname=agent_record",
-            "--schema",
-            name,
-        ],
-        env={
-            **os.environ,
-            "PATH": str(tmp_path),
-            "TMUX": "fixture",
-            "TMUX_PANE": "%99",
-        },
-        text=True,
-        capture_output=True,
-        check=False,
-        timeout=10,
-    )
-
-    assert result.returncode == 1, (result.stdout, result.stderr)
-    assert "tmux" in result.stderr
-    assert result.stdout == ""
-    assert conn.execute(
-        sql.SQL("SELECT version FROM {}.schema_migrations").format(ident)
-    ).fetchall() == [(1,)]
-    rows = conn.execute(
-        sql.SQL("SELECT presence_id, ended_at FROM {}.participant_presence").format(
-            ident
-        )
+def test_a_new_record_allows_exactly_the_listed_values(migration_schema) -> None:
+    """The creation script writes its values out, so a new one needs a migration."""
+    conn, name, _ = migration_schema
+    schema.apply_migrations(conn, schema=name)
+    checks = conn.execute(
+        "SELECT conrelid::regclass::text, attname, "
+        "ARRAY(SELECT m[1] FROM regexp_matches("
+        "pg_get_constraintdef(c.oid), $$'([^']+)'::text$$, 'g') AS m) "
+        "FROM pg_constraint c JOIN pg_attribute a "
+        "ON a.attrelid = c.conrelid AND a.attnum = ANY(c.conkey) "
+        "WHERE contype = 'c' AND connamespace = %s::regnamespace "
+        "AND pg_get_constraintdef(c.oid) LIKE '%%= ANY (ARRAY[%%'",
+        (name,),
     ).fetchall()
-    assert dict(rows) == dict.fromkeys((old, live, wrong_pid, missing_pane))
-    assert conn.execute(
-        "SELECT to_regclass(%s)", (f"{name}.idx_participant_presence_active_pane",)
-    ).fetchone() == (None,)
-
-
-def test_supervision_migrate_refuses_outside_tmux(tmp_path) -> None:
-    result = subprocess.run(
-        [
-            sys.executable,
-            "-m",
-            "denubis_supervision.migrate",
-            "--dsn",
-            f"host={tmp_path} dbname=agent_record",
-            "--schema",
-            "outside_tmux_fixture",
-        ],
-        env={"PATH": os.environ["PATH"]},
-        text=True,
-        capture_output=True,
-        check=False,
-    )
-    assert result.returncode == 1
-    assert "inside tmux" in result.stderr
-
-
-@pytest.mark.live
-def test_stop_wake_migration_preserves_deliveries(migration_schema) -> None:
-    conn, name, psycopg = migration_schema
-    assert schema.apply_migrations(conn, schema=name, through_version=2) == [1, 2]
-    worker, edge, *_ = _assert_live_edge_and_mandate_constraints(psycopg, conn, name)
-    ident = psycopg.sql.Identifier(name)
-    for producer, turn, delivered in (
-        ("early", "a", "pending"),
-        ("later", "a", "delivered"),
-        ("pending", "c", "pending"),
-        ("duplicate", "c", "marker"),
-        ("helper", "d", "marker"),
-        ("marked", "e", "marker"),
-        ("ack", "e", "delivered"),
-        ("first", "b", "pending"),
-        ("second", "b", "pending"),
-    ):
-        conn.execute(
-            psycopg.sql.SQL("""
-            INSERT INTO {}.events
-              (event_id, producer_key, presence_id, edge_id, kind, vendor_turn_id,
-               delivered_to_supervisor_at)
-            VALUES (%s, %s, %s, %s, 'stop', %s, CASE %s::text
-                WHEN 'delivered' THEN now() + interval '1 second'
-                WHEN 'marker' THEN now() END)
-        """).format(ident),
-            (uuid.uuid7(), producer, worker, edge, turn, delivered),
-        )
-    conn.commit()
-    assert schema.apply_migrations(conn, schema=name) == [3]
-    assert schema.apply_migrations(conn, schema=name) == []
-    rows = conn.execute(
-        psycopg.sql.SQL("""
-        SELECT producer_key, wake_suppressed, delivered_to_supervisor_at IS NOT NULL
-        FROM {}.events ORDER BY producer_key
-    """).format(ident)
-    ).fetchall()
-    assert rows == [
-        ("ack", False, True),
-        ("duplicate", True, True),
-        ("early", True, False),
-        ("first", False, False),
-        ("helper", True, True),
-        ("later", False, True),
-        ("marked", True, True),
-        ("pending", False, False),
-        ("second", True, False),
-    ]
+    allowed = {
+        (table.removeprefix(f"{name}."), column): set(values)
+        for table, column, values in checks
+    }
+    harnesses = set(schema.HARNESSES)
+    mandates = set(schema.MANDATES)
+    assert allowed == {
+        ("participants", "harness"): harnesses,
+        ("participant_presence", "harness"): harnesses,
+        ("participant_presence", "endpoint_kind"): set(schema.ENDPOINT_KINDS),
+        ("supervisor_instances", "supervisor_harness"): harnesses,
+        ("supervision_edges", "supervisor_harness"): harnesses,
+        ("supervision_edges", "supervisee_harness"): harnesses,
+        ("supervision_edges", "mandate"): mandates,
+        ("approval_mandates", "supervisor_harness"): harnesses,
+        ("approval_mandates", "supervisee_harness"): harnesses,
+        ("approval_audit", "decision"): set(schema.APPROVAL_DECISIONS),
+        ("dispatches", "mandate"): mandates,
+        ("dispatches", "delivery_state"): set(schema.DELIVERY_STATES),
+        ("returns", "review_disposition"): set(schema.REVIEW_DISPOSITIONS),
+        ("events", "kind"): set(schema.EVENT_KINDS),
+    }
 
 
 @pytest.mark.live
@@ -778,13 +637,12 @@ def test_live_postgres_throwaway_schema_constraints(postgres_schema) -> None:
     )
 
 
-@pytest.mark.parametrize("state", ["empty", "old", "gap", "newer", "current"])
+@pytest.mark.parametrize("state", ["empty", "old", "newer", "current"])
 def test_database_startup_checks_every_version(monkeypatch, capsys, state):
     versions = [m.version for m in schema.MIGRATIONS]
     applied = {
         "empty": [],
-        "old": versions[:1],
-        "gap": versions[1:],
+        "old": [1, 2, 3],
         "newer": [*versions, max(versions) + 1],
         "current": versions,
     }[state]
@@ -808,6 +666,9 @@ def test_database_startup_checks_every_version(monkeypatch, capsys, state):
     assert "refusing startup" in error and "scratch" in error
     if state == "newer":
         assert "newer" in error and str(applied[-1]) in error
+        assert "supervision-migrate" not in error
+    elif state == "old":
+        assert "[1, 2, 3]" in error and "'Rebuild the record'" in error
         assert "supervision-migrate" not in error
     else:
         assert "missing" in error
@@ -848,9 +709,6 @@ def test_migration_command_uses_record_owner(
     connect = MagicMock()
     connect.return_value.__enter__.return_value = conn
     monkeypatch.setattr(psycopg, "connect", connect)
-    monkeypatch.setenv("TMUX", "fixture")
-    monkeypatch.setenv("TMUX_PANE", "%1")
-    monkeypatch.setattr(migrate, "query_pane", lambda _: None)
     apply = MagicMock(return_value=[])
     monkeypatch.setattr(migrate, "apply_migrations", apply)
     args = ["--dsn", "dbname=example"]
@@ -877,18 +735,12 @@ def test_migration_command_uses_record_owner(
 
 
 @pytest.mark.live
-def test_migration_command_upgrades_existing_record_twice(
-    migration_schema, monkeypatch, capsys
-):
+def test_migration_command_creates_the_record_once(migration_schema, capsys):
     conn, name, psycopg = migration_schema
     sql = psycopg.sql
     store = PostgresStore(
         f"dbname=agent_record options='-c role={schema.ROLE_OWNER}'", schema_name=name
     )
-    with pytest.raises(RuntimeError, match="supervision-migrate"):
-        store.ping_database()
-    first = schema.MIGRATIONS[0].version
-    schema.apply_migrations(conn, schema=name, through_version=first)
     with pytest.raises(RuntimeError, match="supervision-migrate"):
         store.ping_database()
 
@@ -900,22 +752,16 @@ def test_migration_command_upgrades_existing_record_twice(
             (name,),
         ).fetchall()
 
-    if conn.execute(
-        "SELECT 1 FROM pg_roles WHERE rolname = %s", (schema.ROLE_READER,)
-    ).fetchone():
-        conn.execute(
-            sql.SQL("GRANT SELECT ON {}.events TO {}").format(
-                sql.Identifier(name), sql.Identifier(schema.ROLE_READER)
-            )
-        )
-    before = privileges()
-    assert len(before) == len(schema.TABLES)
-    conn.commit()
-    monkeypatch.setenv("TMUX", "fixture")
-    monkeypatch.setenv("TMUX_PANE", "%1")
-    monkeypatch.setattr(migrate, "query_pane", lambda _: None)
     args = ["--dsn", "dbname=agent_record", "--schema", name]
     assert migrate.main(args) == 0
+    fresh = privileges()
+    assert len(fresh) == len(schema.TABLES)
+    conn.execute(
+        sql.SQL("GRANT TRUNCATE ON {}.events TO PUBLIC").format(sql.Identifier(name))
+    )
+    conn.commit()
+    before = privileges()
+    assert before != fresh
     store.ping_database()
     assert privileges() == before
     assert conn.execute(
@@ -984,7 +830,7 @@ def test_deployment_command_uses_operator_connection(
     conninfo = importlib.import_module("psycopg.conninfo")
     conn = MagicMock()
     cur = conn.__enter__.return_value.cursor.return_value.__enter__.return_value
-    cur.fetchall.return_value = [{"version": schema.MIGRATIONS[0].version}]
+    cur.fetchall.return_value = []
     monkeypatch.setattr(PostgresStore, "_connect", lambda self: conn)
     monkeypatch.delenv("DENUBIS_SUPERVISION_DSN", raising=False)
     monkeypatch.setenv("AGENT_RECORD_DSN", dsn)
@@ -1023,14 +869,11 @@ def test_fresh_owner_without_create_keeps_caller_and_grants():
 
 
 @pytest.mark.live
-def test_fresh_caller_owned_schema(monkeypatch):
+def test_fresh_caller_owned_schema():
     if os.environ.get("DENUBIS_LIVE_TESTS") != "1":
         pytest.skip("Set DENUBIS_LIVE_TESTS=1 for scratch schema tests")
     psycopg = importlib.import_module("psycopg")
     dsn = "dbname=agent_record"
-    monkeypatch.setenv("TMUX", "fixture")
-    monkeypatch.setenv("TMUX_PANE", "%1")
-    monkeypatch.setattr(migrate, "query_pane", lambda _: None)
     with scratch_schema("sup_fresh", dsn) as name, psycopg.connect(dsn) as conn:
         assert conn.execute(
             "SELECT has_schema_privilege(%s, %s, 'CREATE')", (schema.ROLE_OWNER, name)

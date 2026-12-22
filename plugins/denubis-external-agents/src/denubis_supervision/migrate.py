@@ -4,20 +4,14 @@ from __future__ import annotations
 
 import argparse
 import importlib
-import os
 import sys
 from typing import TYPE_CHECKING, Any
 
 from denubis_supervision import schema
-from denubis_supervision.schema import PresenceEnd, apply_migrations
-from denubis_supervision.tmux import TmuxError, query_pane
+from denubis_supervision.schema import apply_migrations
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
-
-
-def _report_ended(row: PresenceEnd) -> None:
-    print(f"Ended presence {row.presence_id} ({row.reason})")
 
 
 def _prepare_owner(conn: Any, name: str) -> frozenset[str]:
@@ -57,16 +51,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    pane = os.environ.get("TMUX_PANE", "")
-    if not os.environ.get("TMUX") or not pane:
-        print("supervision-migrate must run from inside tmux", file=sys.stderr)
-        return 1
-    try:
-        query_pane(pane)
-    except TmuxError as exc:
-        print(f"supervision-migrate could not reach tmux: {exc}", file=sys.stderr)
-        return 1
-
     try:
         psycopg = importlib.import_module("psycopg")
     except ImportError as exc:
@@ -75,13 +59,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         with psycopg.connect(args.dsn) as conn:
             provision = _prepare_owner(conn, args.schema)
-            applied = apply_migrations(
-                conn,
-                schema=args.schema,
-                apply_grants=provision,
-                report_ended=_report_ended,
-            )
-    except (psycopg.Error, TmuxError, ValueError, schema.SchemaVersionError) as exc:
+            applied = apply_migrations(conn, schema=args.schema, apply_grants=provision)
+    except (psycopg.Error, ValueError, schema.SchemaVersionError) as exc:
         print(f"supervision-migrate: {exc}", file=sys.stderr)
         return 1
     versions = ", ".join(map(str, applied)) or "none pending"
