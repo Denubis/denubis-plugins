@@ -45,6 +45,9 @@ utils/copy-item.ts, not transcribed from documentation.
 # /// script
 # requires-python = ">=3.11"
 # dependencies = ["httpx"]
+# [tool.ty.environment]
+# python-version = "3.11"
+# root = ["."]  # resolve the sibling modules, as uv run does
 # ///
 
 from __future__ import annotations
@@ -52,17 +55,15 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+
+import httpx
 
 # Zotero 10 authenticates every local-API write in the base class each endpoint
 # inherits, so every POST here goes out through zotero_auth.post, which attaches
 # the credentials. Zotero 7-9 are unaffected: no server ID header means no
 # credential headers, and the request is what it always was.
 import zotero_auth
-
-# httpx is imported lazily inside the shell functions so the functional core
-# stays importable without the PEP 723 deps — the unit tests load this module
-# and exercise the pure functions directly. zotero_auth follows the same rule.
 
 PLUS_PROBE = "http://localhost:23119/api/plus"
 LIBRARIES_ENDPOINT = "http://localhost:23119/api/plus/libraries"
@@ -108,35 +109,27 @@ def _library_listing(libraries: list[dict]) -> str:
     )
 
 
-def find_library(libraries: list[dict], spec: str | None) -> dict:
-    """Resolve `spec` to one library dict from a /libraries response.
+def _user_library(libraries: list[dict]) -> dict:
+    for lib in libraries:
+        if lib.get("type") == "user":
+            return lib
+    raise ResolutionError("No user library ('My Library') in /libraries.")
 
-    None or "My Library" => the user library. A digit string is matched against
-    groupID first and then libraryID, because the two number spaces overlap and
-    the caller most often has a groupID to hand. Otherwise an exact
-    (case-insensitive) name match.
-    """
-    if spec is None or spec.strip().lower() == "my library":
-        for lib in libraries:
-            if lib.get("type") == "user":
-                return lib
-        raise ResolutionError("No user library ('My Library') in /libraries.")
 
-    s = spec.strip()
-    if s.isdigit():
-        n = int(s)
+def _library_by_number(libraries: list[dict], number: int) -> dict:
+    for id_field in ("groupID", "libraryID"):
         for lib in libraries:
-            if lib.get("groupID") == n:
+            if lib.get(id_field) == number:
                 return lib
-        for lib in libraries:
-            if lib.get("libraryID") == n:
-                return lib
-        raise ResolutionError(
-            f"No library with groupID or libraryID {n}. "
-            f"Available: {_library_listing(libraries)}"
-        )
+    raise ResolutionError(
+        f"No library with groupID or libraryID {number}. "
+        f"Available: {_library_listing(libraries)}"
+    )
 
-    matches = [lib for lib in libraries if lib.get("name", "").lower() == s.lower()]
+
+def _library_by_name(libraries: list[dict], spec: str) -> dict:
+    wanted = spec.strip().lower()
+    matches = [lib for lib in libraries if lib.get("name", "").lower() == wanted]
     if not matches:
         raise ResolutionError(
             f"No library named {spec!r}. Available: {_library_listing(libraries)}"
@@ -148,6 +141,21 @@ def find_library(libraries: list[dict], spec: str | None) -> dict:
             f"libraryIDs {ids}). Pass the numeric id instead."
         )
     return matches[0]
+
+
+def find_library(libraries: list[dict], spec: str | None) -> dict:
+    """Resolve `spec` to one library dict from a /libraries response.
+
+    None or "My Library" => the user library. A digit string is matched against
+    groupID first and then libraryID, because the two number spaces overlap and
+    the caller most often has a groupID to hand. Otherwise an exact
+    (case-insensitive) name match.
+    """
+    if spec is None or spec.strip().lower() == "my library":
+        return _user_library(libraries)
+    if spec.strip().isdigit():
+        return _library_by_number(libraries, int(spec))
+    return _library_by_name(libraries, spec)
 
 
 def find_collection(lib: dict, collection: str | None) -> tuple[str | None, str | None]:
@@ -271,8 +279,6 @@ def probe_api_plus() -> None:
     `/api/plus/libraries` (ruling of 2026-10-12, ADR 0029), including the ones
     whose writes then go to the stock API.
     """
-    import httpx
-
     try:
         httpx.get(PLUS_PROBE, timeout=3).raise_for_status()
     except Exception as e:
@@ -305,11 +311,42 @@ def probe_copy_item() -> None:
 
 
 def get_libraries() -> list[dict]:
-    import httpx
-
     r = httpx.get(LIBRARIES_ENDPOINT, timeout=15)
     r.raise_for_status()
     return r.json().get("libraries", [])
+
+
+def _search_library(library: dict, query: str) -> list[dict] | None:
+    """One library's item envelopes for `query`; None when the request failed."""
+    path = (
+        "users/0"
+        if library.get("type") == "user"
+        else f"groups/{library.get('groupID')}"
+    )
+    try:
+        r = httpx.get(
+            f"{STOCK_API}/{path}/items",
+            params={"q": query, "qmode": "fields", "format": "json", "limit": 25},
+            timeout=20,
+        )
+        r.raise_for_status()
+    except Exception:
+        return None
+    return r.json()
+
+
+def _hit(library: dict, data: dict) -> dict:
+    """The fields --find prints for one item."""
+    creators = data.get("creators") or []
+    return {
+        "key": data.get("key"),
+        "libraryID": library.get("libraryID"),
+        "library": library.get("name"),
+        "itemType": data.get("itemType"),
+        "creator": (creators[0].get("lastName") if creators else "?"),
+        "date": (data.get("date") or "")[:4],
+        "title": data.get("title", ""),
+    }
 
 
 def find_items(query: str) -> list[dict]:
@@ -319,40 +356,12 @@ def find_items(query: str) -> list[dict]:
     qmode=fields searches item data fields (ADR 0001). It does not set
     noChildren, so attachments arrive beside parents and are filtered here.
     """
-    import httpx
-
     out: list[dict] = []
-    libs = get_libraries()
-    for lib in libs:
-        lid = lib.get("libraryID")
-        path = (
-            "users/0" if lib.get("type") == "user" else f"groups/{lib.get('groupID')}"
-        )
-        try:
-            r = httpx.get(
-                f"{STOCK_API}/{path}/items",
-                params={"q": query, "qmode": "fields", "format": "json", "limit": 25},
-                timeout=20,
-            )
-            r.raise_for_status()
-        except Exception:
-            continue
-        for it in r.json():
-            d = it.get("data", {})
-            if d.get("itemType") in ("attachment", "note", "annotation"):
-                continue
-            creators = d.get("creators") or []
-            out.append(
-                {
-                    "key": d.get("key"),
-                    "libraryID": lid,
-                    "library": lib.get("name"),
-                    "itemType": d.get("itemType"),
-                    "creator": (creators[0].get("lastName") if creators else "?"),
-                    "date": (d.get("date") or "")[:4],
-                    "title": d.get("title", ""),
-                }
-            )
+    for library in get_libraries():
+        for item in _search_library(library, query) or []:
+            data = item.get("data", {})
+            if data.get("itemType") not in ("attachment", "note", "annotation"):
+                out.append(_hit(library, data))
     return out
 
 
@@ -375,7 +384,7 @@ def _print_plan(payload: dict, target: CopyTarget, source_label: str) -> None:
         print("  collection:  (library root)", flush=True)
 
 
-def main() -> int:
+def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
@@ -394,65 +403,39 @@ def main() -> int:
         action="store_true",
         help="Perform the copy. Without it, only resolves and previews.",
     )
-    args = parser.parse_args()
+    return parser
 
-    if args.find:
-        for hit in find_items(args.find):
-            print(
-                f"  key={hit['key']} | libraryID={hit['libraryID']:<4} "
-                f"| {hit['library'][:32]:32} | {hit['creator'][:16]:16} "
-                f"{hit['date']:5} | {hit['title'][:52]}",
-                flush=True,
-            )
-        return 0
 
-    if not args.key or not args.to:
-        sys.exit("Both --key and --to are required (or use --find to locate a key).")
-    if args.to_collection and args.to_collection_key:
-        sys.exit("Pass either --to-collection or --to-collection-key, not both.")
-
-    probe_copy_item()
-    libraries = get_libraries()
-
-    try:
-        target = resolve_copy_target(
-            libraries, to=args.to, collection=args.to_collection
+def _print_hits(hits: list[dict]) -> None:
+    for hit in hits:
+        print(
+            f"  key={hit['key']} | libraryID={hit['libraryID']:<4} "
+            f"| {hit['library'][:32]:32} | {hit['creator'][:16]:16} "
+            f"{hit['date']:5} | {hit['title'][:52]}",
+            flush=True,
         )
-        if args.to_collection_key is not None:
-            target = CopyTarget(
-                library_name=target.library_name,
-                library_id=target.library_id,
-                collection_name=None,
-                collection_key=args.to_collection_key,
-            )
-        source_library_id = None
-        source_label = "any library (sweep)"
-        if args.source is not None:
-            src = find_library(libraries, args.source)
-            source_library_id = src.get("libraryID")
-            source_label = f"{src.get('name')} (libraryID {source_library_id})"
-    except ResolutionError as e:
-        sys.exit(f"Resolution failed: {e}")
 
+
+def _plan_copy(
+    args: argparse.Namespace, libraries: list[dict]
+) -> tuple[dict, CopyTarget, str]:
+    """Resolve the options to (request body, target, label for the source)."""
+    target = resolve_copy_target(libraries, to=args.to, collection=args.to_collection)
+    if args.to_collection_key is not None:
+        target = replace(target, collection_key=args.to_collection_key)
+    source_library_id = None
+    source_label = "any library (sweep)"
+    if args.source is not None:
+        source = find_library(libraries, args.source)
+        source_library_id = source.get("libraryID")
+        source_label = f"{source.get('name')} (libraryID {source_library_id})"
     payload = build_copy_payload(
         key=args.key, source_library_id=source_library_id, target=target
     )
-    _print_plan(payload, target, source_label)
+    return payload, target, source_label
 
-    if not args.copy:
-        print(
-            "\nPreview only (no write). Re-run with --copy to perform it.\n"
-            "The copy is idempotent: an existing linked counterpart is returned\n"
-            "and any missing attachment topped up, never duplicated.",
-            flush=True,
-        )
-        return 0
 
-    try:
-        result = copy_item(payload)
-    except CopyError as e:
-        sys.exit(f"\n{e}")
-
+def _print_result(result: dict) -> None:
     print("\n=== result ===", flush=True)
     print(
         f"  target item: {result.get('key')} "
@@ -477,8 +460,42 @@ def main() -> int:
             "  what failed without duplicating what succeeded.",
             flush=True,
         )
-        return 1
-    return 0
+
+
+def main() -> int:
+    args = _build_parser().parse_args()
+
+    if args.find:
+        _print_hits(find_items(args.find))
+        return 0
+
+    if not args.key or not args.to:
+        sys.exit("Both --key and --to are required (or use --find to locate a key).")
+    if args.to_collection and args.to_collection_key:
+        sys.exit("Pass either --to-collection or --to-collection-key, not both.")
+
+    probe_copy_item()
+    try:
+        payload, target, source_label = _plan_copy(args, get_libraries())
+    except ResolutionError as e:
+        sys.exit(f"Resolution failed: {e}")
+    _print_plan(payload, target, source_label)
+
+    if not args.copy:
+        print(
+            "\nPreview only (no write). Re-run with --copy to perform it.\n"
+            "The copy is idempotent: an existing linked counterpart is returned\n"
+            "and any missing attachment topped up, never duplicated.",
+            flush=True,
+        )
+        return 0
+
+    try:
+        result = copy_item(payload)
+    except CopyError as e:
+        sys.exit(f"\n{e}")
+    _print_result(result)
+    return 0 if copy_succeeded(result) else 1
 
 
 if __name__ == "__main__":
