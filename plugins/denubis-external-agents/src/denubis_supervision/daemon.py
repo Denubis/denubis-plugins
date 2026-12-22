@@ -30,6 +30,7 @@ from denubis_supervision.protocol import (
     decode_request,
     encode_message,
 )
+from denubis_supervision.retention import EventPruner
 from denubis_supervision.schema import DEFAULT_SCHEMA
 from denubis_supervision.service import (
     InMemoryStore,
@@ -216,6 +217,7 @@ class SupervisionDaemon:
     ) -> None:
         self.socket_path = Path(socket_path)
         self.service = service
+        self.pruner = EventPruner(service.store)
         self.process_owner = ProcessOwner(
             self.socket_path.with_name(self.socket_path.name + ".processes"),
             legacy_directory=Path(tempfile.gettempdir()) / "denubis-codex-sockets"
@@ -319,10 +321,12 @@ class SupervisionDaemon:
                     print(
                         f"supervision-daemon startup cleanup: {error}", file=sys.stderr
                     )
+                self.pruner.start()
                 self._ready.set()
                 self._server.serve_forever(poll_interval=0.1)
             finally:
                 self._server.server_close()
+                self.pruner.close()
                 self.service._wakes.close()
                 for error in self.process_owner.shutdown():
                     print(

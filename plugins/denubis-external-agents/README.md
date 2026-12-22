@@ -144,6 +144,10 @@ supervision-daemon --dsn "postgresql:///agent_record"
 
 `supervision-daemon` reads `--dsn`, `DENUBIS_SUPERVISION_DSN`, or `AGENT_RECORD_DSN` (`--in-memory` is for isolated tests only). If you run `permission-queue` on the machine, use its daemon service instead so only one process holds the socket lock.
 
+The daemon deletes an event seven days after its supervision edge was retired or its session
+ended, both when it starts and every hour after that. The results that `review-result` reads
+and the approval log stay.
+
 ### 5. Run `agy` inside `tmux` with `codex` on `PATH`
 
 Supervision binds panes in the **same tmux window** (`tmux split-window -h`), so start `agy` inside `tmux` (`TMUX_PANE` set) with `codex` installed and authenticated on `PATH`.

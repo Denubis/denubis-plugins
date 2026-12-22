@@ -124,7 +124,7 @@ def test_ddl_contains_declarative_invariants_and_roles() -> None:
         f"ON agent_s.dispatches TO {schema.ROLE_APP};" in grants
     )
     assert (
-        "GRANT SELECT, INSERT, UPDATE (delivered_to_supervisor_at) "
+        "GRANT SELECT, INSERT, DELETE, UPDATE (delivered_to_supervisor_at) "
         f"ON agent_s.events TO {schema.ROLE_APP};" in grants
     )
     assert "ON ALL TABLES IN SCHEMA agent_s TO agent_record_app" not in grants
@@ -328,6 +328,7 @@ def _assert_postgres_store_roundtrip(
     app_dsn = f"{dsn} options='-c role={app_role}'" if app_role else dsn
     pg_store = PostgresStore(app_dsn, schema_name=test_schema)
     pg_store.ping_database()
+    assert pg_store.delete_events_ended_before(datetime.now(UTC)) == 0
     svc = SupervisionService(
         pg_store, tmux=FakeTmux(777, {"%91": ("@9", 9001), "%92": ("@9", 9002)})
     )

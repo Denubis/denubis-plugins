@@ -42,7 +42,7 @@ from denubis_supervision.codex_defaults import LaunchSettingsError
 from denubis_supervision.delivery import WakeDelivery, stop_deadline
 from denubis_supervision.process_owner import ProcessCleanupError, ProcessOwner
 from denubis_supervision.protocol import ErrorCode, ProtocolError, Request, Response
-from denubis_supervision.retention import is_tool_call
+from denubis_supervision.retention import REVIEW_RESULT_PREFIX, is_tool_call
 from denubis_supervision.review_gate import (
     append_ac13_open_question,
     compute_artifact_manifest_sha256,
@@ -388,6 +388,7 @@ class SupervisionStore(Protocol):
     ) -> set[str]: ...
 
     def claim_event_for_supervisor(self, event_id: str, delivered_at: str) -> bool: ...
+    def delete_events_ended_before(self, moment: datetime) -> int: ...
 
 
 class InMemoryStore(SupervisionStore):
@@ -1039,6 +1040,29 @@ class InMemoryStore(SupervisionStore):
                 return False
             ev["delivered_to_supervisor_at"] = delivered_at
             return True
+
+    def delete_events_ended_before(self, moment: datetime) -> int:
+        def ended(record: Mapping[str, Any] | None, key: str) -> bool:
+            when = record.get(key) if record else None
+            return when is not None and _parse_dt(when) < moment
+
+        with self._lock:
+            old = [
+                event
+                for event in self.events.values()
+                if not event["producer_key"].startswith(REVIEW_RESULT_PREFIX)
+                and (
+                    ended(self.edges.get(event.get("edge_id") or ""), "retired_at")
+                    or ended(self.presences.get(event["presence_id"]), "ended_at")
+                )
+            ]
+            for event in old:
+                del self.events[event["event_id"]]
+                del self._events_by_key[event["producer_key"]]
+                self._silent_events.discard(event["event_id"])
+                if key := _stop_key(event):
+                    self._stop_owners.pop(key, None)
+            return len(old)
 
 
 _PENDING_WAKE_SQL: LiteralString = (
@@ -2030,6 +2054,19 @@ class PostgresStore(SupervisionStore):
             (delivered_at, event_id),
         )
         return row is not None
+
+    def delete_events_ended_before(self, moment: datetime) -> int:
+        return self._execute(
+            self._q(
+                "DELETE FROM {s}.events e "
+                "WHERE NOT starts_with(e.producer_key, %s) AND ("
+                "EXISTS (SELECT 1 FROM {s}.supervision_edges se "
+                "WHERE se.edge_id = e.edge_id AND se.retired_at < %s) "
+                "OR EXISTS (SELECT 1 FROM {s}.participant_presence p "
+                "WHERE p.presence_id = e.presence_id AND p.ended_at < %s))"
+            ),
+            (REVIEW_RESULT_PREFIX, moment, moment),
+        )
 
 
 def _adapter_result_to_dict(result: Any) -> dict[str, Any]:

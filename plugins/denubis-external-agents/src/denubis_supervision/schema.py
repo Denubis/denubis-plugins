@@ -366,7 +366,7 @@ def build_grants_ddl(
                     f"ON {s}.dispatches TO {app};"
                 ),
                 (
-                    f"GRANT SELECT, INSERT, "
+                    f"GRANT SELECT, INSERT, DELETE, "
                     f"UPDATE (delivered_to_supervisor_at) "
                     f"ON {s}.events TO {app};"
                 ),
