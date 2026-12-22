@@ -21,6 +21,11 @@ List the relevant search universe before asserting that a file, test, dependency
 pattern is absent. A delegated report is a lead; open its cited source before relying on
 it.
 
+Check the plan against the project's decision register. Read every record's title, search
+the records for each file, tool and behaviour the plan touches, and open each one that bears
+on the plan. Cite it where the plan relies on it. Where a step would depart from a ruling,
+say so in the plan and ask the human.
+
 Use current official documentation for external public contracts and upstream source for
 undocumented internals. Record the version and source when they affect the implementation.
 
@@ -251,6 +256,8 @@ that worker a full checklist that names what to check and never an expected defe
 outcome, covering that:
 
 - every file, consumer, skill, command, dependency, and external source resolves;
+- no step departs from a recorded ruling without saying so, checked against every title in
+  the decision register and every file and tool the plan names;
 - every criterion has one primary evidence owner and no outcome duplicates or drops it;
 - every outcome leaves a runnable, testable state;
 - dependencies precede their consumers without chronology-only splits;

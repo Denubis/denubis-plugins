@@ -40,6 +40,10 @@ could not check. They used to ask for what was left unchecked.
 - `brainstorming` checks the assumptions a recommendation rests on, where it used to name
   uncertainties.
 
+**Changed:** `impl-plan-write` checks a plan against the project's decision register, once
+when the plan is written and again when a fresh worker verifies it. A step that departs from
+a ruling says so in the plan, and the human is asked.
+
 ## [denubis-research-agents] 1.3.7
 
 **Changed:** `researching-on-the-internet` says why beside a claim it could not confirm. It
