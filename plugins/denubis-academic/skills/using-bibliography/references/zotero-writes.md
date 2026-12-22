@@ -191,6 +191,8 @@ uv run "$BIB/copy_item.py" --key <item-key> --from "<source>" \
 ```
 
 Use the Zotero item key returned by `--find`, not the attachment storage key.
+`--find` names on stderr any library it could not search; an item missing from
+its hits is then not confirmed absent.
 
 ## Repair metadata
 

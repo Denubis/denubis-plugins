@@ -550,11 +550,32 @@ class TestMainFind:
         assert run_main(monkeypatch, copy_mod, "--find", "machine learning") == 0
         assert capsys.readouterr() == (
             f"  key=HIT12345 | libraryID=1    | {'Personal':32} {HIT_COLUMNS}",
-            "",
+            "warning: could not search 'SARDI Lecture'. A paper missing from this "
+            "result may be there, so its absence is not confirmed.\n",
+        )
+
+    def test_one_library_answers_with_an_empty_body(self, zotero, monkeypatch, capsys):
+        zotero.answer("GET", "/api/users/0/items", "")
+        assert run_main(monkeypatch, copy_mod, "--find", "machine learning") == 0
+        assert capsys.readouterr() == (
+            f"  key=HIT12345 | libraryID=33   | {'SARDI Lecture':32} {HIT_COLUMNS}",
+            "warning: could not search 'Personal'. A paper missing from this "
+            "result may be there, so its absence is not confirmed.\n",
         )
 
     def test_every_library_fails(self, zotero, monkeypatch, capsys):
         zotero.answer("GET", "/api/users/0/items", "Internal error", status=500)
         zotero.answer("GET", GROUP_ITEMS, httpx.ReadTimeout("timed out"))
+        assert run_main(monkeypatch, copy_mod, "--find", "machine learning") == 1
+        assert capsys.readouterr() == (
+            "",
+            "No library could be searched ('Personal', 'SARDI Lecture'), so this "
+            "result is inconclusive, not a confirmed absence.\n",
+        )
+
+    def test_zotero_without_libraries_is_not_a_failure(
+        self, zotero, monkeypatch, capsys
+    ):
+        zotero.answer("GET", "/api/plus/libraries", {"libraries": []})
         assert run_main(monkeypatch, copy_mod, "--find", "machine learning") == 0
         assert capsys.readouterr() == ("", "")

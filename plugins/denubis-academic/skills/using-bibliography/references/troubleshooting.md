@@ -35,6 +35,7 @@ and obtaining confirmation. Run it outside Claude Code, then restart.
 | Exit `2` with near matches | Citekey is inexact | Copy and retry the exact returned key |
 | No match by author or title word | Zotero's quicksearch ANDs every word over title, creators, year and citekey; a title filed differently returns nothing | Retry with one distinctive title token, a surname, or the exact citekey from the `.bib` |
 | `warning: … could not be searched` | Part of the corpus was unreachable, so a no-match is inconclusive | Check the failing library URL in the message, then retry |
+| `could not search …` or `No library could be searched …` on stderr from `copy_item.py --find` or `update_item.py --find` | The named libraries did not answer, so a paper missing from the hits may be in one of them | Check that Zotero is responding, then repeat the search before treating the paper as absent |
 | `pdf-unknown` | Attachment truth was not established | Diagnose library/attachment lookup; do not collapse to `no-pdf` |
 | `state: in trash`, exit `1` | The exact citekey is in Zotero's trash | Treat the item as trashed, not live. If it should be live, restore it in Zotero (or with `trash_item.py --restore`) and resolve again |
 | No match by author/title/DOI, message names the trash exclusion | Those searches keep Zotero's trash exclusion | Resolve by the exact citekey, which does look in the trash |
@@ -44,6 +45,9 @@ and obtaining confirmation. Run it outside Claude Code, then restart.
 `resolve.py` exits `0` for an exact resolved paper, `2` when it only surfaces
 near citekey matches, and `1` for absence or error. Always interpret its printed
 state with the exit code.
+
+`copy_item.py --find` exits `1` when the search of every library failed.
+`update_item.py --find` exits `0` even then, so read its stderr.
 
 ## Zotero 10 write credentials
 

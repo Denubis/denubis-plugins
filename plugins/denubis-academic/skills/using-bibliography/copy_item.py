@@ -94,6 +94,19 @@ class CopyTarget:
     collection_key: str | None  # None => library root
 
 
+@dataclass(frozen=True)
+class ItemSearch:
+    """What --find found, and the libraries whose search failed.
+
+    An empty `hits` means that no item matched only when `failed_libraries` is
+    empty too.
+    """
+
+    hits: list[dict]
+    failed_libraries: list[str]
+    any_answered: bool
+
+
 def _library_listing(libraries: list[dict]) -> str:
     return (
         ", ".join(
@@ -330,9 +343,9 @@ def _search_library(library: dict, query: str) -> list[dict] | None:
             timeout=20,
         )
         r.raise_for_status()
+        return r.json()
     except Exception:
         return None
-    return r.json()
 
 
 def _hit(library: dict, data: dict) -> dict:
@@ -349,20 +362,51 @@ def _hit(library: dict, data: dict) -> dict:
     }
 
 
-def find_items(query: str) -> list[dict]:
-    """Search every library for `query` via the stock local API and return
-    candidate top-level items with their keys.
+def search_every_library(query: str) -> ItemSearch:
+    """Search every library for `query` via the stock local API.
 
     qmode=fields searches item data fields (ADR 0001). It does not set
     noChildren, so attachments arrive beside parents and are filtered here.
     """
-    out: list[dict] = []
+    hits: list[dict] = []
+    failed: list[str] = []
+    any_answered = False
     for library in get_libraries():
-        for item in _search_library(library, query) or []:
+        items = _search_library(library, query)
+        if items is None:
+            failed.append(str(library.get("name")))
+            continue
+        any_answered = True
+        for item in items:
             data = item.get("data", {})
             if data.get("itemType") not in ("attachment", "note", "annotation"):
-                out.append(_hit(library, data))
-    return out
+                hits.append(_hit(library, data))
+    return ItemSearch(hits, failed, any_answered)
+
+
+def warn_failed_libraries(found: ItemSearch) -> None:
+    """Name on stderr each library that could not be searched."""
+    if not found.failed_libraries:
+        return
+    names = ", ".join(repr(name) for name in found.failed_libraries)
+    if found.any_answered:
+        message = (
+            f"warning: could not search {names}. A paper missing from this result "
+            "may be there, so its absence is not confirmed."
+        )
+    else:
+        message = (
+            f"No library could be searched ({names}), so this result is "
+            "inconclusive, not a confirmed absence."
+        )
+    print(message, file=sys.stderr, flush=True)
+
+
+def find_items(query: str) -> list[dict]:
+    """The hits of search_every_library, with any failed library on stderr."""
+    found = search_every_library(query)
+    warn_failed_libraries(found)
+    return found.hits
 
 
 def copy_item(payload: dict) -> dict:
@@ -466,8 +510,10 @@ def main() -> int:
     args = _build_parser().parse_args()
 
     if args.find:
-        _print_hits(find_items(args.find))
-        return 0
+        found = search_every_library(args.find)
+        warn_failed_libraries(found)
+        _print_hits(found.hits)
+        return 1 if found.failed_libraries and not found.any_answered else 0
 
     if not args.key or not args.to:
         sys.exit("Both --key and --to are required (or use --find to locate a key).")

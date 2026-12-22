@@ -8,7 +8,8 @@ Every expected value below is written literally. Nothing is imported from
 update_item.py to compare against, so a change to its constants or formatting
 makes these fail rather than silently agreeing with itself.
 
-The HTTP shell is not exercised here; only the pure functions are.
+`--find` runs against a stand-in Zotero. The rest of the HTTP shell is not
+exercised here.
 """
 
 from __future__ import annotations
@@ -16,26 +17,14 @@ from __future__ import annotations
 import importlib.util
 import json
 import sys
-from pathlib import Path
 
 import pytest
-
-_SKILL_DIR = (
-    Path(__file__).resolve().parent.parent
-    / "plugins"
-    / "denubis-academic"
-    / "skills"
-    / "using-bibliography"
-)
+from zotero_stand_in import LOOKUP_LIBRARIES, SKILL_DIR, StandInZotero, run_main
 
 
 def _load_update():
-    # update_item.py imports copy_item at module scope, so the skill directory
-    # has to be importable before the spec is executed.
-    if str(_SKILL_DIR) not in sys.path:
-        sys.path.insert(0, str(_SKILL_DIR))
     spec = importlib.util.spec_from_file_location(
-        "update_under_test", _SKILL_DIR / "update_item.py"
+        "update_under_test", SKILL_DIR / "update_item.py"
     )
     assert spec and spec.loader
     mod = importlib.util.module_from_spec(spec)
@@ -425,3 +414,53 @@ class TestClearedFields:
 
     def test_missing_sections_are_empty(self):
         assert update_mod.cleared_fields({}) == []
+
+
+class TestMainFind:
+    """`--find` is copy_item.py's search, printed in this script's own format."""
+
+    GROUP_ITEMS = "/api/groups/6627731/items"
+
+    @pytest.fixture
+    def zotero(self, monkeypatch):
+        zotero = StandInZotero.install(monkeypatch)
+        zotero.answer("GET", "/api/plus/libraries", {"libraries": LOOKUP_LIBRARIES[:2]})
+        hit = {"data": {"key": "HIT12345", "itemType": "book", "title": "A Title"}}
+        zotero.answer("GET", "/api/users/0/items", [hit])
+        zotero.answer("GET", self.GROUP_ITEMS, [hit])
+        return zotero
+
+    def test_every_library_answers(self, zotero, monkeypatch, capsys):
+        assert run_main(monkeypatch, update_mod, "--find", "title") == 0
+        assert capsys.readouterr() == (
+            "HIT12345  Personal  A Title\nHIT12345  SARDI Lecture  A Title\n",
+            "",
+        )
+
+    def test_one_library_fails(self, zotero, monkeypatch, capsys):
+        zotero.answer("GET", self.GROUP_ITEMS, "Internal error", status=500)
+        assert run_main(monkeypatch, update_mod, "--find", "title") == 0
+        assert capsys.readouterr() == (
+            "HIT12345  Personal  A Title\n",
+            "warning: could not search 'SARDI Lecture'. A paper missing from this "
+            "result may be there, so its absence is not confirmed.\n",
+        )
+
+    def test_one_library_answers_with_an_empty_body(self, zotero, monkeypatch, capsys):
+        zotero.answer("GET", "/api/users/0/items", "")
+        assert run_main(monkeypatch, update_mod, "--find", "title") == 0
+        assert capsys.readouterr() == (
+            "HIT12345  SARDI Lecture  A Title\n",
+            "warning: could not search 'Personal'. A paper missing from this "
+            "result may be there, so its absence is not confirmed.\n",
+        )
+
+    def test_every_library_fails(self, zotero, monkeypatch, capsys):
+        zotero.answer("GET", "/api/users/0/items", "Internal error", status=500)
+        zotero.answer("GET", self.GROUP_ITEMS, "Internal error", status=500)
+        assert run_main(monkeypatch, update_mod, "--find", "title") == 0
+        assert capsys.readouterr() == (
+            "",
+            "No library could be searched ('Personal', 'SARDI Lecture'), so this "
+            "result is inconclusive, not a confirmed absence.\n",
+        )
