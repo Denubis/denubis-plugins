@@ -3,8 +3,7 @@
 Plan: [plan.md](plan.md). Finished items move to [worklog.md](worklog.md). Only the
 coordinating session edits these two files.
 
-- [ ] Outcome 2, bibliography: implement, check, merge.
-- [ ] Outcome 3, token estimator and small repairs: merge.
+- [ ] Outcome 2, bibliography: merge.
 - [ ] Outcome 4, lint report: implement, check, merge. Starts after 2 and 3 have merged.
 - [ ] Remove each worktree and branch after its merge, as Brian names.
 

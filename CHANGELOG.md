@@ -1,5 +1,27 @@
 # Changelog
 
+## [denubis-academic] 0.22.0
+
+**Fixed:** `copy_item.py --find` and `update_item.py --find` name on stderr each library they
+could not search. They used to skip it silently, so a paper could look absent when nobody had
+searched for it.
+- An unreadable reply from one library counts as a failed search. The hits from the other
+  libraries are still printed.
+- When the search of every library fails, both say the result is inconclusive, and
+  `copy_item.py` exits 1. `update_item.py` still exits 0.
+
+**Fixed:** `copy_item.py --find` crashed when the first author of an item was an institution. It
+now shows the institution's name.
+
+**Changed:** the scripts share one module, `zotero_connection.py`, for Zotero's address, the calls
+to Better BibTeX, the check that Zotero is running, and the settings file. The address used to
+appear 22 times in eight scripts. `copy_item.py` and `fetch.py` share one library lookup, and
+`fetch.py` still accepts groups only. The long `main` functions are split into named steps.
+
+**Tests:** `copy_item.py`, `fetch.py`, `annotate.py`, `ingest.py`, `resolve.py` and
+`update_item.py --find` run from end to end against a stand-in for Zotero,
+`tests/zotero_stand_in.py`.
+
 ## [denubis-token-estimator] 0.4.1
 
 **Changed:** `verify.py` reads Codex logs in one function and works out which thread produced

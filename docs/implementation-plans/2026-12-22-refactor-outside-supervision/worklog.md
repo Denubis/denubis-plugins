@@ -47,3 +47,28 @@ Plan: [plan.md](plan.md).
 - One Codex reviewer, the latest Astra at `medium`, had two findings. ISSUE-17 left out the status
   line's 24-hour rename; corrected. A cumulative counter below zero would now count as zero in
   every mode; kept, because none of the live logs compared gives a different number.
+
+## 2026-12-23: outcome 3 merged
+
+- Merged to local `main` as `e9a1c1b8` to `e1d7e337`. Brian: "yes"
+  (`ccchat:v1:claude:360d1dac-28fc-42b8-9d48-db649f5eaecf:uuid:308bfbe0-b7fb-4b03-86e1-cfb2b755fe1b`).
+
+## 2026-12-23: outcome 2 implemented and reviewed
+
+- `tests/test_bibliography_*.py`: 602 passed, 488 before. Step 1's tests are unedited, except the
+  two `--find` failure tests that step 3 changes.
+- Lint findings in the 19 touched files went from 35 to 0.
+- The Zotero address went from 22 copies in eight scripts to one in `zotero_connection.py` and one
+  in `update_item.py`, which waits for its own ruling.
+- `zotero_connection.py` does not import `httpx`: each script passes in `httpx.get` or
+  `httpx.post`, so a test that replaces a script's `httpx` replaces it there too.
+- One fault outside the plan was found and repaired: `copy_item.py --find` crashed on an
+  institutional first author.
+- Every script's header declares each library that it and the modules beside it import when they
+  load. This was read from the files. `copy_item`, `fetch`, `annotate` and `update_item` were also
+  started in their own environments. `resolve`, `ingest` and `register_export` were not, because
+  the permission checker refused the command.
+- One Codex reviewer, the latest Astra at `medium`, had three findings. An unreadable reply from
+  one library stopped the whole `--find`; repaired, with a test for each command. One sentence in
+  `troubleshooting.md` was too broad; corrected. Three constants removed from `copy_item.py` stay
+  removed, because nothing in this repository imports them.
