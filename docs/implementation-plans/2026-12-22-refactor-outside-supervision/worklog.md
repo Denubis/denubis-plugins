@@ -18,3 +18,10 @@ Plan: [plan.md](plan.md).
   and no process was left. The coordinating session reported this run.
 - `shellcheck` over tracked shell scripts: one note, SC2086 at `claude-wrapper.sh:196`.
 - Not run: the full suite, the PostgreSQL cases, live tests, and `claude plugin test`.
+
+## 2026-12-22: checked and approved
+
+- One Codex reviewer, the latest Astra at `medium`, checked both plans against the code. Its twelve
+  findings were corrected, and the coordinating session confirmed the corrections at source.
+- Brian approved both plans: "yes" (`ccchat:v1:claude:360d1dac-28fc-42b8-9d48-db649f5eaecf:uuid:6b1d996f-39a7-4daa-86fd-7ef3f678ad53`). The approval covers
+  supervision outcome 4's grant table and lint-rule entries, and tickets L10 and L11.

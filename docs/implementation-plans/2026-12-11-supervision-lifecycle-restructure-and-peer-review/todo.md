@@ -7,10 +7,6 @@ coordinating session is the only writer of this file and the worklog.
 
 Order and roles: "Current state and order of work" in the index.
 
-- [ ] A fresh worker checks the refreshed outcome 4 against the code.
-- [ ] **Brian:** approve the refreshed outcome 4. Approval confirms that the mandate-validation
-  stop is lifted (index, "Conditional stops"), and approves piece 7's table of grant cases and
-  the lint-rule entries that piece 1 says will stay.
 - [ ] Outcome 1 of the [other plan](../2026-12-22-refactor-outside-supervision/plan.md) merges.
 - [ ] **Step A, outcome 4** (list below).
 - [ ] **Step B, outcome 8.** Waits on step A and Brian's ruling on the approver's reason.

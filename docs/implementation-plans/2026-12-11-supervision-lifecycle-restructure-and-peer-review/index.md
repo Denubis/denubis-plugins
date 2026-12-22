@@ -202,8 +202,8 @@ Running the install command on this machine is one of the go-ahead steps below.
 
 Each stops only the step it names. None blocks work before that step.
 
-- **Mandate validation: lifted on 2026-12-22, for Brian to confirm when he approves the
-  refreshed outcome 4.**
+- **Mandate validation: lifted on 2026-12-22.** Brian confirmed it when he approved the
+  refreshed outcome 4 ("yes", `ccchat:v1:claude:360d1dac-28fc-42b8-9d48-db649f5eaecf:uuid:6b1d996f-39a7-4daa-86fd-7ef3f678ad53`).
   - *What it said:* if outcome 1's table showed the mandate checks disagreeing, "Brian rules
     which behaviour is the contract", and release 2 was not handed over for merge until he had.
     The table does show them disagreeing.
@@ -504,11 +504,12 @@ updating the installed plugins.
 - Brian named the implementers: "I'd like you to use the external agents and supervise
   sol to do the work please." Resolver: `sed -n '1697p' "$LOG"`, the queued-command record
   of 2026-12-11T10:13:37Z.
-- A Sol worker does not commit. The coordinating session inspects each return and makes
+- A Codex worker does not commit. The coordinating session inspects each return and makes
   the checkpoint commits on the task branch.
 - Model and effort are checked when each worker is dispatched, and recorded in the
   worklog together with the harness version.
-- No Fable or Astra worker runs unless Brian names its model and effort.
+- No Fable worker, and no Astra worker at an effort other than `medium`, runs unless Brian
+  names its model and effort.
 - Checkers read the diff and the implementer's recorded results. Each runs only the
   narrowest check that could falsify a claim it doubts, and edits nothing. Findings go back
   to the writer of the diff.

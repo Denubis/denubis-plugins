@@ -13,6 +13,8 @@ scripts, the token estimator and the lint set-up. The supervision package has it
     complexipy, and vulture -- which are necessary but not sufficient."
     (`ccchat:v1:claude:360d1dac-28fc-42b8-9d48-db649f5eaecf:uuid:1442db49-1598-44f3-ad6b-271227d6ad32`)
 - **Working root.** `/home/brian/people/Brian/brian-ed3d-plugins`. Work merges to `main`.
+- **Approved.** Brian, 2026-12-22, for this plan and the refreshed supervision outcome 4: "yes"
+  (`ccchat:v1:claude:360d1dac-28fc-42b8-9d48-db649f5eaecf:uuid:6b1d996f-39a7-4daa-86fd-7ef3f678ad53`).
 - **Measured at** `4b34a7c4`, 2026-12-22. Every line number below is the same at `46000860`,
   the `main` this plan starts from.
 - **Records.** Pending work is in [todo.md](todo.md), finished work and evidence in

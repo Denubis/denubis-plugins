@@ -1699,3 +1699,10 @@ source line that was read, and what it showed.
   three of three live runs with an Antigravity supervisor and a Codex worker.
 - Known gap: requests for extra network or wider sandbox access still go to the human, and
   the stored event does not record that a request was one, so its frequency is unknown.
+
+## 2026-12-22: refreshed outcome 4 checked and approved
+
+- Review and approval are recorded in the
+  [worklog of the plan outside supervision](../2026-12-22-refactor-outside-supervision/worklog.md).
+  Approval lifted the mandate-validation stop and accepted piece 7's grant table and piece 1's
+  lint-rule entries.
