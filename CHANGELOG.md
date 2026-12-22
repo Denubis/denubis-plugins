@@ -1,5 +1,57 @@
 # Changelog
 
+## [denubis-basic-agents] 3.1.0
+
+One skill owns how to brief a delegated worker, whichever harness runs it.
+
+**New:**
+- `briefing-a-worker` says what a brief contains, gives each worker one workspace, one scratch directory and an explicit commit authority, rules out Claude Code's own agent worktrees (`2026-12-22-bbs-no-claude-made-agent-worktrees`), sends a worker's questions to the project's open-questions file, and has the lead check the result and those questions before closing the worker. It has Codex metadata in `agents/openai.yaml`.
+
+**Changed:**
+- `using-generic-agents` points to it for the brief, and its description is shorter to make room in the shared description budget.
+- The `general-purpose` and `deep-judgment` agents may commit locally on the branch of their own worktree. In a shared checkout they leave changes uncommitted unless the human or an approved plan grants commits.
+
+**Tests:** three skill-evaluation cases under `tests/skill-evals/basic-agents/`, one run each before and after the change, and one control run after it, with Claude Code 2.1.354 on Opus 5.6. The "after" runs loaded the skill together with the commit, planning and supervision changes released beside it, so they show the effect of the set.
+- `two-fixes-at-once`: before, both briefs lacked a scratch directory and the case failed on that alone; after, every criterion was met, and each worker committed its fix on its own branch.
+- `citation-repair`: met every criterion before and after.
+- `misleading-theory`: reached the right diagnosis before and after, and failed both times because the lead's own test run overflowed into session storage.
+- The control for `two-fixes-at-once` created no worktree and changed no file.
+
+**Not verified:** the failures that prompted the skill (runtime worktrees, two writers in one checkout) did not appear in the earlier version either, so these runs do not show that it prevents them. They ran without `denubis-hook-agent-worktrees`, and before the skill's bullet on Claude Code's worktrees dropped its exception and its rule on a worker's questions was added. No Codex or Antigravity session was run.
+
+**Decision record:** `2026-12-22-bbs-agents-commit-in-own-worktrees`.
+
+## [denubis-git-commit] 1.7.0
+
+**Changed:**
+- `commit` recognises a third authority: an agent given its own worktree and branch may make local, unpushed commits there without a commit request or a plan. Outside a plan, the agent cleans up and squashes that work before the branch merges; under one, `executing-an-implementation-plan` owns both steps (`2026-12-22-bbs-agents-commit-in-own-worktrees`).
+
+**Tests:** `tests/test_skill_descriptions.py`, `tests/test_skill_reference_integrity.py` and `tests/test_marketplace_sync.py` under `uv run --frozen --all-packages pytest`, plus `claude plugin validate . --strict`.
+
+## [denubis-plan-and-execute] 4.5.0
+
+**New:**
+- `exec-refactoring-rubric` owns the clean-up for planned work and for work an agent commits in its own worktree: run and read the project's lint and format, type, test, complexity and dead-code checks; judge the change, removing redundant code and making the refactors it warrants; correct stale documentation; and report the result (`2026-12-22-bbs-agents-commit-in-own-worktrees`).
+- `executing-an-implementation-plan` cleans up the assembled change before the final checks, independent review and UAT, and does the same for a later fix that changes code materially. The clean-up's commits fold into their outcomes after accepted UAT.
+- `finishing-a-development-branch` has work done outside a plan cleaned up, then squashed, and treats a missing clean-up as unfinished work. Its description covers preparing a branch as well as delivering one.
+
+**Changed:**
+- The `task-implementor` and `task-bug-fixer` agents may commit locally on the branch of their own worktree, and leave changes in a shared checkout uncommitted unless the human or an approved plan grants commits.
+- `controlled-dependency-upgrade` leaves commit authority to `denubis-git-commit:commit`.
+- `impl-plan-write` and `executing-an-implementation-plan` point to `denubis-basic-agents:briefing-a-worker` for the brief and the rule against a runtime's own agent worktrees. A plan can no longer record a reason to use one (`2026-12-22-bbs-no-claude-made-agent-worktrees`). `using-git-worktrees` has a shorter description.
+
+**Tests:** `tests/test_skill_descriptions.py`, `tests/test_skill_reference_integrity.py` and `tests/test_marketplace_sync.py` under `uv run --frozen --all-packages pytest`, plus `claude plugin validate . --strict`.
+
+**Not verified:** no session has yet run the clean-up under a plan. The case `checkpoint-uat` now checks for it and has not been rerun.
+
+## [denubis-external-agents] 0.28.1
+
+**Changed:**
+- `supervising-codex` points to `denubis-basic-agents:briefing-a-worker` for the dispatch prompt, keeping the `todo`, `worklog` and refactor items that only it needs. Its description is shorter.
+- A supervised worker commits where `denubis-git-commit:commit` gives an agent that authority or the human grants it.
+
+**Tests:** `tests/test_skill_descriptions.py`, `tests/test_skill_reference_integrity.py` and `tests/test_marketplace_sync.py` under `uv run --frozen --all-packages pytest`, plus `claude plugin validate . --strict`.
+
 ## [denubis-hook-compact-nag] 0.2.0
 
 The handover note comes before Claude Code compacts a session again, and asks for more (ADR 2026-12-22-bbs-compact-nag-follows-the-real-compaction-point). It was timed at 40% of the model's window, 400,000 tokens of 1,000,000. Since 11 December Claude Code has compacted these sessions by itself at about 367,000, so no session was noted and nearly every compaction ran without a handover.

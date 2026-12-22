@@ -57,9 +57,10 @@ files, and the plan's execution layout says how the work divides. Concurrent imp
 work in worktrees created from the task branch; each piece is checked by an agent that
 did not write it before it joins, and its worktree is removed once the join's combined
 checks pass. Behavior changes use the project-native red-green-refactor cycle; operational work
-uses a real consumer or positive probe. Mechanical gates, documentation reconciliation,
-complete diff/status inspection, and verification by a second fresh worker, never the
-proposer, precede human UAT.
+uses a real consumer or positive probe. Once the outcomes are assembled, the whole change is
+cleaned up as `exec-refactoring-rubric` sets out. Mechanical gates, documentation
+reconciliation, complete diff/status inspection, and verification by a second fresh worker,
+never the proposer, then precede human UAT.
 
 Executing an approved plan authorises, without routine prompts, private checkpoint commits
 on its isolated task branch and agent branches, the joins, and the commits and squashes
@@ -88,6 +89,9 @@ and working root rather than copying their contents.
 - restate-our-assumptions: test a scoped assumption.
 - make-pr: verify, push, create, and read back one pull request.
 - merge-to-main: perform and verify one local integration.
+- exec-refactoring-rubric: clean up finished work, or judge one refactor.
+- finishing-a-development-branch: clean up and squash work an agent committed in its own
+  worktree outside a plan, then deliver a finished branch by the selected route.
 - exec-session-naming: optional tmux-window naming.
 
 An approved plan's cleanup step covers removing the agent worktrees it creates and safely

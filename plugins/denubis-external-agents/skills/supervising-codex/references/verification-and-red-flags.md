@@ -40,11 +40,10 @@ reality to settle. Procedural rules against false absences:
 - **Search the code's vocabulary, not your own.** Prefer the tool's own interface
   (`--help`, runtime inspection) over brittle regexes over source.
 - **When a check contradicts a plain reading, suspect the check first.**
-- **Label staged findings by provenance.** Human rulings and frozen evidence are
-  do-not-contradict. Anything the supervisor derived is **supervisor-asserted, verify
-  before relying**, naming the exact command that produced it.
-- **Human rulings are quoted with the question they answered.** Stage both, marking which
-  words are the human's.
+- **Label staged findings by provenance.** Mark rulings and sources as
+  `denubis-basic-agents:briefing-a-worker` describes. Frozen evidence, like a ruling, is
+  do-not-contradict. For anything the supervisor derived, name the exact command that
+  produced it.
 
 ## Evidence freezing
 

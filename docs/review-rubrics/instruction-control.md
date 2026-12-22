@@ -84,12 +84,15 @@ not return an approval token or a general verdict.
 
 ## Agents and analysis tools
 
-- Mutating workers stay within the supplied task, preserve unrelated changes, and do not
-  commit, push, publish, deploy, or destructively restore the workspace.
+- Mutating workers stay within the supplied task, preserve unrelated changes, and commit
+  only locally: on the branch of their own worktree, or in a shared checkout where the human
+  or an approved plan grants it. They do not push, merge, publish, deploy, or destructively
+  restore the workspace.
 - Reviewers are read-only. Their findings cite current sources and carry the proof that
   each flaw exists now; no status file or token binds later work.
 - Refactoring, architecture, and assumption tools operate only on a named question with a
-  consumer. Metrics, smell names, frameworks, and self-critique do not authorise work.
+  consumer, except the clean-up that finished work goes through before it merges to main.
+  Metrics, smell names, frameworks, and self-critique do not authorise work.
 - Model guidance names only the current roster and current operational differences.
   Volatile vendor claims cite a primary vendor page and verification date; operator
   routing rules point to the exact human record and resolver. Superseded tiers and

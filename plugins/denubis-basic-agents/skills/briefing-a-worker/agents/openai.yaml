@@ -1,0 +1,7 @@
+interface:
+  display_name: "Worker Briefing"
+  short_description: "Write a worker's brief and assign its workspace"
+  default_prompt: "Use $briefing-a-worker to brief the agent you are about to dispatch."
+
+policy:
+  allow_implicit_invocation: true

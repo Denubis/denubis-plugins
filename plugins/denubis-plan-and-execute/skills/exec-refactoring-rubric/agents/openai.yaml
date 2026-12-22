@@ -1,7 +1,7 @@
 interface:
   display_name: "Refactoring Rubric"
-  short_description: "Bound a behavior-preserving refactor by evidence"
-  default_prompt: "Use $exec-refactoring-rubric to decide whether and how this refactor is justified."
+  short_description: "Clean up finished work and bound its refactors"
+  default_prompt: "Use $exec-refactoring-rubric to clean up this finished work, or to decide whether a refactor is justified."
 
 policy:
   allow_implicit_invocation: true

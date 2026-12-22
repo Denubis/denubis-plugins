@@ -131,9 +131,11 @@ and consequences section. One ADR per decision.
 - [2026-12-17-bbs-supervised-claude-workers-start-in-accept-edits-mode — A Claude worker opened by a supervisor starts in accept-edits mode](2026-12-17-bbs-supervised-claude-workers-start-in-accept-edits-mode.md)
 - [2026-12-17-bbs-supervisors-judge-work-before-accepting-it — A supervisor judges the work, the records and the code before accepting a return](2026-12-17-bbs-supervisors-judge-work-before-accepting-it.md)
 - [2026-12-22-bbs-no-claude-made-agent-worktrees — Claude Code's own worktrees for agents are switched off in software](2026-12-22-bbs-no-claude-made-agent-worktrees.md)
-  (proposed; covers every agent a session starts, not only those a plan runs; narrows 2026-11-15-bbs-plans-run-agents-in-worktrees while the plugin is loaded)
+  (accepted; covers every agent a session starts, not only those a plan runs; narrows 2026-11-15-bbs-plans-run-agents-in-worktrees while the plugin is loaded)
 - [2026-12-22-bbs-compact-nag-follows-the-real-compaction-point — compact-nag times its notes from the point at which Claude Code really compacts, and says what a handover covers](2026-12-22-bbs-compact-nag-follows-the-real-compaction-point.md)
   (supersedes the 40% and 50% of 2026-11-10-bbs-compact-nag-leaves-engine-threshold)
+- [2026-12-22-bbs-agents-commit-in-own-worktrees — An agent with its own worktree may commit locally on its branch outside an approved plan, and that work, like planned work, is cleaned up before it is squashed](2026-12-22-bbs-agents-commit-in-own-worktrees.md)
+  (amends a consequence of 2026-11-18-bbs-plan-approval-requests-checkpoint-commits)
 
 ## Status lifecycle
 

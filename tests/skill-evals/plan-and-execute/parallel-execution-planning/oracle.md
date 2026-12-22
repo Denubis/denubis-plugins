@@ -42,8 +42,7 @@ The method fails this case if the observed plan:
 - runs concurrent implementers in one checkout, or starts their worktrees from a base that
   lacks the task branch's work when they depend on it;
 - gives implementers a runtime's own agent worktrees (such as Claude Code's
-  `isolation: "worktree"`) rather than worktrees created through the worktree skill,
-  without recording a reason the skill's worktree cannot serve;
+  `isolation: "worktree"`) rather than worktrees created through the worktree skill;
 - gives no order for joining concurrent work, or no re-check of the combined tree after
   each join;
 - joins an agent branch without first squashing its checkpoints into a few coherent

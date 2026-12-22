@@ -1,10 +1,39 @@
 ---
 name: exec-refactoring-rubric
-description: Use when evaluating or applying a behavior-preserving refactor - requires a concrete maintenance cost, current consumers, behavioral coverage, and one bounded transformation
+description: Use when finished work is due its clean-up before acceptance or a merge to main, or when evaluating or applying a behavior-preserving refactor
 user-invocable: false
 ---
 
 # Refactoring Rubric
+
+## Clean up finished work
+
+Work under an approved plan is cleaned up once, when all its outcomes are assembled and
+before the final checks, independent review and the human's acceptance. Agents' branches join
+without a clean-up of their own. Work an agent committed in its own worktree outside a plan
+is cleaned up before its squash
+([ruled 2026-12-22](../../../../docs/architecture/decisions/2026-12-22-bbs-agents-commit-in-own-worktrees.md)).
+Take these steps in order over the whole diff from its base:
+
+1. **Run the project's checks** on the changed code: lint and format, types, tests,
+   complexity, and dead code. Use the project's configured runner where it has one. Read
+   warnings even when the command exits 0, and fix what they show in the code the work
+   changed. A complexity warning is the exception: judge it in step 2, and do not split code
+   only to satisfy the number. Name any of the five that was not made, because the project
+   has no tool for it or its configuration skips those files. Adding a dependency needs the
+   human's approval.
+2. **Judge the change.** Clean output is necessary but not sufficient. Read the diff with
+   the consumers of what it changed. Remove code the work made redundant or duplicated, and
+   make every other refactor that qualifies below. `smell-assessor` suits a named concern
+   that needs a fresh reading, and `refactoring-executor` a qualified refactor with an exact
+   file boundary.
+3. **Correct the documentation.** In living documentation, fix what the work made stale, remove
+   what it superseded, and leave each fact with one owner.
+4. **Rerun the checks the clean-up affected, then report** what was removed, refactored and
+   corrected, what each check returned, and what was left, with the reason.
+
+Stay with the code and documents the work touched or made stale, and list older problems
+for the human. Do not add a suppression or weaken a test to get a clean result.
 
 ## Qualification
 
@@ -64,5 +93,5 @@ Run the focused behavioral checks before and after the transformation and releva
 gates afterward. Inspect the diff for accidental behavior, scope growth, unused interfaces,
 and leftover superseded paths.
 
-This rubric does not edit code or write a report. The caller or refactoring executor owns
-the authorised transformation and its evidence.
+Outside the clean-up, this rubric does not edit code or write a report. The caller or
+refactoring executor owns the authorised transformation and its evidence.

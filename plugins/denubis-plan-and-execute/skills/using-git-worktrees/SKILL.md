@@ -1,6 +1,6 @@
 ---
 name: using-git-worktrees
-description: Use when the human requests isolation or concurrent agents, overlapping changes, or unrelated dirty state require a separate worktree - selects, creates, and verifies the exact checkout
+description: Use when the human requests isolation or concurrent agents, overlapping changes, or unrelated dirty state require a separate worktree
 user-invocable: true
 argument-hint: "[task, branch, or exact worktree path]"
 ---

@@ -1,6 +1,6 @@
 ---
 name: commit
-description: Use when the human asks to commit, or an approved execution lifecycle authorises a private checkpoint - stages owned changes and records coherent outcomes without publishing
+description: Use when the human asks to commit, or an approved plan or task worktree authorises a private checkpoint - stages owned changes and records coherent outcomes without publishing
 user-invocable: true
 ---
 
@@ -10,9 +10,15 @@ user-invocable: true
 
 An explicit commit request authorises local commits for the named work. Executing an
 approved implementation plan authorises private checkpoint commits on its isolated task branch
-without routine prompts when that plan's lifecycle says so. Neither route authorises
-pushing, publishing, deploying, force-rewriting published history, or committing unrelated
-work.
+without routine prompts when that plan's lifecycle says so. An agent given its own
+worktree and branch may make local, unpushed commits on that branch without either
+([ruled 2026-12-22](../../../../docs/architecture/decisions/2026-12-22-bbs-agents-commit-in-own-worktrees.md)).
+Outside a plan, the agent cleans up and squashes that work before the branch merges, as
+`denubis-plan-and-execute:finishing-a-development-branch` sets out. Under a plan,
+`denubis-plan-and-execute:executing-an-implementation-plan` owns both steps. An agent sharing
+a checkout leaves its changes uncommitted unless the human's request or an approved plan
+covers them. No route authorises pushing, publishing, deploying, force-rewriting published
+history, or committing unrelated work.
 
 Before the first project edit, a session on the default branch must warn the human and
 obtain assent to work there; concurrent agents, overlapping files, or unrelated dirty

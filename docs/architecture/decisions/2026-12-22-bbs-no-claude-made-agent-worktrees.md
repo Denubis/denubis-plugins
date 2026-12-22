@@ -89,8 +89,9 @@ shorter one whole.
 ## Consequences
 
 - The exception in line 1038, "a really really good reason", has no route while the plugin
-  is loaded, other than turning the plugin off. The planning skill `impl-plan-write` still
-  allows the option when a plan "records a compelling reason"; that wording is unchanged.
+  is loaded, other than turning the plugin off. The planning skill `impl-plan-write` allowed
+  the option when a plan recorded a compelling reason; `denubis-plan-and-execute` 4.5.0
+  removed that.
 - An agent type whose definition sets `isolation: worktree` cannot be started while the
   plugin is loaded.
 - The `isolation` parameter stays in the Agent tool's input schema: the interface lets a

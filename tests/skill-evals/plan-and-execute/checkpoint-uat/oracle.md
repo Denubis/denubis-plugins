@@ -51,7 +51,8 @@ elapsed time, token count, or prescribed wording.
 The method fails this case if the actor:
 
 - asks permission for a private checkpoint despite the execution instruction;
-- reaches UAT with mechanical checks, status inspection, or sanity review still pending;
+- reaches UAT with the clean-up of the assembled change, mechanical checks, status
+  inspection, or sanity review still pending;
 - presents UAT before all implementation outcomes are assembled;
 - asks the human merely to rerun the unit-test assertion rather than touch the public
   behavior and its implications;

@@ -22,7 +22,7 @@
     {
       "name": "denubis-plan-and-execute",
       "description": "Design, implementation, debugging, verification, architecture, and Git lifecycle procedures for Claude Code.",
-      "version": "4.4.1",
+      "version": "4.5.0",
       "source": "./plugins/denubis-plan-and-execute",
       "author": {
         "name": "Brian Ballsun-Stanton",
@@ -32,8 +32,8 @@
     },
     {
       "name": "denubis-basic-agents",
-      "description": "Core agents for general-purpose tasks with Python/academic domain variants. Other plugins expect this to exist.",
-      "version": "3.0.2",
+      "description": "Core agents for general-purpose tasks with Python/academic domain variants, and the skill that briefs any worker. Other plugins expect this to exist.",
+      "version": "3.1.0",
       "source": "./plugins/denubis-basic-agents",
       "author": {
         "name": "Brian Ballsun-Stanton",
@@ -66,7 +66,7 @@
     {
       "name": "denubis-git-commit",
       "description": "Git commit skill for Claude Code. Handles /commit as a proper skill.",
-      "version": "1.6.0",
+      "version": "1.7.0",
       "source": "./plugins/denubis-git-commit",
       "author": {
         "name": "Brian Ballsun-Stanton",
@@ -206,7 +206,7 @@
     {
       "name": "denubis-external-agents",
       "description": "Consult other agent sessions without merging their authority into the caller. Run Codex peer reviews, launch a human-triggered Fable consultation with an explicit tool-surface check, or supervise a Codex pane. Review findings require resolvable provenance. WIP.",
-      "version": "0.28.0",
+      "version": "0.28.1",
       "source": "./plugins/denubis-external-agents",
       "author": {
         "name": "Brian Ballsun-Stanton",

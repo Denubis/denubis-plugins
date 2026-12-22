@@ -1,10 +1,22 @@
 ---
 name: finishing-a-development-branch
-description: Use after accepted UAT when normalized branch work must be integrated, published through the selected route, verified, and cleaned without exposing private checkpoint refs
+description: Use when finished branch work must be prepared, integrated, published through the selected route, verified, and cleaned without exposing private checkpoint refs
 user-invocable: false
 ---
 
 # Finish a Development Branch
+
+## Prepare work done outside a plan
+
+An agent that committed in its own worktree outside a plan, as `denubis-git-commit:commit`
+allows, does these in order before that branch merges (ruled 2026-12-22):
+
+1. **Clean up** the branch as `denubis-plan-and-execute:exec-refactoring-rubric` sets out.
+2. **Squash.** Record the tree, fold the working commits into a few coherent ones, and
+   confirm that the tree is unchanged. Leave inherited and published commits as they are.
+
+Then rerun the checks the work needs and report the branch as ready, with the clean-up's
+report. The merge waits for the human.
 
 ## Establish readiness
 
@@ -14,15 +26,16 @@ Inspect rather than infer:
 - staged, unstaged, and untracked files, separated from pre-existing work;
 - commits and aggregate diff relative to the intended base;
 - fresh required test, build, lint, type, and operational evidence;
+- the clean-up's report, for work under a plan or in an agent's own worktree;
 - explicit human observations for every required finished-work UAT entry;
 - the accepted tree identifier before normalization and proof that the normalized private
   series produces that exact tree; and
 - any blocker or unresolved design, architecture, or documentation inconsistency.
 
-If UAT, normalization, exact-tree comparison, or affected verification is missing, return
-to execution. Do not call a branch complete because a task label, reviewer, commit, or
-implementation report says so. If the branch was published, do not rewrite it to satisfy
-the private-history lifecycle.
+If the clean-up, UAT, normalization, exact-tree comparison, or affected verification is
+missing, return to execution, or to the steps above for work outside a plan. Do not call a
+branch complete because a task label, reviewer, commit, or implementation report says so.
+If the branch was published, do not rewrite it to satisfy the private-history lifecycle.
 
 ## Resolve the delivery request
 

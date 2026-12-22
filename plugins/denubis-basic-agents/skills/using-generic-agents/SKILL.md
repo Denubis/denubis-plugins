@@ -1,10 +1,12 @@
 ---
 name: using-generic-agents
-description: Use when selecting delegated roles or translating Opus and Sonnet subagent requests across providers
+description: Use when choosing a delegated agent's role, model, or effort
 ---
 
 The operator's direction supersedes these defaults. If the operator specifies an available
 agent, use it.
+
+Write the brief with `denubis-basic-agents:briefing-a-worker`.
 
 ## Agent Types
 

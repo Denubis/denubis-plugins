@@ -1,6 +1,6 @@
 ---
 name: supervising-codex
-description: Use when supervising Codex, Claude Code, or Antigravity workers in a joined tmux pane - dispatch, monitor, approve, review-pass, and verify
+description: Use when supervising Codex, Claude Code, or Antigravity workers in a joined tmux pane
 user-invocable: true
 ---
 
@@ -12,7 +12,7 @@ Three roles, never merged. **The supervised worker** (Codex, Claude Code, or Ant
 `agy`) drafts or inspects in a joined side-by-side (`-h`) tmux pane. **The host agent
 supervises**: stages context, writes bounded prompts, inspects returns, and verifies
 outputs against the repository. **The human rules**: adjudicates decisions, grants
-approval mandates, and owns every commit.
+approval mandates, and owns every push and every merge into main.
 
 Any of the three harnesses (`claude`, `codex`, `agy`) may act as supervisor or supervisee
 over the same `supervision-daemon` Unix-socket hub (`/tmp/denubis-supervision-<uid>/hub.sock`,
@@ -38,8 +38,8 @@ claim for the worker to doubt and for reality to settle. See
 
 Route substantive multi-file edits, edit batches, and revision passes through a worker so
 the supervising model's budget stays protected. A worker never edits its own prompt in
-`codex-prompts/` or the findings/plan documents that judge its work, and never commits
-unless the human explicitly authorises it.
+`codex-prompts/` or the findings/plan documents that judge its work. It commits only where
+`denubis-git-commit:commit` gives an agent that authority or the human grants it.
 
 ## What the consuming project must provide
 
@@ -249,13 +249,8 @@ Documents are the supervisor's job, and they change when the facts change, not a
   says otherwise. Search for the old rule, and replace it where it stands.
 
 1. **Dispatch** (`send`) with one bounded task, explicit mandate, and acceptance checks.
-   Name the goal it serves, the plan and decision records that bind it, the `todo` and
-   `worklog` to maintain, and any refactor that belongs to the task. State every
-   exclusion by concrete target or action (for example a specific port, file, or write
-   action) rather than blanket bans ("no server calls", "no databases", "no git") that
-   collide with read-only local tools the brief asks for, and instruct the worker to
-   stop and report any tool-versus-constraint contradiction instead of improvising a
-   fallback.
+   Write the prompt with `denubis-basic-agents:briefing-a-worker`, then add the `todo` and
+   `worklog` to maintain and any refactor that belongs to the task.
 2. **End your turn and let the wake come to you.** Once the worker has its task and you
    have no work of your own, stop. `sleep`, `tail` and `workers` in a loop hold the wake
    back: it waits for your command to finish while the worker waits for you. Idle

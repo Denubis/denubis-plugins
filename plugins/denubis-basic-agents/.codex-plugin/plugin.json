@@ -1,7 +1,7 @@
 {
   "name": "denubis-basic-agents",
-  "version": "3.0.2",
-  "description": "Choose functional roles for general-purpose and domain-specific delegated work.",
+  "version": "3.1.0",
+  "description": "Choose functional roles for delegated work and brief the workers that do it.",
   "author": {
     "name": "Brian Ballsun-Stanton",
     "url": "https://github.com/denubis"

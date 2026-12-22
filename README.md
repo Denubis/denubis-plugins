@@ -32,7 +32,7 @@ behaviour are described by each plugin's own README, where it has one.
 |---|---|
 | `denubis-plan-and-execute` | Design through implementation, verification, UAT, and Git lifecycle ([README](plugins/denubis-plan-and-execute/README.md)) |
 | `denubis-00-getting-started` | Package-install safety policy and onboarding |
-| `denubis-basic-agents` | Provider-native delegation by functional role |
+| `denubis-basic-agents` | Provider-native delegation by functional role, and the brief every worker gets |
 | `denubis-research-agents` | Codebase, internet, combined, remote-code, and academic research routing |
 | `denubis-extending-agents` | Plugin, agent, skill, directive, and project-context maintenance |
 | `denubis-academic` | Academic revision, manuscript review, and Zotero-backed source work ([README](plugins/denubis-academic/README.md)) |

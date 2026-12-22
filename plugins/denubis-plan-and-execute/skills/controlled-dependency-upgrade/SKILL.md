@@ -60,5 +60,5 @@ based on dependency relationships and risk, not on creating a sequence of commit
 Report each old and new version, authoritative sources consulted, manifest and lockfile
 changes, compatibility edits, and exact gate results. Identify upgrades deferred and why.
 
-Do not commit, push, or publish. A dependency-upgrade request authorises the scoped source
-and lock changes, not release or Git-history actions.
+Do not push or publish. A dependency-upgrade request authorises the scoped source and lock
+changes, not release actions; `denubis-git-commit:commit` says when they may be committed.

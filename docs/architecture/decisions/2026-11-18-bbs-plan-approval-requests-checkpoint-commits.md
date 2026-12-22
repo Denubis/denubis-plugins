@@ -2,7 +2,9 @@
 
 **Status:** Accepted (2026-11-18). Records a human ruling. Applied the same day to the
 global instruction files `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md` (line 119 of
-each), which this repository does not track. No plugin text changed.
+each), which this repository does not track. No plugin text changed. The consequence below
+about commits outside a plan is amended 2026-12-22 by
+[2026-12-22-bbs-agents-commit-in-own-worktrees](2026-12-22-bbs-agents-commit-in-own-worktrees.md).
 
 ## Authority evidence
 
@@ -62,7 +64,8 @@ the assistant's reconciliation of the two rulings, not a separate human answer.
   say-so to safe-delete each once merged (line 1327 of that session) still holds; this
   ruling did not address branch deletion.
 
-- A commit outside an approved plan's execution still needs a direct request.
+- A commit outside an approved plan's execution still needs a direct request, except on the
+  branch of an agent's own worktree (amended 2026-12-22).
 - Pushing, merging into the main branch and deleting a branch are unchanged by this
   ruling.
 - The edited global files are local to this machine until the settings sync is pushed.

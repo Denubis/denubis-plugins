@@ -146,11 +146,9 @@ task checkout and nothing more.
   `denubis-plan-and-execute:using-git-worktrees`. It runs the documented setup's install
   steps and only the narrowest check that shows its environment works, relying on the
   task branch's recorded baseline for that same tree rather than rerunning the expensive
-  suite. Do not use a runtime's own agent worktrees, such as Claude Code's
-  `isolation: "worktree"`, unless the plan records a compelling reason the skill's
-  worktree cannot serve; that one starts from the remote default branch unless
-  `worktree.baseRef` is `"head"`, not from the task branch. An agent-team teammate shares
-  the lead's checkout, so it never writes alongside another implementer.
+  suite. `denubis-basic-agents:briefing-a-worker` owns the brief and the rule against a
+  runtime's own agent worktrees, which a plan cannot waive
+  ([decided 2026-12-22](../../../../docs/architecture/decisions/2026-12-22-bbs-no-claude-made-agent-worktrees.md)).
 - **Checking.** Each implemented piece has a named checker that did not write it and does
   not share its context. The checker reads the piece's diff and the implementer's recorded
   check results, runs only the narrowest check that could falsify a claim it doubts, and

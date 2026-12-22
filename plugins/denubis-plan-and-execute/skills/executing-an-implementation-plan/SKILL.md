@@ -24,8 +24,8 @@ This skill is self-contained for ordinary plan execution. Scale investigation, t
 specialist guidance, verification, and communication to the change's actual uncertainty
 and consequence. Do not load general coding, testing, language, verification, project
 memory, or UAT skills merely because their topic overlaps this workflow. Load another
-procedure only when the plan or project explicitly requires it, or when a concrete
-unresolved condition makes its additional method necessary.
+procedure only when this workflow names it, the plan or project explicitly requires it, or
+a concrete unresolved condition makes its additional method necessary.
 
 Use the plan directory's owners directly. `plan.md` or `index.md` holds stable outcomes;
 `todo.md` holds only pending, in-progress, or blocked work; `worklog.md` holds completed
@@ -65,10 +65,9 @@ Choose the workspace before mutation:
 
 Create the task worktree through `denubis-plan-and-execute:using-git-worktrees` only when
 the rubric selects isolation and no suitable task-owned worktree exists; the agent
-worktrees the layout names are created through it unless the plan records why not
-(below). Record the intended
-integration branch before checkpointing. If the base, ownership, or isolation cannot be
-resolved safely, ask one pointed question before mutation.
+worktrees the layout names are created through it unless the plan records why not.
+Record the intended integration branch before checkpointing. If the base, ownership, or
+isolation cannot be resolved safely, ask one pointed question before mutation.
 
 “Execute this approved plan” authorises, without further prompts, local private checkpoint
 commits on the isolated task branch and in the agent worktrees the plan names, the joins
@@ -95,12 +94,11 @@ Follow the plan's execution layout:
 
 - Start together the work the layout lets run at the same time. Create each concurrent
   implementer's worktree and branch from the task branch's current tip through
-  `denubis-plan-and-execute:using-git-worktrees`, not with a runtime's own agent
-  worktrees unless the plan records why, and give the implementer its outcome, its
-  worktree path, the files it owns, and the checks it runs. The new worktree runs the
-  setup's install steps and only the narrowest check that shows its environment works; it
-  relies on the task branch's recorded baseline for that same tree rather than rerunning
-  the expensive suite.
+  `denubis-plan-and-execute:using-git-worktrees`. Brief the implementer with
+  `denubis-basic-agents:briefing-a-worker`, naming its outcome, the files it owns, and the
+  checks it runs. The new worktree runs the setup's install steps and only the narrowest
+  check that shows its environment works; it relies on the task branch's recorded baseline
+  for that same tree rather than rerunning the expensive suite.
 - Send each finished piece to its named checker before it joins. Return the checker's
   demonstrated findings to the implementer.
 - Join verified branches into the task branch one at a time in the layout's order, without
@@ -159,9 +157,17 @@ fixes for the same condition, restore changes owned by this execution to the las
 state using a recoverable method, record the commands and observations, and ask before a
 new approach. Stop sooner if the recovery path or unrelated data is threatened.
 
+## Clean up the assembled change
+
+Once all outcomes are assembled on the task branch, clean up the whole change as
+`denubis-plan-and-execute:exec-refactoring-rubric` sets out, and record its report in
+`worklog.md`. The checks, review and UAT below then all see the code that will merge. A
+later fix that changes code materially, including one after failed UAT, is cleaned up the
+same way before its checks are repeated.
+
 ## Verify the complete implementation
 
-Do not present UAT after an intermediate outcome. Once all outcomes are assembled:
+Do not present UAT after an intermediate outcome. Once the assembled change is cleaned up:
 
 1. Run every focused and cross-outcome check in the plan, followed by the project's
    ordinary whole-repository gates appropriate to the change.
@@ -217,7 +223,7 @@ implication, not accepting an integration target or a checkpoint series.
 
 Keep the task branch to a few coherent commits without asking the human (ruled
 2026-11-15): squash agents' checkpoints as their branches join (above), before the
-combined checks, and after accepted UAT fold any fix rounds it caused. Before rewriting,
+combined checks, and after accepted UAT fold the clean-up and any fix rounds. Before rewriting,
 record the current tree identifier and private series. Fold superseded checkpoints, fix
 rounds, and review-response commits into the coherent outcome they serve. Keep a
 checkpoint only if it matured into an independently understandable and reversible
