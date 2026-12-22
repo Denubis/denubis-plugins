@@ -10,23 +10,23 @@ It now uses the stock envelope directly; BBT is reached only for the export
 that carries the attachment path.
 
 The network boundary is mocked; the live path is verified by running ingest.py
-against a real DOI.
+against a real DOI. The last section runs main() against a stand-in Zotero with the
+renderer replaced: output, exit code, what is sent.
 """
 
 from __future__ import annotations
 
 import importlib.util
+import io
 import sys
+from contextlib import nullcontext
 from pathlib import Path
 
-_INGEST = (
-    Path(__file__).resolve().parent.parent
-    / "plugins"
-    / "denubis-academic"
-    / "skills"
-    / "using-bibliography"
-    / "ingest.py"
-)
+import httpx
+import pytest
+from zotero_stand_in import BBT_PATH, SKILL_DIR, StandInZotero, run_main
+
+_INGEST = SKILL_DIR / "ingest.py"
 
 
 def _load_ingest():
@@ -208,3 +208,219 @@ def test_resolve_pdf_exports_the_envelope_copy_by_library_name(monkeypatch):
 
     assert pdf == Path("/papers/collins.pdf")
     assert calls == [("item.export", [[_CITEKEY], "Better BibLaTeX", 7])]
+
+
+# --- main() against a stand-in Zotero ---------------------------------------
+
+LIBRARY = "2026-ailoc-stage1"
+ITEMS = "/api/users/0/items"
+FOUND = f"\n=== {_DOI} ===\n  cite key: {_CITEKEY}\n  library:  {LIBRARY}\n"
+
+
+class _World:
+    """A config file, a stand-in Zotero holding one paper, and a fake renderer."""
+
+    def __init__(self, tmp_path, monkeypatch):
+        self.pdf = tmp_path / "collins.pdf"
+        self.pdf.write_bytes(b"%PDF")
+        self.out = tmp_path / "papers" / _CITEKEY
+        self.config = tmp_path / "config.toml"
+        self.config.write_text(f'zettelkasten_root = "{tmp_path}"\n')
+        monkeypatch.setattr(ingest, "CONFIG_PATH", self.config)
+        self.zotero = StandInZotero.install(monkeypatch)
+        self.zotero.answer("GET", "/api/users/0/groups", [])
+        self.zotero.answer("GET", ITEMS, [_envelope("K", _CITEKEY, LIBRARY)])
+        self.export(f"file = {{PDF:{self.pdf}:application/pdf}}")
+        self.renders = []
+        self.meta: dict | Exception = {
+            "page_count": 12,
+            "renderer": "docling",
+            "ocr": True,
+            "extraction": "ocr",
+            "limitations": ["2 pages without text"],
+        }
+        monkeypatch.setattr(ingest, "render_attachment", self._render)
+
+    def export(self, field):
+        self.zotero.answer_rpc(
+            {
+                "user.groups": [{"id": 7, "name": LIBRARY}],
+                "item.export": [f"@incollection{{k,\n  {field}\n}}"],
+            }
+        )
+
+    def _render(self, pdf, out_dir, **options):
+        self.renders.append((pdf, out_dir, options))
+        if isinstance(self.meta, Exception):
+            raise self.meta
+        return self.meta
+
+
+@pytest.fixture
+def world(tmp_path, monkeypatch):
+    return _World(tmp_path, monkeypatch)
+
+
+def _summary(rendered, cached, failed):
+    return f"\n=== summary: {rendered} rendered, {cached} cached, {failed} failed ===\n"
+
+
+def test_main_renders_a_paper(world, monkeypatch, capsys):
+    assert run_main(monkeypatch, ingest, _DOI) == 0
+    assert capsys.readouterr() == (
+        f"{FOUND}"
+        f"  rendered 12 pages via docling +OCR (ocr) → {world.out}\n"
+        "  limitation: 2 pages without text\n" + _summary(1, 0, 0),
+        "",
+    )
+    options = {"allow_mocr": False, "mocr_session": None, "force_ocr": False}
+    assert world.renders == [(world.pdf, world.out, options)]
+    assert world.zotero.requests() == [
+        ("GET", "/connector/ping", 3),
+        ("POST", BBT_PATH, 30),
+        ("GET", "/api/users/0/groups", 30),
+        ("GET", ITEMS, 30),
+        ("POST", BBT_PATH, 30),
+    ]
+    assert [body["method"] for body in world.zotero.bodies(BBT_PATH)] == [
+        "user.groups",
+        "item.export",
+    ]
+
+
+def test_main_reads_dois_from_stdin(world, monkeypatch, capsys):
+    monkeypatch.setattr(sys, "stdin", io.StringIO(f"{_DOI}\n\n  10.9999/absent \n"))
+    assert run_main(monkeypatch, ingest, "-") == 1
+    out = capsys.readouterr().out
+    assert "\n=== 10.9999/absent ===\n  NOT FOUND in Zotero\n" in out
+    assert out.endswith(_summary(1, 0, 1))
+
+
+def test_main_without_dois_prints_help(world, monkeypatch, capsys):
+    assert run_main(monkeypatch, ingest) == 2
+    assert capsys.readouterr().out.startswith("usage: ")
+    assert world.zotero.sent == []
+
+
+def test_main_item_without_an_attachment(world, monkeypatch, capsys):
+    world.export("title = {t}")
+    assert run_main(monkeypatch, ingest, _DOI) == 1
+    assert capsys.readouterr().out == (
+        f"{FOUND}  no PDF or HTML snapshot attachment in this item\n"
+        + _summary(0, 0, 1)
+    )
+
+
+def test_main_attachment_missing_on_disk(world, monkeypatch, capsys):
+    world.pdf.unlink()
+    assert run_main(monkeypatch, ingest, _DOI) == 1
+    assert capsys.readouterr().out == (
+        f"{FOUND}  PDF path on disk missing: {world.pdf}\n" + _summary(0, 0, 1)
+    )
+
+
+@pytest.mark.parametrize(("argv", "renders"), [((), 0), (("--force",), 1)])
+def test_main_current_render(world, monkeypatch, capsys, argv, renders):
+    monkeypatch.setattr(ingest, "current_render_matches", lambda _out, _pdf: True)
+    assert run_main(monkeypatch, ingest, _DOI, *argv) == 0
+    assert len(world.renders) == renders
+    out = capsys.readouterr().out
+    assert ("  cache current — skipped (use --force to re-render)\n" in out) is (
+        renders == 0
+    )
+    assert out.endswith(_summary(renders, 1 - renders, 0))
+
+
+@pytest.mark.parametrize(
+    ("error", "label"),
+    [
+        (ingest.NeedsMocr(Path("collins.pdf"), []), "NEEDS MOCR"),
+        (RuntimeError("broken PDF"), "ERROR"),
+    ],
+)
+def test_main_render_failure_does_not_stop_the_rest(
+    world, monkeypatch, capsys, error, label
+):
+    world.meta = error
+    assert run_main(monkeypatch, ingest, _DOI, "10.9999/absent") == 1
+    assert capsys.readouterr().out == (
+        f"{FOUND}  {label}: {error}\n"
+        "\n=== 10.9999/absent ===\n  NOT FOUND in Zotero\n" + _summary(0, 0, 2)
+    )
+
+
+def test_main_library_unknown_to_better_bibtex(world, monkeypatch, capsys):
+    world.zotero.answer_rpc({"user.groups": []})
+    assert run_main(monkeypatch, ingest, _DOI) == 1
+    assert (
+        f"  ERROR: Library {LIBRARY!r} not in user.groups response. Known: []\n"
+        in capsys.readouterr().out
+    )
+
+
+def test_main_better_bibtex_error_stops_the_run(world, monkeypatch, capsys):
+    world.zotero.answer_rpc({"user.groups": RuntimeError("boom")})
+    assert run_main(monkeypatch, ingest, _DOI) == 1
+    assert capsys.readouterr() == ("", "user.groups failed: boom\n")
+
+
+def test_main_mocr_session_reaches_the_renderer(world, monkeypatch, tmp_path):
+    with world.config.open("a") as config:
+        config.write(f'[mocr]\nrepo = "{tmp_path}"\nport = 8123\n')
+    started = []
+
+    def fake_server(repo, *, port, startup_timeout):
+        started.append((repo, port, startup_timeout))
+        return nullcontext("session")
+
+    monkeypatch.setattr(ingest, "mocr_server", fake_server)
+    assert run_main(monkeypatch, ingest, _DOI, "--allow-mocr") == 0
+    assert started == [(tmp_path, 8123, 300.0)]
+    options = {"allow_mocr": True, "mocr_session": "session", "force_ocr": False}
+    assert world.renders == [(world.pdf, world.out, options)]
+
+
+def test_main_mocr_asked_for_but_not_configured(world, monkeypatch, capsys):
+    assert run_main(monkeypatch, ingest, _DOI, "--allow-mocr") == 0
+    assert capsys.readouterr().out.startswith(
+        "  --allow-mocr given but [mocr] is not configured in config.toml; "
+        "escalation unavailable.\n"
+    )
+
+
+@pytest.mark.parametrize(
+    ("answer", "message"),
+    [
+        (
+            httpx.ConnectError("refused"),
+            "Zotero local API not reachable on "
+            "http://localhost:23119/connector/ping (refused).\n"
+            "Start Zotero (e.g. `flatpak run org.zotero.Zotero`) and retry.\n",
+        ),
+        ("Something else", "Zotero ping returned unexpected body: Something else\n"),
+    ],
+)
+def test_main_without_zotero(world, monkeypatch, capsys, answer, message):
+    world.zotero.answer("GET", "/connector/ping", answer)
+    assert run_main(monkeypatch, ingest, _DOI) == 1
+    assert capsys.readouterr() == ("", message)
+
+
+def test_main_without_a_config_file(world, monkeypatch, capsys):
+    world.config.unlink()
+    assert run_main(monkeypatch, ingest, _DOI) == 1
+    assert capsys.readouterr().err == (
+        f"Config missing: {world.config}\n"
+        "Create it with at minimum:\n"
+        '    zettelkasten_root = "~/zettelkasten"\n'
+    )
+    assert world.zotero.sent == []
+
+
+def test_main_with_a_missing_zettelkasten(world, monkeypatch, capsys, tmp_path):
+    world.config.write_text(f'zettelkasten_root = "{tmp_path / "gone"}"\n')
+    assert run_main(monkeypatch, ingest, _DOI) == 1
+    assert capsys.readouterr().err == (
+        f"zettelkasten_root does not exist on disk: {tmp_path / 'gone'}\n"
+        "Create the directory first; this script will not create it silently.\n"
+    )

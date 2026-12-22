@@ -4,13 +4,12 @@ Covers the functional core: resolve_copy_target (a human library name -> the
 numeric **libraryID** copy-item needs, which is a different number space from
 the groupID that add-item-by-id takes), build_copy_payload, and
 parse_copy_response (the copy-item contract: 200 success vs structured
-{ok:false, code, message} failures vs plain-text resolution failures).
+{ok:false, code, message} failures vs plain-text resolution failures). The last
+section runs main() against a stand-in Zotero: output, exit code, what is sent.
 
 Every expected value below is written literally in the test. Nothing is
 imported from copy.py to compare against, so a change to its constants makes
 these fail rather than silently agreeing with itself.
-
-The HTTP shell is not exercised here; only the pure functions are.
 """
 
 from __future__ import annotations
@@ -18,18 +17,12 @@ from __future__ import annotations
 import importlib.util
 import json
 import sys
-from pathlib import Path
 
+import httpx
 import pytest
+from zotero_stand_in import LOOKUP_LIBRARIES, SKILL_DIR, StandInZotero, run_main
 
-_COPY = (
-    Path(__file__).resolve().parent.parent
-    / "plugins"
-    / "denubis-academic"
-    / "skills"
-    / "using-bibliography"
-    / "copy_item.py"
-)
+_COPY = SKILL_DIR / "copy_item.py"
 
 
 def _load_copy():
@@ -208,7 +201,9 @@ class TestParseCopyResponse:
     def test_plain_text_resolution_failure_surfaced_verbatim(self):
         # resolveItemByKey failures are text/plain with no code (addon.ts).
         with pytest.raises(copy_mod.CopyError) as e:
-            copy_mod.parse_copy_response(404, "Error: No item with key ZZZ", "text/plain")
+            copy_mod.parse_copy_response(
+                404, "Error: No item with key ZZZ", "text/plain"
+            )
         assert "No item with key ZZZ" in str(e.value)
 
 
@@ -239,7 +234,11 @@ class TestCopySucceeded:
 
     def test_imported_linked_file_counts_as_success(self):
         assert copy_mod.copy_succeeded(
-            {"ok": True, "key": "K", "attachments": [{"key": "A", "status": "imported"}]}
+            {
+                "ok": True,
+                "key": "K",
+                "attachments": [{"key": "A", "status": "imported"}],
+            }
         )
 
     def test_already_present_is_a_successful_top_up(self):
@@ -273,6 +272,289 @@ class TestCopySucceeded:
         )
 
     def test_null_key_means_nothing_landed(self):
-        assert not copy_mod.copy_succeeded(
-            {"ok": True, "key": None, "attachments": []}
+        assert not copy_mod.copy_succeeded({"ok": True, "key": None, "attachments": []})
+
+
+# --- main() against a stand-in Zotero ---------------------------------------
+
+LISTING = (
+    "'Personal' (libraryID 1), 'SARDI Lecture' (libraryID 33, groupID 6627731), "
+    "'Number Clash' (libraryID 40, groupID 33), 'Twice' (libraryID 50, groupID 700), "
+    "'twice' (libraryID 51, groupID 701)"
+)
+COPY_PATH = "/api/plus/copy-item"
+COPIED = {
+    "ok": True,
+    "key": "NEW12345",
+    "created": True,
+    "attachments": [{"key": "ATT1", "status": "copied"}],
+}
+
+
+@pytest.fixture
+def zotero(monkeypatch):
+    stand_in = StandInZotero.install(monkeypatch)
+    stand_in.answer("GET", "/api/plus/libraries", {"libraries": LOOKUP_LIBRARIES})
+    # An empty body is the capability probe, which the endpoint answers with 400.
+    stand_in.answer("POST", COPY_PATH, "Error: No item key", status=400)
+    return stand_in
+
+
+class TestMainCopy:
+    @pytest.mark.parametrize(
+        ("to", "library_id"),
+        [
+            ("My Library", 1),
+            ("my library", 1),
+            ("Personal", 1),
+            ("sardi lecture", 33),
+            ("6627731", 33),
+            ("33", 40),
+            ("51", 51),
+        ],
+    )
+    def test_target_library_lookup(self, zotero, monkeypatch, to, library_id):
+        zotero.answer("POST", COPY_PATH, COPIED)
+        code = run_main(monkeypatch, copy_mod, "--key", "K", "--to", to, "--copy")
+        assert code == 0
+        assert zotero.bodies(COPY_PATH) == [
+            {},
+            {"key": "K", "targetLibraryID": library_id},
+        ]
+
+    @pytest.mark.parametrize(
+        ("to", "message"),
+        [
+            (
+                "TWICE",
+                "Library name 'TWICE' is ambiguous (2 matches, libraryIDs [50, 51]). "
+                "Pass the numeric id instead.",
+            ),
+            ("Nope", f"No library named 'Nope'. Available: {LISTING}"),
+            (
+                "999",
+                f"No library with groupID or libraryID 999. Available: {LISTING}",
+            ),
+        ],
+    )
+    def test_target_library_that_cannot_be_resolved(
+        self, zotero, monkeypatch, capsys, to, message
+    ):
+        assert run_main(monkeypatch, copy_mod, "--key", "K", "--to", to, "--copy") == 1
+        assert capsys.readouterr() == ("", f"Resolution failed: {message}\n")
+        assert zotero.bodies(COPY_PATH) == [{}]
+
+    def test_no_user_library(self, zotero, monkeypatch, capsys):
+        zotero.answer("GET", "/api/plus/libraries", {"libraries": []})
+        assert run_main(monkeypatch, copy_mod, "--key", "K", "--to", "My Library") == 1
+        assert capsys.readouterr().err == (
+            "Resolution failed: No user library ('My Library') in /libraries.\n"
         )
+
+    def test_preview_sends_no_copy(self, zotero, monkeypatch, capsys):
+        code = run_main(
+            monkeypatch,
+            copy_mod,
+            *("--key", "K", "--from", "SARDI Lecture"),
+            *("--to", "My Library", "--to-collection", "reading"),
+        )
+        assert code == 0
+        assert capsys.readouterr() == (
+            "=== copy plan ===\n"
+            "  source item: K (from SARDI Lecture (libraryID 33))\n"
+            "  target:      Personal (libraryID 1)\n"
+            "  collection:  Reading (key AAA)\n"
+            "\n"
+            "Preview only (no write). Re-run with --copy to perform it.\n"
+            "The copy is idempotent: an existing linked counterpart is returned\n"
+            "and any missing attachment topped up, never duplicated.\n",
+            "",
+        )
+        assert zotero.requests() == [
+            ("GET", "/api/plus", 3),
+            ("GET", "/api/", 5),
+            ("POST", COPY_PATH, 5),
+            ("GET", "/api/plus/libraries", 15),
+        ]
+        assert zotero.bodies(COPY_PATH) == [{}]
+
+    def test_copy_reports_the_result(self, zotero, monkeypatch, capsys):
+        zotero.answer("POST", COPY_PATH, COPIED)
+        code = run_main(
+            monkeypatch,
+            copy_mod,
+            *("--key", "K", "--from", "6627731", "--to", "My Library"),
+            *("--to-collection-key", "AAA", "--copy"),
+        )
+        assert code == 0
+        assert capsys.readouterr() == (
+            "=== copy plan ===\n"
+            "  source item: K (from SARDI Lecture (libraryID 33))\n"
+            "  target:      Personal (libraryID 1)\n"
+            "  collection:  (explicit key) (key AAA)\n"
+            "\n"
+            "=== result ===\n"
+            "  target item: NEW12345 (created)\n"
+            "  attachment ATT1: copied\n"
+            "\n"
+            "  summary: {'copied': 1}\n",
+            "",
+        )
+        assert zotero.requests()[-1] == ("POST", COPY_PATH, 120)
+        assert zotero.bodies(COPY_PATH)[-1] == {
+            "key": "K",
+            "targetLibraryID": 1,
+            "libraryID": 33,
+            "targetCollectionKey": "AAA",
+        }
+
+    def test_partial_copy_exits_1(self, zotero, monkeypatch, capsys):
+        failed = {"key": "ATT1", "status": "copy-failed", "message": "boom"}
+        zotero.answer(
+            "POST", COPY_PATH, {**COPIED, "created": False, "attachments": [failed]}
+        )
+        argv = ("--key", "K", "--to", "My Library", "--copy")
+        assert run_main(monkeypatch, copy_mod, *argv) == 1
+        assert capsys.readouterr().out == (
+            "=== copy plan ===\n"
+            "  source item: K (from any library (sweep))\n"
+            "  target:      Personal (libraryID 1)\n"
+            "  collection:  (library root)\n"
+            "\n"
+            "=== result ===\n"
+            "  target item: NEW12345 (reused existing counterpart)\n"
+            "  attachment ATT1: copy-failed — boom\n"
+            "\n"
+            "  summary: {'copy-failed': 1}\n"
+            "\n"
+            "  PARTIAL: at least one attachment did not land. Re-running tops up\n"
+            "  what failed without duplicating what succeeded.\n"
+        )
+
+    def test_item_without_attachments(self, zotero, monkeypatch, capsys):
+        zotero.answer("POST", COPY_PATH, {**COPIED, "attachments": []})
+        argv = ("--key", "K", "--to", "My Library", "--copy")
+        assert run_main(monkeypatch, copy_mod, *argv) == 0
+        assert capsys.readouterr().out.endswith(
+            "  target item: NEW12345 (created)\n  attachments: (none on the source)\n"
+        )
+
+    def test_refused_copy_exits_1(self, zotero, monkeypatch, capsys):
+        argv = ("--key", "K", "--to", "My Library", "--copy")
+        assert run_main(monkeypatch, copy_mod, *argv) == 1
+        assert capsys.readouterr().err == (
+            "\ncopy-item failed (400): Error: No item key\n"
+        )
+
+    @pytest.mark.parametrize(
+        ("argv", "message"),
+        [
+            (
+                ("--key", "K"),
+                "Both --key and --to are required (or use --find to locate a key).",
+            ),
+            (
+                (
+                    *("--key", "K", "--to", "My Library"),
+                    *("--to-collection", "Reading", "--to-collection-key", "AAA"),
+                ),
+                "Pass either --to-collection or --to-collection-key, not both.",
+            ),
+        ],
+    )
+    def test_unusable_options_send_nothing(
+        self, zotero, monkeypatch, capsys, argv, message
+    ):
+        assert run_main(monkeypatch, copy_mod, *argv) == 1
+        assert capsys.readouterr() == ("", f"{message}\n")
+        assert zotero.sent == []
+
+    def test_zotero_api_plus_absent(self, zotero, monkeypatch, capsys):
+        zotero.answer("GET", "/api/plus", "No endpoint found", status=404)
+        assert run_main(monkeypatch, copy_mod, "--key", "K", "--to", "My Library") == 1
+        err = capsys.readouterr().err
+        assert err.startswith(
+            "zotero-api-plus not reachable on http://localhost:23119/api/plus (Client"
+        )
+        assert err.endswith(
+            ").\nStart Zotero with the zotero-api-plus plugin installed.\n"
+        )
+
+    def test_copy_item_endpoint_absent(self, zotero, monkeypatch, capsys):
+        zotero.answer("POST", COPY_PATH, "No endpoint found", status=404)
+        assert run_main(monkeypatch, copy_mod, "--key", "K", "--to", "My Library") == 1
+        assert capsys.readouterr().err == (
+            "copy-item is not in the installed zotero-api-plus build (404).\n"
+            "Build and install a version that registers /api/plus/copy-item.\n"
+        )
+
+
+FIND_LIBRARIES = LOOKUP_LIBRARIES[:2]
+GROUP_ITEMS = "/api/groups/6627731/items"
+HIT = {
+    "data": {
+        "key": "HIT12345",
+        "itemType": "journalArticle",
+        "creators": [{"creatorType": "author", "lastName": "Ghahramani"}],
+        "date": "2015-05-27",
+        "title": "Probabilistic machine learning",
+    }
+}
+ATTACHMENT = {"data": {"key": "PDF12345", "itemType": "attachment", "title": "PDF"}}
+HIT_COLUMNS = (
+    "| Ghahramani       2015  | Probabilistic machine learning\n"  # name, date, title
+)
+
+
+class TestMainFind:
+    @pytest.fixture(autouse=True)
+    def two_libraries(self, zotero):
+        zotero.answer("GET", "/api/plus/libraries", {"libraries": FIND_LIBRARIES})
+        zotero.answer("GET", "/api/users/0/items", [HIT, ATTACHMENT])
+        zotero.answer("GET", GROUP_ITEMS, [HIT])
+
+    def test_prints_the_parent_items_of_every_library(
+        self, zotero, monkeypatch, capsys
+    ):
+        assert run_main(monkeypatch, copy_mod, "--find", "machine learning") == 0
+        assert capsys.readouterr() == (
+            f"  key=HIT12345 | libraryID=1    | {'Personal':32} {HIT_COLUMNS}"
+            f"  key=HIT12345 | libraryID=33   | {'SARDI Lecture':32} {HIT_COLUMNS}",
+            "",
+        )
+
+    def test_searches_every_field_of_each_library(self, zotero, monkeypatch):
+        run_main(monkeypatch, copy_mod, "--find", "machine learning")
+        assert zotero.requests() == [
+            ("GET", "/api/plus/libraries", 15),
+            ("GET", "/api/users/0/items", 20),
+            ("GET", GROUP_ITEMS, 20),
+        ]
+        assert [sent.params for sent in zotero.sent[1:]] == [
+            {
+                "q": "machine learning",
+                "qmode": "fields",
+                "format": "json",
+                "limit": "25",
+            }
+        ] * 2
+
+    def test_nothing_matches(self, zotero, monkeypatch, capsys):
+        zotero.answer("GET", "/api/users/0/items", [])
+        zotero.answer("GET", GROUP_ITEMS, [])
+        assert run_main(monkeypatch, copy_mod, "--find", "machine learning") == 0
+        assert capsys.readouterr() == ("", "")
+
+    def test_one_library_fails(self, zotero, monkeypatch, capsys):
+        zotero.answer("GET", GROUP_ITEMS, "Internal error", status=500)
+        assert run_main(monkeypatch, copy_mod, "--find", "machine learning") == 0
+        assert capsys.readouterr() == (
+            f"  key=HIT12345 | libraryID=1    | {'Personal':32} {HIT_COLUMNS}",
+            "",
+        )
+
+    def test_every_library_fails(self, zotero, monkeypatch, capsys):
+        zotero.answer("GET", "/api/users/0/items", "Internal error", status=500)
+        zotero.answer("GET", GROUP_ITEMS, httpx.ReadTimeout("timed out"))
+        assert run_main(monkeypatch, copy_mod, "--find", "machine learning") == 0
+        assert capsys.readouterr() == ("", "")

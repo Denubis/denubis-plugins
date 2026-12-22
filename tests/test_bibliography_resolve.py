@@ -3,8 +3,9 @@
 Covers the pure functional core of citekey-first resolution: turning stock
 local API envelopes into Papers, selecting the exact citekey matches out of a
 word-ANDed quicksearch (which returns near-misses alongside the real item), and
-the sweep/union/dedup seams with the HTTP transport stubbed. The HTTP shell that
-talks to Zotero is verified live, not exercised here.
+the sweep/union/dedup seams with the HTTP transport stubbed. The last section runs
+main() against a stand-in Zotero with the renderer replaced: output, exit code, what
+is sent.
 """
 
 from __future__ import annotations
@@ -16,18 +17,14 @@ import subprocess
 import sys
 import tomllib
 from pathlib import Path
+from typing import Any
 
+import httpx
 import pytest
+from zotero_stand_in import BBT_PATH, SKILL_DIR, StandInZotero, run_main
 
 _REPO = Path(__file__).resolve().parent.parent
-_RESOLVE = (
-    _REPO
-    / "plugins"
-    / "denubis-academic"
-    / "skills"
-    / "using-bibliography"
-    / "resolve.py"
-)
+_RESOLVE = SKILL_DIR / "resolve.py"
 
 
 def _load_resolve():
@@ -504,7 +501,7 @@ def test_current_cache_is_not_re_rendered_without_a_force_flag(monkeypatch, tmp_
 # the library an object with the human `name`). The shape below mirrors the live
 # envelope for PP8QJM56 (kudinaUseLargeLanguage2025), captured 2026-08-31.
 
-LOCAL_ITEM = {
+LOCAL_ITEM: dict[str, Any] = {
     "key": "PP8QJM56",
     "library": {"type": "user", "id": 305867, "name": "My Library"},
     "data": {
@@ -1396,3 +1393,337 @@ def test_search_papers_records_a_failed_library_against_its_token(monkeypatch):
     assert len(errors) == 1
     assert "Ghahramani" in errors[0]
     assert "groups/14" in errors[0]
+
+
+# --- main() against a stand-in Zotero ---------------------------------------
+
+MINE = "/api/users/0/items"
+STAGE_ONE = "/api/groups/14/items"
+
+
+class _World:
+    """A stand-in Zotero holding the Kudina paper, and a fake renderer."""
+
+    def __init__(self, tmp_path, monkeypatch):
+        self.papers = tmp_path / "papers"
+        self.out = self.papers / _KUDINA_CITEKEY
+        self.pdf = tmp_path / "paper.pdf"
+        self.pdf.write_bytes(b"%PDF")
+        self.bib = tmp_path / "references.bib"
+        self.zotero = StandInZotero.install(monkeypatch)
+        self.zotero.answer("GET", "/api/users/0/groups", [{"id": 14}])
+        self.holds(_kudina_local_item("My Library"))
+        self.rpc: dict[str, Any] = {
+            "user.groups": [{"id": 1, "name": "My Library"}],
+            "item.collections": {_KUDINA_CITEKEY: [{"name": "Scaffolds"}]},
+            "item.attachments": [{"path": "/x/page.html"}, {"path": str(self.pdf)}],
+        }
+        self.zotero.answer_rpc(self.rpc)
+        self.render_result = "rendered"
+        self.renders = []
+        monkeypatch.setattr(
+            resolve, "load_config", lambda: {"zettelkasten_root": tmp_path}
+        )
+        monkeypatch.setattr(resolve, "render_via_subprocess", self._render)
+
+    def holds(self, *mine, stage_one=()):
+        self.zotero.answer("GET", MINE, list(mine))
+        self.zotero.answer("GET", STAGE_ONE, list(stage_one))
+
+    def _render(self, pdf, out_dir, **options):
+        self.renders.append((pdf, out_dir, options))
+        return self.render_result
+
+    def searches(self):
+        """The query and mode of each search of My Library."""
+        return [
+            (sent.params["q"], sent.params["qmode"], "includeTrashed" in sent.params)
+            for sent in self.zotero.sent
+            if sent.path == MINE
+        ]
+
+
+@pytest.fixture
+def world(tmp_path, monkeypatch):
+    return _World(tmp_path, monkeypatch)
+
+
+def _match(world, state, *, attachment=None, library="My Library", detail=""):
+    return (
+        f"\n=== {_KUDINA_CITEKEY} ===\n"
+        f"  title:      {_KUDINA_TITLE}\n"
+        "  authors:    Kudina, Ballsun-Stanton, Alfano\n"
+        "  year:       2025\n"
+        f"  doi:        {_KUDINA_DOI}\n"
+        f"  library:    {library}\n"
+        "  collections: Scaffolds\n"
+        f"  attachment: {attachment or f'{world.pdf}  [EXISTS]'}\n"
+        f"  state:      {state}\n{detail}"
+    )
+
+
+def test_main_resolves_and_renders(world, monkeypatch, capsys):
+    assert run_main(monkeypatch, resolve, _KUDINA_CITEKEY) == 0
+    assert capsys.readouterr() == (
+        f"\n  [rendering {_KUDINA_CITEKEY} via render.py ...]\n"
+        + _match(world, "rendered", detail=f"  render dir: {world.out}\n"),
+        "",
+    )
+    assert world.renders == [
+        (world.pdf, world.out, {"allow_mocr": False, "force_ocr": False})
+    ]
+    assert world.searches() == [
+        (_KUDINA_CITEKEY, "titleCreatorYear", True),
+        ("kudina", "titleCreatorYear", False),
+    ]
+    assert world.zotero.requests()[:3] == [
+        ("GET", "/connector/ping", 3),
+        ("POST", BBT_PATH, 30),
+        ("GET", "/api/users/0/groups", 30),
+    ]
+    assert [
+        (body["method"], body["params"]) for body in world.zotero.bodies(BBT_PATH)
+    ] == [
+        ("user.groups", []),
+        ("item.collections", [[_KUDINA_CITEKEY]]),
+        ("item.attachments", [_KUDINA_CITEKEY, 1]),
+    ]
+
+
+def test_main_passes_the_render_options_on(world, monkeypatch):
+    argv = (_KUDINA_CITEKEY, "--allow-mocr", "--force-ocr")
+    assert run_main(monkeypatch, resolve, *argv) == 0
+    assert world.renders[0][2] == {"allow_mocr": True, "force_ocr": True}
+
+
+def test_main_render_that_needs_ocr_escalation_exits_1(world, monkeypatch, capsys):
+    world.render_result = "needs-mocr"
+    assert run_main(monkeypatch, resolve, _KUDINA_CITEKEY) == 1
+    assert capsys.readouterr().out == (
+        f"\n  [rendering {_KUDINA_CITEKEY} via render.py ...]\n"
+        "  NEEDS MOCR: render cascade exhausted. "
+        "Re-run with --allow-mocr to escalate to GPU OCR.\n"
+        + _match(world, "needs-ocr-escalation")
+    )
+
+
+def test_main_failed_render_exits_1(world, monkeypatch, capsys):
+    world.render_result = "failed"
+    assert run_main(monkeypatch, resolve, _KUDINA_CITEKEY) == 1
+    assert capsys.readouterr().out == (
+        f"\n  [rendering {_KUDINA_CITEKEY} via render.py ...]\n"
+        "  render FAILED — see render.py output above.\n"
+        + _match(world, "ready-to-render")
+    )
+
+
+@pytest.mark.parametrize(
+    ("argv", "searches"),
+    [
+        ((_KUDINA_DOI,), [(_KUDINA_DOI, "fields", False)]),
+        (("--doi", _KUDINA_DOI.upper()), [(_KUDINA_DOI.upper(), "fields", False)]),
+        (("proleptic",), [("proleptic", "titleCreatorYear", False)]),
+        (
+            ("--author", "Alfano", "--title", "language models"),
+            [
+                ("Alfano", "titleCreatorYear", False),
+                ("language models", "titleCreatorYear", False),
+            ],
+        ),
+        (
+            ("--author", "alfano", "--date", "2025-02"),
+            [("alfano", "titleCreatorYear", False)],
+        ),
+        # A second key in the bare query is a search term, not a filter.
+        (
+            ("otherPaperTitle1999", "--citekey", _KUDINA_CITEKEY),
+            [
+                (_KUDINA_CITEKEY, "titleCreatorYear", True),
+                ("otherPaperTitle1999", "titleCreatorYear", False),
+                ("kudina", "titleCreatorYear", False),
+            ],
+        ),
+    ],
+)
+def test_main_query_kinds(world, monkeypatch, capsys, argv, searches):
+    assert run_main(monkeypatch, resolve, *argv, "--no-render") == 0
+    assert capsys.readouterr().out == _match(world, "ready-to-render")
+    assert world.searches() == searches
+    assert world.renders == []
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ("--author", "Alfano", "--year", "2017"),
+        ("--author", "Alfano", "--date", "2017-02"),
+        ("--author", "Alfano", "--year", "2017", "--date", "2025"),
+        ("--author", "Wade"),
+        ("--author", "Alfano", "--title", "Bayesian"),
+        ("--author", "Alfano", "--library", "Stage One"),
+    ],
+)
+def test_main_filters_drop_a_hit_that_does_not_fit(world, monkeypatch, capsys, argv):
+    assert run_main(monkeypatch, resolve, *argv) == 1
+    out = capsys.readouterr().out
+    assert out.startswith("No matches surfaced in Zotero for this query.\n")
+    assert "trashed items are excluded from this search" in out
+
+
+def test_main_library_restricts_the_copies(world, monkeypatch, capsys):
+    world.holds(
+        _kudina_local_item("My Library"), stage_one=[_kudina_local_item("Stage One")]
+    )
+    argv = ("--citekey", _KUDINA_CITEKEY, "--library", "stage one")
+    assert run_main(monkeypatch, resolve, *argv) == 0
+    # Better BibTeX does not list this library, so its attachments are unknown.
+    assert capsys.readouterr().out == _match(
+        world,
+        "pdf-unknown",
+        library="Stage One",
+        attachment="(could not check — library name unresolved "
+        "or attachment lookup failed)",
+    )
+
+
+def test_main_failed_lookups_are_unknown_not_absent(world, monkeypatch, capsys):
+    world.rpc["item.collections"] = RuntimeError("boom")
+    world.rpc["item.attachments"] = RuntimeError("boom")
+    assert run_main(monkeypatch, resolve, _KUDINA_CITEKEY) == 0
+    out = capsys.readouterr().out
+    assert "  collections: (none)\n" in out
+    assert "  state:      pdf-unknown\n" in out
+
+
+@pytest.mark.parametrize(
+    ("attachments", "line"),
+    [
+        ([], "(no PDF or HTML snapshot)"),
+        ([{"path": ""}, {"title": "a link"}], "(no PDF or HTML snapshot)"),
+        ([{"path": "/gone/a.pdf"}], "/gone/a.pdf  [MISSING ON DISK]"),
+        (
+            [{"path": "/gone/a.txt"}, {"path": "/gone/b.htm"}],
+            "/gone/b.htm  [MISSING ON DISK]",
+        ),
+    ],
+)
+def test_main_without_a_usable_attachment(
+    world, monkeypatch, capsys, attachments, line
+):
+    world.rpc["item.attachments"] = attachments
+    assert run_main(monkeypatch, resolve, _KUDINA_CITEKEY) == 0
+    assert capsys.readouterr().out == _match(world, "no-pdf", attachment=line)
+
+
+def test_main_near_match_exits_2_and_never_renders(world, monkeypatch, capsys):
+    typed = _KUDINA_CITEKEY + "a"
+    argv = ("--citekey", typed, "--bib", str(world.bib))
+    assert run_main(monkeypatch, resolve, *argv) == 2
+    assert capsys.readouterr().out == (
+        f"\nNo exact citekey match for {typed!r}. "
+        "Nearest paper(s) in Zotero — NOT rendered:\n"
+        "\n  near match: variant (score 0.98)\n"
+        + _match(world, "ready-to-render")
+        + "\n  Re-run resolve with the exact citekey shown above to render it "
+        "(near matches are never auto-rendered).\n"
+        "\n  cannot make citeable: no EXACT citekey match, so the "
+        "registered export cannot target it.\n"
+        "  Re-run --bib with the exact citekey shown above.\n"
+    )
+    assert world.renders == []
+
+
+def test_main_exact_match_names_its_duplicates(world, monkeypatch, capsys):
+    sibling = _kudina_local_item("My Library", citekey=_KUDINA_CITEKEY + "a")
+    sibling["key"] = "SIBLING1"
+    world.holds(_kudina_local_item("My Library"), sibling)
+    assert run_main(monkeypatch, resolve, _KUDINA_CITEKEY, "--no-render") == 0
+    assert capsys.readouterr().out == (
+        _match(world, "ready-to-render")
+        + "\n  possible duplicate(s) of this citekey in Zotero:\n"
+        f"    {_KUDINA_CITEKEY}a  in My Library\n"
+        "    merge these in Zotero if they are the same paper.\n"
+    )
+
+
+def test_main_no_match_after_a_failed_library(world, monkeypatch, capsys):
+    world.holds()
+    world.zotero.answer("GET", STAGE_ONE, "Internal error", status=500)
+    argv = ("--citekey", _KUDINA_CITEKEY, "--bib", str(world.bib))
+    assert run_main(monkeypatch, resolve, *argv) == 1
+    out, err = capsys.readouterr()
+    assert err == ""
+    assert f"  searched: '{_KUDINA_CITEKEY}', 'kudina'\n  WARNING: 2 search" in out
+    assert (
+        "  Part of Zotero could not be searched, so this result is inconclusive, "
+        "not a confirmed absence.\n"
+    ) in out
+    assert "trashed items are excluded" not in out
+    assert out.endswith(
+        "\n  cannot make citeable: the paper did not resolve in Zotero, so a\n"
+        "  registered export will not include it. Get it into the exported\n"
+        "  collection first, then retry --bib.\n"
+    )
+
+
+def test_main_doi_no_match_after_a_failed_library(world, monkeypatch, capsys):
+    world.holds()
+    world.zotero.answer("GET", STAGE_ONE, "Internal error", status=500)
+    assert run_main(monkeypatch, resolve, "--doi", _KUDINA_DOI) == 1
+    out = capsys.readouterr().out
+    assert "WARNING: 1 search call(s) errored (DOI-field search http" in out
+    assert "did NOT see the whole corpus" in out
+
+
+def test_main_paper_already_citeable(world, monkeypatch, capsys):
+    world.bib.write_text(f"@article{{{_KUDINA_CITEKEY},\n  title = {{T}}\n}}\n")
+    argv = ("--citekey", _KUDINA_CITEKEY, "--no-render", "--bib", str(world.bib))
+    assert run_main(monkeypatch, resolve, *argv) == 0
+    assert capsys.readouterr().out.endswith(
+        "  already citeable: present in a well-formed bib.\n"
+    )
+
+
+def test_main_paper_that_cannot_be_made_citeable_exits_1(world, monkeypatch, capsys):
+    export_path = "/api/plus/run-autoexport"
+    world.zotero.answer("POST", export_path, {"status": "no-autoexport"}, status=404)
+    argv = ("--citekey", _KUDINA_CITEKEY, "--no-render", "--bib", str(world.bib))
+    assert run_main(monkeypatch, resolve, *argv) == 1
+    assert "no registered 'Keep updated' auto-export" in capsys.readouterr().out
+    assert world.zotero.bodies(export_path) == [{"path": str(world.bib)}]
+
+
+@pytest.mark.parametrize(
+    ("argv", "message"),
+    [
+        (
+            ("--year", "2017"),
+            "At least one searchable key is required: "
+            "--citekey, --author, --title, --doi, or a bare QUERY. "
+            "(--year/--date alone cannot drive a Zotero search.)",
+        ),
+        (
+            ("--citekey", _KUDINA_CITEKEY, "--bib", "refs.bib"),
+            "Error: --bib must be an absolute path, got 'refs.bib'.",
+        ),
+        (
+            ("--author", "Kudina", "--bib", "/refs.bib"),
+            "Error: --bib requires --citekey (the exact key to make citeable).",
+        ),
+    ],
+)
+def test_main_unusable_options_send_nothing(world, monkeypatch, capsys, argv, message):
+    assert run_main(monkeypatch, resolve, *argv) == 2
+    assert capsys.readouterr().err.endswith(f"error: {message}\n")
+    assert world.zotero.sent == []
+
+
+def test_main_without_zotero(world, monkeypatch, capsys):
+    world.zotero.answer("GET", "/connector/ping", httpx.ConnectError("refused"))
+    assert run_main(monkeypatch, resolve, _KUDINA_CITEKEY) == 1
+    assert capsys.readouterr() == (
+        "",
+        "Zotero local API not reachable on "
+        "http://localhost:23119/connector/ping (refused).\n"
+        "Start Zotero (e.g. `flatpak run org.zotero.Zotero`) and retry.\n",
+    )

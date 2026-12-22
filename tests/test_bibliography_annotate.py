@@ -11,7 +11,8 @@ The pure functions tested here:
   - build_highlight_payload    the rects-mode POST body
   - parse_highlight_response   the add-highlight response / structured-error contract
 
-The HTTP + PyMuPDF shell is not exercised here; only the pure functions are.
+The last section runs main() against a stand-in Zotero and a stand-in PyMuPDF:
+output, exit code, what is sent.
 
 Endpoint contracts read from ~/people/Brian/zotero-api-plus/src/{addon.ts,
 utils/highlight.ts,utils/annotations.ts}, not transcribed from documentation.
@@ -22,18 +23,15 @@ from __future__ import annotations
 import importlib.util
 import json
 import sys
+from contextlib import nullcontext
 from pathlib import Path
+from types import SimpleNamespace
 
+import httpx
 import pytest
+from zotero_stand_in import BBT_PATH, SKILL_DIR, StandInZotero, run_main
 
-_ANNOTATE = (
-    Path(__file__).resolve().parent.parent
-    / "plugins"
-    / "denubis-academic"
-    / "skills"
-    / "using-bibliography"
-    / "annotate.py"
-)
+_ANNOTATE = SKILL_DIR / "annotate.py"
 
 
 def _load_annotate():
@@ -364,3 +362,214 @@ def test_resolve_item_reports_no_exact_match_and_unsearched_libraries(monkeypatc
     # A library that could not be searched makes the miss inconclusive, and the
     # annotate path WRITES to the library, so the caller must see it.
     assert "groups/14" in msg
+
+
+# --- main() against a stand-in Zotero ---------------------------------------
+
+READ_PATH = "/api/plus/read-annotations"
+HIGHLIGHT_PATH = "/api/plus/add-highlight"
+NOTE_PATH = "/api/plus/add-note"
+QUOTE = "scaffolds for proleptic reasoning"
+COMMENT = f"why\n\n[@{_CITEKEY}, p. 2] ⟦ax:{annotate.quote_fingerprint(QUOTE)}⟧"
+SINGLE = (_CITEKEY, "--page", "2", "--quote", QUOTE, "--note", "why")
+
+
+def _export(params):
+    """Only the group copy (Better BibTeX library 7) has a PDF attached."""
+    if params[2] == 7:
+        return ["@article{k,\n  file = {PDF:/papers/kudina.pdf:application/pdf}\n}"]
+    return ["@article{k,\n}"]
+
+
+GROUPS = [{"id": 1, "name": "My Library"}, {"id": 7, "name": "Stage One"}]
+
+
+@pytest.fixture
+def zotero(monkeypatch):
+    stand_in = StandInZotero.install(monkeypatch)
+    stand_in.answer("GET", "/api/users/0/groups", [{"id": 14}])
+    stand_in.answer(
+        "GET", "/api/users/0/items", [_envelope("NOPDF001", _CITEKEY, "My Library")]
+    )
+    stand_in.answer(
+        "GET",
+        "/api/groups/14/items",
+        [_envelope("HASPDF02", _CITEKEY, "Stage One", group_id=14)],
+    )
+    stand_in.answer_rpc({"user.groups": GROUPS, "item.export": _export})
+    stand_in.answer("GET", READ_PATH, {"annotations": []})
+    stand_in.answer("POST", HIGHLIGHT_PATH, {"ok": True, "key": "HIGH1234"})
+    stand_in.answer("POST", NOTE_PATH, {"ok": True, "key": "NOTE1234"})
+    return stand_in
+
+
+@pytest.fixture(autouse=True)
+def pdf(monkeypatch):
+    """A PyMuPDF whose page 2 holds QUOTE; `opened` records what was opened."""
+    found = [SimpleNamespace(x0=72.0, y0=100.0, x1=300.0, y1=112.0)]
+    page = SimpleNamespace(
+        search_for=lambda quote: found if quote == QUOTE else [],
+        rect=SimpleNamespace(height=792.0),
+    )
+    opened = []
+
+    def fake_open(path):
+        opened.append(path)
+        return nullcontext({1: page})
+
+    monkeypatch.setitem(sys.modules, "pymupdf", SimpleNamespace(open=fake_open))
+    return opened
+
+
+def test_main_highlights_the_passage(zotero, pdf, monkeypatch, capsys):
+    assert run_main(monkeypatch, annotate, *SINGLE, "--color", "#ffd400") == 0
+    assert capsys.readouterr() == (
+        f"  ✓ highlighted {_CITEKEY} p.2 (annotation HIGH1234)\n",
+        "",
+    )
+    assert pdf == [Path("/papers/kudina.pdf")]
+    assert zotero.requests() == [
+        ("GET", "/api/plus", 3),
+        ("GET", READ_PATH, 3),
+        ("GET", "/api/users/0/groups", 30),
+        ("GET", "/api/users/0/items", 30),
+        ("GET", "/api/groups/14/items", 30),
+        ("POST", BBT_PATH, 15),
+        ("POST", BBT_PATH, 15),
+        ("POST", BBT_PATH, 15),
+        ("GET", READ_PATH, 15),
+        ("GET", "/api/", 5),
+        ("POST", HIGHLIGHT_PATH, 30),
+    ]
+    assert zotero.bodies(HIGHLIGHT_PATH) == [
+        {
+            "key": "HASPDF02",
+            "page": 2,
+            "rects": [[72.0, 100.0, 300.0, 112.0]],
+            "pageHeight": 792.0,
+            "text": QUOTE,
+            "comment": COMMENT,
+            "libraryID": 7,
+            "color": "#ffd400",
+        }
+    ]
+
+
+def test_main_asks_better_bibtex_for_groups_then_exports(zotero, monkeypatch):
+    run_main(monkeypatch, annotate, *SINGLE, "--dry-run")
+    call = {"jsonrpc": "2.0", "id": 1}
+    export = [[_CITEKEY], "Better BibLaTeX"]
+    assert zotero.bodies(BBT_PATH) == [
+        {**call, "method": "user.groups", "params": []},
+        {**call, "method": "item.export", "params": [*export, 1]},
+        {**call, "method": "item.export", "params": [*export, 7]},
+    ]
+
+
+def test_main_places_a_note_when_the_quote_is_not_on_the_page(
+    zotero, monkeypatch, capsys
+):
+    argv = (_CITEKEY, "--page", "2", "--quote", "not in the text layer")
+    assert run_main(monkeypatch, annotate, *argv) == 0
+    assert capsys.readouterr().out == (
+        f"  ◐ noted {_CITEKEY} p.2 (annotation NOTE1234) — quote not found in the PDF "
+        "text layer — placed a page-anchored note\n"
+    )
+    fingerprint = annotate.quote_fingerprint("not in the text layer")
+    assert zotero.bodies(NOTE_PATH) == [
+        {
+            "key": "HASPDF02",
+            "page": 2,
+            "text": f"[@{_CITEKEY}, p. 2] ⟦ax:{fingerprint}⟧",
+            "libraryID": 7,
+        }
+    ]
+    assert zotero.bodies(HIGHLIGHT_PATH) == []
+
+
+def test_main_dry_run_writes_nothing(zotero, monkeypatch, capsys):
+    assert run_main(monkeypatch, annotate, *SINGLE, "--dry-run") == 0
+    assert capsys.readouterr().out == (
+        f"  ? {_CITEKEY} p.2: would highlight (1 rect(s))\n"
+    )
+    assert zotero.bodies(HIGHLIGHT_PATH) == zotero.bodies(NOTE_PATH) == []
+
+
+def test_main_batch_skips_what_is_already_annotated(
+    zotero, monkeypatch, capsys, tmp_path
+):
+    zotero.answer("GET", READ_PATH, {"annotations": [{"comment": COMMENT}]})
+    batch = tmp_path / "batch.jsonl"
+    lines = [
+        {"citekey": _CITEKEY, "page": 2, "quote": QUOTE},
+        {"citekey": _CITEKEY, "page": "2", "quote": "absent", "note": "why"},
+    ]
+    batch.write_text("\n\n".join(json.dumps(line) for line in lines))
+    assert run_main(monkeypatch, annotate, "--batch", str(batch)) == 0
+    assert capsys.readouterr().out == (
+        f"  · skipped {_CITEKEY} p.2 (already annotated)\n"
+        f"  ◐ noted {_CITEKEY} p.2 (annotation NOTE1234) — quote not found in the PDF "
+        "text layer — placed a page-anchored note\n"
+        "\n=== {'skipped': 1, 'noted': 1} ===\n"
+    )
+
+
+def test_main_lists_existing_annotations(zotero, monkeypatch, capsys):
+    zotero.answer(
+        "GET",
+        READ_PATH,
+        {
+            "annotations": [
+                {"type": "highlight", "page": 2, "comment": "why", "key": "HIGH1234"}
+            ]
+        },
+    )
+    assert run_main(monkeypatch, annotate, "--list", _CITEKEY) == 0
+    assert capsys.readouterr().out == "  [highlight] p.2 'why' (key HIGH1234)\n"
+    assert zotero.sent[-1].params == {
+        "key": "HASPDF02",
+        "type": "all",
+        "libraryID": "7",
+    }
+
+
+def test_main_better_bibtex_error_is_a_resolve_error(zotero, monkeypatch):
+    zotero.answer("POST", BBT_PATH, {"error": {"code": -32603, "message": "boom"}})
+    with pytest.raises(annotate.ResolveError) as ei:
+        run_main(monkeypatch, annotate, *SINGLE)
+    assert str(ei.value) == ("user.groups failed: {'code': -32603, 'message': 'boom'}")
+
+
+def test_main_needs_a_whole_citation(zotero, monkeypatch, capsys):
+    assert run_main(monkeypatch, annotate, _CITEKEY, "--page", "2") == 2
+    assert capsys.readouterr().err.endswith(
+        "error: single-passage mode needs citekey, --page and --quote\n"
+    )
+
+
+@pytest.mark.parametrize(
+    ("answer", "message"),
+    [
+        (
+            httpx.ConnectError("refused"),
+            "zotero-api-plus not reachable on http://localhost:23119/api/plus "
+            "(refused).\n"
+            "Annotating requires Zotero running with the zotero-api-plus plugin "
+            "(the open-pdf/add-note/read-note/add-highlight build).\n",
+        ),
+        ("No endpoint found", "unexpected /api/plus banner: 'No endpoint found'\n"),
+    ],
+)
+def test_main_without_zotero_api_plus(zotero, monkeypatch, capsys, answer, message):
+    zotero.answer("GET", "/api/plus", answer, status=404)
+    assert run_main(monkeypatch, annotate, *SINGLE) == 1
+    assert capsys.readouterr() == ("", message)
+
+
+def test_main_without_the_annotation_endpoints(zotero, monkeypatch, capsys):
+    zotero.answer("GET", READ_PATH, "No endpoint found", status=404)
+    assert run_main(monkeypatch, annotate, *SINGLE) == 1
+    assert capsys.readouterr().err == (
+        "this zotero-api-plus build lacks /api/plus/read-annotations.\n"
+        "Update the plugin to the build that adds the annotation endpoints.\n"
+    )
