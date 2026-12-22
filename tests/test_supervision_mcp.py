@@ -195,6 +195,57 @@ def test_mcp_review_pass_timeout_controls_wait_and_rejects_invalid_input(
     assert len(calls) == 2
 
 
+def test_mcp_wait_given_to_the_client_for_every_tool(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    waits: list[float] = []
+
+    def call(
+        client: SupervisionClient,
+        method: str,
+        params: dict[str, Any],
+        **kwargs: Any,
+    ) -> Response:
+        override = kwargs["io_timeout"]
+        waits.append(client.io_timeout if override is None else override)
+        return Response.success("wait", {"ok": True})
+
+    monkeypatch.setattr(SupervisionClient, "call", call)
+    expected: list[tuple[str, dict[str, Any], float]] = [
+        ("supervision_doctor", {}, 30.0),
+        ("supervision_workers", {}, 30.0),
+        ("supervision_status", {}, 5.0),
+        ("supervision_bind", {}, 5.0),
+        ("supervision_spawn", {}, 30.0),
+        ("supervision_new", {}, 30.0),
+        ("supervision_send", {}, 30.0),
+        ("supervision_steer", {}, 5.0),
+        ("supervision_interrupt", {}, 5.0),
+        ("supervision_compact", {}, 5.0),
+        ("supervision_inspect", {}, 30.0),
+        ("supervision_tail", {}, 5.0),
+        ("supervision_return", {}, 5.0),
+        ("supervision_review", {}, 5.0),
+        ("supervision_review_pass", {"timeout": 100.0}, 600.0),
+        ("supervision_review_pass", {"timeout": 100.0, "wait": True}, 160.0),
+        ("supervision_review_result", {}, 5.0),
+        ("supervision_approve", {"event_id": "event"}, 30.0),
+        ("supervision_retire", {}, 5.0),
+    ]
+    assert {name for name, _arguments, _wait in expected} == ALL_TOOLS
+
+    server = SupervisionMCPServer(harness="claude")
+    for name, arguments, _wait in expected:
+        result = server._call_tool({"name": name, "arguments": arguments})
+        assert not result["isError"], (name, result)
+
+    actual = [
+        (name, arguments, wait)
+        for (name, arguments, _wait), wait in zip(expected, waits, strict=True)
+    ]
+    assert actual == expected
+
+
 def test_mcp_rpc_method_dispatch_and_unset_presence_fallback(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
