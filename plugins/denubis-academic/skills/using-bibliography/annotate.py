@@ -23,29 +23,41 @@ utils/highlight.ts,utils/annotations.ts}, not transcribed from documentation.
 # /// script
 # requires-python = ">=3.11"
 # dependencies = ["httpx", "pymupdf"]
+# [tool.ty.environment]
+# python-version = "3.11"
+# root = ["."]  # resolve the sibling modules, as uv run does
+# [tool.ty.analysis]
+# allowed-unresolved-imports = ["pymupdf.**"]  # optional, and imported when used
 # ///
 
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
 import sys
 from pathlib import Path
 
-# The stock local API sweep is shared with resolve.py and ingest.py; it imports
-# httpx lazily, so the pure core here stays importable without the PEP 723 deps.
+import httpx
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # Zotero 10 authenticates every local-API write in the base class each endpoint
 # inherits, so add-note and add-highlight go out through zotero_auth.post, which
 # attaches the credentials. Zotero 7-9 are unaffected: no server ID header means
 # no credential headers, and the request is what it always was.
+import bbt
 import zotero_auth
+from zotero_connection import (
+    PLUS_API,
+    PLUS_BANNER,
+    BbtError,
+    call_bbt,
+    read_banner,
+)
 from zotero_local_api import LibrarySearch, item_citekey, item_library, search_items
 
-# httpx and pymupdf (fitz) are imported lazily inside the shell functions so the
-# pure core stays importable without the PEP 723 deps — the unit tests load this
-# module and exercise the pure functions directly. zotero_auth follows the same
-# rule for httpx.
+# pymupdf is imported inside highlight_rects, its one user, so that the unit tests
+# can load this module without it.
 
 # Dedup marker embedded in every annotation comment. `ax` = annotate. The
 # fingerprint identifies the passage independent of spacing/case drift between
@@ -195,43 +207,30 @@ def choose_resolution(candidates: list[dict]) -> tuple[str, int, Path]:
 
 # --- Imperative shell (HTTP + PyMuPDF) --------------------------------------
 
-RPC_ENDPOINT = "http://localhost:23119/better-bibtex/json-rpc"
-PLUS_PROBE = "http://localhost:23119/api/plus"
-ADD_HIGHLIGHT_ENDPOINT = "http://localhost:23119/api/plus/add-highlight"
-ADD_NOTE_ENDPOINT = "http://localhost:23119/api/plus/add-note"
-READ_ANNOTATIONS_ENDPOINT = "http://localhost:23119/api/plus/read-annotations"
+ADD_HIGHLIGHT_ENDPOINT = f"{PLUS_API}/add-highlight"
+ADD_NOTE_ENDPOINT = f"{PLUS_API}/add-note"
+READ_ANNOTATIONS_ENDPOINT = f"{PLUS_API}/read-annotations"
 
 
 def _rpc(method: str, params: list):
-    import httpx
-
-    r = httpx.post(
-        RPC_ENDPOINT,
-        json={"jsonrpc": "2.0", "method": method, "params": params, "id": 1},
-        timeout=15,
-    )
-    r.raise_for_status()
-    payload = r.json()
-    if "error" in payload:
-        raise ResolveError(f"{method} failed: {payload['error']}")
-    return payload.get("result")
+    try:
+        return call_bbt(httpx.post, method, params, timeout=15)
+    except BbtError as e:
+        raise ResolveError(f"{method} failed: {e}") from e
 
 
 def probe_plus() -> None:
     """Fail fast unless Zotero + zotero-api-plus (with the annotation endpoints)
     are reachable. The annotate path WRITES to the library, so a clear up-front
     error beats a half-applied batch."""
-    import httpx
-
-    try:
-        banner = httpx.get(PLUS_PROBE, timeout=3).text
-    except Exception as e:
-        sys.exit(
-            f"zotero-api-plus not reachable on {PLUS_PROBE} ({e}).\n"
-            "Annotating requires Zotero running with the zotero-api-plus plugin "
-            "(the open-pdf/add-note/read-note/add-highlight build)."
-        )
-    if "Zotero Local API Plus is running" not in banner:
+    banner = read_banner(
+        httpx.get,
+        PLUS_API,
+        name="zotero-api-plus",
+        hint="Annotating requires Zotero running with the zotero-api-plus plugin "
+        "(the open-pdf/add-note/read-note/add-highlight build).",
+    )
+    if PLUS_BANNER not in banner:
         sys.exit(f"unexpected /api/plus banner: {banner[:200]!r}")
     # The annotation endpoints post-date the base plugin; probe one. A bare GET
     # with no key returns 400 'No item key' when present, 404 when absent.
@@ -254,8 +253,6 @@ def resolve_item(citekey: str) -> tuple[str, int, Path]:
     basis. Search is Zotero's own quicksearch (zotero_local_api.search_items):
     BBT's item.search errors on every query under Zotero 10 (issue #3587).
     """
-    import bbt
-
     found: LibrarySearch = search_items(citekey)
     matches = [item for item in found.items if item_citekey(item) == citekey]
     if not matches:
@@ -293,8 +290,6 @@ def resolve_item(citekey: str) -> tuple[str, int, Path]:
 
 def existing_annotations(item_key: str, library_id: int | None) -> list[dict]:
     """All annotations (note + highlight) on the item's PDF, for dedup."""
-    import httpx
-
     params: dict = {"key": item_key, "type": "all"}
     if library_id is not None:
         params["libraryID"] = library_id
@@ -423,8 +418,6 @@ def _print_result(res: dict) -> None:
 
 
 def main() -> int:
-    import argparse
-
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
