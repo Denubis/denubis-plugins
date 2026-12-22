@@ -1,5 +1,18 @@
 # Changelog
 
+## [denubis-external-agents] 0.29.1
+
+**Fixed:** `codex-ponytail` could start an endless chain of `node` or `codex` processes when they are Volta shims and `HOME` or `VOLTA_HOME` names another Volta home. A shim whose home has no version of the tool runs the same name from `PATH`, skipping only `$VOLTA_HOME/bin`, and can find itself again. The launcher now asks `volta which` what the shim would run, and sets `VOLTA_HOME` to the home whose answer is not a shim. If there is none, it stops before it creates any Codex state, branch or worktree. The command that `--dry-run` prints includes a `VOLTA_HOME` the launcher set, and never one it inherited.
+
+**Tests:** `bats tests/test_codex_ponytail.bats`.
+- Eight new tests cover the shims through `tests/fixtures/fake_volta`, which reads records shaped like Volta's and records a restart instead of making one.
+- Every `node` in the suite goes through a guard that refuses to be started from inside itself.
+- The suite uses the Python that uv has already installed, where it downloaded one for each test, and keeps uv's lock files in its own temporary folder.
+- Four tests of a refused or failed step accepted any failure, and two of them passed while the launcher died earlier. Each now checks for the failure it is about.
+- The test that normal state stays untouched searched for `brian-ed3d` anywhere in the Codex calls, paths included. It now allows two changes, adding the pinned marketplace and adding the pinned plugin, and fails on any other.
+
+**Not verified:** only Volta 2.0.2 on Linux was tried, and no real Codex session was started. Two setups that nobody has reported are not handled: a copy or hard link of Volta's shim elsewhere on `PATH`, and two Volta homes on one `PATH`, one for `node` and the other for `codex`.
+
 ## [denubis-basic-agents] 3.2.0
 
 **Changed** (`2026-12-22-bbs-codex-defaults-to-astra-medium`):

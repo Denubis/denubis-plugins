@@ -42,6 +42,7 @@ LOCK_FD=""
 PONYTAIL_STAGING=""
 PONYTAIL_OLD_MOVED=false
 PROFILE_EDITOR=""
+SHIM_VOLTA_HOME=""
 
 die() {
     printf 'codex-ponytail: %s\n' "$1" >&2
@@ -81,6 +82,28 @@ toml_quote() {
 
 require_command() {
     command -v "$1" >/dev/null 2>&1 || die "$1 is required"
+}
+
+# `node` and `codex` may be Volta shims. A shim whose Volta home has no version of the
+# tool runs the same name from PATH, skipping only "$VOLTA_HOME/bin" (by default
+# "$HOME/.volta/bin"). Under another HOME or VOLTA_HOME it can find itself and start
+# itself without end (Volta 2.0.2, observed 2026-12-22). `volta which` starts nothing
+# and prints what the shim would run, so use the home whose answer is not a shim.
+use_owning_volta_home() {
+    local tool="$1" shim path home answer
+    shim=$(readlink -f -- "$tool") || die "could not resolve $tool"
+    [[ "${shim##*/}" == volta-shim ]] || return 0
+    for path in "$tool" "$shim"; do
+        home=${path%/bin/*}
+        # Volta lays out any folder it is given as a home, so ask only about real ones.
+        [[ -d "$home/tools" ]] || continue
+        answer=$(VOLTA_HOME="$home" "${shim%-shim}" which "${tool##*/}") || continue
+        [[ "$(readlink -f -- "$answer")" != */volta-shim ]] || continue
+        SHIM_VOLTA_HOME="$home"
+        export VOLTA_HOME="$home"
+        return 0
+    done
+    die "no Volta home can run $tool; install the tool with Volta, or put its real executable first on PATH"
 }
 
 resolve_profile_editor() {
@@ -769,10 +792,12 @@ create_or_reuse_worktree() {
 }
 
 print_result() {
-    local command argument
-    command=$(printf 'env -u OPENAI_API_KEY -u CODEX_API_KEY CODEX_HOME=%s XDG_CONFIG_HOME=%s %s --profile ponytail -C %s -s workspace-write -a on-request' \
+    local command argument volta_home=""
+    [[ -z "$SHIM_VOLTA_HOME" ]] || volta_home="VOLTA_HOME=$(shell_quote "$SHIM_VOLTA_HOME") "
+    command=$(printf 'env -u OPENAI_API_KEY -u CODEX_API_KEY CODEX_HOME=%s XDG_CONFIG_HOME=%s %s%s --profile ponytail -C %s -s workspace-write -a on-request' \
         "$(shell_quote "$PONYTAIL_HOME")" \
         "$(shell_quote "$PONYTAIL_XDG_CONFIG_HOME")" \
+        "$volta_home" \
         "$(shell_quote "$CODEX")" \
         "$(shell_quote "$WORKTREE")")
     for argument in "$@"; do
@@ -816,6 +841,8 @@ main() {
     require_command diff
     require_command readlink
     require_command uv
+    use_owning_volta_home "$(command -v node)"
+    use_owning_volta_home "$CODEX"
     resolve_profile_editor
 
     base=$(git rev-parse --verify 'HEAD^{commit}') \

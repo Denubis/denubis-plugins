@@ -10,7 +10,35 @@ PROFILE_EDITOR="$REPO_ROOT/plugins/denubis-external-agents/scripts/update_codex_
 COMPLETION="$REPO_ROOT/plugins/denubis-external-agents/completions/codex-ponytail.fish"
 COMPLETION_INSTALLER="$REPO_ROOT/plugins/denubis-external-agents/scripts/install-ponytail-fish-completions"
 FAKE_CODEX_FIXTURE="$REPO_ROOT/tests/fixtures/fake_codex"
+FAKE_VOLTA="$REPO_ROOT/tests/fixtures/fake_volta"
+# Read under the real HOME, before setup() replaces it. Each tool otherwise looks
+# beneath the disposable HOME for what it installed beneath the real one.
 CONFIGURED_UV_CACHE_DIR="$(uv cache dir)"
+CONFIGURED_UV_PYTHON_DIR="$(uv python dir)"
+CONFIGURED_VOLTA_HOME="${VOLTA_HOME:-$HOME/.volta}"
+CONFIGURED_NODE="$(command -v node)"
+
+# A version manager's `node` can be a shim that finds itself on PATH and starts
+# itself without end. Every `node` in this suite passes through this one, which
+# refuses to be started from inside itself, so no such chain gets past one link.
+# It alone uses the host's VOLTA_HOME, which means nothing to a host without Volta.
+make_guarded_node() {
+    local directory="$1"
+    mkdir -p "$directory"
+    cat > "$directory/node" <<'GUARD'
+#!/usr/bin/env bash
+if [[ -n "${SUITE_NODE_RUNNING:-}" ]]; then
+    printf 'node started itself: %s\n' "$SUITE_NODE_TARGET" >&2
+    exit 70
+fi
+export SUITE_NODE_RUNNING=1 VOLTA_HOME="$SUITE_NODE_VOLTA_HOME"
+exec "$SUITE_NODE_TARGET" "$@"
+GUARD
+    chmod +x "$directory/node"
+    export SUITE_NODE_TARGET="$CONFIGURED_NODE"
+    export SUITE_NODE_VOLTA_HOME="$CONFIGURED_VOLTA_HOME"
+    export PATH="$directory:$PATH"
+}
 
 make_repo() {
     local repo="$1"
@@ -27,6 +55,10 @@ setup() {
     TEST_DIR="$(mktemp -d)"
     export TEST_DIR
     export HOME="$TEST_DIR/user-home"
+    export TMPDIR="$TEST_DIR/tmp"
+    mkdir -p "$TMPDIR"
+    unset VOLTA_HOME
+    make_guarded_node "$TEST_DIR/guarded-bin"
     export CODEX_PONYTAIL_TESTING=1
     export CODEX_PONYTAIL_HOME="$TEST_DIR/ponytail-home"
     FAKE_CODEX="$TEST_DIR/fake-codex"
@@ -60,6 +92,7 @@ setup() {
     # rather than inventing a package cache beneath each disposable HOME. Tests
     # for uv's no-override behaviour explicitly unset this value.
     export UV_CACHE_DIR="$CONFIGURED_UV_CACHE_DIR"
+    export UV_PYTHON_INSTALL_DIR="$CONFIGURED_UV_PYTHON_DIR"
     unset PIP_CACHE_DIR HF_HOME TORCH_HOME CARGO_HOME \
         XDG_CACHE_HOME NPM_CONFIG_CACHE npm_config_cache
 
@@ -131,6 +164,125 @@ teardown() {
     [ "$status" -eq 0 ]
     [ -f "$CODEX_PONYTAIL_HOME/ponytail.config.toml" ]
     [ -f "$FAKE_CODEX_SESSION_ARGS" ]
+}
+
+# `node` and `codex` as Volta provides them, in a Volta home outside HOME, with
+# records as Volta 2.0.2 writes them.
+make_volta_shims() {
+    local volta_home="$1" image="$1/tools/image" tool
+    mkdir -p "$volta_home/bin" "$volta_home/tools/user/bins" \
+        "$image/node/26.13.1/bin" "$image/packages/@openai/codex/bin"
+    ln -s "$TEST_DIR/guarded-bin/node" "$image/node/26.13.1/bin/node"
+    ln -s "$FAKE_CODEX" "$image/packages/@openai/codex/bin/codex"
+    for tool in volta volta-shim; do
+        cp "$FAKE_VOLTA" "$volta_home/bin/$tool"
+        chmod +x "$volta_home/bin/$tool"
+    done
+    for tool in node codex; do
+        ln -s "$volta_home/bin/volta-shim" "$volta_home/bin/$tool"
+    done
+    printf '%s\n' '{' '  "node": {' '    "runtime": "26.13.1",' '    "npm": "12.2.3"' '  },' \
+        '  "pnpm": null,' '  "yarn": null' '}' > "$volta_home/tools/user/platform.json"
+    printf '%s\n' '{' '  "name": "codex",' '  "package": "@openai/codex",' \
+        '  "platform": {' '    "node": "26.13.1"' '  }' '}' \
+        > "$volta_home/tools/user/bins/codex.json"
+    export FAKE_VOLTA_RESTARTS="$TEST_DIR/volta-restarts"
+    export PATH="$volta_home/bin:$PATH"
+    unset CODEX_PONYTAIL_BINARY
+}
+
+assert_launched_without_restart() {
+    [ ! -e "$FAKE_VOLTA_RESTARTS" ]
+    [ "$status" -eq 0 ]
+    [ -f "$FAKE_CODEX_SESSION_ARGS" ]
+}
+
+assert_shim_refused() {
+    [ ! -e "$FAKE_VOLTA_RESTARTS" ]
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"no Volta home can run $1"* ]]
+    [ ! -e "$CODEX_PONYTAIL_HOME" ]
+    [ ! -e "$WORK/.worktrees/feature" ]
+}
+
+@test "Volta shims from outside HOME run their tools instead of restarting themselves" {
+    make_volta_shims "$TEST_DIR/volta"
+
+    run bash "$SCRIPT" feature
+
+    assert_launched_without_restart
+}
+
+@test "a VOLTA_HOME that does not own the shims is replaced by the one that does" {
+    make_volta_shims "$TEST_DIR/volta"
+    export VOLTA_HOME="$TEST_DIR/another-volta"
+
+    run bash "$SCRIPT" feature
+
+    assert_launched_without_restart
+}
+
+@test "a project's Volta pin serves a home that has no default Node" {
+    make_volta_shims "$TEST_DIR/other-volta"
+    make_volta_shims "$TEST_DIR/volta"
+    rm "$TEST_DIR/volta/tools/user/platform.json"
+    printf '{"name": "work", "volta": {"node": "26.13.1"}}\n' > "$WORK/package.json"
+
+    run bash "$SCRIPT" feature
+
+    assert_launched_without_restart
+}
+
+@test "a Volta home without Node is refused when PATH leads only to another shim" {
+    make_volta_shims "$TEST_DIR/other-volta"
+    make_volta_shims "$TEST_DIR/volta"
+    printf '%s\n' '{' '  "node": null,' '  "pnpm": null,' '  "yarn": null' '}' \
+        > "$TEST_DIR/volta/tools/user/platform.json"
+
+    run bash "$SCRIPT" feature
+
+    assert_shim_refused "$TEST_DIR/volta/bin/node"
+}
+
+@test "a Volta home without Codex is refused when PATH leads only to another shim" {
+    make_volta_shims "$TEST_DIR/other-volta"
+    make_volta_shims "$TEST_DIR/volta"
+    rm "$TEST_DIR/volta/tools/user/bins/codex.json"
+
+    run bash "$SCRIPT" feature
+
+    assert_shim_refused "$TEST_DIR/volta/bin/codex"
+}
+
+@test "a shim linked from an ordinary folder does not turn it into a Volta home" {
+    make_volta_shims "$TEST_DIR/volta"
+    mkdir -p "$TEST_DIR/local/bin"
+    ln -s "$TEST_DIR/volta/bin/node" "$TEST_DIR/volta/bin/codex" "$TEST_DIR/local/bin"
+    export PATH="$TEST_DIR/local/bin:$PATH"
+
+    run bash "$SCRIPT" feature
+
+    assert_launched_without_restart
+    [ ! -e "$TEST_DIR/local/tools" ]
+}
+
+@test "the printed invocation names the Volta home that owns the codex shim" {
+    make_volta_shims "$TEST_DIR/volta"
+
+    run bash "$SCRIPT" --dry-run feature
+
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"VOLTA_HOME='$TEST_DIR/volta' '$TEST_DIR/volta/bin/codex'"* ]]
+}
+
+@test "the printed invocation omits an inherited VOLTA_HOME when no tool is a shim" {
+    export VOLTA_HOME="$TEST_DIR/inherited-volta"
+
+    run bash "$SCRIPT" --dry-run feature
+
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"--profile ponytail"* ]]
+    [[ "$output" != *"VOLTA_HOME"* ]]
 }
 
 @test "literal branch validation rejects revision syntax and HEAD" {
@@ -319,7 +471,7 @@ make_bare_main() {
     [ "$(stat -c %a "$CODEX_PONYTAIL_HOME")" = "700" ]
     [ "$(stat -c %a "$CODEX_PONYTAIL_HOME/xdg-config")" = "700" ]
     [ "$(stat -c %a "$CODEX_PONYTAIL_HOME/.codex-ponytail.lock")" = "600" ]
-    grep -F -- "plugin marketplace add $CODEX_PONYTAIL_HOME/marketplace --json" \
+    grep -F -- "$(printf '%q ' plugin marketplace add "$CODEX_PONYTAIL_HOME/marketplace" --json)" \
         "$FAKE_CODEX_CALLS"
     grep -F -- "plugin add ponytail@ponytail-pinned --json" \
         "$FAKE_CODEX_CALLS"
@@ -341,6 +493,7 @@ make_bare_main() {
     run bash "$SCRIPT" feature
 
     [ "$status" -ne 0 ]
+    [[ "$output" == *"could not update Codex profile"* ]]
     grep -F -- "[plugins.\"ponytail@ponytail-pinned\"]" "$CODEX_PONYTAIL_HOME/config.toml"
     grep -F -- "[hooks.state.test]" "$CODEX_PONYTAIL_HOME/config.toml"
     [ "$(cat "$CODEX_PONYTAIL_HOME/session-sentinel")" = "session" ]
@@ -673,7 +826,8 @@ make_bare_main() {
 
     run bash "$SCRIPT" feature
 
-    [ "$status" -ne 0 ]
+    # fake_codex exits 43 when told to refuse `plugin add`.
+    [ "$status" -eq 43 ]
     [ ! -e "$WORK/.worktrees/feature" ]
     [ ! -e "$FAKE_CODEX_SESSION_ARGS" ]
 }
@@ -707,6 +861,7 @@ make_bare_main() {
     run bash "$SCRIPT" two
 
     [ "$status" -ne 0 ]
+    [[ "$output" == *"could not fetch Ponytail"* ]]
     [ "$(git -C "$CODEX_PONYTAIL_HOME/marketplace/plugin" rev-parse HEAD)" = "$old_sha" ]
     [ "$(cat "$CODEX_PONYTAIL_HOME/plugins/cache/ponytail-pinned/ponytail/4.9.0/skills/ponytail/SKILL.md")" \
         = stub ]
@@ -776,7 +931,8 @@ seed_legacy_ponytail() {
 
     run bash "$SCRIPT" feature
 
-    [ "$status" -ne 0 ]
+    # fake_codex exits 43 when told to refuse `plugin add`.
+    [ "$status" -eq 43 ]
     [ -f "$CODEX_PONYTAIL_HOME/fake-codex-state/plugins/ponytail@ponytail" ]
     [ -f "$CODEX_PONYTAIL_HOME/fake-codex-state/marketplaces/ponytail" ]
     [ ! -e "$WORK/.worktrees/feature" ]
@@ -909,6 +1065,10 @@ seed_legacy_ponytail() {
     [ "$(cat "$HOME/.agents/skills/sentinel")" = "global skills" ]
     [ "$(cat "$HOME/.claude/sentinel")" = "claude" ]
     [ "$(cat "$HOME/.cache/claude-ponytail/sentinel")" = "claude ponytail" ]
-    run grep -F -- "brian-ed3d" "$FAKE_CODEX_CALLS"
-    [ "$status" -eq 1 ]
+    # Besides listing and launching, it asks Codex for these two changes only.
+    # The expected text is quoted as fake_codex logs it.
+    run grep -vE '^(plugin (marketplace )?list|--profile) ' "$FAKE_CODEX_CALLS"
+    [ "${#lines[@]}" -eq 2 ]
+    [ "${lines[0]}" = "$(printf '%q ' plugin marketplace add "$CODEX_PONYTAIL_HOME/marketplace" --json)" ]
+    [ "${lines[1]}" = "$(printf '%q ' plugin add ponytail@ponytail-pinned --json)" ]
 }

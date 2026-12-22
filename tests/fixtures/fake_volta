@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# Stands in for Volta 2.0.2, linked as `volta`, `node` and `codex`.
+# A tool that a project or a user record gives a version comes from the Volta home's
+# images. Any other is looked up on PATH without "$VOLTA_HOME/bin", and there Volta can
+# find another home's shim. `volta which` prints that shim. The shim itself would start
+# it, so this one records the restart and stops.
+set -euo pipefail
+
+home="${VOLTA_HOME:-$HOME/.volta}"
+tool="${0##*/}"
+if [[ "$tool" == volta ]]; then
+    [[ "$1" == which ]] || exit 64
+    tool="$2"
+    mkdir -p "$home/tools/user" # Volta lays out whatever home it is given.
+fi
+
+recorded() {
+    [[ ! -f "$2" ]] || sed -n "s/.*\"$1\": *\"\([^\"]*\)\".*/\1/p" "$2"
+}
+if [[ "$tool" == node ]]; then
+    version=$(recorded node package.json)
+    [[ -n "$version" ]] || version=$(recorded runtime "$home/tools/user/platform.json")
+    found="$home/tools/image/node/$version/bin/node"
+else
+    version=$(recorded node "$home/tools/user/bins/$tool.json")
+    found="$home/tools/image/packages/@openai/codex/bin/$tool"
+fi
+
+if [[ -n "$version" ]]; then
+    PATH="$home/tools/image/node/$version/bin:$PATH"
+else
+    PATH=":$PATH:"
+    PATH="${PATH//":$home/bin:"/:}"
+    found=$(command -v "$tool") || exit 1
+fi
+
+if [[ "${0##*/}" == volta ]]; then
+    printf '%s\n' "$found"
+elif [[ "$(readlink -f -- "$found")" == */volta-shim ]]; then
+    printf '%s\n' "$tool" >> "$FAKE_VOLTA_RESTARTS"
+    exit 70
+else
+    exec "$found" "$@"
+fi

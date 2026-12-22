@@ -215,6 +215,12 @@ argument is passed to Claude or Codex unchanged.
 sessions carry an exact checkout of the audited upstream Ponytail commit and disable every
 user-installed skill discovered beneath `~/.agents/skills`.
 
+When `node` or `codex` is a link to Volta's shim, the launcher asks Volta what the shim would
+run and sets `VOLTA_HOME` to the home that gives a real executable. Without that, a shim run
+under another `HOME` or `VOLTA_HOME` can start itself without end. If neither the folder
+holding the link nor the one holding the shim gives one, the launcher stops before it creates
+any Codex state, branch or worktree.
+
 The launcher installs that checkout through a stable local Codex marketplace. When the
 audited SHA in the launcher changes, the next invocation fetches, installs, and verifies
 the new checkout automatically. No separate marketplace-upgrade command is required. The
@@ -562,6 +568,8 @@ bats tests/test_codex_ponytail.bats
 bats tests/test_claude_ponytail.bats
 ```
 
-Both suites are hermetic: they run against a fake Codex binary in
-`tests/fixtures/fake_codex` and a temporary HOME, and touch no real Codex or Claude
-state.
+Both suites use temporary state and touch no real Codex or Claude state. The Codex suite runs
+a fake Codex binary, `tests/fixtures/fake_codex`, under a temporary HOME. It needs `node`,
+`uv` and `fish`, and a package index for the tests that give uv an empty cache. Every `node`
+it starts goes through a guard that refuses to be started from inside itself. Its Volta tests
+use a stand-in, `tests/fixtures/fake_volta`, so they do not need Volta.
