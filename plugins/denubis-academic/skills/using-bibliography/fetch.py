@@ -39,30 +39,32 @@ utils/pdf-status.ts, not transcribed from documentation.
 # /// script
 # requires-python = ">=3.11"
 # dependencies = ["httpx"]
+# [tool.ty.environment]
+# python-version = "3.11"
+# root = ["."]  # resolve the sibling modules, as uv run does
 # ///
 
 from __future__ import annotations
 
 import argparse
 import json
+import subprocess
 import sys
-from dataclasses import dataclass
+import time
+from dataclasses import dataclass, replace
 from pathlib import Path
+
+import httpx
 
 # Zotero 10 authenticates every local-API write in the base class each endpoint
 # inherits, so the write goes out through zotero_auth.post, which attaches the
 # credentials and owns the retry. Zotero 7-9 are unaffected: no server ID header
 # means no credential headers, and the request is what it always was.
 import zotero_auth
+from copy_item import GROUPS_ONLY, ResolutionError, find_library
+from zotero_connection import PLUS_API, PLUS_BANNER, list_libraries, read_banner
 
-# httpx is imported lazily inside the shell functions (probe_plus /
-# get_libraries) so the functional core stays importable without the PEP 723
-# deps — the unit tests load this module and exercise the pure functions
-# directly. zotero_auth follows the same rule.
-
-PLUS_PROBE = "http://localhost:23119/api/plus"
-LIBRARIES_ENDPOINT = "http://localhost:23119/api/plus/libraries"
-ADD_ITEM_ENDPOINT = "http://localhost:23119/api/plus/add-item-by-id"
+ADD_ITEM_ENDPOINT = f"{PLUS_API}/add-item-by-id"
 
 # A fetched item is worth rendering only when a PDF is actually on disk.
 RENDERABLE_PDF_STATUSES = ("present", "fetched")
@@ -75,10 +77,6 @@ INGEST_SCRIPT = Path(__file__).resolve().parent / "ingest.py"
 # --- Functional core (pure, unit-tested) ------------------------------------
 
 
-class ResolutionError(Exception):
-    """A group or collection name could not be resolved to an unambiguous key."""
-
-
 class FetchError(Exception):
     """add-item-by-id returned an error or an unparseable response."""
 
@@ -89,57 +87,6 @@ class ResolvedTarget:
     group_id: int | None  # None => My Library (user library)
     collection_name: str | None
     collection_key: str | None  # None => library root, no collection
-
-
-def _group_listing(libraries: list[dict]) -> str:
-    groups = [
-        f"{lib.get('name')!r} (groupID {lib.get('groupID')})"
-        for lib in libraries
-        if lib.get("type") == "group"
-    ]
-    return ", ".join(groups) if groups else "(no group libraries)"
-
-
-def _find_library(libraries: list[dict], group: str | None) -> dict:
-    """Resolve `group` to one library dict from a /libraries response.
-
-    `group` is None or "My Library" => the user library; a digit string =>
-    match by groupID; otherwise => exact (case-insensitive) group name match.
-    """
-    if group is None or group.strip().lower() == "my library":
-        for lib in libraries:
-            if lib.get("type") == "user":
-                return lib
-        raise ResolutionError(
-            "No user library ('My Library') in the /libraries response."
-        )
-
-    g = group.strip()
-    if g.isdigit():
-        gid = int(g)
-        for lib in libraries:
-            if lib.get("groupID") == gid:
-                return lib
-        raise ResolutionError(
-            f"No group with ID {gid}. Available: {_group_listing(libraries)}"
-        )
-
-    matches = [
-        lib
-        for lib in libraries
-        if lib.get("type") == "group" and lib.get("name", "").lower() == g.lower()
-    ]
-    if not matches:
-        raise ResolutionError(
-            f"No group named {group!r}. Available groups: {_group_listing(libraries)}"
-        )
-    if len(matches) > 1:
-        ids = [m.get("groupID") for m in matches]
-        raise ResolutionError(
-            f"Group name {group!r} is ambiguous ({len(matches)} matches, "
-            f"groupIDs {ids}). Pass the numeric groupID instead."
-        )
-    return matches[0]
 
 
 def _find_collection(
@@ -181,7 +128,7 @@ def resolve_target(
 ) -> ResolvedTarget:
     """Resolve human group + collection names to a ResolvedTarget with the
     numeric groupID and collectionKey that add-item-by-id needs."""
-    lib = _find_library(libraries, group)
+    lib = find_library(libraries, group, GROUPS_ONLY)
     cname, ckey = _find_collection(lib, collection)
     return ResolvedTarget(
         library_name=lib.get("name", ""),
@@ -231,29 +178,19 @@ def renderable_dois(results: dict) -> list[str]:
 
 
 def probe_plus() -> None:
-    import httpx
-
-    try:
-        r = httpx.get(PLUS_PROBE, timeout=3)
-    except Exception as e:
-        sys.exit(
-            f"zotero-api-plus not reachable on {PLUS_PROBE} ({e}).\n"
-            "The fetch path requires Zotero running with the zotero-api-plus "
-            "plugin (v0.3.0+). Without it, add papers via the Zotero connector."
-        )
-    if "Zotero Local API Plus is running" not in r.text:
+    """Exit with the way to add papers by hand unless zotero-api-plus answers."""
+    banner = read_banner(
+        httpx.get,
+        PLUS_API,
+        name="zotero-api-plus",
+        hint="The fetch path requires Zotero running with the zotero-api-plus "
+        "plugin (v0.3.0+). Without it, add papers via the Zotero connector.",
+    )
+    if PLUS_BANNER not in banner:
         sys.exit(
             f"zotero-api-plus capability probe returned unexpected body: "
-            f"{r.text[:200]!r}\nExpected the plugin's running banner."
+            f"{banner[:200]!r}\nExpected the plugin's running banner."
         )
-
-
-def get_libraries() -> list[dict]:
-    import httpx
-
-    r = httpx.get(LIBRARIES_ENDPOINT, timeout=8)
-    r.raise_for_status()
-    return r.json().get("libraries", [])
 
 
 def add_item(identifier: str, group_id: int | None, collection_key: str | None) -> dict:
@@ -283,9 +220,6 @@ def render_dois(
     a failed run is retried once. `allow_mocr` is passed through to ingest.py.
     Returns ingest.py's exit code (0 = success).
     """
-    import subprocess
-    import time
-
     cmd = ["uv", "run", str(INGEST_SCRIPT)]
     if allow_mocr:
         cmd.append("--allow-mocr")
@@ -329,7 +263,7 @@ def _print_target(target: ResolvedTarget, identifiers: list[str]) -> None:
     print(f"  identifiers: {identifiers}", flush=True)
 
 
-def main() -> int:
+def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
@@ -363,8 +297,61 @@ def main() -> int:
         help="Pass through to the render step: permit GPU escalation to dots.mocr "
         "when the cascade can't produce a usable render.",
     )
-    args = parser.parse_args()
+    return parser
 
+
+def _choose_target(args: argparse.Namespace, libraries: list[dict]) -> ResolvedTarget:
+    """Resolve the target options; an explicit collection key is used as given."""
+    if args.collection_key is None:
+        return resolve_target(libraries, group=args.group, collection=args.collection)
+    root = resolve_target(libraries, group=args.group, collection=None)
+    return replace(root, collection_key=args.collection_key)
+
+
+def _fetch_one(identifier: str, target: ResolvedTarget) -> dict | None:
+    """Add one paper and report it; None when no item was added."""
+    print(f"\n=== fetch {identifier} ===", flush=True)
+    try:
+        result = add_item(identifier, target.group_id, target.collection_key)
+    except FetchError as e:
+        print(f"  ERROR: {e}", flush=True)
+        return None
+    items = result.get("items", [])
+    if not items:
+        print("  no items added", flush=True)
+        return None
+    for item in items:
+        print(
+            f"  added: {item.get('title')!r} (key {item.get('key')}) "
+            f"pdf={item.get('pdf')}",
+            flush=True,
+        )
+        if item.get("pdf") in ("unavailable", "error"):
+            print(
+                "    -> no PDF on disk; attach via the Zotero connector, then render.",
+                flush=True,
+            )
+    return result
+
+
+def _render_fetched(results: dict, *, no_render: bool, allow_mocr: bool) -> int | None:
+    """Render what can be rendered; the exit code, or None if nothing was tried."""
+    to_render = renderable_dois(results)
+    if to_render and no_render:
+        print(f"\n--no-render: skipping render of {to_render}", flush=True)
+        return None
+    if to_render:
+        return render_dois(to_render, allow_mocr=allow_mocr)
+    if results and not no_render:
+        print(
+            "\nNothing to render — no PDF landed on disk for the fetched items.",
+            flush=True,
+        )
+    return None
+
+
+def main() -> int:
+    args = _build_parser().parse_args()
     if args.collection and args.collection_key:
         sys.exit(
             "Pass either --collection (resolve by name) or --collection-key "
@@ -372,24 +359,10 @@ def main() -> int:
         )
 
     probe_plus()
-    libraries = get_libraries()
-
     try:
-        if args.collection_key is not None:
-            base = resolve_target(libraries, group=args.group, collection=None)
-            target = ResolvedTarget(
-                library_name=base.library_name,
-                group_id=base.group_id,
-                collection_name=None,
-                collection_key=args.collection_key,
-            )
-        else:
-            target = resolve_target(
-                libraries, group=args.group, collection=args.collection
-            )
+        target = _choose_target(args, list_libraries(httpx.get, timeout=8))
     except ResolutionError as e:
         sys.exit(f"Target resolution failed: {e}")
-
     _print_target(target, args.identifiers)
 
     if not args.fetch:
@@ -401,50 +374,20 @@ def main() -> int:
         )
         return 0
 
-    results_by_doi: dict = {}
+    results: dict[str, dict] = {}
     failures = 0
-    for ident in args.identifiers:
-        print(f"\n=== fetch {ident} ===", flush=True)
-        try:
-            result = add_item(ident, target.group_id, target.collection_key)
-        except FetchError as e:
-            print(f"  ERROR: {e}", flush=True)
+    for identifier in args.identifiers:
+        result = _fetch_one(identifier, target)
+        if result is None:
             failures += 1
-            continue
-        items = result.get("items", [])
-        if not items:
-            print("  no items added", flush=True)
-            failures += 1
-            continue
-        results_by_doi[ident] = result
-        for item in items:
-            print(
-                f"  added: {item.get('title')!r} (key {item.get('key')}) "
-                f"pdf={item.get('pdf')}",
-                flush=True,
-            )
-            if item.get("pdf") in ("unavailable", "error"):
-                print(
-                    "    -> no PDF on disk; attach via the Zotero connector,"
-                    " then render.",
-                    flush=True,
-                )
+        else:
+            results[identifier] = result
 
-    to_render = renderable_dois(results_by_doi)
-    render_rc = 0
-    if args.no_render:
-        if to_render:
-            print(f"\n--no-render: skipping render of {to_render}", flush=True)
-    elif to_render:
-        render_rc = render_dois(to_render, allow_mocr=args.allow_mocr)
-    elif results_by_doi:
-        print(
-            "\nNothing to render — no PDF landed on disk for the fetched items.",
-            flush=True,
-        )
-
+    render_rc = _render_fetched(
+        results, no_render=args.no_render, allow_mocr=args.allow_mocr
+    )
     render_note = ""
-    if not args.no_render and to_render:
+    if render_rc is not None:
         render_note = f", render {'ok' if render_rc == 0 else 'FAILED'}"
     print(
         f"\n=== summary: {len(args.identifiers) - failures} fetched, "

@@ -64,11 +64,9 @@ import httpx
 # the credentials. Zotero 7-9 are unaffected: no server ID header means no
 # credential headers, and the request is what it always was.
 import zotero_auth
+from zotero_connection import LOCAL_API, PLUS_API, list_libraries, read_banner
 
-PLUS_PROBE = "http://localhost:23119/api/plus"
-LIBRARIES_ENDPOINT = "http://localhost:23119/api/plus/libraries"
-COPY_ITEM_ENDPOINT = "http://localhost:23119/api/plus/copy-item"
-STOCK_API = "http://localhost:23119/api"
+COPY_ITEM_ENDPOINT = f"{PLUS_API}/copy-item"
 
 # Attachment statuses the endpoint reports, per utils/copy-item.ts. Only
 # "copied" and "imported" mean bytes landed in the target.
@@ -107,68 +105,104 @@ class ItemSearch:
     any_answered: bool
 
 
-def _library_listing(libraries: list[dict]) -> str:
-    return (
-        ", ".join(
-            f"{lib.get('name')!r} (libraryID {lib.get('libraryID')}"
-            + (
-                f", groupID {lib.get('groupID')})"
-                if lib.get("groupID") is not None
-                else ")"
-            )
-            for lib in libraries
-        )
-        or "(no libraries)"
-    )
+@dataclass(frozen=True)
+class LookupMode:
+    """Which libraries a lookup may find, and the words for its errors."""
+
+    groups_only: bool
+    id_fields: tuple[str, ...]  # the ids a number may be, tried in order
+    listed_ids: tuple[str, ...]  # the ids shown beside each available library
+    no_user_library: str
+    unknown_number: str
+    unknown_name: str
+    ambiguous_name: str
+    no_libraries: str
 
 
-def _user_library(libraries: list[dict]) -> dict:
+ANY_LIBRARY = LookupMode(
+    groups_only=False,
+    # groupID first: the two number spaces overlap, and a groupID is the number
+    # the caller most often has to hand.
+    id_fields=("groupID", "libraryID"),
+    listed_ids=("libraryID", "groupID"),
+    no_user_library="No user library ('My Library') in /libraries.",
+    unknown_number="No library with groupID or libraryID {number}. "
+    "Available: {available}",
+    unknown_name="No library named {spec!r}. Available: {available}",
+    ambiguous_name="Library name {spec!r} is ambiguous ({count} matches, "
+    "libraryIDs {ids}). Pass the numeric id instead.",
+    no_libraries="(no libraries)",
+)
+GROUPS_ONLY = LookupMode(
+    groups_only=True,
+    id_fields=("groupID",),
+    listed_ids=("groupID",),
+    no_user_library="No user library ('My Library') in the /libraries response.",
+    unknown_number="No group with ID {number}. Available: {available}",
+    unknown_name="No group named {spec!r}. Available groups: {available}",
+    ambiguous_name="Group name {spec!r} is ambiguous ({count} matches, "
+    "groupIDs {ids}). Pass the numeric groupID instead.",
+    no_libraries="(no group libraries)",
+)
+
+
+def _listing(libraries: list[dict], mode: LookupMode) -> str:
+    """The available libraries, for an error message."""
+    entries = []
+    for lib in libraries:
+        ids = [f"{f} {lib[f]}" for f in mode.listed_ids if lib.get(f) is not None]
+        entries.append(f"{lib.get('name')!r} ({', '.join(ids)})")
+    return ", ".join(entries) or mode.no_libraries
+
+
+def _user_library(libraries: list[dict], mode: LookupMode) -> dict:
     for lib in libraries:
         if lib.get("type") == "user":
             return lib
-    raise ResolutionError("No user library ('My Library') in /libraries.")
+    raise ResolutionError(mode.no_user_library)
 
 
-def _library_by_number(libraries: list[dict], number: int) -> dict:
-    for id_field in ("groupID", "libraryID"):
+def _library_by_number(libraries: list[dict], number: int, mode: LookupMode) -> dict:
+    for id_field in mode.id_fields:
         for lib in libraries:
             if lib.get(id_field) == number:
                 return lib
+    available = _listing(libraries, mode)
     raise ResolutionError(
-        f"No library with groupID or libraryID {number}. "
-        f"Available: {_library_listing(libraries)}"
+        mode.unknown_number.format(number=number, available=available)
     )
 
 
-def _library_by_name(libraries: list[dict], spec: str) -> dict:
+def _library_by_name(libraries: list[dict], spec: str, mode: LookupMode) -> dict:
     wanted = spec.strip().lower()
     matches = [lib for lib in libraries if lib.get("name", "").lower() == wanted]
     if not matches:
-        raise ResolutionError(
-            f"No library named {spec!r}. Available: {_library_listing(libraries)}"
-        )
+        available = _listing(libraries, mode)
+        raise ResolutionError(mode.unknown_name.format(spec=spec, available=available))
     if len(matches) > 1:
-        ids = [m.get("libraryID") for m in matches]
+        ids = [match.get(mode.listed_ids[0]) for match in matches]
         raise ResolutionError(
-            f"Library name {spec!r} is ambiguous ({len(matches)} matches, "
-            f"libraryIDs {ids}). Pass the numeric id instead."
+            mode.ambiguous_name.format(spec=spec, count=len(matches), ids=ids)
         )
     return matches[0]
 
 
-def find_library(libraries: list[dict], spec: str | None) -> dict:
+def find_library(
+    libraries: list[dict], spec: str | None, mode: LookupMode = ANY_LIBRARY
+) -> dict:
     """Resolve `spec` to one library dict from a /libraries response.
 
-    None or "My Library" => the user library. A digit string is matched against
-    groupID first and then libraryID, because the two number spaces overlap and
-    the caller most often has a groupID to hand. Otherwise an exact
-    (case-insensitive) name match.
+    None or "My Library" => the user library, in either mode. Otherwise a digit
+    string is matched against the mode's ids, and anything else is an exact
+    (case-insensitive) name match, among the libraries the mode allows.
     """
     if spec is None or spec.strip().lower() == "my library":
-        return _user_library(libraries)
+        return _user_library(libraries, mode)
+    if mode.groups_only:
+        libraries = [lib for lib in libraries if lib.get("type") == "group"]
     if spec.strip().isdigit():
-        return _library_by_number(libraries, int(spec))
-    return _library_by_name(libraries, spec)
+        return _library_by_number(libraries, int(spec), mode)
+    return _library_by_name(libraries, spec, mode)
 
 
 def find_collection(lib: dict, collection: str | None) -> tuple[str | None, str | None]:
@@ -292,13 +326,13 @@ def probe_api_plus() -> None:
     `/api/plus/libraries` (ruling of 2026-10-12, ADR 0029), including the ones
     whose writes then go to the stock API.
     """
-    try:
-        httpx.get(PLUS_PROBE, timeout=3).raise_for_status()
-    except Exception as e:
-        sys.exit(
-            f"zotero-api-plus not reachable on {PLUS_PROBE} ({e}).\n"
-            "Start Zotero with the zotero-api-plus plugin installed."
-        )
+    read_banner(
+        httpx.get,
+        PLUS_API,
+        name="zotero-api-plus",
+        hint="Start Zotero with the zotero-api-plus plugin installed.",
+        require_ok=True,
+    )
 
 
 def probe_copy_item() -> None:
@@ -324,9 +358,7 @@ def probe_copy_item() -> None:
 
 
 def get_libraries() -> list[dict]:
-    r = httpx.get(LIBRARIES_ENDPOINT, timeout=15)
-    r.raise_for_status()
-    return r.json().get("libraries", [])
+    return list_libraries(httpx.get, timeout=15)
 
 
 def _search_library(library: dict, query: str) -> list[dict] | None:
@@ -338,7 +370,7 @@ def _search_library(library: dict, query: str) -> list[dict] | None:
     )
     try:
         r = httpx.get(
-            f"{STOCK_API}/{path}/items",
+            f"{LOCAL_API}/{path}/items",
             params={"q": query, "qmode": "fields", "format": "json", "limit": 25},
             timeout=20,
         )
