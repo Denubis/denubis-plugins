@@ -17,7 +17,7 @@ import yaml
 
 # Source values observed in the shared Claude agent files. An unrecognized value
 # must be reviewed rather than silently mapped to another provider's model.
-CLAUDE_MODELS = frozenset({"sonnet", "opus", "haiku", "claude-opus-5-5"})
+CLAUDE_MODELS = frozenset({"sonnet", "opus", "haiku"})
 AGY_MODEL = "inherit"
 CLAUDE_TO_AGY_TOOLS = {
     "Read": "view_file",

@@ -11,15 +11,20 @@ vendor pages when a model alias or product surface changes.
 
 ## Current roster
 
-| Role | Model | API ID |
+| Role | Family | `model` value |
 |---|---|---|
-| Explicit human consultation only | Fable 5 | `claude-fable-5` |
-| Complex agentic and judgement work | Opus 5 | `claude-opus-5` |
-| Default dispatch tier | Sonnet 5 | `claude-sonnet-5` |
-| Fastest tier; unsanctioned here | Haiku 4.5 | `claude-haiku-4-5-20251001` |
+| Explicit human consultation only | Fable | `fable` |
+| Complex agentic and judgement work | Opus | `opus` |
+| Default dispatch tier | Sonnet | `sonnet` |
+| Fastest tier; unsanctioned here | Haiku | `haiku` |
 
-Source: <https://platform.claude.com/docs/en/about-claude/models/overview> (verified
-2026-08-12).
+Give an agent the family name, never a fixed version
+([decided 2026-12-22](../../../../docs/architecture/decisions/2026-12-22-bbs-no-pinned-agent-models.md)).
+Claude Code points each name at a current release, except that a subagent of the same
+family as its parent conversation runs on the parent's version. Sources:
+<https://code.claude.com/docs/en/model-config#model-aliases> and
+<https://code.claude.com/docs/en/sub-agents#which-version-a-model-alias-selects> (verified
+2026-12-22).
 
 ## Operator boundaries
 
@@ -70,6 +75,8 @@ Recheck the table before changing configuration. Source:
 <https://code.claude.com/docs/en/advisor> (verified 2026-08-12).
 
 ## Directive-writing differences
+
+Each heading names the release whose vendor guidance was read.
 
 ### Fable 5
 

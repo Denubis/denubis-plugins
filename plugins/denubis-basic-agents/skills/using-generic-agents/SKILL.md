@@ -24,11 +24,10 @@ Use these when you need a general-purpose executor without domain-specific defau
 | Deep-judgment | `deep-judgment`, using latest Opus | Native subagent using latest Sol at `xhigh` |
 
 The model default is **latest Sol at `xhigh`, or latest Opus at `high`**, according
-to the current provider. As of 2026-10-19, these are **GPT-6.1 Sol**
-(`gpt-6.1-sol`) and **Claude Opus 5.5** (`claude-opus-5-5`). The versions record
-the current selection; the policy follows the latest model in each family. Resolve
-the current identifier from the runtime model roster or current official provider
-documentation before dispatch. Confirm the selected model and effort; if either
+to the current provider. Name the family, never a fixed version, in anything that chooses a
+worker's model ([decided 2026-12-22](../../../../docs/architecture/decisions/2026-12-22-bbs-no-pinned-agent-models.md)).
+Before dispatch, find the family's latest release in the runtime model roster or current
+official provider documentation. Confirm the selected model and effort; if either
 cannot be selected or confirmed, surface that limitation before launching.
 
 Run Opus at `xhigh` for critical evaluations, meaning work whose job is to judge whether
@@ -52,7 +51,7 @@ for the effort level before dispatching. Do not infer, increase, or default that
 Carry the human's exact request in the scoped brief. If the host cannot select and
 confirm both settings, stop that dispatch and report the limitation.
 
-These are operator defaults as of 2026-10-19, not capability rankings or a request to
+These are operator defaults, not capability rankings or a request to
 choose the most expensive model. A request for an "Opus subagent" means the deep-judgment
 role on the current provider unless the human explicitly requests a Claude process.
 Use the runtime's actual delegation API and explicit model/effort controls. In Codex,

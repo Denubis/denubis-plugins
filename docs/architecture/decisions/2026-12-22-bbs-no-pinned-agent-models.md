@@ -19,12 +19,13 @@ sed -n '71p;5571p;5643p' /home/brian/.claude/projects/-home-brian-people-Brian-b
 ```
 
 The ruling is read as covering everything shipped here that chooses the model an agent
-runs on: agent definitions, and programs that start an agent.
+runs on: agent definitions, programs that start an agent, and instructions that tell a
+session which model to start.
 
 ## Decision
 
-1. An agent definition names a family, such as `opus`, and the provider supplies its
-   latest release.
+1. An agent definition, and any instruction that chooses a model, names a family, such as
+   `opus`. The provider or the session finds its latest release.
 2. A program that starts an agent finds the family's latest release when it runs.
 3. `FALLBACK_MODEL` in
    `plugins/denubis-external-agents/src/denubis_supervision/codex_defaults.py` is the one
@@ -36,8 +37,7 @@ runs on: agent definitions, and programs that start an agent.
 
 The continuation reviewer in `denubis-hook-carry-on` and the history searcher in
 `denubis-hook-question-zone` start on the first visible Terra that the Codex daemon lists,
-reading further pages when the daemon returns them. Hooks do
-not take a shared library
+reading further pages when the daemon returns them. Hooks do not take a shared library
 ([ADR 0046](0046-installed-plugins-take-shared-libraries-as-commit-pinned-git-dependencies-and-the-release-skill-owns-the-pin-step.md),
 item 6), so they cannot import `codex_defaults.py`. They do not need its ordering rule:
 both already hold a connection to the daemon, whose `model/list` call leaves out hidden
@@ -50,6 +50,12 @@ the order is not documented.
 
 ## Consequences
 
+- `tests/test_no_pinned_agent_models.py` fails when an agent definition, or a program under
+  `plugins/` or `scripts/`, names a release. It does not read skill or instruction text.
+- In Claude Code, a subagent whose family is that of its parent conversation runs on the
+  parent's version. `deep-judgment` therefore stays on an older Opus when the parent does
+  ([documented](https://code.claude.com/docs/en/sub-agents#which-version-a-model-alias-selects),
+  read 2026-12-22).
 - A new Terra is used from the first review or search after Codex lists it, with nobody
   having tried it in that role.
 - When the list cannot be read or holds no Terra, neither hook starts an agent. The

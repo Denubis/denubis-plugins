@@ -1,6 +1,6 @@
 ---
 name: deep-judgment
-model: claude-opus-5-5
+model: opus
 autoCompactWindow: 500000
 description: Use for delegated work requiring sustained analysis or consequential qualitative judgment.
 ---

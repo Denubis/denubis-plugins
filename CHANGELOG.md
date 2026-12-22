@@ -1,5 +1,24 @@
 # Changelog
 
+## [denubis-basic-agents] 3.1.1
+
+**Changed:**
+- The `deep-judgment` agent runs on `opus`. It was fixed to `claude-opus-5-5`
+  (`2026-12-22-bbs-no-pinned-agent-models`).
+- `using-generic-agents` states its model defaults by family. It listed the releases current
+  on 2026-10-19.
+
+**Tests:** `tests/test_no_pinned_agent_models.py` fails when an agent definition, or a program
+under `plugins/` or `scripts/`, names a release. `tests/test_antigravity_projection.py`
+projects the changed agent.
+
+**Not verified:** no `deep-judgment` agent was started.
+
+## [denubis-extending-agents] 2.1.3
+
+**Changed:** the model roster in `writing-claude-directives` gives family names instead of
+versioned identifiers (`2026-12-22-bbs-no-pinned-agent-models`).
+
 ## [denubis-hook-carry-on] 0.1.1
 
 **Changed:** the continuation reviewer runs on the latest Terra that Codex lists. It was
