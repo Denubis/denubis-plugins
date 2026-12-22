@@ -547,7 +547,7 @@ def paper_from_local_item(item: dict) -> Paper:
     library name BBT reports — verified live on 2026-08-31 for the group copy
     C7SKNPAE, whose envelope named "2026-ailoc-stage1" exactly as BBT did.
 
-    library_id stays None, as in normalize_bbt_hit. The id in this envelope is
+    library_id stays None. The id in this envelope is
     the Zotero user/group id (My Library is 305867 on this machine), NOT the BBT
     library id (My Library is 1) that enrich_paper's attachment lookup needs.
     Reporting the wrong id space would be worse than reporting none; the library

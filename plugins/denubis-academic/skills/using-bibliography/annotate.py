@@ -13,8 +13,9 @@ we compute the highlight geometry locally with PyMuPDF — which the plugin
 already depends on for rendering — and post the rects. That works on any page.
 
 The pure functional core (marker construction, payload building, response
-parsing) is unit-tested in tests/test_bibliography_annotate.py. The HTTP +
-PyMuPDF shell is verified live against a running Zotero.
+parsing) is unit-tested in tests/test_bibliography_annotate.py, which also runs
+main() against stand-ins for Zotero and PyMuPDF. Zotero's own handling of the
+requests, and PyMuPDF's search, are verified live against a running Zotero.
 
 Endpoint contracts read from ~/people/Brian/zotero-api-plus/src/{addon.ts,
 utils/highlight.ts,utils/annotations.ts}, not transcribed from documentation.

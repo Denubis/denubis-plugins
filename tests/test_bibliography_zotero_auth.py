@@ -44,9 +44,6 @@ _MODULE = (
     / "zotero_auth.py"
 )
 
-# The uv test environment has no httpx. Importing the module at all therefore
-# proves the transport stays lazily imported inside the shell functions, the
-# same rule the rest of this skill's helpers follow.
 _SPEC = importlib.util.spec_from_file_location("zotero_auth_under_test", _MODULE)
 assert _SPEC and _SPEC.loader
 auth = importlib.util.module_from_spec(_SPEC)

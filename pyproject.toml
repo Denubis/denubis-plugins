@@ -145,8 +145,8 @@ ignore = [
 # --- source-file ignores: documented intentional patterns -------------------
 # PEP-723 scripts import their heavy or optional deps (pymupdf, docling, torch)
 # inside the functions that use them, so the rest stays importable and
-# unit-testable without those (gigabyte) deps. zotero_auth.py does so for httpx,
-# which its tests swap after the module has loaded.
+# unit-testable without those (gigabyte) deps. zotero_auth.py does so for httpx:
+# some tests replace httpx for one test, while the module is loaded once for all.
 "plugins/denubis-academic/skills/using-bibliography/annotate.py" = ["PLC0415"]
 "plugins/denubis-academic/skills/academic-writing/prose_shape.py" = ["PLC0415"]
 "plugins/denubis-academic/skills/using-bibliography/renderer.py" = ["PLC0415"]
