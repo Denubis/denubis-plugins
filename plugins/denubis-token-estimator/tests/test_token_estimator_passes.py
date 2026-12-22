@@ -411,3 +411,182 @@ def test_codex_replay_without_resolvable_parent_is_reported(tmp_path, monkeypatc
     monkeypatch.setattr(V, "CODEX_ROOT", root)
 
     assert V.codex_pass()["unresolved_replay_parents"] == ["S1"]
+
+
+def _session(thread_id, timestamp, parent=None):
+    """The opening record of a rollout: a root thread, or a child of ``parent``."""
+    payload = {"id": thread_id, "source": "cli", "cwd": "/r/Alice/ProjX"}
+    if parent is not None:
+        payload["forked_from_id"] = parent
+        payload["source"] = {"subagent": {"thread_spawn": {"parent_thread_id": parent}}}
+    return {"timestamp": timestamp, "type": "session_meta", "payload": payload}
+
+
+def _codex_threads_by_id(monkeypatch, root, rollouts):
+    """Write one rollout file per name, and return the counted threads by id."""
+    for name, records in rollouts.items():
+        _write_jsonl(root / "2026" / "08" / f"rollout-{name}.jsonl", records)
+    monkeypatch.setattr(V, "CODEX_ROOT", root)
+    return {thread["id"]: thread for thread in V.codex_threads()}
+
+
+def test_codex_root_thread_counts_its_whole_counter(tmp_path, monkeypatch):
+    threads = _codex_threads_by_id(
+        monkeypatch,
+        tmp_path / "sessions",
+        {
+            "main": [
+                _session("M1", "2026-08-16T00:00:00Z"),
+                _codex_token(500, "2026-08-16T00:00:01Z"),
+                # A task message splits a child's counter, never a root thread's.
+                _new_task("2026-08-16T00:00:02Z"),
+                _codex_token(1_500, "2026-08-16T00:00:03Z"),
+            ]
+        },
+    )
+    main = threads["M1"]
+    assert main["kind"] == "main"
+    assert main["counter_mode"] == "root"
+    assert main["replay_baseline"] == 0
+    assert main["first_output"] == 500
+    assert main["output_tokens"] == 1_500
+    assert main["parent_max"] is None
+    assert main["parent_at_fork"] is None
+
+
+def test_codex_child_without_task_boundary_counts_its_whole_counter(
+    tmp_path, monkeypatch
+):
+    threads = _codex_threads_by_id(
+        monkeypatch,
+        tmp_path / "sessions",
+        {
+            "parent": [
+                _session("M1", "2026-08-16T00:00:00Z"),
+                _codex_token(1_000, "2026-08-16T00:00:04Z"),
+                _codex_token(5_000, "2026-08-16T00:00:09Z"),
+            ],
+            "child": [
+                _session("S1", "2026-08-16T00:00:05Z", parent="M1"),
+                _codex_token(400, "2026-08-16T00:00:06Z"),
+                _codex_token(900, "2026-08-16T00:00:07Z"),
+            ],
+        },
+    )
+    child = threads["S1"]
+    assert child["kind"] == "sub"
+    assert child["counter_mode"] == "legacy-independent"
+    assert child["replay_baseline"] == 0
+    assert child["first_output"] == 400
+    assert child["output_tokens"] == 900
+    # The parent's counter when the child started, and at the end of its file.
+    assert child["parent_at_fork"] == 1_000
+    assert child["parent_max"] == 5_000
+    assert [value for _when, value in child["owned_events"]] == [400, 900]
+
+
+def test_codex_child_without_replay_starts_a_fresh_counter(tmp_path, monkeypatch):
+    threads = _codex_threads_by_id(
+        monkeypatch,
+        tmp_path / "sessions",
+        {
+            "parent": [
+                _session("M1", "2026-08-16T00:00:00Z"),
+                _codex_token(5_000, "2026-08-16T00:00:04Z"),
+            ],
+            "child": [
+                _session("S1", "2026-08-16T00:00:05Z", parent="M1"),
+                _new_task("2026-08-16T00:00:06Z"),
+                _codex_token(6_000, "2026-08-16T00:00:07Z"),
+                _codex_token(7_000, "2026-08-16T00:00:08Z"),
+            ],
+        },
+    )
+    child = threads["S1"]
+    assert child["counter_mode"] == "fresh-counter"
+    assert child["replay_baseline"] == 0
+    assert child["first_output"] == 6_000
+    # Nothing was replayed, so the parent's 5,000 is not subtracted.
+    assert child["output_tokens"] == 7_000
+
+
+def test_codex_unreadable_line_is_skipped(tmp_path, monkeypatch):
+    root = tmp_path / "sessions"
+    rollout = root / "2026" / "08" / "rollout-main.jsonl"
+    _write_jsonl(
+        rollout,
+        [
+            _session("M1", "2026-08-16T00:00:00Z"),
+            _codex_token(500, "2026-08-16T00:00:01Z"),
+        ],
+    )
+    with rollout.open("a", encoding="utf-8") as fh:
+        fh.write('{"type": "event_msg", "payload": {"type": "token_co\n\n')
+        fh.write(json.dumps(_codex_token(900, "2026-08-16T00:00:02Z")) + "\n")
+    monkeypatch.setattr(V, "CODEX_ROOT", root)
+
+    (thread,) = V.codex_threads()
+    assert [value for _when, value in thread["owned_events"]] == [500, 900]
+    assert thread["output_tokens"] == 900
+
+
+def test_codex_child_of_a_missing_parent_keeps_its_own_count(tmp_path, monkeypatch):
+    threads = _codex_threads_by_id(
+        monkeypatch,
+        tmp_path / "sessions",
+        {
+            "orphan": [
+                _session("S1", "2026-08-16T00:00:05Z", parent="missing-parent"),
+                _codex_token(400, "2026-08-16T00:00:06Z"),
+                _codex_token(900, "2026-08-16T00:00:07Z"),
+            ]
+        },
+    )
+    child = threads["S1"]
+    assert child["output_tokens"] == 900
+    assert child["parent_max"] is None
+    assert child["parent_at_fork"] is None
+    result = V.codex_pass()
+    assert result["sub_all"] == [(400, 900, None)]
+    # With no replay to subtract, a missing parent leaves nothing unresolved.
+    assert result["unresolved_replay_parents"] == []
+
+
+def test_codex_pass_names_each_thread_whose_counter_is_doubtful(tmp_path, monkeypatch):
+    _codex_threads_by_id(
+        monkeypatch,
+        tmp_path / "sessions",
+        {
+            "parent": [
+                _session("M1", "2026-08-16T00:00:00Z"),
+                _codex_token(5_000, "2026-08-16T00:00:04Z"),
+            ],
+            "mismatch": [
+                _session("S-mismatch", "2026-08-16T00:00:05Z", parent="M1"),
+                _codex_token(4_000, "2026-08-16T00:00:05.100Z"),
+                _new_task("2026-08-16T00:00:06Z"),
+                _codex_token(4_500, "2026-08-16T00:00:07Z"),
+            ],
+            "falling": [
+                _session("S-falling", "2026-08-16T00:00:05Z", parent="M1"),
+                _new_task("2026-08-16T00:00:06Z"),
+                _codex_token(300, "2026-08-16T00:00:07Z"),
+                _codex_token(200, "2026-08-16T00:00:08Z"),
+            ],
+            "legacy": [
+                _session("S-legacy", "2026-08-16T00:00:05Z", parent="M1"),
+                _codex_token(2_000, "2026-08-16T00:00:06Z"),
+            ],
+        },
+    )
+    result = V.codex_pass()
+    assert result["replay_parent_mismatches"] == ["S-mismatch"]
+    assert result["post_task_nonmonotonic"] == ["S-falling"]
+    assert result["legacy_large_starts"] == ["S-legacy"]
+    assert result["counter_modes"] == {
+        "continued-parent-counter": 1,
+        "fresh-counter": 1,
+        "legacy-independent": 1,
+    }
+    assert result["main_tok"] == 5_000
+    assert result["sub_tok"] == 500 + 300 + 2_000
