@@ -4,7 +4,7 @@
 </supervision_and_workers>
 
 <strict_boundaries>
-- **Boundary rationale:** Workspace containment, cache fidelity, Git authority (including the plan-checkpoint carve-out), and test or type integrity in §5 protect host state, repository history, and external touchstones. Apply their stated carve-outs directly without narrowing approved scope.
+- **Boundary rationale:** Workspace containment, cache fidelity, Git authority (including its two commit carve-outs), and test or type integrity in §5 protect host state, repository history, and external touchstones. Apply their stated carve-outs directly without narrowing approved scope.
 </strict_boundaries>
 
 <interaction_and_pacing>
