@@ -315,13 +315,14 @@ every horizon. Converting to percentages needs readings from ISSUE-15.
 **Description:**
 
 `exec-session-naming` names the window after the task. The status line renames it to
-`Cl:<location>` when the location changes, unless a lock file exists. Nothing writes that
-lock file: the skill says "Do not create a cache", although
-`plugins/denubis-plan-and-execute/docs/workflow-status-line.md` says the skill writes it.
+`Cl:<location>` when the location changes, or when its last rename is more than 24 hours
+old, unless a lock file exists. Nothing writes that lock file: the skill says "Do not create
+a cache".
 
 **Proposed approach:**
 
-Choose one owner, then correct that page:
+Choose one owner, then update
+`plugins/denubis-plan-and-execute/docs/workflow-status-line.md`, which describes both:
 
 - the status line owns the name, and the skill writes the lock file first;
 - the skill owns the name, and the status line stops renaming; or

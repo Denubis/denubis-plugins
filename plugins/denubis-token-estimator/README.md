@@ -17,7 +17,7 @@ from other Claude sessions, Escape boilerplate, and the named wrapper tags. Past
 made before Claude Code added its paste wrapper look like typing, so the own-word
 figure is an upper bound for older sessions; the verifier lists the largest blocks.
 
-> **Status: WIP (0.3.0).** Fixture tests and the live verifier exercise the implemented
+> **Status: WIP.** Fixture tests and the live verifier exercise the implemented
 > methodology, but the independent audit in `docs/AUDIT-BRIEF.md` remains pending.
 > Treat publication numbers as corrected-pending-audit.
 

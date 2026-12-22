@@ -30,11 +30,13 @@ When an agent is active: `ed3d@feat +2~3 | agt:researcher`
 
 ### tmux Window Rename
 
-Automatically renames the tmux window to `Cl:<location>` (Claude Code) or `Ag:<location>` (Antigravity CLI). Skipped when unchanged (cached 24h), when `tmux-agent-attention` owns the window title, or when a lock file exists at `/tmp/claude-statusline-tmux-lock-<pane_id>`. Create the lock file to prevent renames.
+Automatically renames the tmux window to `Cl:<location>` (Claude Code) or `Ag:<location>` (Antigravity CLI). Skipped when the location is unchanged since a rename in the last 24 hours, when `tmux-agent-attention` owns the window title, or when a lock file exists at `/tmp/claude-statusline-tmux-lock-<pane_id>` (the tmux pane id without its `%`). Create the lock file to prevent renames.
 
 ### Session Naming
 
-The `exec-session-naming` skill (invoked by design plan, implementation plan, execution, and debugging skills) spawns a Sonnet subagent to generate a domain-specific slug, renames the tmux window to `Cl:<slug>`, writes a lock file to prevent statusline from overwriting the name, and prompts the user with `/rename <slug>`.
+The `exec-session-naming` skill names the window after the current task, as `<repo>:<verb>-<noun>` (for example `ed3:debug-hooks`). The session chooses the name itself, renames the window that holds its own pane, and reads the name back to check it. Outside tmux it changes nothing. The design plan, implementation plan, execution, and debugging skills mention session naming as an optional convenience.
+
+The skill does not write the lock file, so the status line replaces its name at the next rename. Create the lock file to keep the skill's name.
 
 ## Setup
 
