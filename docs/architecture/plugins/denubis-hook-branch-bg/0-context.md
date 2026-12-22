@@ -37,7 +37,7 @@ flowchart LR
 | Entity | Description | Inputs to System | Outputs from System |
 |--------|-------------|------------------|---------------------|
 | Agent host | Claude Code or Codex emits `SessionStart`. | The event; the script reads nothing from its payload | No stdout on ordinary success (`branch-bg.py::apply_session_start`) |
-| tmux server | Draws the strip; receives pane and global option commands. | `show-options -gv pane-border-format`; `select-pane -t <pane> -P bg=…`; `set-option -g pane-border-status top`; `set-option -g pane-border-format '#(bash …/branch-strip.sh #{q:pane_current_path} #{q:pane_title} #{pane_id})'` (`branch-bg.py::ensure_tmux_strip`, 0.3.0) | Runs `branch-strip.sh` per visible pane each `status-interval` and renders its one-line answer as the pane's title strip |
+| tmux server | Draws the strip; receives pane and global option commands. | `show-options -gv pane-border-format`; `select-pane -t <pane> -P bg=…`; `set-option -g pane-border-status top`; `set-option -g pane-border-format '#(bash …/branch-strip.sh #{q:pane_current_path} #{q:pane_title} #{pane_id})'` (`branch-bg.py::ensure_tmux_strip`) | Runs `branch-strip.sh` per visible pane each `status-interval` and renders its one-line answer as the pane's title strip |
 | git CLI | Repo identity and branch for a path. | `git -C <path> rev-parse --git-common-dir` / `--abbrev-ref HEAD` (`branch-bg.py::git_identity`) | Common dir (made absolute and real); branch |
 | `/proc` filesystem | Finds the controlling terminal for OSC 11. | `readlink /proc/<pid>/fd/0`; `/proc/<pid>/stat` (`branch-bg.py::find_terminal`) | FD target; parent PID |
 | Terminal device | Receives `\033]11;#RRGGBB\007` (`branch-bg.py::set_terminal_bg`). | The field colour | (none) |
@@ -70,9 +70,9 @@ Codex: `plugins/denubis-hook-branch-bg/hooks/codex-hooks.json`, the same `uv run
 
 ## Cross-References
 
-- **Plugin manifests:** `plugins/denubis-hook-branch-bg/.claude-plugin/plugin.json` and `plugins/denubis-hook-branch-bg/.codex-plugin/plugin.json`, version 0.3.3.
+- **Plugin manifests:** `plugins/denubis-hook-branch-bg/.claude-plugin/plugin.json` and `plugins/denubis-hook-branch-bg/.codex-plugin/plugin.json`.
 - **Marketplace entries:** `.claude-plugin/marketplace.json` and `.agents/plugins/marketplace.json`.
-- **Design evidence:** `docs/handover-branch-bg-colour.md` (diagnosis, metrics, sources, from the 2026-10-09 evaluation mode retired under ADR 0045).
+- **Design evidence:** `37bc034c:docs/handover-branch-bg-colour.md`, read with `git show` (diagnosis, metrics, and sources from 2026-10-09).
 - **Generator:** `plugins/denubis-hook-branch-bg/scripts/palette.py` (block table and its metrics), with its colour science in `plugins/denubis-hook-branch-bg/scripts/colour_science.py`; reference-value and provenance tests in `tests/test_branch_bg_palette.py`.
-- **Related architecture docs:** `../../README.md` (index), `../../glossary.md`, `../../constraints.md`.
+- **Related architecture docs:** `../../README.md` (index), `../../constraints.md`.
 - **Sibling hook plugins:** `denubis-hook-gh-fork-guard`, `denubis-hook-pretooluse-dispatcher`.

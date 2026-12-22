@@ -1,6 +1,8 @@
 # Issues
 
-Local issue tracking for `brian-ed3d-plugins`. Used in preference to GitHub issues for this repo.
+Open work for `brian-ed3d-plugins`, used in preference to GitHub issues. An issue may say
+that it needs a decision and set out the options; the question itself is asked in the
+open-questions file ([ADR 0005](architecture/decisions/0005-questions-are-durable-tickets-in-notes.md)).
 
 ## Format
 
@@ -21,7 +23,7 @@ Issues are numbered sequentially. Add new ones at the bottom of the Open section
 
 ### ISSUE-03: Parts 2–4 of the upstream sync programme — design sessions not yet started
 
-- **Status:** open (blocked on ISSUE-06 for Part 2)
+- **Status:** open (Part 1 has landed; see ISSUE-06)
 - **Opened:** 2026-04-19 (thread origin: 2026-04-17 design plan scope exclusions)
 - **Origin:** `docs/design-plans/2026-04-17-skill-skills-upstream-sync.md` DoD section ("Explicitly out of scope for Part 1") + Handoff section.
 
@@ -36,15 +38,14 @@ The skill-skills upstream sync is Part 1 of a planned multi-part upstream alignm
 **Proposed approach:**
 
 Sequence, do NOT batch:
-1. Part 1 execution (ISSUE-06) lands
-2. Part 2 design via `/starting-a-design-plan`
-3. Part 3 design
-4. Part 4 via `/flesh-it-out` first (to define what it is), then design
+1. Part 2 design via `/starting-a-design-plan`
+2. Part 3 design
+3. Part 4 via `/flesh-it-out` first (to define what it is), then design
 
 **Related:**
 
 - `docs/design-plans/2026-04-17-skill-skills-upstream-sync.md`
-- ISSUE-06 (blocker for Part 2)
+- ISSUE-06 (Part 1)
 
 ---
 
@@ -72,32 +73,6 @@ Could skip a full design plan — `/flesh-it-out` + `/writing-skills` may suffic
 
 ---
 
-### ISSUE-06: Skill-skills upstream sync plan never executed — uncommitted on main, no feature branch, execution handoff not started
-
-- **Status:** open (blocked on completion of second-review revision — in progress this session)
-- **Opened:** 2026-04-19 (thread origin: 2026-04-18)
-- **Origin:** `docs/implementation-plans/2026-04-17-skill-skills-upstream-sync/RESUME-PROMPT.md`; `docs/implementation-plans/2026-04-17-skill-skills-upstream-sync/critical-peer-review-2026-04-18.md` finding M5.
-
-**Description:**
-
-The skill-skills upstream sync plan has been authored, twice peer-reviewed, and once revised (second revision is in progress in the current session). All work sits in planning documents — the actual skill artefacts (`epistemic-humility`, `writing-skills` rewrite, `testing-skills-with-subagents` restructure, `writing-claude-directives` restructure, `impl-plan-write` hardening) have not been produced.
-
-All planning work is also uncommitted on `main`. The plan's AC5.5/5.6 commit-discipline checks use `git log main..HEAD` — which returns zero if run on main itself. Execution must happen on a feature branch via `/using-git-worktrees` (this is also critical-peer-review-2026-04-18's finding M5).
-
-**Proposed approach:**
-
-Sequence after the current session's revision completes:
-1. Create feature branch via `/using-git-worktrees`
-2. Update `RESUME-PROMPT.md` to reflect second-review-resolved state + branching context
-3. Invoke `/executing-an-implementation-plan`
-
-**Related:**
-
-- `docs/implementation-plans/2026-04-17-skill-skills-upstream-sync/RESUME-PROMPT.md`
-- `docs/implementation-plans/2026-04-17-skill-skills-upstream-sync/critical-peer-review-2026-04-18.md` (M5)
-
----
-
 ### ISSUE-07: `/maintaining-project-context` never invoked after any completed plan
 
 - **Status:** open (systemic gap)
@@ -106,12 +81,12 @@ Sequence after the current session's revision completes:
 
 **Description:**
 
-The `/maintaining-project-context` skill (in `denubis-extending-claude`) exists to run after completed development work and keep `CLAUDE.md` / `AGENTS.md` files current. It is never invoked. `CLAUDE.md` files across the repo are potentially out-of-date relative to shipped plans.
+The `/maintaining-project-context` skill (in `denubis-extending-agents`) exists to run after completed development work and keep `CLAUDE.md` / `AGENTS.md` files current. It is never invoked, so the repository's one instruction file, `CLAUDE.md`, can fall behind shipped plans.
 
 Two sub-concerns:
 
-1. **Workflow gap:** no skill or command explicitly calls `/maintaining-project-context` at plan close. The skill relies on the user (or an orchestrator) remembering to run it.
-2. **Retroactive drift:** even if the workflow is fixed, the five shipped plans' contexts may not be reflected in current `CLAUDE.md` files.
+1. **Workflow gap:** no skill or command explicitly calls `/maintaining-project-context` at plan close (checked again 2026-12-22: no other plugin names it). The skill relies on the user (or an orchestrator) remembering to run it.
+2. **Retroactive drift:** even if the workflow is fixed, the five shipped plans' contexts may not be reflected in `CLAUDE.md`.
 
 **Proposed approach:**
 
@@ -119,34 +94,34 @@ Discussion before retroactive work. The pointed question: is this a discovery pr
 
 **Related:**
 
-- `plugins/denubis-extending-claude/skills/maintaining-project-context/SKILL.md`
+- `plugins/denubis-extending-agents/skills/maintaining-project-context/SKILL.md`
 - All five shipped plans in `docs/implementation-plans/` (potential retroactive audit scope)
 
 ---
 
 ### ISSUE-08: "Fast test" sideline for `/commit` skill
 
-- **Status:** open
-- **Opened:** 2026-04-19 (thread origin: 2026-03-13, session 25858764)
-- **Origin:** Chat session 25858764, 2026-03-13, user message: *"yes, commit should also discover and run, but only unit tests. We should have a 'fast test' sideline."*
+- **Status:** open (needs a decision from Brian)
+- **Opened:** 2026-04-19 (thread origin: 2026-03-13)
+- **Origin:** Brian, 2026-03-13: *"yes, commit should also discover and run, but only unit tests. We should have a "fast test" sideline"*
+  (`ccchat:v1:claude:25858764-8843-4740-b9c4-c50dd01ebff6:uuid:90991463-023f-4f7d-8942-16bc28948155`).
 
 **Description:**
 
-During a `/commit` skill discussion on 2026-03-13, the user directed that the commit workflow should discover-and-run unit tests — not full suites — as part of commit preparation. A "fast test" sideline: prevent shipping broken unit tests without blocking on slow integration tests. The direction was acknowledged but did not land in the `/commit` skill (verified by absence of fast-test logic in `plugins/denubis-git-commit/`).
+The commit skill now says to "run the smallest fresh gates needed for the changed
+boundary", using the project's own configured tests and hooks. That covers running tests
+before a commit. It does not discover unit tests separately from slow ones, and nothing
+defines a "fast test" marker.
 
 **Proposed approach:**
 
-Likely a small edit to `plugins/denubis-git-commit/skills/commit/SKILL.md`:
-
-- Step between "draft commit message" and "commit": discover pytest fast-test markers (convention TBD — `@pytest.mark.fast` or under-N-seconds heuristic) and run only those.
-- Gate the commit on passing: surface failures as a "commit anyway?" confirmation rather than hard-block.
-
-Warrants a brief `/design-clarify` step first: what marker convention, what timeout, does the sideline also run for non-Python repos.
+Decide whether the present rule meets the request. If it does not, settle the marker
+convention, the time limit, and what happens in a repository that is not Python, then edit
+the commit skill.
 
 **Related:**
 
 - `plugins/denubis-git-commit/skills/commit/SKILL.md`
-- Chat session 25858764 (2026-03-13)
 
 ---
 
@@ -158,13 +133,11 @@ Warrants a brief `/design-clarify` step first: what marker convention, what time
 
 **Description:**
 
-The `transcript-archive:transcript` skill (lives in a plugin outside this repo) was designed with a scope carve-out: resume-aware archiving — handling sessions that resume from a prior session ID rather than starting fresh — was explicitly deferred as a TODO while the simple fresh-interactive case was built. Current status of the TODO is unverified; the plugin source is not in this repo.
+The `transcript-archive:transcript` skill (lives in a plugin outside this repo) was designed with a scope carve-out: resume-aware archiving — handling sessions that resume from a prior session ID rather than starting fresh — was explicitly deferred as a TODO while the simple fresh-interactive case was built. A search of the installed plugin's skills (version 1.0.3, 2026-12-22) found no mention of resuming, so the TODO still appears to stand.
 
 **Proposed approach:**
 
-Two steps:
-1. Verify current state: does the transcript-archive plugin now handle resume-aware sessions? If yes, close this issue.
-2. If not, fix in the plugin source (location owned by the user; not this repo).
+Fix it in the plugin source, which is outside this repository.
 
 Tracking here because the user's workflow concern crosses repo boundaries — issues tracker catches it even though the fix lands elsewhere.
 
@@ -172,46 +145,6 @@ Tracking here because the user's workflow concern crosses repo boundaries — is
 
 - Chat session 59aaea81 (2026-04-08)
 - `transcript-archive:transcript` skill (external source)
-
----
-
-### ISSUE-10: cc-search-chats FTS5 query fragility — hyphens and apostrophes crash the CLI
-
-- **Status:** open (upstream tool defect)
-- **Opened:** 2026-04-19 (empirically verified during 2026-04-19 thread-audit execution)
-- **Origin:** Direct CLI test:
-  - `cc-search-chats search "resume-aware" --json` → `sqlite3.OperationalError: no such column: aware`
-  - `cc-search-chats search "we don't care about" --json` → `sqlite3.OperationalError: fts5: syntax error near "'"`
-
-**Description:**
-
-The `cc-search-chats` CLI accepts a single query string and passes it directly to SQLite FTS5 `MATCH` without escaping or pre-processing. Consequences:
-
-- **Hyphenated tokens** (`"resume-aware"`) are parsed as column-qualified queries (`resume:aware` style) and crash because `aware` isn't a column.
-- **Apostrophes** (`"we don't care"`) break the SQL tokenizer before FTS5 even sees the query.
-- **Reserved words** (`"project"` used in earlier tests) collide with column names.
-
-This is an upstream tool defect — the CLI should quote, escape, or pre-process user input before passing to FTS5.
-
-**Why this matters for this repo:**
-
-1. The current skill-skills upstream sync plan's AC5.8 frustration-signal audit (Phase 5 Task 4.5) includes queries with apostrophes (e.g., `"that's wrong"`) — those queries WILL crash the CLI, not just return zero hits. This empirically reinforces the current review's M2 finding.
-2. Any future in-repo skill that invokes cc-search-chats needs defensive query construction.
-
-**Proposed approach:**
-
-Two independent paths:
-1. **Upstream fix:** patch cc-search-chats to pre-process queries (phrase-quote the whole string for FTS5, or escape special characters). User owns the tool; small fix.
-2. **Downstream workarounds:**
-   - Current review's M2 revision must reference this issue and prescribe the workaround pattern (one-term-per-query, executor unions results, avoid apostrophes by using alternative spellings).
-   - Any future plan or skill invoking cc-search-chats documents the fragility and example-safe queries.
-
-**Operator direction (2026-06-11, Phase 3 gate):** prioritise path 1. The union-in-Python workaround has now been re-implemented at least twice (the 2026-04-19 thread audit and Phase 3's `red_search.py`), and the restructured testing-skills-with-subagents protocol documents the constraints again. Improving the tool beats reinventing the workaround in each consumer. Upstream fix scope should also cover the worktree project-path round-trip lossiness recorded in `phase_03_red_evidence.md` (encode/decode of `-` in project directory names is not invertible).
-
-**Related:**
-
-- `docs/implementation-plans/2026-04-17-skill-skills-upstream-sync/critical-peer-review-2026-04-18.md` M2 finding
-- cc-search-chats CLI source (out-of-repo)
 
 ---
 
@@ -229,7 +162,7 @@ The natural home is a *reflective pass* invoked as part of finalisation — at p
 
 **Proposed approach:**
 
-New user-invocable skill (tentatively `review-session-patterns`) in `denubis-extending-claude`:
+New user-invocable skill (tentatively `review-session-patterns`) in `denubis-extending-agents`:
 
 - Uses `cc-search-chats` as a soft dependency (detect at runtime; instruct user to install if missing, do not crash).
 - Two-pass: signal-search (pattern queries across N most recent sessions) → context-extraction on hits.
@@ -244,10 +177,9 @@ Interaction with existing auto-memory: complementary, not redundant. Auto-memory
 
 - GitHub issue #1 (original, now closed as migrated)
 - `cc-search-chats` plugin (out-of-repo; installed)
-- `plugins/denubis-extending-claude/skills/writing-claude-md-files/SKILL.md`
-- `plugins/denubis-extending-claude/skills/maintaining-project-context/SKILL.md`
+- `plugins/denubis-extending-agents/skills/writing-claude-md-files/SKILL.md`
+- `plugins/denubis-extending-agents/skills/maintaining-project-context/SKILL.md`
 - `plugins/denubis-plan-and-execute/skills/finishing-a-development-branch/SKILL.md`
-- ISSUE-10 (cc-search-chats FTS5 fragility — must be resolved or worked around before this skill is reliable)
 
 ---
 
@@ -269,8 +201,8 @@ Small. Likely a short addition to `writing-skills` (cross-referenced from `writi
 
 **Related:**
 
-- `plugins/denubis-extending-claude/skills/writing-skills/SKILL.md`
-- `plugins/denubis-extending-claude/skills/writing-claude-directives/SKILL.md`
+- `plugins/denubis-extending-agents/skills/writing-skills/SKILL.md`
+- `plugins/denubis-extending-agents/skills/writing-claude-directives/SKILL.md`
 - Phase-4-queued import work item in `docs/implementation-plans/2026-04-17-skill-skills-upstream-sync/phase_04_true_up_sweep.md` (2026-07-05 dated append) — possible fold target
 - https://devblogs.microsoft.com/blog/stop-overloading-your-skills
 
@@ -282,28 +214,31 @@ Small. Likely a short addition to `writing-skills` (cross-referenced from `writi
 - **Opened:** 2026-08-12
 - **Origin:** Current-source reproduction during the instruction-control note-integrity
   audit. Report leads resolve with
-  `cc-search-chats context d2930fa5-b92a-43a6-8ba3-cc55f3448897 --json`,
-  `cc-search-chats context a1573684-64ee-4ce5-8099-372e37bfcb94 --json`, and
-  `cc-search-chats context 819d74c4-0fa8-41b6-84a4-3d33e6032d25 --json`.
+  `ccchat:v1:claude:d05f24f2-df10-4427-b9ba-7ec887b49868:uuid:d2930fa5-b92a-43a6-8ba3-cc55f3448897`,
+  `ccchat:v1:claude:0bf9a15c-983b-4329-9d48-d63676bb5aea:uuid:a1573684-64ee-4ce5-8099-372e37bfcb94`, and
+  `ccchat:v1:claude:0bf9a15c-983b-4329-9d48-d63676bb5aea:uuid:819d74c4-0fa8-41b6-84a4-3d33e6032d25`.
 
 **Description:**
 
-Three failures reproduce against
-`plugins/denubis-external-agents/scripts/codex_supervisor.py` on 2026-08-12:
+Rerun on 2026-12-22 against
+`plugins/denubis-external-agents/scripts/codex_supervisor.py`:
 
-1. `classify_snapshot("Ready", <fresh splash without an assistant bullet>)` returns
-   `done`; `_assistant_message` falls back to normalising the entire pane, so the caller
-   cannot distinguish “no assistant turn” from a completed turn.
-2. After one approval emits, a `Working` frame preserves `last_correlation_key`; an
-   identical later approval then returns no action at `advance()` lines 629–630. Repeated
-   commands in a red-green loop can block without a notification.
-3. `weekly_quota()` parses a current panel, but `_confirm_quota()` requires a literal
-   `/status` echo that current Codex does not leave on screen. The same panel therefore
-   changes from `(87, "14:41")` to no reading when the anchor is applied.
+1. **Still fails.** A fresh splash screen with the title "Ready" and no assistant turn
+   classifies as `done`, so the caller cannot tell "no assistant turn" from a completed
+   one.
+2. **Still silent.** After one approval has been announced, an identical approval that
+   follows a `Working` frame returns no action. The code keeps the key on purpose, so that
+   a spinner frame does not announce the same request twice, but a repeated command in a
+   red-green loop can then block without a notice.
+3. **Changed.** `weekly_quota()` still returns no reading when the pane lacks the
+   `/status` echo. The supervisor now says that no panel was found.
+
+This script is the older Codex-only supervisor. Check whether it is still used before
+repairing it; new supervision work goes through `denubis_supervision`.
 
 **Proposed approach:**
 
-Fix each behavior independently with a failing test from the current rendered pane shape.
+Fix each behaviour independently with a failing test from the current rendered pane shape.
 Do not preserve the old screen assumptions as wording locks: parse assistant-turn identity,
 approval occurrence identity, and panel freshness as separate observable structures.
 
@@ -316,7 +251,138 @@ approval occurrence identity, and panel freshness as separate observable structu
 
 ---
 
+### ISSUE-15: Show the Fable quota in the status line
+
+- **Status:** open (designed, not started)
+- **Opened:** 2026-12-22 (thread origin: 2026-10-09)
+- **Origin:** a design handover written 2026-10-09, `git show 37bc034c:docs/handover-statusline-mod.md`.
+- **Ruling:** Brian, 2026-10-09: *"I don't need that query to be agressive, once every 5 minutes is fine."*
+  (`ccchat:v1:claude:bbd67422-3e74-45cf-a338-4b2e6b03c4d9:uuid:7aafbdf8-062d-41f4-99f6-6edc63979076`).
+  Poll the usage endpoint at most every five minutes.
+
+**Description:**
+
+The status line gets only the overall weekly quota. The handover found the Fable quota in
+the usage endpoint that `/usage` reads, and designed a Claude Code mod to collect it. The
+mod's details describe Claude Code 2.1.295 and need checking against the current version.
+
+**Proposed approach:**
+
+Check first whether the status-line JSON now carries the Fable quota. If not, build the
+mod from the handover.
+
+**Related:**
+
+- `plugins/denubis-plan-and-execute/scripts/workflow_statusline/README.md`
+- ISSUE-16, which needs the readings this would collect
+
+---
+
+### ISSUE-16: Forecast when the weekly quota will run out
+
+- **Status:** open (first measurements built; the model is not)
+- **Opened:** 2026-12-22 (thread origin: 2026-10-09)
+- **Origin:** a proposal written 2026-10-09, `git show 37bc034c:docs/handover-usage-forecast-model.md`.
+- **Rulings:** Brian, 2026-10-09:
+  - *"but it's not linear? There are trends by time of day, number of sessions running, etc. This feels like you're not shaping the right independent variables to the right kind of curve?"*
+    (`ccchat:v1:claude:bbd67422-3e74-45cf-a338-4b2e6b03c4d9:uuid:c6da0f0c-837a-405e-b828-01799eba5b1c`)
+  - *"again, this needs to be something that is able to manage all these covariates and generally look at trends over the last whole-number-of-windows, because there are many things that impact these trends."*
+    (raw record `/home/brian/.claude/projects/-home-brian-people-Brian-brian-ed3d-plugins/bbd67422-3e74-45cf-a338-4b2e6b03c4d9.jsonl:507`)
+
+**Description:**
+
+`scripts/usage_profile.py` extracts past usage, builds a weekday-and-hour profile, and
+tests it against past windows. Nothing yet fits the other covariates, gives a range
+instead of a single figure, or converts tokens to a percentage of the quota.
+
+**Proposed approach:**
+
+Build the model in section 4 of the proposal, and keep it only if it beats the profile at
+every horizon. Converting to percentages needs readings from ISSUE-15.
+
+**Related:**
+
+- `scripts/usage_profile.py`
+
+---
+
+### ISSUE-17: The status line and the naming skill both name the tmux window
+
+- **Status:** open (needs a decision from Brian)
+- **Opened:** 2026-12-22 (thread origin: 2026-10-09)
+- **Origin:** `git show 37bc034c:docs/handover-statusline-mod.md`, section 5.
+
+**Description:**
+
+`exec-session-naming` names the window after the task. The status line renames it to
+`Cl:<location>` when the location changes, unless a lock file exists. Nothing writes that
+lock file: the skill says "Do not create a cache", although
+`plugins/denubis-plan-and-execute/docs/workflow-status-line.md` says the skill writes it.
+
+**Proposed approach:**
+
+Choose one owner, then correct that page:
+
+- the status line owns the name, and the skill writes the lock file first;
+- the skill owns the name, and the status line stops renaming; or
+- a Claude Code mod names the window when a session starts or changes directory, and the
+  skill may rename it after that.
+
+**Related:**
+
+- `plugins/denubis-plan-and-execute/skills/exec-session-naming/SKILL.md`
+- `plugins/denubis-plan-and-execute/scripts/workflow_statusline/src/workflow_statusline/tmux.py`
+
+---
+
+### ISSUE-18: See which session is waiting for Brian
+
+- **Status:** open (needs a decision from Brian)
+- **Opened:** 2026-12-22 (thread origin: 2026-05-18)
+- **Origin:** Brian, 2026-05-18: *"Right now, I've got a bunch of sessions via tmux of claude, and there's no useful way to see when they're waiting for my feedback. We must continue to run via ssh/byobu."*
+  (`ccchat:v1:claude:1db0be1f-f2bb-49aa-83fa-919e30a0c872:uuid:9743687c-9aff-4af1-b081-5b0931c87ea8`).
+  Section 2 of `git show 37bc034c:docs/handover-codex-watch-mod.md` gives his later
+  statements of the same need, with their sources.
+
+**Description:**
+
+`denubis-hook-question-zone` and `denubis-hook-quiet-agents` help inside one session.
+Nothing in this repository lists the state of every open session.
+
+**Proposed approach:**
+
+Decide whether this should be a view over notification channels that already exist or a new
+shared record of session state. The handover quotes Brian on 2026-08-08 preferring shipped
+inboxes ("it's better than inventing our own"); read that message at its source first.
+
+The same handover proposed replacing the Codex watch loop with a mod and left two decisions
+open: whether an idle pane stays unwatched once watching costs no model turns (ADR
+0009), and which supervisor events may prompt the session. Both matter only if that mod is
+built; `denubis_supervision` now does the watching (ADR 2026-12-06).
+
+**Related:**
+
+- `docs/architecture/decisions/2026-12-06-bbs-any-to-any-supervision-core.md`
+
+---
+
 ## Closed
+
+### ISSUE-06: Skill-skills upstream sync plan never executed
+
+- **Status:** closed
+- **Closed:** 2026-12-22
+- **Outcome:** Part 1 was executed and merged at `58e4dd5` on 2026-07-26. What was left of phase 5 is
+  listed in
+  `docs/implementation-plans/2026-04-17-skill-skills-upstream-sync/phase_05_remaining_work.md`.
+
+### ISSUE-10: cc-search-chats query fragility — hyphens and apostrophes crashed the CLI
+
+- **Status:** closed
+- **Closed:** 2026-12-22
+- **Outcome:** fixed upstream. With version 2.5.4, literal searches for `resume-aware`,
+  `we don't care about`, and `project` all succeed, and `--project` finds a worktree whose
+  path contains hyphens. Searches now need `--literal` or `--semantic`.
 
 ### ISSUE-01: Promote `phase_05_cross_ref_audit.py` to common Typer-based tool with architecture coverage
 
@@ -328,67 +394,5 @@ approval occurrence identity, and panel freshness as separate observable structu
   on four renamed target directories. Its `plugin:name` reference check is owned by
   `tests/test_skill_reference_integrity.py`; its path and link resolution by the commit
   skill's `check_durable_records.py` (ADR 0042). Git history keeps the script at
-  `fb35c1a8`. The design notes in the original record below remain available if a
-  general cross-reference tool is wanted later.
-
-#### ISSUE-01 original record (2026-04-19), retained for its design notes
-
-- **Status:** closed (superseded, 2026-10-27)
-- **Opened:** 2026-04-19
-- **Origin:** `critical-peer-review-2026-04-18` of `docs/implementation-plans/2026-04-17-skill-skills-upstream-sync/` — H1 discussion in that plan's revision session. The in-scope revision shrank back to the regex fix in the embedded script; tool promotion was recognised as legitimately out-of-scope for the upstream sync plan.
-
-**Description:**
-
-The cross-reference audit currently lives as an embedded Python script in `phase_05.md` Task 1 of the skill-skills upstream sync plan — plan-specific, five hard-coded TARGETS, argparse-based. During H1 discussion we identified several structural improvements that together warrant a proper tool rather than an ever-growing embedded script:
-
-1. **Common tool, not plan-scoped script.** The audit should be reusable across plans and periodic audits, not re-authored per plan.
-2. **Typer CLI with proper help infrastructure.** Rich `--help`, repeatable target arguments, `--repo-root` with git-toplevel auto-detect, `--check-architecture` flag, `--json` output, `--verbose` / `-v` flag. `typer.Exit` for exit codes.
-3. **Follow the `workflow_statusline` pattern** under `plugins/denubis-plan-and-execute/scripts/`. Structure:
-   ```
-   plugins/denubis-plan-and-execute/scripts/xref_audit/
-   ├── pyproject.toml          # hatchling-built, typer dep, pytest dev dep
-   ├── uv.lock
-   ├── src/
-   │   └── xref_audit/
-   │       ├── __init__.py
-   │       ├── __main__.py     # Typer entry point
-   │       ├── audit.py        # core audit logic
-   │       └── architecture.py # architecture-presence check
-   └── tests/
-       ├── __init__.py
-       ├── test_audit.py
-       └── test_architecture.py
-   ```
-4. **Extend target coverage to `architecture-update`.** Part of the motivation is that architecture-update's `SKILL.md` and DFD templates currently teach bare-filename cross-reference form — path-form is what the audit can validate. The tool should audit the architecture-update skill AND the architecture-update skill should teach path-form examples.
-5. **New architecture-presence check.** WARN (not FAIL) when `docs/architecture/` is absent, reporting "consider `/maintain-architecture` to scaffold." WARN messages print separate from FAILs; do not affect exit code.
-6. **Template updates as part of the promotion:** `architecture-update/SKILL.md` "Cross-Reference Format" section (lines ~66-71 and the "See `template-X.md`" line ~75) and `architecture-update/template-dfd-context.md` line 38 + `architecture-update/template-dfd-process.md` lines 58-59 should be converted from bare-filename to path-form examples (`docs/architecture/dfd/0-context-diagram.md`, `./template-dfd-context.md`, etc.). Other five templates were grepped clean during the H1 discussion.
-7. **Skill gates for internal documentation consistency.** The tool's value compounds when it runs automatically at the right moments. A skill (e.g., `/audit-xref` or invoked transitively from an orchestrator skill) wraps the tool; Claude Code hooks invoke that skill as gates on documentation-touching operations. Proposed trigger points:
-   - `PostToolUse` on `Edit` / `Write` when the touched path matches `**/SKILL.md`, `docs/**/*.md`, or known plan/design directories — run the audit, surface FAILs as `additionalContext`.
-   - `Stop` — run the full audit at session end; emit `decision: "block"` with `reason` if there are unresolved FAILs in the working tree.
-   - Optional pre-commit-style via `PreToolUse` on `Bash` when the command is `git commit …` — block commits that would ship broken references.
-   The hooks themselves must fail cleanly: sensible exit codes, actionable messages, no stack traces to the user, no noisy false alarms. (Reference for "fails cleanly" in this repo: the `code-quality-guard.py` hook's deny/warn surfacing pattern.)
-
-**Why deferred from skill-skills upstream sync:**
-
-The in-scope work for that plan is the upstream sync itself (renaming/syncing five skills from obra, keeping terminology current). Promoting the audit script to a common tool + editing the architecture-update skill is legitimately orthogonal. Doing both in the revision session would have batch-fixed without the Ripple-Rule discipline that `critical-peer-review` reviewer-2026-04-18 flagged as missing from the prior revision.
-
-**Proposed approach:**
-
-Treat this as its own design plan via `/starting-a-design-plan`. Brainstorm → design → plan → implement.
-
-Entry context for that session:
-- Current embedded script location (post-H1 regex fix, see skill-skills upstream sync phase_05.md Task 1)
-- The two regexes the H1 fix lands: `PATH_REF_RE` (requires `/`) and `LINK_REF_RE` (markdown link form)
-- `workflow_statusline` directory as structural reference
-- Architecture-update's current bare-filename teaching + which templates are affected
-- Question to resolve in design: auto-discovery (`--all` walks `plugins/*/skills/*`) vs explicit-target-only; the in-scope-for-H1 decision was explicit-target-only, but the tool may want `--all` as a proper feature.
-
-**Related:**
-
-- `docs/implementation-plans/2026-04-17-skill-skills-upstream-sync/phase_05.md` — embedded script (post-H1 regex fix)
-- `docs/implementation-plans/2026-04-17-skill-skills-upstream-sync/critical-peer-review-2026-04-18.md` — H1 finding that surfaced the discussion
-- `plugins/denubis-plan-and-execute/skills/architecture-update/SKILL.md`
-- `plugins/denubis-plan-and-execute/skills/architecture-update/template-dfd-context.md`
-- `plugins/denubis-plan-and-execute/skills/architecture-update/template-dfd-process.md`
-- `plugins/denubis-plan-and-execute/scripts/workflow_statusline/` — reference tool pattern
-- `plugins/denubis-plan-and-execute/skills/maintain-architecture/SKILL.md` — context on the architecture-presence gap
+  `fb35c1a8`. The original record, with design notes for a general cross-reference tool,
+  is at `37bc034c:docs/issues.md`.

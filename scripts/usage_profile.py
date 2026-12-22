@@ -11,8 +11,8 @@
 
 A repository-only research tool, not a shipped command (ticket L5b's adopted
 default). It replaces the 2026-10-09 probe scripts once kept in
-`docs/usage-forecast-probe/` (ADR 0045); their findings are in
-`docs/handover-usage-forecast-model.md`.
+`docs/usage-forecast-probe/` (ADR 0045); their findings are archived at
+commit `37bc034c` (`docs/archive/README.md`).
 
 Claude Code transcripts, subagents included, are read once and read-only through
 `denubis-agent-logs`. Each message counts once under the token-estimator's audited

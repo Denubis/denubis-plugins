@@ -1,7 +1,8 @@
 """Weekly windows start at a fixed local weekday and hour, across daylight saving.
 
 Brian reported the weekly quota reset as Friday 16:00 Australia/Sydney, observed as
-`resets_at` 2026-10-09T05:00Z (docs/handover-usage-forecast-model.md section 0).
+`resets_at` 2026-10-09T05:00Z (archived at `37bc034c`:
+`docs/handover-usage-forecast-model.md`, section 0).
 Sydney left daylight saving at 03:00 on Sunday 2026-04-05 (UTC+11 to UTC+10) and
 entered it at 02:00 on Sunday 2026-10-04 (UTC+10 to UTC+11). Every expected instant
 below was converted to UTC by hand from those offsets.
