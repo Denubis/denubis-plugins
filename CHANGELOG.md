@@ -9,6 +9,7 @@ One skill owns how to brief a delegated worker, whichever harness runs it.
 
 **Changed:**
 - `using-generic-agents` points to it for the brief, and its description is shorter to make room in the shared description budget.
+- `using-generic-agents` runs Opus workers at `high` by default, and at `xhigh` for critical evaluations and the hardest long-running work (`2026-12-22-bbs-opus-workers-default-to-high-effort`).
 - The `general-purpose` and `deep-judgment` agents may commit locally on the branch of their own worktree. In a shared checkout they leave changes uncommitted unless the human or an approved plan grants commits.
 
 **Tests:** three skill-evaluation cases under `tests/skill-evals/basic-agents/`, one run each before and after the change, and one control run after it, with Claude Code 2.1.354 on Opus 5.6. The "after" runs loaded the skill together with the commit, planning and supervision changes released beside it, so they show the effect of the set.
@@ -19,7 +20,7 @@ One skill owns how to brief a delegated worker, whichever harness runs it.
 
 **Not verified:** the failures that prompted the skill (runtime worktrees, two writers in one checkout) did not appear in the earlier version either, so these runs do not show that it prevents them. They ran without `denubis-hook-agent-worktrees`, and before the skill's bullet on Claude Code's worktrees dropped its exception and its rule on a worker's questions was added. No Codex or Antigravity session was run.
 
-**Decision record:** `2026-12-22-bbs-agents-commit-in-own-worktrees`.
+**Decision records:** `2026-12-22-bbs-agents-commit-in-own-worktrees` and `2026-12-22-bbs-opus-workers-default-to-high-effort`.
 
 ## [denubis-git-commit] 1.7.0
 

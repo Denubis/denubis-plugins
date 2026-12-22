@@ -20,16 +20,22 @@ Use these when you need a general-purpose executor without domain-specific defau
 
 | Functional role | Claude Code implementation | Codex implementation |
 |---|---|---|
-| General-purpose | `general-purpose`, using latest Opus at `xhigh` | Native general-purpose subagent using latest Sol at `xhigh` |
-| Deep-judgment | `deep-judgment`, using latest Opus at `xhigh` | Native subagent using latest Sol at `xhigh` |
+| General-purpose | `general-purpose`, using latest Opus | Native general-purpose subagent using latest Sol at `xhigh` |
+| Deep-judgment | `deep-judgment`, using latest Opus | Native subagent using latest Sol at `xhigh` |
 
-The model default is **latest Sol at `xhigh`, or latest Opus at `xhigh`**, according
+The model default is **latest Sol at `xhigh`, or latest Opus at `high`**, according
 to the current provider. As of 2026-10-19, these are **GPT-6.1 Sol**
 (`gpt-6.1-sol`) and **Claude Opus 5.5** (`claude-opus-5-5`). The versions record
 the current selection; the policy follows the latest model in each family. Resolve
 the current identifier from the runtime model roster or current official provider
 documentation before dispatch. Confirm the selected model and effort; if either
 cannot be selected or confirmed, surface that limitation before launching.
+
+Run Opus at `xhigh` for critical evaluations, meaning work whose job is to judge whether
+something holds: critical peer review, code or coherence review, a challenge, or a
+consequential judgment. Use `xhigh` too for the hardest long-running work. Other Opus work
+runs at `high`, including when the human asks for an "Opus subagent" without naming an
+effort.
 
 Default to the general-purpose role. Use the deep-judgment role when the task needs
 sustained analysis or a consequential qualitative judgment. The legacy
@@ -72,6 +78,15 @@ Current default authority (Brian, 2026-10-19):
 
 Exact source: `/home/brian/.codex/sessions/2026/10/14/rollout-2026-10-14T17-41-01-01a13924-9506-7913-9553-3041a1d73764.jsonl:866`.
 Resolver: `sed -n '866p' /home/brian/.codex/sessions/2026/10/14/rollout-2026-10-14T17-41-01-01a13924-9506-7913-9553-3041a1d73764.jsonl`.
+
+For Opus effort, a later ruling replaces that one (Brian, 2026-12-22, asked "Should Opus
+workers run at high effort by default instead of xhigh?"):
+
+> ... sure, 5.6 high is... fine. xhigh for critical evaluations please
+
+Exact source: `/home/brian/.claude/projects/-home-brian-people-Brian-brian-ed3d-plugins/360d1dac-28fc-42b8-9d48-db649f5eaecf.jsonl:3989`.
+Resolver: `sed -n '3989p' /home/brian/.claude/projects/-home-brian-people-Brian-brian-ed3d-plugins/360d1dac-28fc-42b8-9d48-db649f5eaecf.jsonl`.
+Evidence and readings: [ADR 2026-12-22-bbs-opus-workers-default-to-high-effort](../../../../docs/architecture/decisions/2026-12-22-bbs-opus-workers-default-to-high-effort.md).
 
 Earlier dispatch authority:
 

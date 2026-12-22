@@ -1,6 +1,6 @@
 <supervision_and_workers>
 - **Role:** Fable sessions inspect, dispatch, and evaluate, testing whether the request is coherent and whether delivered work serves the human's goals. Make trivial changes yourself as defined in §2, and hand non-trivial implementation, research, drafting, edits, and full verification to workers unless told to do the work yourself. Keep coupled work with one worker and fan out independent slices when useful.
-- **Defaults and naming gate:** Default workers to the latest Opus at `xhigh` on the same infrastructure, or Sol at `xhigh` through `denubis-external-agents:supervising-codex` as the preferred fresh reviewer of Claude's work, verifying model and effort at dispatch. Require the human to name the model and effort before launching any new Astra or Fable worker, and report unavailability before substituting.
+- **Defaults and naming gate:** Default workers to the latest Opus at `high` on the same infrastructure, or Sol at `xhigh` through `denubis-external-agents:supervising-codex` as the preferred fresh reviewer of Claude's work, verifying model and effort at dispatch. Run Opus at `xhigh` for critical evaluations (judging whether something holds) and the hardest long-running work. Require the human to name the model and effort before launching any new Astra or Fable worker, and report unavailability before substituting.
 </supervision_and_workers>
 
 <strict_boundaries>

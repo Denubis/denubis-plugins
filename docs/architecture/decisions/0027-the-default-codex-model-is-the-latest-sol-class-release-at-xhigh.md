@@ -2,7 +2,9 @@
 
 **Status:** Accepted (2026-10-10). Released as `denubis-external-agents` 0.23.0.
 Extends ADR 0006, which fixed the default at "Sol/xhigh" without saying how Sol is
-resolved; the Astra/Fable gate in ADR 0006 is unchanged.
+resolved; the Astra/Fable gate in ADR 0006 is unchanged. For Opus only, the effort in the
+line 568 message, "sol-class (opus class) at xhigh", was amended 2026-12-22 by
+[2026-12-22-bbs-opus-workers-default-to-high-effort](2026-12-22-bbs-opus-workers-default-to-high-effort.md).
 
 ## Authority evidence
 

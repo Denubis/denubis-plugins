@@ -136,6 +136,8 @@ and consequences section. One ADR per decision.
   (supersedes the 40% and 50% of 2026-11-10-bbs-compact-nag-leaves-engine-threshold)
 - [2026-12-22-bbs-agents-commit-in-own-worktrees — An agent with its own worktree may commit locally on its branch outside an approved plan, and that work, like planned work, is cleaned up before it is squashed](2026-12-22-bbs-agents-commit-in-own-worktrees.md)
   (amends a consequence of 2026-11-18-bbs-plan-approval-requests-checkpoint-commits)
+- [2026-12-22-bbs-opus-workers-default-to-high-effort — Opus workers run at high effort by default, and at xhigh for critical evaluations and the hardest long-running work](2026-12-22-bbs-opus-workers-default-to-high-effort.md)
+  (amends 0027 for Opus only)
 
 ## Status lifecycle
 
