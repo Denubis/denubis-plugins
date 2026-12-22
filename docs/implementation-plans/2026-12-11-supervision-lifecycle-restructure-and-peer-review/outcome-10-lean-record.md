@@ -17,7 +17,7 @@ Measured on the live database on 2026-12-23, read only.
 
 | What | Rows | Size | Who reads it |
 |---|---|---|---|
-| Output of every Claude tool call (`tool_response`) | 53,519 | 688 MB as text, nearly all of the table's 561 MB on disk | Nothing. The name appears only in the hook that sends it |
+| Output of every Claude tool call (`tool_response`) | 53,519 | 688 MB as text, nearly all of the table's 561 MB on disk | `supervision_inspect`, `supervision_tail` and `inspect --json` returned whole rows, so a supervisor was shown it. No code used it |
 | Input of every Claude tool call (`tool_input` on `completion`) | 53,519 | 44 MB as text | To be traced in step 2 |
 | Last message of a turn (`last_assistant_message` on `stop`) | 3,110 | 3 MB | No reader found in the service |
 | Everything else in the database | | About 2 MB | Links, grants, dispatches, returns, sessions |
@@ -78,8 +78,8 @@ Each step is its own commit, and each change of behaviour starts with a failing 
 
 - The hook still runs after every tool call, as it does now. Only what it sends changes.
 - What a supervisor sees of a Claude worker through `inspect` and `tail` loses the list of tool
-  calls. Check what else shows that the worker is alive (`adapters/claude.py`, `tail` and live
-  status), and stop for the coordinating session if nothing does.
+  calls. `workers` and `inspect` show the worker's state instead: running, idle or waiting, read
+  from Claude when the supervisor asks, and not stored.
 
 ## Shows it works
 

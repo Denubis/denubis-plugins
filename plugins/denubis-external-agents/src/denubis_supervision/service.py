@@ -6841,7 +6841,9 @@ class SupervisionService:
             return dict(row, error=error)
         if "waitingOnApproval" in info.get("active_flags", []):
             return dict(row, state="waiting", error="approval details unavailable")
-        state = {"active": "running", "idle": "idle"}.get(info.get("thread_status"))
+        state = {"active": "running", "idle": "idle"}.get(
+            info.get("thread_status"), info.get("state")
+        )
         if state:
             return dict(row, state=state)
         return dict(row, error="adapter did not report running or idle")

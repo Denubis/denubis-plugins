@@ -40,6 +40,7 @@ class Hub(NamedTuple):
     holds: HeldPermissionCoordinator
     worker: str
     supervisor: str
+    claude_states: list[str]
 
     def bind(self) -> str:
         instance = self.service.start_supervisor_instance(
@@ -76,10 +77,14 @@ class Hub(NamedTuple):
 @pytest.fixture
 def hub(store: SupervisionStore, tmp_path: Path) -> Iterator[Hub]:
     holds = HeldPermissionCoordinator()
+    claude_states: list[str] = []
+    inbox = tmp_path / "worker.inbox"
+    inbox.touch()
     service = SupervisionService(
         store,
         tmux=FakeTmux(100, {"%1": ("@1", 201), "%2": ("@1", 202)}),
         permission_coordinator=holds,
+        claude_state_checker=lambda _: claude_states[0] if claude_states else None,
     )
     supervisor, worker = (
         service.register_presence(
@@ -90,8 +95,12 @@ def hub(store: SupervisionStore, tmp_path: Path) -> Iterator[Hub]:
             tmux_pane=f"%{number}",
             pid=200 + number,
             vendor_session_id=session,
+            endpoint_addr=endpoint,
         )["presence_id"]
-        for number, harness, session in ((1, "codex", "lead"), (2, "claude", SESSION))
+        for number, harness, session, endpoint in (
+            (1, "codex", "lead", None),
+            (2, "claude", SESSION, str(inbox)),
+        )
     )
     daemon = SupervisionDaemon(tmp_path / "hub.sock", service)
     thread = threading.Thread(target=daemon.serve_forever, daemon=True)
@@ -99,7 +108,12 @@ def hub(store: SupervisionStore, tmp_path: Path) -> Iterator[Hub]:
     daemon.wait_until_ready(timeout=5)
     try:
         yield Hub(
-            service, SupervisionClient(daemon.socket_path), holds, worker, supervisor
+            service,
+            SupervisionClient(daemon.socket_path),
+            holds,
+            worker,
+            supervisor,
+            claude_states,
         )
     finally:
         daemon.shutdown()

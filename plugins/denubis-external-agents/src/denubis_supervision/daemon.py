@@ -185,6 +185,7 @@ def build_default_adapters(
     on_event: Any | None = None,
     on_approval_change: Callable[[], None] | None = None,
     process_owner: ProcessOwner | None = None,
+    claude_state_checker: Callable[[Mapping[str, Any]], str | None] | None = None,
 ) -> dict[str, Any]:
     """Instantiate default Codex, Antigravity, and Claude harness adapters."""
     coordinator = permission_coordinator or HeldPermissionCoordinator()
@@ -195,7 +196,9 @@ def build_default_adapters(
             process_owner=process_owner,
         ),
         "agy": AgyAdapter(secret_store=secret_store),
-        "claude": ClaudeAdapter(permission_coordinator=coordinator),
+        "claude": ClaudeAdapter(
+            permission_coordinator=coordinator, state_checker=claude_state_checker
+        ),
     }
 
 
@@ -235,6 +238,7 @@ class SupervisionDaemon:
                 on_event=self.service._on_adapter_event,
                 on_approval_change=self.service._notify_change,
                 process_owner=self.process_owner,
+                claude_state_checker=self.service.claude_state_checker,
             )
         codex = self.service.adapters.get("codex")
         if isinstance(codex, CodexAdapter):

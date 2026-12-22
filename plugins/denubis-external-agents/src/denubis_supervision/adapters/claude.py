@@ -402,7 +402,9 @@ class ClaudeAdapter:
         tmux_runner: CommandRunner | None = None,
         permission_coordinator: HeldPermissionCoordinator | None = None,
         socket_timeout: float = _SOCKET_TIMEOUT,
+        state_checker: Callable[[Mapping[str, Any]], str | None] | None = None,
     ) -> None:
+        self._state_checker = state_checker
         self._tmux_runner = tmux_runner or _default_tmux_runner
         self._tmux = tmux or TmuxController(runner=self._tmux_runner)
         self._permissions = permission_coordinator or HeldPermissionCoordinator()
@@ -506,7 +508,7 @@ class ClaudeAdapter:
         )
 
     def check_presence(self, presence: dict[str, Any]) -> AdapterResult:
-        """Check Claude messaging socket availability; report context='unknown'."""
+        """Check the messaging socket and ask what the session is doing now."""
         sock_path = self._resolve_socket_path(presence)
         if isinstance(sock_path, AdapterResult):
             return sock_path
@@ -519,15 +521,16 @@ class ClaudeAdapter:
                 message=f"messaging socket does not exist: {sock_path}",
                 payload={"context": "unknown"},
             )
-        return AdapterResult(
-            ok=True,
-            status="ok",
-            payload={
-                "socket_path": sock_path,
-                "session_id": presence.get("vendor_session_id"),
-                "context": "unknown",
-            },
-        )
+        payload = {
+            "socket_path": sock_path,
+            "session_id": presence.get("vendor_session_id"),
+            "context": "unknown",
+        }
+        state = self._state_checker(presence) if self._state_checker else None
+        if state:
+            # Claude calls it blocked when only an answer in its pane will do.
+            payload["state"] = "waiting" if state == "blocked" else state
+        return AdapterResult(ok=True, status="ok", payload=payload)
 
     def send(
         self,

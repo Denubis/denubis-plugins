@@ -396,6 +396,11 @@ nothing else. The daemon does not store it and wakes no one, so `inspect` and `t
 list a Claude worker's tool calls. Its permission requests and its stop still wake the
 supervisor.
 
+`workers` and `inspect` show whether a Claude worker is `running`, `idle` or `waiting`,
+read from Claude at that moment. `waiting` with no request listed means that only an
+answer in its pane will move it on. The state is `unknown` when the host program gives the
+daemon no way to ask, or Claude does not say.
+
 ### Wake delivery
 
 The daemon drains each supervisor’s recorded events oldest first, including
