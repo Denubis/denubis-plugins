@@ -1,40 +1,39 @@
 # Instruction control — Context (Level 0)
 
-> System boundary: the cross-cutting system that supplies instructions to Claude Code and
-> Codex sessions, constrains selected actions, recalls project knowledge, and records
-> evidence about what happened. Plugins and marketplaces are deployment packaging within
-> this system, not its architectural boundary.
+> System boundary: the cross-cutting system that supplies instructions to Claude Code,
+> Codex, and Antigravity CLI sessions, constrains selected actions, recalls project
+> knowledge, and records evidence about what happened. Plugins and marketplaces are
+> deployment packaging within this system, not its architectural boundary.
 
 This document separates repository source from the live state observed on host
-`foa4008439` on 2026-08-11. The project-note inventory was rechecked on 2026-08-12. The
-governing design is
-[`2026-08-11-instruction-control-system.md`](../../design-plans/2026-08-11-instruction-control-system.md).
-Its global-instruction deployment candidate (the former host-named instruction-control
-deployment directory, with its manifest, verifier, and hash-binding tests) was never installed and was retired
-on 2026-10-21; the last commit carrying it is tagged
-`instruction-control-candidate-foa4008439`.
+`foa4008439` on 2026-12-10. Foundational system-boundary decisions originate in
+[`2026-08-11-instruction-control-system.md`](../../design-plans/2026-08-11-instruction-control-system.md),
+and global-instruction compilation and per-harness delivery follow
+[`2026-12-03-global-instructions-redesign.md`](../../design-plans/2026-12-03-global-instructions-redesign.md).
 
 ## Context
 
 ```mermaid
 flowchart LR
     H[Human]
-    C[Claude Code or Codex session]
-    G[Global CLAUDE.md and rules]
-    P[Project CLAUDE.md]
+    C["Claude Code, Codex, or Antigravity session"]
+    U["Tracked instructions/ source and build_instructions.py"]
+    G["Compiled global targets (CLAUDE.md, config.toml developer_instructions + AGENTS.md, GEMINI.md)"]
+    P[Project CLAUDE.md or AGENTS.md]
     S[Global settings]
     O[Output style]
     K[Skills, agents, commands]
     X[Direct and plugin hooks]
     N[Project .notes]
-    T[Claude and Codex transcripts]
-    E[Tests, logs, and other evidence]
+    T[Session transcripts]
+    E[Tests, logs, and external touchstones]
     R[Tracked plans, ADRs, and architecture]
     I[Installed plugin cache]
     Q[Plugin source checkout]
 
-    H -->|request and ruling| C
-    G -->|continuous prose| C
+    H -->|request, ruling, and opt-in --install| C
+    U -->|--check, --diff, --install| G
+    G -->|startup prose or developer_instructions| C
     P -->|project prose| C
     S -->|enables and configures| O
     S -->|registers direct hooks| X
@@ -43,7 +42,7 @@ flowchart LR
     O -->|continuous prose| C
     K -->|procedure or delegated judgement| C
     X -->|deny, side effect, warning, or additionalContext| C
-    C -->|reads when prompted| N
+    C -->|reads at task entry| N
     C -->|actions and model claims| E
     C -->|writes session record| T
     T -->|candidate authority evidence| R
@@ -61,17 +60,17 @@ it.
 
 | Surface | Producer and owner | Consumer | Current mechanism | Authority or evidence | Invalidation and failure |
 |---|---|---|---|---|---|
-| Global `CLAUDE.md` | Human-maintained, machine-local configuration | Every Claude session | Loaded as continuous instructions | Live file, observed digest below | Each machine may differ. Prose has no execution receipt. The file currently contains legacy `claude-sync` procedure. |
-| Project `CLAUDE.md` | Repository maintainers | Sessions in this repository | Loaded as project instructions | [`CLAUDE.md`](../../../CLAUDE.md) | Contains runtime boundaries, repository contracts, and finding aids only. Not hash-pinned by any test: a wording edit is reviewed under the instruction-control rubric, not detected by the suite. |
-| Global rules | Human-maintained, machine-local configuration | Matching Claude sessions | Loaded by Claude Code | Live `~/.claude/rules/context7.md`, observed digest below | Machine-local drift; no repository review or deployment receipt. |
-| Output style | Plugin source, selected by global settings | Every response in the configured session | Claude Code loads the selected Markdown style | Live settings and installed file digests below | The settings identifier names `denubis-plan-and-execute` while the observed installed source is under `denubis-academic`; this document does not infer how Claude resolves that mismatch. |
-| Direct hooks | Human-maintained global settings and scripts | Claude Code event dispatcher | Commands registered directly in `settings.json` | Live settings digest below | Machine-local and outside this repository. A zero exit or context message is not proof that the intended policy held. |
+| Compiled global instructions | [`instructions/shared-core.md`](../../../instructions/shared-core.md), [`instructions/overlays/`](../../../instructions/overlays/), and [`instructions/build_instructions.py`](../../../instructions/build_instructions.py) | Claude Code (`~/.claude/CLAUDE.md`), Codex (`~/.codex/config.toml` `developer_instructions` in `role: "developer"`, `project_doc_fallback_filenames` including `"CLAUDE.md"`, and `~/.codex/AGENTS.md` injected after `<multi_agent_mode>`), and Antigravity CLI (`~/.gemini/GEMINI.md` `<RULE[user_global]>`) | Compiled from one Shared Core (`<= 80` lines) plus model-grained overlays (`<= 120` lines and `<= 12,288` bytes per target), deployed atomically with `.bak.<timestamp>` backups via `build_instructions.py --install` | [`2026-12-03-global-instructions-redesign.md`](../../design-plans/2026-12-03-global-instructions-redesign.md), [`tests/test_build_instructions.py`](../../../tests/test_build_instructions.py), and `build_instructions.py --diff` | Repository edits do not affect live sessions until `--install` runs. `build_instructions.py --diff` exits non-zero on live drift (including missing `"CLAUDE.md"` in `project_doc_fallback_filenames`). Prose still carries no execution receipt. |
+| Project `CLAUDE.md` | Repository maintainers | Sessions in this repository | Loaded as project instructions | [`CLAUDE.md`](../../../CLAUDE.md) | Contains runtime boundaries, repository contracts, and finding aids only. Wording changes are reviewed under [`docs/review-rubrics/instruction-control.md`](../../review-rubrics/instruction-control.md) rather than hash-pinned by tests. |
+| Global rules | Human-maintained, machine-local configuration | Matching Claude sessions | Loaded by Claude Code | Live `~/.claude/rules/`, when present | Machine-local drift outside `instructions/build_instructions.py`, though counted by `instruction-budget.py --provider claude`. |
+| Output style | Plugin source, selected by global settings | Every response in the configured Claude session | Claude Code loads the selected Markdown style (`plugins/denubis-academic/output-styles/academic-writing.md`) | Live settings and installed plugin files | Machine-local settings can drift from plugin source until refreshed. |
+| Direct hooks | Human-maintained global settings and scripts | Host event dispatcher | Commands registered directly in host `settings.json` (such as `approver`) | Live settings and `~/people/Brian/approver` | Machine-local and outside this repository. A zero exit or context message is not proof that the intended policy held. |
 | Plugin hooks | Plugin source, enabled by provider configuration and trust | Provider event dispatcher | Provider manifest points to its hook registration; scripts may be shared | Source files cited in the event table | Source, marketplace metadata, installed cache, trust, and enablement can drift independently. |
-| Instruction-budget alarm | `denubis-hook-instruction-budget` source | Human at Claude Code or Codex startup | Measures the effective global-plus-local instruction chain and emits `systemMessage` when it exceeds 200 lines or 32,768 bytes | Shared checker, provider registrations, and behavioral tests | Advisory only: it neither blocks startup nor adds model context. Codex's separate project-chain loader limit is reported independently. |
-| Skills and commands | Plugin source | Main session when invoked or selected | Shared Markdown procedures load on demand; provider metadata controls discovery and invocation | Plugin context pages and source files | Applicability and completion usually depend on model judgement unless a separate check supplies evidence. |
-| Agents and external advisors | Plugin source plus model/runtime | Main session and human | Delegated work returned as model output | Source-tagged result; some paths verify source access | A fluent report is not proof. The proposer and verifier can share blind spots. |
-| Project notes directory | Human-approved, gitignored project memory | Main session when recovery is explicitly invoked or a named dependency requires it | `denubis-project-notes` inventories the main repository and resolves relied-on raw sources; Codex implicit invocation is disabled | Project notes directory, including hidden and ignored scope | Hidden and ignored scope makes incomplete search look empty. Selection can omit a relevant note; frontmatter and referenced evidence can drift. Operational coordination databases are not durable project memory. |
-| Human transcripts | Claude and Codex runtimes | Human, search tools, authority-bearing documents | Vendor JSONL and transcript archives; installed `cc-search-chats` 2.0.0a5 currently describes itself as Claude-only | Raw record and exact message locator | Provider schemas and paths differ. Cross-vendor search is prospective. A summary or model quotation is not the human invocation. |
+| Instruction-budget alarm | `denubis-hook-instruction-budget` (`0.1.3`) | Human at Claude Code or Codex startup | Measures the effective global-plus-local instruction chain (including Codex `config.toml#developer_instructions` as `scope="global"` alongside `AGENTS.md` and project docs) and emits `systemMessage` when it exceeds 200 lines or 32,768 bytes | [`instruction-budget.py`](../../../plugins/denubis-hook-instruction-budget/hooks/instruction-budget.py) and [`tests/test_instruction_budget_guard.py`](../../../tests/test_instruction_budget_guard.py) | Advisory only: it neither blocks startup nor adds model context. Codex's separate project-chain loader limit (`project_doc_max_bytes`) excludes global `developer_instructions` and `AGENTS.md` and is reported independently. |
+| Skills and commands | Plugin source | Main session when invoked or selected | Shared Markdown procedures load on demand; provider metadata controls discovery and invocation | Plugin context pages and source files | Applicability and completion depend on model judgement unless a separate check supplies evidence. |
+| Agents and external advisors | Plugin source plus model/runtime | Main session and human | Delegated work returned as model output or supervised over `supervision-daemon` | Source-tagged result; some paths verify source access | A fluent report is not proof. The proposer and verifier can share blind spots. |
+| Project notes directory | Human-approved, gitignored project memory | Main session when recovery is invoked or a named dependency requires it | `denubis-project-notes` (`0.3.4`) inventories the main repository and resolves relied-on raw sources; active task `todo` and `worklog` ledgers, open-question tickets, and verbatim human rulings bypass the note-maintenance proposal gate (`ADR 2026-12-10-bbs-live-worklog-needs-no-approval`), while open questions in Codex show immediately as `denubis-hook-question-zone` searches in the background | Project notes directory, including hidden and ignored scope | Hidden and ignored scope makes incomplete search look empty. Selection can omit a relevant note; frontmatter and referenced evidence can drift. Operational coordination databases are not durable project memory. |
+| Human transcripts | Claude, Codex, and Antigravity runtimes | Human, `cc-search-chats`, authority-bearing documents | Vendor JSONL and transcript archives indexed by `cc-search-chats` (schema v5 across `claude`, `codex`, and `antigravity`) | Raw record and exact message locator | Provider schemas and coverage boundaries differ. A summary or model quotation is not the human invocation. |
 | Plans, ADRs, notes, constraints, and architecture | Repository or project authors | Humans and future sessions | Markdown memorials and living maps | Resolvable source pointer or repository evidence | A broken pointer is an integrity defect. Correction layers create palimpsests rather than current documents. |
 | Tests and hook logs | Executed mechanism | Human or a downstream gate | External result bound to an artifact or event | Test output or structured log | Self-report is not evidence. A result without subject identity or invalidation rules cannot bind later action. A test that only matches source wording observes the edit rather than correctness. |
 
@@ -85,10 +84,10 @@ fires successfully on every machine.
 | `SessionStart` | global settings | Context | Emits the current date. |
 | `SessionStart` | `denubis-plan-and-execute` on Claude Code only | Side effect | Updates the crash-recovery live marker; Codex's explicit empty registration excludes this Claude-only protocol (`plugins/denubis-plan-and-execute/hooks/claude-hooks.json`). |
 | `SessionStart` | `denubis-hook-branch-bg` on Claude Code and Codex | User-interface side effect | Recolours the terminal from repository and branch identity through provider-specific registrations and one shared script; ordinary success is silent (`plugins/denubis-hook-branch-bg/hooks/branch-bg.py::main`). |
-| `SessionStart:startup` | `denubis-hook-instruction-budget` on Claude Code and Codex | User-interface warning | Measures the combined always-on global and local instruction chain against the intersection policy of at most 200 lines and 32,768 bytes. It emits only `systemMessage` on excess and stays silent within budget (`plugins/denubis-hook-instruction-budget/hooks/instruction-budget.py::main`). |
-| `PreToolUse:Bash` | global approver | Permission decision or context | Runs the machine-local approver before Bash. This repository does not own or test it. |
+| `SessionStart:startup` | `denubis-hook-instruction-budget` on Claude Code and Codex | User-interface warning | Measures the combined always-on global and local instruction chain (including Codex `config.toml#developer_instructions`) against the intersection policy of at most 200 lines and 32,768 bytes. It emits only `systemMessage` on excess and stays silent within budget (`plugins/denubis-hook-instruction-budget/hooks/instruction-budget.py::main`). |
+| `PreToolUse:Bash` / `run_command` | global approver | Permission decision or context | Runs the machine-local approver before shell commands across Claude Code, Codex, and Antigravity CLI. This repository does not own or test it. |
 | `PreToolUse:Bash` | dispatcher plus sibling guards | Permission decision or context | Discovers sibling `pretooluse-bash.sh` programs; the fork guard can deny a `gh` target (`plugins/denubis-hook-pretooluse-dispatcher/hooks/hooks.json`, `215efb9`; `plugins/denubis-hook-gh-fork-guard/hooks/pretooluse-bash.sh`, `566f230`). |
-| `PostToolUse:request_user_input_async` (background) | `denubis-hook-question-zone` on Codex | Context or user-interface warning | Runs after Codex shows a native question and cannot hold, deny or rewrite it (ADR 2026-11-24-bbs-codex-question-search-runs-after-showing). A fresh Terra searcher, through the existing daemon with project instructions retained, is told to skip a go-ahead (not enforced by the adapter) and otherwise searches the decision records and chats; the adapter passes on an earlier answer as `additionalContext` only once it finds the quoted words among words the person typed in the cited row (a Claude prompt marked `origin` kind `human`, less quoted lines and inserted blocks, or an answer in a Codex question-box reply), and turns a failed, incomplete or unreadable lookup, a permission request or a cleanup failure into a `systemMessage`. Native Codex owns the UI. Claude's mod instead queues a clear question at once and searches for an earlier answer afterwards, taking the question out of the queue only while it still waits there (`plugins/denubis-hook-question-zone/hooks/codex-hooks.json`, `plugins/denubis-hook-question-zone/hooks/question_zone_codex/checker.py::check`, `plugins/denubis-hook-question-zone/hooks/question_zone_codex/core.py::verify_evidence`). Trust, host failures, the synchronous `request_user_input` and questions in chat remain outside it. |
+| `PostToolUse:request_user_input_async` (background) | `denubis-hook-question-zone` on Codex | Context or user-interface warning | Runs after Codex shows a native question and cannot hold, deny, or rewrite it (`ADR 2026-11-24-bbs-codex-question-search-runs-after-showing`). A fresh Terra searcher searches decision records and chats in the background and passes an earlier human-typed answer as `additionalContext`, or emits a `systemMessage` on lookup failure. Claude's mod queues a clear question first and searches afterwards (`plugins/denubis-hook-question-zone/hooks/codex-hooks.json`). |
 | `PostToolUse:Bash` | global approver | Context | Runs the same machine-local approver after Bash. |
 | `Notification` | global settings | User-interface side effect | Calls the machine-local session notification script. |
 
@@ -97,8 +96,9 @@ fires successfully on every machine.
 | Responsibility | Current owner | Boundary |
 |---|---|---|
 | Human authority | The original human invocation in a raw transcript | Notes, ADRs, plans, and model reports can point to authority; they do not manufacture it. |
-| Current system description | Living architecture | Architecture describes deployed reality. The design plan owns proposed removals and contracts until implementation lands. |
-| Project memory | the project notes directory | Notes preserve local observations and feedback. They are neither executable policy nor decision authority by themselves. |
+| Current system description | Living architecture | Architecture describes deployed reality. The design plan owns proposed changes until implementation lands. |
+| Global always-on invariants | `instructions/shared-core.md`, `instructions/overlays/*.md`, and `instructions/build_instructions.py` | Cross-project operating loop, external touchstones, anti-epicycle boundary, durable-state rules, and model-grained overlays, compiled and deployed opt-in via `--install`. Pre-redesign baseline archived in `instructions/archive/2026-12-07-pre-redesign/`. |
+| Project memory | The project notes directory | Notes preserve local observations and feedback. They are neither executable policy nor decision authority by themselves. |
 | Decisions | ADRs and dated decision records | A decision record memorialises one decision. Documents relying on a human ruling point to the original record and an exact resolver (`cc-search-chats`). |
 | Situational procedure | Skills and commands | Procedures say how to act in a named situation. Their prose does not prove invocation or success. |
 | Mechanical action control | Permission hooks and executable gates | Only the matching boundary is controlled. Advisory context from the same hook remains prose. |
@@ -107,36 +107,30 @@ fires successfully on every machine.
 
 ## Source and deployment boundary
 
-The repository contains plugin source plus Claude Code and Codex catalogue metadata. A
-live session consumes machine-local configuration, trust decisions, and installed cache
-content. Therefore a source edit is not evidence of deployment, and an enabled-plugin
-entry is not evidence that the cache holds the same bytes.
+The repository contains `instructions/` source, plugin source, and Claude Code / Codex
+catalogue metadata. A live session consumes machine-local `$HOME` files (`~/.claude/CLAUDE.md`,
+`~/.codex/config.toml` + `~/.codex/AGENTS.md`, `~/.gemini/GEMINI.md`), trust decisions, and
+installed plugin caches. Therefore a source edit is not evidence of deployment until
+`instructions/build_instructions.py --diff` exits `0` against live `$HOME` (and plugins are
+refreshed where applicable).
 
-Observed machine-local artifacts on 2026-08-11:
+Observed live global-instruction artifacts after `build_instructions.py --install` on `2026-12-22`:
 
-| Artifact | SHA-256 |
-|---|---|
-| `/home/brian/.claude/CLAUDE.md` | `9140934f252ec41ce931958111391c562c53fb8eb99c1958ca9b6713aea700dc` |
-| `/home/brian/.claude/settings.json` | `14f32d5ab7d9c4affd133a9b5e30bd7f3a4cf8f014329d41cd964e052e3741f0` |
-| `/home/brian/.claude/plugins/installed_plugins.json` | `5b144defd1eab7ca2f1f3471724939ff6f3725d1d146f350e0f13ffa3e274311` |
-| `/home/brian/.claude/rules/context7.md` | `89bb452cb064b48513f318508c0ece59a31cd6d9fec334a2dccd763f64a5e46a` |
-| Installed `denubis-academic` 0.14.0, output style `academic-writing` | `039898cbcce93e8ac421392efa9c8644dd4b4f4dd5484435dfa4461be0c525a7` |
-| `/home/brian/.local/bin/cc-search-chats`, package metadata 2.0.0a5 | `1d94f04e95cefc02ad84981d2444619aad93aaf1b0ca0fc0438c7f2ec815e35c` |
+| Artifact | Lines / Bytes | SHA-256 |
+|---|---|---|
+| `/home/brian/.claude/CLAUDE.md` | `46` lines / `11,967` B | `13feeb0f0de90ceec9ad55214e7589043f9851a2965d6ff7e221db12736b13c7` |
+| `/home/brian/.codex/config.toml` (`developer_instructions` + `project_doc_fallback_filenames`) | `32` lines / `9,943` B (`project_doc_fallback_filenames = ["CLAUDE.md"]`) | Verified via `build_instructions.py --diff` (exit `0`) and `codex -C /media/brian/storage/people/Lise debug prompt-input` (`role: "developer"` + `CLAUDE.md` fallback) |
+| `/home/brian/.codex/AGENTS.md` | `8` lines / `2,116` B | `290fa561d6110ff6b3c8ddd1d95651cce5b7aa02c618a07199c3132642265e76` |
+| `/home/brian/.gemini/GEMINI.md` | `34` lines / `10,211` B | `01014fb262819117d9e8ecb1b009168bae9ae0ccb53499ff3154009a1a2980f2` |
 
-These are observation stamps, not synchronization policy. Recompute them before relying
-on the snapshot. Each machine's live `~/.claude` is authoritative for that machine;
-remote shell access does not imply replicated state.
-
-The 2026-08-12 inventory is a historical observation, not a current memory contract.
-The discarded local-mail SQLite prototype is not a project-note mechanism.
+These are observation stamps, not automatic synchronization. Run
+`uv run --frozen instructions/build_instructions.py --diff` to check live `$HOME` drift on
+any machine.
 
 ## Exclusions
 
-- Live removals and future evidence-stamp consumers remain in the design plan until
-  deployed. The design plan's source candidate, authority-record verifier, and action
-  mappings were retired unadopted on 2026-10-21 (tag
-  `instruction-control-candidate-foa4008439`); nothing in the tree now claims or checks
-  a global-instruction deployment.
+- Mechanical deny rules in `~/people/Brian/approver` and `~/.gemini/antigravity-cli/settings.json`
+  are owned outside this repository.
 - Marketplace ordering and catalogue presentation do not define this system boundary.
 - Model weights and vendor instruction resolution internals are external.
 - The crash-recovery database is documented separately in

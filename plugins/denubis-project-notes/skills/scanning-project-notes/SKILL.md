@@ -127,18 +127,21 @@ Wait for the user to approve that proposal before editing the note or ADR. After
 apply only the agreed change and verify every evidence pointer. If no durable change clears
 this gate, finish without proposing or writing project memory.
 
-Two writes bypass the proposal gate, because they carry questions and rulings to the human
-rather than waiting on the human: appending a ticket to
+Three writes bypass the proposal gate, because they keep live working state, open
+questions, and human rulings current rather than stalling on a separate approval turn:
+creating or updating the session's active task `<task>-todo.md` and `<task>-worklog.md`
+in `.notes/` (or updating an already-designated task `todo`/`worklog` per ADR
+2026-12-10-bbs-live-worklog-needs-no-approval), appending a ticket to
 `.notes/project_open-questions.md` when the work is unclear, and recording a ruling the
 human has already made in the tracked decision register (`docs/decisions/` by default, or
-the project's existing register under `docs/`). `recording-project-notes` owns both formats. Only
+the project's existing register under `docs/`). `recording-project-notes` owns ticket and ADR formats. Only
 the session talking with the human asks the human; a supervised worker writes its question
 as a ticket for its supervisor. In Claude Code, that session puts open tickets to the human
 through the question zone's `mcp__denubis-hook-question-zone__ask` tool, one question per
-entry, never in chat. In Codex, which has no question zone, it has a Terra model
-cross-check each question against the decision records and chat logs, then asks it with
-Codex's own question tool, one at a time. If the session's question tool is missing, it
-follows the fallback in the global instruction files. An indifferent answer is not delegation, so think its implications through with
+entry, never in chat. In Codex, it asks one clear question at a time through Codex's own
+question tool while `denubis-hook-question-zone` searches decision records and chat logs
+in the background afterwards. If the session's question tool is missing, it follows the
+fallback in the global instruction files. An indifferent answer is not delegation, so think its implications through with
 the human before recording anything.
 
 ## Completion check

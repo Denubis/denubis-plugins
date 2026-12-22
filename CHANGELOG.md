@@ -1,5 +1,42 @@
 # Changelog
 
+## [denubis-plan-and-execute] 4.4.1
+
+Replaced the `"only when the work is long enough"` opt-out in `using-plan-and-execute` with an on-disk working-ledger (`todo` + `worklog`) and push/pop tangent-tracking loop across multi-step software, research, manuscript, and planning sessions (`ADR 2026-12-10-bbs-live-worklog-needs-no-approval`).
+
+**Changed:**
+- `plugins/denubis-plan-and-execute/skills/using-plan-and-execute/SKILL.md` now binds an on-disk `todo` and `worklog` at entry to multi-step or multi-turn work (reusing active plan or project-designated files, or creating `<task>-todo.md` and `<task>-worklog.md` in `.notes/` without waiting for a note-maintenance proposal), clarifies that ephemeral harness checklist tools never substitute for the on-disk files, and requires recording tangents on disk before switching and re-reading `todo` on completion to resume the paused parent goal.
+
+**Tests:** `tests/test_marketplace_sync.py`, `tests/test_codex_marketplace.py`, and `tests/test_test_quality.py` under `uv run --frozen --all-packages pytest`, plus `claude plugin validate . --strict`.
+
+**Not verified:** live tangent-recovery adherence across long interactive sessions (left to live UAT).
+
+## [denubis-project-notes] 0.3.4
+
+Removed the withdrawn synchronous Terra pre-ask history check from `scanning-project-notes` on Codex (`ADR 2026-11-24-bbs-codex-question-search-runs-after-showing`), and exempted the session's active task `<task>-todo.md` and `<task>-worklog.md` working ledgers in `.notes/` from the note-maintenance approval gate (`ADR 2026-12-10-bbs-live-worklog-needs-no-approval`).
+
+**Changed:**
+- `plugins/denubis-project-notes/skills/scanning-project-notes/SKILL.md` now directs Codex sessions to ask one clear question at a time through Codex's own question tool while `denubis-hook-question-zone` searches decision records and chat logs in the background afterwards, and lists creating or updating the session's active task `todo` and `worklog` in `.notes/` alongside open-question tickets and verbatim human rulings as proposal-gate exceptions.
+- `plugins/denubis-project-notes/skills/recording-project-notes/SKILL.md` now records active task-scoped `<task>-todo.md` and `<task>-worklog.md` working ledgers in `.notes/` as exempt from the approval gate while keeping semantic project notes (`feedback_*`, `project_*`, `user_*`, `reference_*`) gated.
+
+**Tests:** `tests/test_marketplace_sync.py`, `tests/test_codex_marketplace.py`, and `tests/test_test_quality.py` under `uv run --frozen --all-packages pytest`, plus `claude plugin validate . --strict`.
+
+**Not verified:** live Codex open-question prompt flow under `scanning-project-notes` (covered by `denubis-hook-question-zone` tests and interactive UAT).
+
+## [denubis-hook-instruction-budget] 0.1.3
+
+Codex instruction-budget measurement now includes non-empty `developer_instructions` from `config.toml` in the combined global budget without consuming Codex's project-doc truncation limit.
+
+**Changed:**
+- `plugins/denubis-hook-instruction-budget/hooks/instruction-budget.py` now parses top-level `developer_instructions` from Codex `config.toml` via stdlib `tomllib` (with a multiline- and basic/literal-string-aware fallback parser if `tomllib` is unavailable or fails to parse the file), keeping PEP 723 `dependencies = []`.
+- Non-empty, non-whitespace-only `developer_instructions` is recorded as a `scope="global"` `InstructionSource` (`config.toml#developer_instructions`) counted in `total_lines` and `total_bytes`, and excluded from `project_bytes` and `project_truncated`.
+- Missing or unreadable `config.toml` and absent, empty, or whitespace-only `developer_instructions` emit no synthetic source and exit cleanly with status 0.
+- Documented `developer_instructions` accounting in `plugins/denubis-hook-instruction-budget/README.md`.
+
+**Tests:** `tests/test_instruction_budget_guard.py`, `tests/test_marketplace_sync.py`, `tests/test_codex_marketplace.py`, and `tests/test_hook_uv_script_contract.py` under `uv run --frozen --all-packages pytest`, plus `ruff check` and `ty check`. Covers `developer_instructions` line and byte accounting, over-budget `systemMessage` alarms on both the 200-line and 32,768-byte limits, exclusion from `project_bytes`/`project_truncated`, absent/empty/whitespace-only silence, multiline and malformed-TOML fallback parsing, and clean CLI exit.
+
+**Not verified:** live Codex `SessionStart` execution with a real `~/.codex/config.toml` containing `developer_instructions`.
+
 ## [denubis-hook-question-zone] 0.4.0
 
 A question waiting in the queue is no longer left unmentioned when a person is on a phone.

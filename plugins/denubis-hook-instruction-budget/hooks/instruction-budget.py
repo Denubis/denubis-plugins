@@ -15,14 +15,10 @@ import os
 import re
 import subprocess
 import sys
+import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
-
-try:
-    import tomllib as tomllib_module
-except ImportError:  # pragma: no cover - defensive TOML fallback
-    tomllib_module: Any = None
 
 LINE_LIMIT = 200
 BYTE_LIMIT = 32_768
@@ -140,31 +136,35 @@ def _rule_candidates(root: Path, scope: str) -> list[tuple[Path, str]]:
     ]
 
 
+def _import_references(text: str) -> list[str]:
+    """List the @path references outside fenced blocks and inline code."""
+    references: list[str] = []
+    in_fence = False
+    for line in text.splitlines():
+        if line.lstrip().startswith(("```", "~~~")):
+            in_fence = not in_fence
+        elif not in_fence:
+            visible = re.sub(r"`[^`]*`", "", line)
+            references.extend(CLAUDE_IMPORT_PATTERN.findall(visible))
+    return [reference.rstrip(",.;:)") for reference in references]
+
+
+def _import_path(reference: str, base: Path, home: Path) -> Path:
+    """Resolve ~/ against home and the rest against base, which absolute paths skip."""
+    if reference.startswith("~/"):
+        return home / reference[2:]
+    return base / reference
+
+
 def _claude_imports(source: InstructionSource, home: Path) -> tuple[Path, ...]:
     try:
         text = source.path.read_text(encoding="utf-8")
     except FileNotFoundError, IsADirectoryError, PermissionError, UnicodeDecodeError:
         return ()
-    imports: list[Path] = []
-    in_fence = False
-    for line in text.splitlines():
-        stripped = line.lstrip()
-        if stripped.startswith(("```", "~~~")):
-            in_fence = not in_fence
-            continue
-        if in_fence:
-            continue
-        visible = re.sub(r"`[^`]*`", "", line)
-        for match in CLAUDE_IMPORT_PATTERN.finditer(visible):
-            raw_path = match.group(1).rstrip(",.;:)")
-            if raw_path.startswith("~/"):
-                path = home / raw_path[2:]
-            else:
-                path = Path(raw_path)
-                if not path.is_absolute():
-                    path = source.path.parent / path
-            imports.append(path)
-    return tuple(imports)
+    return tuple(
+        _import_path(reference, source.path.parent, home)
+        for reference in _import_references(text)
+    )
 
 
 def _expand_claude_imports(
@@ -224,15 +224,37 @@ def _claude_sources(
     return _expand_claude_imports(tuple(sources), home)
 
 
+@dataclass(frozen=True)
+class _CodexConfig:
+    """Relevant top-level settings read from Codex's config.toml."""
+
+    project_limit: int = DEFAULT_CODEX_PROJECT_LIMIT
+    fallback_filenames: tuple[str, ...] = ()
+    developer_instructions: str | None = None
+
+
 def _codex_sources(
     cwd: Path,
     home: Path,
     project_root: Path,
     config_root: Path | None,
-    fallback_filenames: tuple[str, ...],
+    codex_config: _CodexConfig,
 ) -> tuple[InstructionSource, ...]:
     config_root = config_root or home / ".codex"
     sources: list[InstructionSource] = []
+    if (
+        codex_config.developer_instructions is not None
+        and codex_config.developer_instructions.strip()
+    ):
+        data = codex_config.developer_instructions.encode("utf-8")
+        sources.append(
+            InstructionSource(
+                path=config_root / "config.toml#developer_instructions",
+                scope="global",
+                lines=len(data.splitlines()),
+                bytes=len(data),
+            )
+        )
     global_source = _first_non_empty(
         (
             config_root / "AGENTS.override.md",
@@ -250,7 +272,7 @@ def _codex_sources(
                     directory / "AGENTS.override.md",
                     directory / "AGENTS.md",
                 ]
-                + [directory / name for name in fallback_filenames]
+                + [directory / name for name in codex_config.fallback_filenames]
             ),
             "project",
         )
@@ -259,46 +281,175 @@ def _codex_sources(
     return tuple(sources)
 
 
+def _decode_basic_string(raw_literal: str, fallback: str) -> str | None:
+    try:
+        value = ast.literal_eval(raw_literal)
+    except SyntaxError, ValueError:
+        return fallback
+    return value if isinstance(value, str) else None
+
+
+def _parse_multiline_string(
+    text: str,
+    pos: int,
+    delimiter: str,
+    *,
+    is_literal: bool,
+) -> tuple[str | None, int]:
+    if text.startswith("\r\n", pos):
+        pos += 2
+    elif text.startswith("\n", pos):
+        pos += 1
+    if is_literal:
+        end = text.find(delimiter, pos)
+        return (None, len(text)) if end == -1 else (text[pos:end], end + 3)
+    cursor = pos
+    while cursor < len(text):
+        if text[cursor] == "\\":
+            cursor += 2
+            continue
+        if text.startswith('"""', cursor):
+            body = text[pos:cursor]
+            return _decode_basic_string('"""' + body + '"""', body), cursor + 3
+        cursor += 1
+    return None, len(text)
+
+
+def _parse_singleline_string(
+    text: str,
+    start: int,
+    *,
+    is_literal: bool,
+) -> tuple[str | None, int]:
+    pos = start + 1
+    line_end = text.find("\n", pos)
+    if line_end == -1:
+        line_end = len(text)
+    if is_literal:
+        end = text.find("'", pos, line_end)
+        return (None, line_end) if end == -1 else (text[pos:end], end + 1)
+    cursor = pos
+    while cursor < line_end:
+        if text[cursor] == "\\":
+            cursor += 2
+            continue
+        if text[cursor] == '"':
+            return (
+                _decode_basic_string(text[start : cursor + 1], text[pos:cursor]),
+                cursor + 1,
+            )
+        cursor += 1
+    return None, line_end
+
+
+def _parse_fallback_string(text: str, start: int) -> tuple[str | None, int]:
+    """Parse a TOML basic or literal string (single- or multi-line) at `start`."""
+    for delimiter, is_literal in (
+        ('"""', False),
+        ("'''", True),
+        ('"', False),
+        ("'", True),
+    ):
+        if text.startswith(delimiter, start):
+            if len(delimiter) == 3:
+                return _parse_multiline_string(
+                    text, start + 3, delimiter, is_literal=is_literal
+                )
+            return _parse_singleline_string(text, start, is_literal=is_literal)
+    return None, start
+
+
+def _line_end(text: str, pos: int) -> int:
+    newline = text.find("\n", pos)
+    return len(text) if newline == -1 else newline
+
+
+# Marks a setting with no usable value. None is a literal that a line can hold.
+_UNREADABLE = object()
+
+
+def _read_string(text: str, start: int) -> tuple[Any, int]:
+    """Read a quoted string, which may span lines; return it and where it ends."""
+    while text.startswith((" ", "\t"), start):
+        start += 1
+    value, end = _parse_fallback_string(text, start)
+    return _UNREADABLE if value is None else value, end
+
+
+def _read_line_literal(text: str, start: int) -> tuple[Any, int]:
+    """Read the rest of the line as a literal; return it and where the line ends."""
+    end = _line_end(text, start)
+    try:
+        return ast.literal_eval(text[start:end].split("#", 1)[0].strip()), end
+    except SyntaxError, ValueError:
+        return _UNREADABLE, end
+
+
+_FALLBACK_READERS = {
+    "developer_instructions": _read_string,
+    "project_doc_max_bytes": _read_line_literal,
+    "project_doc_fallback_filenames": _read_line_literal,
+}
+
+
 def _fallback_codex_config(text: str) -> dict[str, Any]:
+    """Read the measured top-level settings from a config that tomllib rejects."""
     values: dict[str, Any] = {}
-    for raw_line in text.splitlines():
-        line = raw_line.split("#", 1)[0].strip()
-        if "=" not in line:
-            continue
-        key, raw_value = (part.strip() for part in line.split("=", 1))
-        if key not in {"project_doc_max_bytes", "project_doc_fallback_filenames"}:
-            continue
-        try:
-            values[key] = ast.literal_eval(raw_value)
-        except SyntaxError, ValueError:
-            continue
+    pos = 0
+    while pos < len(text):
+        line = text[pos : _line_end(text, pos)]
+        if line.lstrip().startswith("["):
+            break
+        raw_key, equals, _ = line.partition("=")
+        key = raw_key.strip()
+        end = pos
+        if equals and key in _FALLBACK_READERS:
+            value, end = _FALLBACK_READERS[key](text, pos + len(raw_key) + len(equals))
+            if value is not _UNREADABLE:
+                values[key] = value
+        pos = _line_end(text, end) + 1
     return values
 
 
-def _codex_config(config_root: Path) -> tuple[int, tuple[str, ...]]:
+def _codex_config(config_root: Path) -> _CodexConfig:
     path = config_root / "config.toml"
     try:
-        data = path.read_bytes()
-    except FileNotFoundError, IsADirectoryError, PermissionError:
-        return DEFAULT_CODEX_PROJECT_LIMIT, ()
-    if tomllib_module is not None:
-        values = tomllib_module.loads(data.decode("utf-8"))
-    else:
-        values = _fallback_codex_config(data.decode("utf-8"))
+        text = path.read_bytes().decode("utf-8")
+    except FileNotFoundError, IsADirectoryError, PermissionError, UnicodeDecodeError:
+        return _CodexConfig()
+    try:
+        values = tomllib.loads(text)
+    except ValueError:
+        values = _fallback_codex_config(text)
     configured_limit = values.get(
         "project_doc_max_bytes",
         DEFAULT_CODEX_PROJECT_LIMIT,
     )
     configured_fallbacks = values.get("project_doc_fallback_filenames", [])
+    configured_developer_instructions = values.get("developer_instructions")
     project_limit = (
         configured_limit
-        if isinstance(configured_limit, int) and configured_limit >= 0
+        if isinstance(configured_limit, int)
+        and not isinstance(configured_limit, bool)
+        and configured_limit >= 0
         else DEFAULT_CODEX_PROJECT_LIMIT
     )
-    fallbacks = tuple(
-        name for name in configured_fallbacks if isinstance(name, str) and name
+    fallbacks = (
+        tuple(name for name in configured_fallbacks if isinstance(name, str) and name)
+        if isinstance(configured_fallbacks, list)
+        else ()
     )
-    return project_limit, fallbacks
+    developer_instructions = (
+        configured_developer_instructions
+        if isinstance(configured_developer_instructions, str)
+        and configured_developer_instructions.strip()
+        else None
+    )
+    return _CodexConfig(
+        project_limit=project_limit,
+        fallback_filenames=fallbacks,
+        developer_instructions=developer_instructions,
+    )
 
 
 def inspect_instruction_budget(
@@ -317,16 +468,16 @@ def inspect_instruction_budget(
         resolved_project_limit = project_limit or DEFAULT_CODEX_PROJECT_LIMIT
     elif provider == "codex":
         resolved_config_root = config_root or home / ".codex"
-        configured_limit, fallback_filenames = _codex_config(resolved_config_root)
+        codex_config = _codex_config(resolved_config_root)
         resolved_project_limit = (
-            configured_limit if project_limit is None else project_limit
+            codex_config.project_limit if project_limit is None else project_limit
         )
         sources = _codex_sources(
             cwd,
             home,
             project_root,
             resolved_config_root,
-            fallback_filenames,
+            codex_config,
         )
     else:
         raise ValueError(f"unsupported provider: {provider}")

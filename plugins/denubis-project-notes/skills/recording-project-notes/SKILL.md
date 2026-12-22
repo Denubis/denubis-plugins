@@ -12,10 +12,12 @@ has approved the exact proposal. Approval must name the path, semantic content, 
 consequence, and resolvable evidence. Without that approval, return to the proposal gate
 without writing.
 
-Two records are exempt from the approval gate because they exist so that questions and
-rulings reach the human instead of waiting on the human: the open-questions ticket file
-and the decision records. See *Open questions and decisions* below. Every other note
-waits for approval.
+Three categories of records are exempt from the approval gate: the session's active
+task-scoped `<task>-todo.md` and `<task>-worklog.md` working ledgers in `.notes/` (ADR
+2026-12-10-bbs-live-worklog-needs-no-approval), the open-questions ticket file, and
+decision records memorialising rulings the human has already made. See *Open questions
+and decisions* below. Every semantic project note (`feedback_*`, `project_*`, `user_*`,
+`reference_*`) waits for approval.
 
 ## Resolve the destination
 
