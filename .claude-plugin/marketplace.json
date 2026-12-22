@@ -325,6 +325,24 @@
         "handover",
         "claude-code"
       ]
+    },
+    {
+      "name": "denubis-hook-agent-worktrees",
+      "description": "Refuses Claude Code's own worktrees for agents (isolation: \"worktree\"), says how to make one at .worktrees/<branch> instead, and takes the offer out of the Agent tool's description",
+      "version": "0.1.0",
+      "source": "./plugins/denubis-hook-agent-worktrees",
+      "author": {
+        "name": "Brian Ballsun-Stanton",
+        "github": "denubis"
+      },
+      "license": "CC-BY-SA-4.0",
+      "keywords": [
+        "mods",
+        "agents",
+        "worktrees",
+        "git",
+        "claude-code"
+      ]
     }
   ]
 }

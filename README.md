@@ -119,6 +119,8 @@ Claude-specific optional components remain in `.claude-plugin/marketplace.json`.
 PreToolUse dispatcher and its fork guard require Bash, `jq`, Unix paths, and a separate
 safety review of the guard's actual coverage. The branch-background hook additionally
 requires an OSC 11 terminal and `/proc`.
+[`denubis-hook-agent-worktrees`](plugins/denubis-hook-agent-worktrees/README.md) stops
+Claude Code from making its own worktrees for agents in `.claude/worktrees`.
 
 If an older installation reports `denubis-bib` or still has
 `denubis-bibliography`, follow the

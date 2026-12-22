@@ -165,3 +165,5 @@ found or return the ADR to Proposed until a focused human invocation resolves it
 - [2026-12-17 — A Codex supervisor uses the supervision tools without Codex asking the human](2026-12-17-bbs-codex-supervisors-use-the-supervision-tools-without-a-prompt.md)
 - [2026-12-17 — A Claude worker opened by a supervisor starts in accept-edits mode](2026-12-17-bbs-supervised-claude-workers-start-in-accept-edits-mode.md)
 - [2026-12-17 — A supervisor judges the work, the records and the code before accepting a return](2026-12-17-bbs-supervisors-judge-work-before-accepting-it.md)
+- [2026-12-22 — Claude Code's own worktrees for agents are switched off in software](2026-12-22-bbs-no-claude-made-agent-worktrees.md)
+  (proposed; covers every agent a session starts, not only those a plan runs; narrows 2026-11-15-bbs-plans-run-agents-in-worktrees while the plugin is loaded)

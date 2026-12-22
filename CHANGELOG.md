@@ -1,5 +1,26 @@
 # Changelog
 
+## [denubis-hook-agent-worktrees] 0.1.0
+
+A Claude Code mod that stops Claude Code from making its own worktrees for agents in
+`.claude/worktrees`, and tells the session how to give the agent one at
+`.worktrees/<branch>` instead (ADR 2026-12-22-bbs-no-claude-made-agent-worktrees).
+
+**Added:**
+- A request for an agent's worktree is refused before anything is made, whether it comes
+  from the Agent tool's `isolation: "worktree"`, an agent definition that sets it, or a
+  workflow's `agent()`. The refusal stands even if the hook that makes it fails.
+- The bullet offering the option is taken out of the Agent tool's description. The
+  parameter itself stays in the tool's input schema, which a mod cannot change.
+- `claude --worktree`, EnterWorktree and `isolation: "remote"` are left alone.
+
+**Tests:** `claude plugin test plugins/denubis-hook-agent-worktrees` (7 pass, 0 fail). In
+live sessions with Claude Code 2.1.354, an agent asked for with the option, and one whose
+definition sets it, were refused and left no worktree or branch; without the plugin the
+same request left both.
+
+**Not verified:** a workflow's `agent()` has not been tried live.
+
 ## [denubis-plan-and-execute] 4.4.1
 
 Replaced the `"only when the work is long enough"` opt-out in `using-plan-and-execute` with an on-disk working-ledger (`todo` + `worklog`) and push/pop tangent-tracking loop across multi-step software, research, manuscript, and planning sessions (`ADR 2026-12-10-bbs-live-worklog-needs-no-approval`).
