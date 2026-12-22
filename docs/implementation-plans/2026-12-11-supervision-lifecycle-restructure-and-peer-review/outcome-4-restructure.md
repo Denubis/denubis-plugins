@@ -1,9 +1,10 @@
 # Outcome 4: the same behaviour, in modules a person can read
 
-Part of [the plan](index.md). Release 2. Branch `supervision-restructure`, cut from `main`
-after outcome 1 of the
+Part of [the plan](index.md). Release 2. Branch `supervision-restructure`, brought up to
+`main` once [outcome 10](outcome-10-lean-record.md) and outcome 1 of the
 [plan for the work outside supervision](../2026-12-22-refactor-outside-supervision/plan.md)
-has merged. Refreshed 2026-12-22 against `46000860`.
+have merged. Outcome 10 changes `service.py` and `schema.py`, so check every line number and
+size below again before piece 1. Refreshed 2026-12-22 against `46000860`.
 
 **Goal.** The supervision package does exactly what it does today, with one addition that
 Brian asked for (piece 5b), and:
@@ -46,12 +47,12 @@ merge by itself.
 
 | # | Piece | Starts after | Mail waits for it? |
 |---|---|---|---|
-| 1 | Guard tests and baselines | Outcome 1 of the other plan | Yes, everything rests on it |
+| 1 | Guard tests and baselines | Outcome 10 | Yes, everything rests on it |
 | 2 | The store | 1 | Yes |
 | 3 | Event keys and wakes | 2 | Yes |
 | 4 | Sessions and binding | 3 | Yes |
 | 5 | Requests and caller identity | 4 | Yes |
-| 5b | Workers in other windows, when Brian asks | 5 | Yes: it changes the creation script, which mail's own migration builds on |
+| 5b | Workers in other windows, when Brian asks | 5 | Yes: both change the database, and this goes first |
 | | **Hand over for merge: the refactoring mail needs is done** | | |
 | 6 | The rest of the service, and construction | 5b | No |
 | 7 | Adapters, review file and grant rule | 6 | No |
@@ -66,8 +67,8 @@ merge by itself.
 - **Why two hand-overs and not nine.** The running daemon loads this package from the main
   checkout, so each merge needs the stop, merge and start in the index's deployment order,
   and a restart ends every live supervision link.
-- **What mail waits for.** Piece 5 ends the refactoring that mail needs. Mail's tables
-  arrive as their own migration, after the release. None of this settles mail's design. Two
+- **What mail waits for.** Piece 5 ends the refactoring that mail needs. Piece 5b takes
+  the next database migration, so mail's comes after it. Neither settles mail's design. Two
   questions wait for Brian:
   - *Who a mailbox belongs to* waits for ticket P2: "Should a session keep its mail address
     after `/clear`, or get a new one?"
@@ -84,7 +85,7 @@ merge by itself.
 
 - **Nothing outside may notice**, except what piece 5b adds. These stay exactly as they are:
   - every request name, argument and reply, and `tests/fixtures/supervision_wire_contract.json`;
-  - the shape of stored data, including the text of every event key;
+  - stored data, including the text of every event key;
   - what the permission-queue repository imports: `client` (`SupervisionClient`,
     `call_fail_open`, `default_socket_path`), `daemon` (`main` with
     `claude_state_checker=`, `SupervisionDaemon` with `secret_store=` and `adapters=`,
@@ -182,28 +183,6 @@ there. `daemon.py` and the tests follow the move.
    and claiming an event, so the behaviour they check stays checked.
 4. Give `schema._validate_identifier`, which the store uses (`service.py:1064`), a public
    name.
-
-5. *One creation script.* Brian, 2026-12-23: "Do we need any historical data? If not, then we
-   wipe as part of migration?" (`ccchat:v1:claude:360d1dac-28fc-42b8-9d48-db649f5eaecf:uuid:9a3772c7-3307-4834-9ee4-063c1e1d0109`).
-   Nothing needs it. A restart of the service already ends every link, and only finished
-   worklogs cite old rows. So the release starts from an empty database:
-   - One migration creates everything migrations 1 to 3 add up to, with its allowed values
-     written in its own text. Any later change is a new migration.
-   - Migrations 1 to 3 go, and so does what exists only to repair old rows: ending old
-     presences, watching tmux while migrating, `PresenceEnd`, and their tests.
-   - Number it 4. A database at 1 to 3 is then refused at start, as an unknown version is now,
-     and the message names the rebuild steps in the README.
-   - The README gives those steps, using PostgreSQL's own commands: stop the service, save the
-     old database with `pg_dump`, drop it, create it again for the same owner, run
-     `supervision-migrate`. The package gets no code that deletes data.
-
-**Shows the database step works.**
-- A database built by the new script has the same tables, columns, checks, keys, indexes and
-  grants as one built by migrations 1 to 3. Compare the two in throwaway schemas before the old
-  migrations are removed, and record the comparison in the worklog.
-- A PostgreSQL test checks that a new database allows exactly the values in `schema.py`'s
-  lists, so a new value without a migration fails.
-- The README steps are rehearsed on a throwaway database, dump and restore included.
 
 ## Piece 3: event keys and wakes
 
@@ -321,9 +300,9 @@ and in clause 2 of
 **Work.** Each step is its own commit, and each change of behaviour starts with a failing test.
 1. Bring over the decision record and the two pointers. Check every quotation and line number
    in it at its source.
-2. *Database.* A link stores the worker's own window beside the supervisor's, and whether the
-   exception was asked for. The database itself refuses a link across windows without it. This
-   goes into piece 2's creation script, which has not been released yet.
+2. *Database.* The first migration after outcome 10's. A link stores the worker's own window
+   beside the supervisor's, and whether the exception was asked for. The database itself refuses
+   a link across windows without it. Existing links keep working.
 3. *Binding.* `allow_cross_window`, off unless given, is accepted by `bind_edge`,
    `supervision_bind` and `supervision-ctl bind`. Another tmux server is always refused, and so
    is supervising yourself.
@@ -342,8 +321,8 @@ family ([ADR 0011](../../architecture/decisions/0011-same-family-sessions-use-na
 with its supervisor or the daemon.
 
 **Shows it works.**
-- The PostgreSQL check runs before and after, and piece 2's rebuild steps are rehearsed again
-  with and without the dedicated roles.
+- The migration is rehearsed on a copy of the live schema, with and without the dedicated roles,
+  and the PostgreSQL check runs before and after.
 - The wire contract changes in the three places that name the new setting, and nowhere else.
 - One live run: a Codex supervisor in one window binds a Claude worker in another, answers one
   harmless request, and is refused without the setting. The live tests start both sessions.

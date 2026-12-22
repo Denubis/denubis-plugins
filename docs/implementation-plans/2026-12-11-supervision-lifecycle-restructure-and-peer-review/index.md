@@ -43,7 +43,9 @@ This section governs wherever the older text below differs from it.
 
 - **Shipped:** outcomes 1, 2, 3, 7 and 9. `denubis-external-agents` is at 0.29.2. Outcome 7
   is in the question-zone plugin's 0.4.0; Brian's check with a real phone is not recorded.
-- **Next: the split, before any new feature.** It includes one piece of new behaviour that
+- **First: outcome 10.** The service stores the output of every Claude tool call and nothing
+  reads it. [Outcome 10](outcome-10-lean-record.md) stops that and starts the database afresh.
+- **Then the split, before any new feature.** It includes one piece of new behaviour that
   Brian asked for, workers in other tmux windows (outcome 4, piece 5b). Brian, 2026-12-22:
   "yes, no, we're going to be doing proper refactoring before we do any proper code, we have
   horrible lint, we have horrible code smells."
@@ -65,7 +67,8 @@ This section governs wherever the older text below differs from it.
 
 | Step | Outcome | Release | Branch | Starts after |
 |---|---|---|---|---|
-| A | [4](outcome-4-restructure.md), the code split | 2 | `supervision-restructure` | Outcome 1 of the other plan has merged |
+| First | [10](outcome-10-lean-record.md), a lean record | Its own | `supervision-lean-record` | Now |
+| A | [4](outcome-4-restructure.md), the code split | 2 | `supervision-restructure` | Outcome 10 has merged |
 | B | [8](outcome-8-approver-ask.md), the approver's reason in the same message | Its own | `supervision-permission-ask` | A shipped, and Brian's ruling on whether a wake may carry the approver's reason |
 | C | [5](outcome-5-review-transport.md) then [6](outcome-6-external-peer-review-skill.md) | 3 | `external-peer-review` | A shipped |
 
@@ -77,7 +80,8 @@ This section governs wherever the older text below differs from it.
   2026-12-17: "right, well, go... update the implementation plan and go critically supervise
   codex doing the work please"
   (`ccchat:v1:claude:e81260cb-320a-4fd6-8587-88e19943848f:uuid:8e5806eb-440d-4e35-8562-4eef8de009fe`).
-  - *Implementer:* one Codex worker on the latest Astra at `medium`. Brian, 2026-12-22:
+  - *Implementer:* one Codex worker on the latest Astra at `medium`. Outcome 10 is an Opus
+    worker at `high`, reviewed by Codex, because it cannot wait for the refreshed Codex plugin. Brian, 2026-12-22:
     "honestly, right now, codex should default 6.3 astra medium."
     (`ccchat:v1:claude:360d1dac-28fc-42b8-9d48-db649f5eaecf:uuid:14415e8a-a53c-4649-aafa-b0b1a3f02083`;
     [decision](../../architecture/decisions/2026-12-22-bbs-codex-defaults-to-astra-medium.md)).
@@ -261,7 +265,7 @@ Each stops only the step it names. None blocks work before that step.
 - stopping the systemd user unit before a release 1–3 merge, starting it afterwards,
   running `permission-queue-install-unit` on this machine, and the retired-unit recovery;
 - running migration 2 against the live `agent_record` schema, and later dumping, dropping and
-  rebuilding that database (outcome 4, piece 2);
+  rebuilding that database (outcome 10), and the migration in outcome 4, piece 5b;
 - `uv lock` and `uv sync` in the permission-queue main checkout, and the commit of its
   `uv.lock` there;
 - `uv tool install --force` of the package, whose `~/.local/bin` copies are not editable
@@ -467,8 +471,8 @@ sitting, in this order:
 2. Brian runs the merge: the plugins repository first, then, in release 1, the
    permission-queue merge;
 3. the release's database step, where it has one: in release 1, migration 2 on the live schema
-   (outcome 2, step 7); at release 2's first hand-over, save `agent_record` with `pg_dump`, then
-   rebuild it empty (outcome 4, piece 2). This also removes the schemas left by old live tests;
+   (outcome 2, step 7); in outcome 10's release, save the small tables of `agent_record`, then
+   rebuild it empty; at release 2's first hand-over, the migration from outcome 4, piece 5b;
 4. in the permission-queue main checkout, `uv lock` and then `uv sync`, so the editable
    distribution reports the new version. `uv lock` rewrites the package's version in the
    tracked `uv.lock`; that one-file change is committed on permission-queue `main` as its
@@ -705,7 +709,7 @@ that repository's tools on their touched files directly:
 | Daemon → tmux | The service observes identity through one injectable observer. It refuses to create or refresh a presence it cannot observe, and checks liveness at start and on use. | Outcome 2 | Outcomes 2 and 3 (`doctor`) |
 | Daemon and `codexw` → child process groups | Every long-lived child leads its own group and has an owner record holding the group id and, where the platform gives one, the leader's start time. Stop signals the group and confirms it is empty. Start sweeps surviving records under outcome 2's signalling rule. | Outcome 2 | Outcome 3 (`doctor --repair`) |
 | Migration command → `agent_record` | Migration 2, applied as `agent_record_owner` from inside tmux, ends unconfirmed and duplicate active rows and adds the partial unique index. | Outcome 2 | The daemon's PostgreSQL store |
-| Migration command → `agent_record` | One creation script builds an empty record, links across windows included. The daemon refuses a database built by the earlier migrations and names the rebuild steps. | Outcome 4, pieces 2 and 5b | The daemon's PostgreSQL store |
+| Migration command → `agent_record` | One creation script builds an empty record. The daemon refuses a database built by the earlier migrations and names the rebuild steps. | Outcome 10 | The daemon's PostgreSQL store |
 | Operator and sessions → `doctor` | A new RPC verb, CLI verb and MCP tool. Read-only, except under `--repair`. | Outcome 3 | Outcome 6 (skill's daemon-down path) |
 | Install command → systemd user unit | It renders, installs and enables the one unit, and `--check` reports drift. | Outcome 3 (permission-queue) | systemd; Brian |
 | Review request → staged tree → reviewer → stored result | Request: target, one-line focus, method text, include paths and their confirmation. Staging: binary filter, manifest and dry run. Reviewer: default model and effort, Codex isolation flags. Result: harness, model and effort stored, findings with claims, unverified findings excluded and counted, the full text durable. | Outcome 5 | Outcome 6 (skill); `paper-review` |
