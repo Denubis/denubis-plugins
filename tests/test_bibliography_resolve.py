@@ -100,7 +100,7 @@ def test_no_match_returns_empty():
     )
 
 
-# --- matches_query / classify_state / collection_names ----------------------
+# --- matches_query / classify_state ------------------------------------------
 
 
 def _vehtari():
@@ -183,13 +183,6 @@ def test_classify_state_progression():
         resolve.classify_state(found=True, has_pdf=True, pdf_exists=True, rendered=True)
         == "rendered"
     )
-
-
-def test_collection_names_maps_known_and_passes_through_unknown():
-    names = resolve.collection_names(
-        ["PG5D93ZH", "UNKNOWN1"], {"PG5D93ZH": "Bayesian / Methods"}
-    )
-    assert names == ["Bayesian / Methods", "UNKNOWN1"]
 
 
 # --- _render_cmd: render.py runs as a uv script in the environment it declares --

@@ -57,11 +57,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 # The write primitive carries zotero_auth's credentials; its pure core stays
 # importable without httpx, like the rest of this module.
 import zotero_auth
+from zotero_connection import LOCAL_API
 
 if TYPE_CHECKING:
     from collections.abc import Callable
-
-LOCAL_API_BASE = "http://localhost:23119/api"
 
 # Zotero's writeMultipleObjects accepts at most this many objects per POST.
 _CREATE_BATCH_LIMIT = 50
@@ -169,11 +168,11 @@ def library_item_urls(timeout: float = 30.0) -> list[str]:
     import httpx  # noqa: PLC0415
 
     r = httpx.get(
-        f"{LOCAL_API_BASE}/users/0/groups", params={"format": "json"}, timeout=timeout
+        f"{LOCAL_API}/users/0/groups", params={"format": "json"}, timeout=timeout
     )
     r.raise_for_status()
-    return [f"{LOCAL_API_BASE}/users/0/items"] + [
-        f"{LOCAL_API_BASE}/groups/{g['id']}/items" for g in r.json()
+    return [f"{LOCAL_API}/users/0/items"] + [
+        f"{LOCAL_API}/groups/{g['id']}/items" for g in r.json()
     ]
 
 
@@ -238,7 +237,7 @@ def get_collection_items(
     the trash is included by default so a listing can MARK trashed rows rather
     than silently omit them. Paginated to the end. Raises LibraryQueryError.
     """
-    url = f"{LOCAL_API_BASE}{library_base(library)}/collections/{collection_key}/items"
+    url = f"{LOCAL_API}{library_base(library)}/collections/{collection_key}/items"
     params: dict = {}
     if include_trashed:
         params["includeTrashed"] = 1
@@ -384,7 +383,7 @@ def search_doi_field(doi: str) -> list[str]:
     """
     found = search_doi_items(doi)
     warn_unsearched_libraries(found)
-    return doi_citekeys(found.items, doi)
+    return doi_citekeys(list(found.items), doi)
 
 
 # --- Stock write primitive (Zotero 10, ADR 0029) -------------------------------
@@ -456,7 +455,7 @@ def _http_request(
 
 
 def _object_url(library: dict, kind: ObjectKind, key: str | None = None) -> str:
-    url = f"{LOCAL_API_BASE}{library_base(library)}/{kind}"
+    url = f"{LOCAL_API}{library_base(library)}/{kind}"
     return f"{url}/{key}" if key else url
 
 
@@ -557,7 +556,7 @@ def write_object(
     """
     url = _object_url(library, kind, key)
 
-    def send() -> WriteResult:
+    def send() -> tuple[WriteResult, int]:
         headers = {
             **zotero_auth.credentials(),
             "If-Unmodified-Since-Version": str(expected_version),

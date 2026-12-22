@@ -37,8 +37,8 @@ beside the user-owned `config.toml`, which this skill must never create or
 alter. JSON rather than TOML because the standard library reads TOML but
 cannot write it. `DENUBIS_ZOTERO_KEY_STORE` overrides the path.
 
-httpx is imported inside the shell functions, like the rest of this skill's
-helpers, so the pure core stays importable without the script dependencies.
+httpx is imported inside the functions that use it. Some tests replace httpx for
+one test, while this module is loaded once for them all.
 """
 
 from __future__ import annotations
@@ -48,8 +48,11 @@ import os
 import sys
 from pathlib import Path
 
-API_ROOT = "http://localhost:23119/api/"
-AUTHORIZE_ENDPOINT = "http://localhost:23119/api/local/authorize"
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from zotero_connection import LOCAL_API
+
+API_ROOT = f"{LOCAL_API}/"
+AUTHORIZE_ENDPOINT = f"{LOCAL_API}/local/authorize"
 
 SERVER_ID_HEADER = "Zotero-Server-ID"
 API_KEY_HEADER = "Zotero-API-Key"

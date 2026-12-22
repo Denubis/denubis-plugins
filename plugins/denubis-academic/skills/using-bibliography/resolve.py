@@ -34,6 +34,9 @@ Endpoint contracts verified live against Zotero 9.0.4 + BBT, not transcribed.
 # /// script
 # requires-python = ">=3.14"  # uses PEP 758 parenthesis-less `except` (3.14+)
 # dependencies = ["httpx", "bibtexparser>=2.0.0b9"]  # v2 (beta) for failed_blocks
+# [tool.ty.environment]
+# python-version = "3.14"
+# root = ["."]  # resolve the sibling modules, as uv run does
 # ///
 
 from __future__ import annotations
@@ -46,15 +49,13 @@ import re
 import subprocess
 import sys
 import time
-import tomllib
 import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 
-# httpx is imported lazily inside the shell functions (rpc / probe_zotero, and
-# inside zotero_local_api) so the pure functional core stays importable without
-# the PEP 723 deps — unit tests load this module and exercise pure functions
-# directly. This mirrors fetch.py's idiom.
+import bibtexparser
+import httpx
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # Zotero 10 authenticates every local-API write in the base class each endpoint
 # inherits, so run-autoexport goes out through zotero_auth.post, which attaches
@@ -62,6 +63,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 # base class and stays a bare POST. Zotero 7-9 are unaffected either way.
 import zotero_auth
 from renderer import extraction_label, render_metadata_is_current, suggests_forced_ocr
+from zotero_connection import PLUS_API, call_bbt, load_config, require_zotero
 from zotero_local_api import (
     LibrarySearch,
     item_in_trash,
@@ -69,18 +71,13 @@ from zotero_local_api import (
     search_items,
 )
 
-BBT_ENDPOINT = "http://localhost:23119/better-bibtex/json-rpc"
-PING_ENDPOINT = "http://localhost:23119/connector/ping"
-LOCAL_API_BASE = "http://localhost:23119/api"
 # zotero-api-plus >= 0.4.0 forces a registered BBT auto-export to run on demand.
-RUN_AUTOEXPORT_ENDPOINT = "http://localhost:23119/api/plus/run-autoexport"
-CONFIG_PATH = Path.home() / ".config" / "denubis-academic-research" / "config.toml"
+RUN_AUTOEXPORT_ENDPOINT = f"{PLUS_API}/run-autoexport"
 RENDER_SCRIPT = Path(__file__).resolve().parent / "render.py"
 
 # bibtexparser logs each malformed/truncated block to its own logger. During
 # polling we deliberately read mid-write (briefly truncated) files, so silence
-# that expected noise process-wide, once. getLogger works whether or not
-# bibtexparser is importable, so this stays safe without the PEP 723 deps.
+# that expected noise process-wide, once.
 logging.getLogger("bibtexparser").setLevel(logging.CRITICAL)
 
 # Regex for auto-classifying a bare positional QUERY argument.
@@ -273,6 +270,21 @@ def _year_from_date(date: str | None) -> int | None:
     return None
 
 
+def _author_matches(paper: Paper, author: str) -> bool:
+    """True iff `author` is a creator's surname, or one hyphenated part of it.
+
+    Diacritics are folded on both sides so "Frühwirth" and "Fruhwirth" both match.
+    A hyphen-component also matches, so "Malsiner" finds "Malsiner-Walli" and
+    "Frühwirth" finds "Frühwirth-Schnatter". Hyphen only: space-splitting would
+    make "van" match every "van X", and an arbitrary substring never matches, so
+    "Veh" does not find "Vehtari".
+    """
+    wanted = _ascii_fold(author).lower()
+    surnames = {_ascii_fold(a).lower() for a in paper.authors}
+    components = {part for s in surnames for part in s.split("-")}
+    return wanted in surnames or wanted in components
+
+
 def matches_query(
     paper: Paper,
     *,
@@ -285,25 +297,15 @@ def matches_query(
     """True iff the paper satisfies EVERY supplied constraint (AND).
 
     Unsupplied keys are ignored. citekey and DOI are exact (DOI case-insensitive),
-    author is an exact surname (any creator, case-insensitive), title is a
-    case-insensitive substring, year is exact.
+    author is a surname (_author_matches), title is a case-insensitive substring,
+    year is exact.
     """
     if citekey is not None and paper.citekey != citekey:
         return False
     if doi is not None and paper.doi.lower() != doi.lower():
         return False
-    if author is not None:
-        # Fold diacritics on both sides so "Frühwirth" and "Fruhwirth" both match.
-        wanted = _ascii_fold(author).lower()
-        surnames = {_ascii_fold(a).lower() for a in paper.authors}
-        # A hyphen-component also matches, so "Malsiner" finds "Malsiner-Walli"
-        # and "Frühwirth" finds "Frühwirth-Schnatter" — the partial surname BBT
-        # surfaces but the old exact-equality filter dropped. Hyphen only:
-        # space-splitting would make "van" match every "van X", and we never do
-        # arbitrary substring, so "Veh" never matches "Vehtari".
-        components = {part for s in surnames for part in s.split("-")}
-        if wanted not in surnames and wanted not in components:
-            return False
+    if author is not None and not _author_matches(paper, author):
+        return False
     if year is not None and paper.year != int(year):
         return False
     if title is None:
@@ -325,11 +327,6 @@ def classify_state(
     if not rendered:
         return "ready-to-render"
     return "rendered"
-
-
-def collection_names(keys, key_to_name: dict[str, str]) -> list[str]:
-    """Map collection keys to human names; pass an unknown key through verbatim."""
-    return [key_to_name.get(k, k) for k in keys]
 
 
 # --- make-citeable consumer: pure core ---------------------------------------
@@ -363,13 +360,10 @@ def check_bib(bib_text: str, citekey: str) -> BibCheck:
 
     A grep is necessary but not sufficient: a truncated write can contain the
     citekey string yet be broken BibLaTeX. So we require the file to parse with no
-    failed blocks AND the citekey to resolve to a real entry. bibtexparser is
-    imported lazily so the module stays importable without the PEP 723 deps (the
-    httpx idiom); its per-failed-block logging is silenced at module load (a
-    briefly truncated mid-write file during polling is expected, not news).
+    failed blocks AND the citekey to resolve to a real entry. The parser's
+    per-failed-block logging is silenced at module load (a briefly truncated
+    mid-write file during polling is expected, not news).
     """
-    import bibtexparser  # noqa: PLC0415
-
     library = bibtexparser.parse_string(bib_text)
     entry_keys = {e.key for e in library.entries}
     return BibCheck(
@@ -516,25 +510,6 @@ def _classify_query(query: str) -> tuple[str, str]:
     return ("freeterm", query)
 
 
-def load_config() -> dict:
-    """Load ~/.config/denubis-academic-research/config.toml (mirrors ingest.py)."""
-    if not CONFIG_PATH.exists():
-        sys.exit(
-            f"Config missing: {CONFIG_PATH}\n"
-            "Create it with at minimum:\n"
-            '    zettelkasten_root = "~/zettelkasten"'
-        )
-    with CONFIG_PATH.open("rb") as f:
-        cfg = tomllib.load(f)
-    zk = Path(cfg["zettelkasten_root"]).expanduser()
-    if not zk.is_dir():
-        sys.exit(
-            f"zettelkasten_root does not exist on disk: {zk}\n"
-            "Create the directory first; this script will not create it silently."
-        )
-    return {"zettelkasten_root": zk}
-
-
 def render_is_present(out_dir: Path) -> bool:
     """True iff papers/<citekey>/ holds a valid render (full.md + parseable meta.json).
 
@@ -555,37 +530,11 @@ def render_is_present(out_dir: Path) -> bool:
 
 
 def rpc(method: str, params: list, timeout: float = 30.0):
-    """POST to the BBT JSON-RPC endpoint (mirrors ingest.py)."""
-    import httpx  # noqa: PLC0415
-
-    r = httpx.post(
-        BBT_ENDPOINT,
-        json={"jsonrpc": "2.0", "method": method, "params": params, "id": 1},
-        timeout=timeout,
-    )
-    r.raise_for_status()
-    d = r.json()
-    if "error" in d:
-        raise RuntimeError(d["error"])
-    return d.get("result")
+    return call_bbt(httpx.post, method, params, timeout=timeout)
 
 
 def probe_zotero() -> None:
-    """Confirm Zotero is reachable; exit with a clear message if not.
-
-    Mirrors ingest.py.
-    """
-    import httpx  # noqa: PLC0415
-
-    try:
-        r = httpx.get(PING_ENDPOINT, timeout=3)
-        if "Zotero is running" not in r.text:
-            sys.exit(f"Zotero ping returned unexpected body: {r.text[:200]}")
-    except Exception as e:
-        sys.exit(
-            f"Zotero local API not reachable on {PING_ENDPOINT} ({e}).\n"
-            "Start Zotero (e.g. `flatpak run org.zotero.Zotero`) and retry."
-        )
+    require_zotero(httpx.get)
 
 
 def paper_from_local_item(item: dict) -> Paper:
@@ -702,6 +651,38 @@ def build_library_map() -> dict[str, int]:
     return {g["name"]: g["id"] for g in groups}
 
 
+def _collections_of(citekey: str) -> list[str]:
+    """Names of the collections holding this citekey, in any library.
+
+    item.collections([[citekey]]) answers {citekey: [{"name": str, ...}]}.
+    """
+    try:
+        found = rpc("item.collections", [[citekey]]) or {}
+        return [c["name"] for c in found.get(citekey) or [] if c.get("name")]
+    except Exception:
+        return []
+
+
+def _attachment_order(path: Path) -> tuple[bool, bool]:
+    """A PDF first, then an HTML snapshot, then anything else."""
+    suffix = path.suffix.lower()
+    return (suffix != ".pdf", suffix not in {".html", ".htm"})
+
+
+def _attachment_of(citekey: str, library_id: int | None) -> tuple[str, Path | None]:
+    """(pdf_status, path) of the best attachment on one library's copy."""
+    if library_id is None:
+        return "unknown", None
+    try:
+        attachments = rpc("item.attachments", [citekey, library_id]) or []
+        paths = [Path(a["path"]) for a in attachments if a.get("path")]
+    except Exception:
+        return "unknown", None
+    if not paths:
+        return "none", None
+    return "present", min(paths, key=_attachment_order)
+
+
 def enrich_paper(paper: Paper, library_map: dict[str, int]) -> dict:
     """Fetch collections + attachments for one paper; return an enriched info dict.
 
@@ -713,43 +694,13 @@ def enrich_paper(paper: Paper, library_map: dict[str, int]) -> dict:
                   the RPC failed) -> reported honestly, never collapsed to a
                   confident 'no PDF'.
     """
-    # Collections: item.collections([[citekey]]) -> {citekey: [{"name": str, ...}]},
-    # aggregated per citekey across libraries, not per-copy.
-    try:
-        col_result = rpc("item.collections", [[paper.citekey]]) or {}
-        col_entries = col_result.get(paper.citekey) or []
-        cols = [c["name"] for c in col_entries if c.get("name")]
-    except Exception:
-        cols = []
-
-    # PDF: item.attachments(citekey, libraryID). Resolve the library NAME to a BBT
-    # id; an unresolved name (collision/unexpected) or a failed RPC is 'unknown',
-    # never a false 'no PDF'.
-    library_id = library_map.get(paper.library)
-    pdf_path: Path | None = None
-    if library_id is None:
-        pdf_status = "unknown"
-    else:
-        try:
-            attachments = rpc("item.attachments", [paper.citekey, library_id]) or []
-            pdf_paths = [Path(a["path"]) for a in attachments if a.get("path")]
-            pdf_paths.sort(
-                key=lambda path: (
-                    path.suffix.lower() != ".pdf",
-                    path.suffix.lower() not in {".html", ".htm"},
-                )
-            )
-            pdf_path = pdf_paths[0] if pdf_paths else None
-            pdf_status = "present" if pdf_path is not None else "none"
-        except Exception:
-            pdf_status = "unknown"
-
-    pdf_exists = pdf_path is not None and pdf_path.is_file()
+    collections = _collections_of(paper.citekey)
+    pdf_status, pdf_path = _attachment_of(paper.citekey, library_map.get(paper.library))
     return {
         "paper": paper,
-        "collections": cols,
+        "collections": collections,
         "pdf_path": pdf_path,
-        "pdf_exists": pdf_exists,
+        "pdf_exists": pdf_path is not None and pdf_path.is_file(),
         "pdf_status": pdf_status,
         "rendered": False,  # filled in by check_rendered once we know out_dir
         "out_dir": None,
@@ -830,8 +781,6 @@ def post_run_autoexport(bib_path: str, timeout: float = 30.0) -> tuple[int, str]
     fired, NOT that the export succeeded — the caller proves success against the
     written file (check_bib).
     """
-    import httpx  # noqa: PLC0415
-
     try:
         r = zotero_auth.post(
             RUN_AUTOEXPORT_ENDPOINT, json={"path": bib_path}, timeout=timeout
@@ -1100,6 +1049,22 @@ def print_match(info: dict, state: str) -> None:
         )
 
 
+def state_of(info: dict) -> str:
+    """The pipeline state of a paper that enrich_paper and check_rendered saw.
+
+    An unknown PDF status (unresolved library / failed lookup) must not
+    masquerade as a confident 'no-pdf'.
+    """
+    if info["pdf_status"] == "unknown":
+        return "pdf-unknown"
+    return classify_state(
+        found=True,
+        has_pdf=info["pdf_status"] == "present",
+        pdf_exists=info["pdf_exists"],
+        rendered=info["rendered"],
+    )
+
+
 def report_near_matches(
     near: list[ScoredHit],
     library_map: dict[str, int],
@@ -1124,16 +1089,8 @@ def report_near_matches(
         paper = cand.paper
         info = enrich_paper(paper, library_map)
         info = check_rendered(info, papers_dir)
-        state = classify_state(
-            found=True,
-            has_pdf=info["pdf_status"] == "present",
-            pdf_exists=info["pdf_exists"],
-            rendered=info["rendered"],
-        )
-        if info["pdf_status"] == "unknown":
-            state = "pdf-unknown"
         print(f"\n  near match: {cand.kind} (score {cand.score:.2f})", flush=True)
-        print_match(info, state)
+        print_match(info, state_of(info))
     print(
         "\n  Re-run resolve with the exact citekey shown above to render it "
         "(near matches are never auto-rendered).",
@@ -1159,9 +1116,32 @@ def print_duplicate_note(near: list[ScoredHit]) -> None:
     print("    merge these in Zotero if they are the same paper.", flush=True)
 
 
-# main() is the CLI orchestrator (parse → search → filter → enrich → render); the
-# shell has no unit tests, so it is not split here — that is a separate refactor.
-def main() -> int:  # noqa: PLR0912, PLR0915
+@dataclass(frozen=True)
+class Query:
+    """What the caller asked for.
+
+    Every field is a strict filter except `freeterm`, which only drives the search.
+    """
+
+    citekey: str | None
+    author: str | None
+    year: int | None
+    title: str | None
+    doi: str | None
+    freeterm: str | None
+
+
+@dataclass(frozen=True)
+class Found:
+    """What a search returned, before the strict filters."""
+
+    papers: list[Paper]
+    near: list[ScoredHit]  # papers whose citekey is close to the one asked for
+    tokens: list[str]
+    errors: list[str]  # the searches that failed
+
+
+def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
@@ -1234,224 +1214,227 @@ def main() -> int:  # noqa: PLR0912, PLR0915
             "declaration, never a guessed filename. Requires --citekey."
         ),
     )
-    args = parser.parse_args()
+    return parser
 
-    # --- Classify the bare positional query (if given) -----------------------
-    freeterm: str | None = None
+
+def read_query(args: argparse.Namespace) -> Query:
+    """The query from the options, with the bare positional one classified."""
+    citekey, doi, freeterm = args.citekey, args.doi, None
     if args.query:
         field, value = _classify_query(args.query)
-        if field == "doi" and not args.doi:
-            args.doi = value
-        elif field == "citekey" and not args.citekey:
-            args.citekey = value
+        if field == "doi" and not doi:
+            doi = value
+        elif field == "citekey" and not citekey:
+            citekey = value
         else:
-            freeterm = value  # used as BBT search token, not a strict filter
+            freeterm = value
+    year = args.year
+    if year is None and args.date:
+        year = _year_from_date(args.date)
+    return Query(citekey, args.author, year, args.title, doi, freeterm)
 
-    # --- Resolve year from --date when --year not supplied -------------------
-    effective_year: int | None = args.year
-    if effective_year is None and args.date:
-        effective_year = _year_from_date(args.date)
 
-    # --- Validate: need at least one searchable key --------------------------
-    # year/date alone can't drive a BBT search.
-    searchable = bool(args.citekey or args.author or args.title or args.doi or freeterm)
-    if not searchable:
+def check_options(
+    parser: argparse.ArgumentParser, query: Query, bib: str | None
+) -> None:
+    """Exit with a usage error unless the query can be searched and --bib used."""
+    # year/date alone can't drive a Zotero search.
+    if not (
+        query.citekey or query.author or query.title or query.doi or query.freeterm
+    ):
         parser.error(
             "At least one searchable key is required: "
             "--citekey, --author, --title, --doi, or a bare QUERY. "
             "(--year/--date alone cannot drive a Zotero search.)"
         )
-
-    # --- Validate the make-citeable pair early (before going live) -----------
-    if args.bib is not None:
-        bib_err = bib_arg_error(args.bib, args.citekey)
+    if bib is not None:
+        bib_err = bib_arg_error(bib, query.citekey)
         if bib_err:
             parser.error(bib_err)
 
-    # --- Go live -------------------------------------------------------------
-    cfg = load_config()
-    papers_dir = cfg["zettelkasten_root"] / "papers"
-    probe_zotero()
 
-    # Build library_map once (needed for attachments).
-    library_map = build_library_map()
+def _recall_tokens(query: Query) -> list[str]:
+    """Every token to search. Recall comes from their union; filter_papers and
+    rank_citekey_candidates bring precision back.
 
-    # --- Search --------------------------------------------------------------
-    # Recall comes from searching EVERY supplied key and unioning the hits;
-    # precision comes from matches_query below. The old code searched a single
-    # key chosen by priority (citekey > author > freeterm > title), which
-    # silently returned zero whenever that key was a co-author or a title that
-    # had drifted — the bug that reported present papers as absent.
-    papers: list[Paper]
-    tokens: list[str]
-    near: list[ScoredHit] = []
-    search_errors: list[str] = []
-    if args.doi:
-        # The DOI field is reached only through qmode=fields. Its failures join
-        # search_errors so a no-match below is qualified exactly like the
-        # citekey path's.
-        tokens = [args.doi]
-        papers, doi_errors = search_by_doi(args.doi)
-        search_errors.extend(doi_errors)
-    else:
-        tokens = search_tokens(
-            citekey=args.citekey,
-            author=args.author,
-            freeterm=freeterm,
-            title=args.title,
-        )
-        # Widen recall for citekey near-matching: the base key (without the
-        # disambiguation suffix) surfaces siblings by substring, and the author
-        # surname reaches a typo'd key's neighbourhood. rank_citekey_candidates
-        # filters precision back.
-        if args.citekey:
-            for extra in (citekey_base(args.citekey), citekey_author(args.citekey)):
-                if extra and extra not in tokens:
-                    tokens.append(extra)
-        # Only the exact citekey sweep looks in the trash: a trashed paper
-        # resolved by its key is reported `in trash`, never as absent and
-        # never as live. The widening tokens keep Zotero's exclusion.
-        papers, token_errors = search_papers(
-            tokens, include_trashed_for={args.citekey} if args.citekey else frozenset()
-        )
-        search_errors.extend(token_errors)
+    A citekey adds its base (without the disambiguation suffix), which surfaces
+    siblings, and its author surname, which reaches a typo'd key's neighbourhood.
+    """
+    tokens = search_tokens(
+        citekey=query.citekey,
+        author=query.author,
+        freeterm=query.freeterm,
+        title=query.title,
+    )
+    if query.citekey:
+        for extra in (citekey_base(query.citekey), citekey_author(query.citekey)):
+            if extra and extra not in tokens:
+                tokens.append(extra)
+    return tokens
 
-        # A citekey query: exact matches are render-eligible (the unchanged happy
-        # path via select_citekey_matches). The NEAR matches (variant/prefix/fuzzy)
-        # are surfaced without rendering when no exact hit exists, and flagged as
-        # possible duplicates when one does.
-        if args.citekey:
-            near = [
-                c
-                for c in rank_citekey_candidates(papers, args.citekey)
-                if c.kind != "exact"
-            ]
-            papers = select_citekey_matches(papers, args.citekey)
 
-    # --- Filter by matches_query (AND of all supplied strict keys) -----------
-    papers = [
+def search(query: Query) -> Found:
+    """Search Zotero for the query: by the DOI field if it has one, else by token.
+
+    Only the exact citekey sweep looks in the trash: a trashed paper resolved by
+    its key is reported `in trash`, never as absent and never as live.
+    """
+    if query.doi:
+        papers, errors = search_by_doi(query.doi)
+        return Found(papers, [], [query.doi], errors)
+    tokens = _recall_tokens(query)
+    if not query.citekey:
+        papers, errors = search_papers(tokens)
+        return Found(papers, [], tokens, errors)
+    papers, errors = search_papers(tokens, include_trashed_for={query.citekey})
+    ranked = rank_citekey_candidates(papers, query.citekey)
+    near = [candidate for candidate in ranked if candidate.kind != "exact"]
+    return Found(select_citekey_matches(papers, query.citekey), near, tokens, errors)
+
+
+def filter_papers(
+    papers: list[Paper], query: Query, library: str | None
+) -> list[Paper]:
+    """The papers that satisfy every strict key, in `library` when one is named."""
+    return [
         p
         for p in papers
         if matches_query(
             p,
-            citekey=args.citekey,
-            author=args.author,
-            year=effective_year,
-            title=args.title,
-            doi=args.doi,
+            citekey=query.citekey,
+            author=query.author,
+            year=query.year,
+            title=query.title,
+            doi=query.doi,
         )
+        and (not library or p.library.lower() == library.lower())
     ]
 
-    # --- Optional library constraint -----------------------------------------
-    if args.library:
-        lib_lower = args.library.lower()
-        papers = [p for p in papers if p.library.lower() == lib_lower]
 
-    if not papers:
-        if near:
-            # Found under a near key (missing suffix / truncation / typo): surface
-            # the real key WITHOUT rendering (the no-render-on-near rule), so the
-            # caller re-runs with the exact key.
-            report_near_matches(near, library_map, papers_dir, requested=args.citekey)
-            if args.bib:
-                print(
-                    "\n  cannot make citeable: no EXACT citekey match, so the "
-                    "registered export cannot target it.\n"
-                    "  Re-run --bib with the exact citekey shown above.",
-                    flush=True,
-                )
-            # Distinct from no-match (1): the paper IS here under a near key, so a
-            # caller can branch on 2 to re-run with the real key printed above.
-            return 2
-        print_no_match(
-            tokens,
-            doi=args.doi,
-            search_errors=search_errors,
-            trash_excluded=not args.citekey,
+def report_unresolved(
+    found: Found,
+    query: Query,
+    library_map: dict[str, int],
+    papers_dir: Path,
+    *,
+    making_citeable: bool,
+) -> int:
+    """Report a query that no paper satisfies; return the exit code.
+
+    2 is distinct from a no-match (1): the paper IS here under a near key, so a
+    caller can branch on it to re-run with the real key printed here.
+    """
+    if query.citekey and found.near:
+        report_near_matches(
+            found.near, library_map, papers_dir, requested=query.citekey
         )
-        if args.bib:
+        if making_citeable:
             print(
-                "\n  cannot make citeable: the paper did not resolve in Zotero, so a\n"
-                "  registered export will not include it. Get it into the exported\n"
-                "  collection first, then retry --bib.",
+                "\n  cannot make citeable: no EXACT citekey match, so the "
+                "registered export cannot target it.\n"
+                "  Re-run --bib with the exact citekey shown above.",
                 flush=True,
             )
-        return 1
-
-    # --- Enrich, classify, optionally render ---------------------------------
-    render_errors = 0
-    trashed = 0
-    live = 0
-    for paper in papers:
-        if paper.in_trash:
-            # Found by its exact key, but in Zotero's trash: report that and
-            # nothing else. BBT aggregates collections and attachments by
-            # citekey, so enriching a trashed copy would borrow a live copy's
-            # facts; they are reported as not checked instead. Never rendered.
-            print_match(trashed_info(paper), "in trash")
-            trashed += 1
-            continue
-        live += 1
-        info = enrich_paper(paper, library_map)
-        # --force-ocr bypasses the cache too: a scan whose embedded layer
-        # passed the gate has a CURRENT render and would never be re-rendered.
-        info = check_rendered(info, papers_dir, force=args.force or args.force_ocr)
-
-        state = classify_state(
-            found=True,
-            has_pdf=info["pdf_status"] == "present",
-            pdf_exists=info["pdf_exists"],
-            rendered=info["rendered"],
+        return 2
+    print_no_match(
+        found.tokens,
+        doi=query.doi,
+        search_errors=found.errors,
+        trash_excluded=not query.citekey,
+    )
+    if making_citeable:
+        print(
+            "\n  cannot make citeable: the paper did not resolve in Zotero, so a\n"
+            "  registered export will not include it. Get it into the exported\n"
+            "  collection first, then retry --bib.",
+            flush=True,
         )
-        # An unknown PDF status (unresolved library / failed lookup) must not
-        # masquerade as a confident 'no-pdf'.
-        if info["pdf_status"] == "unknown":
-            state = "pdf-unknown"
+    return 1
 
-        # Auto-render when ready and not suppressed.
-        if state == "ready-to-render" and not args.no_render:
-            pdf = info["pdf_path"]
-            out_dir = info["out_dir"]
-            assert pdf is not None and out_dir is not None  # noqa: S101
-            print(f"\n  [rendering {paper.citekey} via render.py ...]", flush=True)
-            render_result = render_via_subprocess(
-                pdf, out_dir, allow_mocr=args.allow_mocr, force_ocr=args.force_ocr
-            )
-            if render_result == "rendered":
-                state = "rendered"
-                info = {**info, "rendered": True}
-            elif render_result == "needs-mocr":
-                state = "needs-ocr-escalation"
-                print(
-                    "  NEEDS MOCR: render cascade exhausted. "
-                    "Re-run with --allow-mocr to escalate to GPU OCR.",
-                    flush=True,
-                )
-                render_errors += 1
-            else:
-                print("  render FAILED — see render.py output above.", flush=True)
-                render_errors += 1
 
-        print_match(info, state)
+def _render(info: dict, *, allow_mocr: bool, force_ocr: bool) -> tuple[dict, str]:
+    """Render a paper that is ready; return (info, state) as they are afterwards."""
+    print(f"\n  [rendering {info['paper'].citekey} via render.py ...]", flush=True)
+    result = render_via_subprocess(
+        info["pdf_path"], info["out_dir"], allow_mocr=allow_mocr, force_ocr=force_ocr
+    )
+    if result == "rendered":
+        return {**info, "rendered": True}, "rendered"
+    if result == "needs-mocr":
+        print(
+            "  NEEDS MOCR: render cascade exhausted. "
+            "Re-run with --allow-mocr to escalate to GPU OCR.",
+            flush=True,
+        )
+        return info, "needs-ocr-escalation"
+    print("  render FAILED — see render.py output above.", flush=True)
+    return info, "ready-to-render"
 
-    # An exact match can still have disambiguation siblings — surface them so the
+
+def report_paper(
+    paper: Paper,
+    library_map: dict[str, int],
+    papers_dir: Path,
+    args: argparse.Namespace,
+) -> bool:
+    """Report one resolved copy, rendering it when ready; False if a render failed.
+
+    A copy in Zotero's trash is reported as that and nothing else, and is never
+    rendered. BBT aggregates collections and attachments by citekey, so enriching
+    it would borrow a live copy's facts.
+    """
+    if paper.in_trash:
+        print_match(trashed_info(paper), "in trash")
+        return True
+    # --force-ocr bypasses the cache too: a scan whose embedded layer passed the
+    # gate has a CURRENT render and would never be re-rendered.
+    info = check_rendered(
+        enrich_paper(paper, library_map),
+        papers_dir,
+        force=args.force or args.force_ocr,
+    )
+    state = state_of(info)
+    attempted = state == "ready-to-render" and not args.no_render
+    if attempted:
+        info, state = _render(
+            info, allow_mocr=args.allow_mocr, force_ocr=args.force_ocr
+        )
+    print_match(info, state)
+    return state == "rendered" or not attempted
+
+
+def main() -> int:
+    parser = _build_parser()
+    args = parser.parse_args()
+    query = read_query(args)
+    check_options(parser, query, args.bib)
+
+    papers_dir = load_config()["zettelkasten_root"] / "papers"
+    probe_zotero()
+    library_map = build_library_map()
+
+    found = search(query)
+    papers = filter_papers(found.papers, query, args.library)
+    if not papers:
+        return report_unresolved(
+            found, query, library_map, papers_dir, making_citeable=bool(args.bib)
+        )
+    reported = [report_paper(paper, library_map, papers_dir, args) for paper in papers]
+
+    # An exact match can still have disambiguation siblings: surface them so the
     # human can merge the duplicate in Zotero (we never touch Zotero).
-    if args.citekey and near:
-        print_duplicate_note(near)
+    print_duplicate_note(found.near)
 
-    # --- Make citeable (trigger the registered export + verify the bib) ------
-    # Runs only after the paper resolved in Zotero (above): a registered export
-    # writes what BBT holds, so the paper must already be in the exported
-    # collection. The citekey is the validated --bib companion (bib_arg_error).
-    cite_failed = False
-    if args.bib:
-        cite_failed = ensure_citeable(Path(args.bib), args.citekey) != 0
+    # A registered export writes what BBT holds, so this waits until the paper has
+    # resolved. check_options made sure that --bib comes with a citekey.
+    citeable = True
+    if args.bib and query.citekey:
+        citeable = ensure_citeable(Path(args.bib), query.citekey) == 0
 
     # A citekey whose only copies are in the trash did not resolve to a usable
-    # paper; one live copy beside trashed ones did, and the trashed rows were
-    # reported above for the human to act on.
-    only_trashed = trashed and not live
-    return 1 if (render_errors or cite_failed or only_trashed) else 0
+    # paper; one live copy beside trashed ones did.
+    any_live = not all(paper.in_trash for paper in papers)
+    return 0 if all(reported) and citeable and any_live else 1
 
 
 if __name__ == "__main__":
