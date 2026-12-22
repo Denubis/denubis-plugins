@@ -4,4 +4,4 @@ interface:
   default_prompt: "Use $using-token-estimator to measure and audit this project's AI usage."
 
 policy:
-  allow_implicit_invocation: true
+  allow_implicit_invocation: false

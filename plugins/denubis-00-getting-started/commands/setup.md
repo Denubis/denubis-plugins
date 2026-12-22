@@ -1,6 +1,7 @@
 ---
 description: Verify and configure denubis-plugins setup — status line, plugin enablement, version sync, script environment check and repair
 allowed-tools: Read, Edit, Write, Bash, Glob, Grep, mcp__denubis-hook-question-zone__ask
+disable-model-invocation: true
 ---
 
 # denubis-plugins Setup

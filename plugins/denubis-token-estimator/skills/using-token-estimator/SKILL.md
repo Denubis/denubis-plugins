@@ -2,6 +2,7 @@
 name: using-token-estimator
 description: Use when measuring AI token/word usage from Claude Code or Codex logs for a disclosure, using origin dedupe, replay-aware Codex counters, exact windows, project mapping, and independent audit.
 user-invocable: true
+disable-model-invocation: true
 ---
 
 # Using the Token Estimator

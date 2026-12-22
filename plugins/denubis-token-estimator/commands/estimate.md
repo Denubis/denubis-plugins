@@ -2,6 +2,7 @@
 description: Estimate AI token/word usage for a project, optionally by month or exact time window
 allowed-tools: Bash
 argument-hint: "[--dir <path> | --person <name> | --all] [--month | --start <ISO> --end <ISO>] [--csv <file>]"
+disable-model-invocation: true
 ---
 
 # /estimate — AI token / word usage
@@ -29,8 +30,8 @@ and `--end` select one inclusive/exclusive interval `[start, end)` and cannot be
 with `--month`. `--csv <file>` also writes the tidy
 `(source, person, project, month)` leaf grain.
 
-**What it reports** (reproducible methodology — see the
-`using-token-estimator` skill):
+**What it reports** (reproducible methodology — see
+`${CLAUDE_PLUGIN_ROOT}/skills/using-token-estimator/SKILL.md`):
 - **output tokens**, origin-deduplicated, split into **main** (human-steered main
   thread) and **sub** (autonomous subagent fan-out);
 - **human input words**, with injected records (compaction summaries, cross-session
