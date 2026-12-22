@@ -1,5 +1,14 @@
 # Changelog
 
+## [denubis-basic-agents] 3.3.0
+
+**Changed:** the `deep-judgment` agent judges the request as well as the work
+(`2026-12-22-bbs-check-before-reporting`). It says what the human wants and what a wrong
+answer would cost, checks at the source each assumption that could change its answer, and
+asks the caller one specific question when a missing fact would change it. It uses
+`denubis-plan-and-execute:proleptic-challenge` on a doubt that a costly decision rests on,
+and `denubis-extending-agents:epistemic-humility` for the write-up.
+
 ## [denubis-extending-agents] 2.2.0
 
 **Changed:** `epistemic-humility` holds the reporting rule in full

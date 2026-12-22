@@ -113,6 +113,8 @@ These readings are the assistant's:
 - `denubis-extending-agents:epistemic-humility` states the rule in full. It already governs
   every presentation of results, and it has no byte limit, unlike the global instruction
   files. Other instructions state only the part they need.
+- The `deep-judgment` agent carries the instructions Brian approved in the same answer, which
+  now end "If something could not be checked, say why."
 - `docs/review-rubrics/instruction-control.md` has reviewers look for instructions that ask
   for a list of what was not checked.
 - The skill's announcement that it is in use stays. Brian asked for it on 2026-07-09, in
