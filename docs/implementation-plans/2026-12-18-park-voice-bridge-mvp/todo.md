@@ -1,4 +1,18 @@
 # Pending work
 
-- [ ] Obtain separate live approvals, verify deployed source and daemon capabilities, run Brian’s complete walk (PVB-8) and restore temporary resources.
-- [ ] Record acceptance or outstanding failures, consolidate any UAT fixes, and hand back integration (`/denubis-plan-and-execute:merge-to-main`) and cleanup decisions (including disposition of uncommitted `.gitignore`, design, and plan records on `main`).
+- [x] Step A (`denubis-supervision` in the `voice-bridge-v2` worktree, commit `4b423ab9`): excluded supervisor-covered Claude/Codex worker/subagent approvals from `list_human_approvals` (and notified waiters on mandate grant/replace), added recent user+assistant `messages` (no tool noise) to `agy_transcript.py` / `read_presence_replies` plus `latest_event_id`, verified tests and lint.
+- [x] Step B (`experiments/voice-bridge/` in the `voice-bridge-v2` worktree, commit `4b423ab9`): switched to `en-AU` voice (`--language en-AU`, Aussie prompt), enabled input/output audio transcription captions, removed all verbal approval tools/pump, restricted Gemini to single-pane `send_to_session` + `check_session_status`, redesigned `static/index.html` with window/pane picker, last ~8 pane messages + live captions, clickable human-only approval cards with gentle Web Audio chime on new cards, lazy Live start on Talk, and honest `Ready — tap Talk` / `Listening` / `Muted` status; verified tests and lint.
+- [x] Fable independent review of `voice-bridge-v2` (`4b423ab9`): changes requested; findings and Gemini Live billing research are in `worklog.md`.
+- [x] Human ruling received: no custom approval interface; the page shows the existing `permission-queue` board (verbatim in `worklog.md`).
+- [x] Browser trial of the unchanged board through `textual-serve`: works, illegible on Brian's phone, approvals queue deferred ("we'll manage permission queue later").
+- [ ] Trial cleanup: stop the board server on local 8765 before the voice bridge starts (it needs that port; the `:8766` route then serves the voice page); remove permission-queue's `board-browser-trial` worktree, its branch and its uv cache environment once Brian confirms the trial is finished.
+- [ ] Deferred by Brian: how the approval queue is managed and shown (existing board, which requests appear, phone legibility).
+- [ ] Parked, raised by Brian 2026-12-18 ("this kinda feels like a good fit fornicegui"): assess NiceGUI for the page and server. Not assessed; a new dependency and a rewrite need separate approval.
+- [x] Human go-ahead for fixes on `voice-bridge-v2`; approve button and Talk/Mute stay on the page (verbatim in `worklog.md`).
+- [x] Recent-messages fix: `31655c00` on `voice-bridge-v2`; `messages` = typed input plus agent replies; fix-only re-check passed. Known gaps accepted: dictated text is not a "You" row; agent-typed pane text looks like the human's.
+- [x] `voice-bridge-v2` fast-forwarded into local `main` (`31655c00`), supervision service restarted (`daemon_epoch: 13`), board trial server stopped.
+- [ ] Brian's talking test: open and register an agy session (none is open; the page lists agy panes only), start the bridge from his shell with `--origin https://<tailnet-host>:8766`, open that address, pick the pane, Talk.
+- [ ] Fix "Already settled" feedback for a card hidden by a newly granted mandate (`tools.py:138-139`, `:616-617`).
+- [ ] Decide and, if approved, implement: chime unlocked by any first tap; fresh Live session after the page is closed or muted for a while; context-window compression.
+- [ ] Live `gemini-live-1` check from Brian's shell: `SpeechConfig(language_code="en-AU")` plus transcription fields (watch for WebSocket 1007), the 15-minute session cap, connection lifetime and resumption.
+- [ ] After fixes are re-checked: merge `voice-bridge-v2` to `main`, restart `permission-queue-supervision-daemon.service`, refresh window 1 (`supervision-ctl register`), repeat Brian's browser UAT over `https://<tailnet-host>:8765`, and clean up the `voice-bridge-v2` worktree (plus `tailscale serve --https=8765 off` when done).
