@@ -14,8 +14,7 @@ Order and roles: "Current state and order of work" in the index.
 
 Waiting on Brian:
 - whether a lost-sight wake should reach every supervisor of a worker, or only the newest;
-- which shipped worktrees and branches to remove;
-- whether to drop the rehearsal schema `supervision_rehearsal_outcome2_20261211_1208`.
+- which shipped worktrees and branches to remove.
 
 Carried over from the list of 2026-12-17, and not checked again on 2026-12-22:
 - live proof that a supervisor approves a real `/tmp` write;
@@ -51,8 +50,8 @@ index.
   - [ ] Piece 3: event keys and wakes.
   - [ ] Piece 4: sessions and binding.
   - [ ] Piece 5: requests and caller identity.
-  - [ ] Piece 5b: workers in other windows, when Brian asks. It carries database migration 4, so
-    the release notes open with the upgrade steps, and the live upgrade needs Brian's go-ahead.
+  - [ ] Piece 5b: workers in other windows, when Brian asks. The release replaces the database,
+    so its notes open with the rebuild steps, and the live rebuild needs Brian's go-ahead.
   - [ ] Checker, release metadata, combined checks, and the first hand-over. This ends
     the refactoring that mail needs; mail itself also waits for tickets P2 and P3.
   - [ ] Piece 6: the rest of the service, and construction.
@@ -61,7 +60,7 @@ index.
   - [ ] Finishing checks, checker, release metadata, combined checks, second hand-over.
 - [ ] The next item runs at each hand-over.
 - [ ] **Brian's go-ahead steps, in one sitting, in the index's deployment order:** stop the
-  unit; the merge; at the first hand-over, migration 4 on the live schema; permission-queue
+  unit; the merge; at the first hand-over, dump and rebuild `agent_record`; permission-queue
   `uv lock`, `uv sync` and the `uv.lock` commit; start the unit; `uv tool install --force`;
   `supervision-ctl doctor`.
 - [ ] Coordinator: remove the release 2 worktree and branch as Brian names.
