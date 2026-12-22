@@ -10,10 +10,11 @@ from importlib.metadata import version
 from typing import TYPE_CHECKING, Any
 
 from denubis_supervision import __version__
+from denubis_supervision.cli import main as ctl_main
 from denubis_supervision.client import SupervisionClient
 from denubis_supervision.daemon import SupervisionDaemon
 from denubis_supervision.mcp_server import EXPECTED_TOOL_NAMES, SupervisionMCPServer
-from denubis_supervision.protocol import ErrorCode, Response
+from denubis_supervision.protocol import COMPACT_TIMEOUT, ErrorCode, Response
 from denubis_supervision.service import InMemoryStore, SupervisionService
 from supervision_fake_codex import codex_reviewer_adapter
 from supervision_fake_tmux import FakeTmux
@@ -221,7 +222,7 @@ def test_mcp_wait_given_to_the_client_for_every_tool(
         ("supervision_send", {}, 30.0),
         ("supervision_steer", {}, 5.0),
         ("supervision_interrupt", {}, 5.0),
-        ("supervision_compact", {}, 5.0),
+        ("supervision_compact", {}, 285.0),
         ("supervision_inspect", {}, 30.0),
         ("supervision_tail", {}, 5.0),
         ("supervision_return", {}, 5.0),
@@ -244,6 +245,37 @@ def test_mcp_wait_given_to_the_client_for_every_tool(
         for (name, arguments, _wait), wait in zip(expected, waits, strict=True)
     ]
     assert actual == expected
+
+
+def test_ctl_and_mcp_both_wait_for_compact_longer_than_the_adapter(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    calls: list[tuple[str, str, float]] = []
+
+    def call(
+        _client: SupervisionClient,
+        method: str,
+        params: dict[str, Any],
+        *,
+        io_timeout: float,
+        **_kwargs: Any,
+    ) -> Response:
+        calls.append((method, params["edge_id"], io_timeout))
+        return Response.success("compact", {"ok": True})
+
+    monkeypatch.setattr(SupervisionClient, "call", call)
+    assert ctl_main(["--no-auto-caller", "compact", "--edge-id", "edge"]) == 0
+    assert json.loads(capsys.readouterr().out)["ok"]
+    result = SupervisionMCPServer(harness="claude")._call_tool(
+        {"name": "supervision_compact", "arguments": {"edge_id": "edge"}}
+    )
+    assert not result["isError"]
+
+    from_ctl, from_mcp = calls
+    assert from_ctl == from_mcp
+    method, edge_id, wait = from_ctl
+    assert (method, edge_id) == ("compact_edge", "edge")
+    assert wait > COMPACT_TIMEOUT
 
 
 def test_mcp_rpc_method_dispatch_and_unset_presence_fallback(

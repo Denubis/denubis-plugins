@@ -18,6 +18,7 @@ import time
 import tomllib
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -30,6 +31,7 @@ from denubis_supervision.adapters.base import Adapter, AdapterResult, Capability
 from denubis_supervision.adapters.codex import (
     CodexAdapter,
     CodexAdapterError,
+    CodexRpcClient,
     CodexSocketWatcher,
     _default_launch_app_server,
     ensure_private_socket_dir,
@@ -139,6 +141,7 @@ class FakeCodexAppServer:
         self.pending_on_resume: dict[str, list[dict[str, Any]]] = {}
         self.pushed_requests: list[dict[str, Any]] = []
         self.compact_mode: str = "contextCompaction"
+        self.compact_turn_status: str = "completed"
         self.post_approval_message: str = "POST_APPROVAL_OK"
         self.post_approval_delay: float = 0.0
         self.complete_first_turn_immediately: bool = True
@@ -466,8 +469,18 @@ class FakeCodexAppServer:
         self, conn: socket.socket, req_id: Any, params: dict[str, Any]
     ) -> None:
         tid = params["threadId"]
+        if self.compact_mode == "no answer":
+            conn.shutdown(socket.SHUT_RDWR)
+            return
+        if self.compact_mode == "rejected":
+            _ws_server_send_json(
+                conn, {"id": req_id, "error": {"code": -32600, "message": "busy"}}
+            )
+            return
         _ws_server_send_json(conn, {"id": req_id, "result": {"started": True}})
-        if self.compact_mode == "contextCompaction":
+        if self.compact_mode == "connection lost":
+            conn.shutdown(socket.SHUT_RDWR)
+        elif self.compact_mode == "contextCompaction":
             _ws_server_send_json(
                 conn,
                 {
@@ -484,7 +497,10 @@ class FakeCodexAppServer:
                     "method": "turn/completed",
                     "params": {
                         "threadId": tid,
-                        "turn": {"id": "cmp-turn-1", "status": "completed"},
+                        "turn": {
+                            "id": "cmp-turn-1",
+                            "status": self.compact_turn_status,
+                        },
                     },
                 },
             )
@@ -739,20 +755,85 @@ def test_steer_and_interrupt_target_active_turn(
     assert int_res.payload["turn_id"] == "turn-42"
 
 
-def test_compact_confirms_on_context_compaction_and_turn_completed(
-    fake_server: FakeCodexAppServer,
-) -> None:
-    fake_server.threads["thr-cmp"] = {
+def _compact(server: FakeCodexAppServer, adapter: CodexAdapter) -> AdapterResult:
+    server.threads["thr-cmp"] = {
         "id": "thr-cmp",
         "status": {"type": "idle"},
         "turns": [{"id": "turn-1", "status": "completed"}],
         "hasRollout": True,
     }
-    fake_server.compact_mode = "contextCompaction"
-    adapter = CodexAdapter()
-    result = adapter.compact(_presence(fake_server, "thr-cmp"))
+    return adapter.compact(_presence(server, "thr-cmp"))
+
+
+def test_compact_confirms_on_context_compaction_and_turn_completed(
+    fake_server: FakeCodexAppServer,
+) -> None:
+    result = _compact(fake_server, CodexAdapter())
     assert result.ok, result
     assert result.payload["outcome"] == "compacted"
+
+
+def test_compact_may_outlast_the_ordinary_rpc_limit_once_acknowledged(
+    fake_server: FakeCodexAppServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    skipped = 0.0
+    call = CodexRpcClient.call
+
+    def call_then_wait(
+        client: CodexRpcClient, method: str, params: dict[str, Any]
+    ) -> dict[str, Any]:
+        nonlocal skipped
+        result = call(client, method, params)
+        if method == "thread/compact/start":
+            skipped = 60.0
+        return result
+
+    clock = SimpleNamespace(monotonic=lambda: time.monotonic() + skipped)
+    monkeypatch.setattr("denubis_supervision.adapters.codex.time", clock)
+    monkeypatch.setattr(CodexRpcClient, "call", call_then_wait)
+    result = _compact(fake_server, CodexAdapter())
+    assert result.ok, result
+    assert result.payload["outcome"] == "compacted"
+
+
+def test_compact_past_its_limit_reports_that_it_is_still_running(
+    fake_server: FakeCodexAppServer,
+) -> None:
+    fake_server.compact_mode = "silent"
+    result = _compact(fake_server, CodexAdapter(compact_timeout=0.05))
+    assert (result.ok, result.status, result.error_code) == (True, "running", None)
+    assert result.payload == {"thread_id": "thr-cmp"}
+    assert "still running after 0.05 seconds" in str(result.message)
+
+
+@pytest.mark.parametrize(
+    ("mode", "turn_status"),
+    [
+        ("rejected", "completed"),
+        ("contextCompaction", "failed"),
+        ("contextCompaction", "interrupted"),
+    ],
+)
+def test_compact_that_codex_rejects_or_ends_early_is_refused(
+    fake_server: FakeCodexAppServer, mode: str, turn_status: str
+) -> None:
+    fake_server.compact_mode = mode
+    fake_server.compact_turn_status = turn_status
+    result = _compact(fake_server, CodexAdapter())
+    assert (result.ok, result.status, result.error_code) == (
+        False,
+        "refused",
+        "refused",
+    )
+
+
+@pytest.mark.parametrize("mode", ["no answer", "connection lost"])
+def test_compact_that_loses_codex_is_uncertain_not_refused(
+    fake_server: FakeCodexAppServer, mode: str
+) -> None:
+    fake_server.compact_mode = mode
+    result = _compact(fake_server, CodexAdapter())
+    assert (result.ok, result.status) == (False, "uncertain")
 
 
 def test_new_respawns_tui_and_diffs_loaded_list(

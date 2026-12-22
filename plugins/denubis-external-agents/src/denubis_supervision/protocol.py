@@ -10,6 +10,13 @@ from typing import Any
 
 PROTOCOL_VERSION = 1
 
+# How long an adapter waits for a worker to compact. The longest of 59 Codex
+# compactions recorded from October to December 2026 took 228 seconds.
+COMPACT_TIMEOUT = 270.0
+# The clients wait a little longer, to receive the adapter's answer. Codex gives up on
+# an MCP tool after 300 seconds unless its server entry sets tool_timeout_sec.
+COMPACT_IO_TIMEOUT = COMPACT_TIMEOUT + 15.0
+
 
 class ErrorCode(StrEnum):
     """Structured error codes returned over the supervision Unix socket."""

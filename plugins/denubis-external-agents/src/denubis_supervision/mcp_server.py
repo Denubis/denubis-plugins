@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Any, TextIO
 
 from denubis_supervision import __version__
 from denubis_supervision.client import SupervisionClient, default_socket_path
-from denubis_supervision.protocol import ErrorCode
+from denubis_supervision.protocol import COMPACT_IO_TIMEOUT, ErrorCode
 from denubis_supervision.review_pass import DEFAULT_REVIEW_TIMEOUT, parse_review_timeout
 
 if TYPE_CHECKING:
@@ -496,6 +496,8 @@ class SupervisionMCPServer:
             "record_approval",
         }:
             io_timeout = 30.0
+        elif rpc_method == "compact_edge":
+            io_timeout = COMPACT_IO_TIMEOUT
         response = self._client.call(
             rpc_method,
             rpc_params,

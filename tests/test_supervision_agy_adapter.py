@@ -17,11 +17,13 @@ from typing import TYPE_CHECKING, Any
 import pytest
 from denubis_supervision.adapters.agy import (
     AgyAdapter,
+    AgyCommandError,
     _build_bootstrap_register_prompt,
 )
 from denubis_supervision.adapters.base import (
     UNIVERSAL_CAPABILITIES,
     Adapter,
+    AdapterResult,
     Capability,
 )
 from denubis_supervision.daemon import EphemeralSecretStore, SupervisionDaemon
@@ -31,7 +33,7 @@ from denubis_supervision.tmux import TmuxController
 from supervision_fake_tmux import FakeTmux
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Callable, Mapping
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 PLUGIN_ROOT = REPO_ROOT / "plugins" / "denubis-external-agents"
@@ -378,6 +380,49 @@ def test_agy_interrupt_compact_status_and_tail_never_capture_pane() -> None:
     assert tail_res.ok is True
     assert tail_res.payload["metadata"]["conversationId"] == "conv-uuid-1234"
     assert all("capture-pane" not in " ".join(c) for c in tmux_calls)
+
+
+def _compact_with(
+    runner: Callable[[tuple[str, ...], Mapping[str, str]], str],
+    *,
+    compact_timeout: float = 5.0,
+) -> AdapterResult:
+    secrets = EphemeralSecretStore()
+    presence = _make_presence()
+    secrets.set(presence["presence_id"], "antigravity_csrf_token", "tok-123")
+    adapter = AgyAdapter(
+        secret_store=secrets, agy_runner=runner, compact_timeout=compact_timeout
+    )
+    return adapter.compact(presence)
+
+
+def test_agy_compact_past_its_limit_is_left_to_finish() -> None:
+    release, finished = threading.Event(), threading.Event()
+
+    def slow_agy(_cmd: tuple[str, ...], _env: Mapping[str, str]) -> str:
+        release.wait(timeout=5)
+        finished.set()
+        return "{}"
+
+    result = _compact_with(slow_agy, compact_timeout=0.05)
+    assert (result.ok, result.status, result.error_code) == (True, "running", None)
+    assert not finished.is_set()
+    release.set()
+    assert finished.wait(timeout=5)
+
+
+def test_agy_compact_reports_a_command_that_fails_or_cannot_start() -> None:
+    def failing_agy(_cmd: tuple[str, ...], _env: Mapping[str, str]) -> str:
+        raise AgyCommandError("conversation is busy")
+
+    result = _compact_with(failing_agy)
+    assert (result.status, result.message) == ("error", "conversation is busy")
+
+    def missing_agy(_cmd: tuple[str, ...], _env: Mapping[str, str]) -> str:
+        raise FileNotFoundError("agy")
+
+    with pytest.raises(FileNotFoundError):
+        _compact_with(missing_agy)
 
 
 def test_agy_hook_emits_valid_json_when_daemon_down_ac03(tmp_path: Path) -> None:

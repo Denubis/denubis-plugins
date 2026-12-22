@@ -98,6 +98,19 @@ def refused_unsupported(
     )
 
 
+def still_compacting(limit: float, payload: dict[str, Any]) -> AdapterResult:
+    """Return the result of a compaction that has outlasted the adapter's wait."""
+    return AdapterResult(
+        ok=True,
+        status="running",
+        payload=payload,
+        message=(
+            f"compaction is still running after {limit:g} seconds; "
+            "inspect the worker before sending it work"
+        ),
+    )
+
+
 @runtime_checkable
 class Adapter(Protocol):
     """Contract implemented by Codex, Antigravity, and Claude harness adapters."""

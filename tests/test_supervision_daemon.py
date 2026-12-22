@@ -2,7 +2,10 @@ from __future__ import annotations
 
 import contextlib
 import json
+import os
 import stat
+import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -13,10 +16,16 @@ from denubis_supervision.adapters.base import AdapterResult, Capability
 from denubis_supervision.cli import main as cli_main
 from denubis_supervision.client import SupervisionClient, call_fail_open
 from denubis_supervision.daemon import EphemeralSecretStore, SupervisionDaemon
+from denubis_supervision.mcp_server import SupervisionMCPServer
 from denubis_supervision.protocol import ErrorCode
 from denubis_supervision.review_pass import ReviewPassResult
 from denubis_supervision.service import InMemoryStore, SupervisionService
 from supervision_fake_tmux import FakeTmux
+
+SUPERVISION_CTL = (
+    Path(__file__).resolve().parents[1]
+    / "plugins/denubis-external-agents/scripts/supervision_ctl.py"
+)
 
 
 def test_client_fail_open_when_daemon_down(tmp_path: Path) -> None:
@@ -315,17 +324,23 @@ class _StubCodexAdapter:
         return AdapterResult(ok=True, status="interrupted")
 
 
-def _register_pair_and_bind(client: SupervisionClient, cwd: str) -> tuple[str, str]:
+def _register_pair_and_bind(
+    client: SupervisionClient,
+    cwd: str,
+    *,
+    supervisor: tuple[str, str] = ("agy", "agy_agentapi"),
+) -> tuple[str, str]:
+    harness, endpoint_kind = supervisor
     sup = client.call(
         "register_presence",
         {
-            "harness": "agy",
+            "harness": harness,
             "project_realpath": cwd,
             "tmux_server_pid": 777,
             "tmux_window": "@5",
             "tmux_pane": "%1",
             "pid": 3001,
-            "endpoint_kind": "agy_agentapi",
+            "endpoint_kind": endpoint_kind,
         },
     ).result
     wrk = client.call(
@@ -1531,6 +1546,72 @@ def test_daemon_concurrent_clients_and_single_owner_lock(tmp_path: Path) -> None
         t1.join(timeout=2.0)
 
     assert not sock_path.exists()
+
+
+def test_ctl_compact_in_another_process_leaves_the_sessions_mcp_tools_free(
+    tmp_path: Path,
+) -> None:
+    started, release = threading.Event(), threading.Event()
+
+    class SlowCompactor:
+        def compact(self, _presence: dict[str, Any]) -> AdapterResult:
+            started.set()
+            assert release.wait(timeout=30)
+            return AdapterResult(ok=True, status="compacted")
+
+    store = InMemoryStore()
+    service = SupervisionService(
+        store,
+        tmux=FakeTmux(777, {"%1": ("@5", 3001), "%2": ("@5", 3002)}),
+        adapters={"codex": SlowCompactor()},
+    )
+    daemon = SupervisionDaemon(tmp_path / "run" / "hub.sock", service)
+    serving = threading.Thread(target=daemon.serve_forever, daemon=True)
+    serving.start()
+    assert daemon.wait_until_ready(timeout=2.0)
+    supervisor, edge_id = _register_pair_and_bind(
+        SupervisionClient(daemon.socket_path),
+        str(tmp_path),
+        supervisor=("claude", "claude_inbox"),
+    )
+    # What a background shell inherits from the Claude session that started it.
+    session = {
+        "CLAUDECODE": "1",
+        "CLAUDE_CODE_MESSAGING_SOCKET": str(tmp_path / "inbox.sock"),
+        "TMUX_PANE": "%1",
+    }
+    ctl = [sys.executable, str(SUPERVISION_CTL), "--socket", str(daemon.socket_path)]
+    mcp = SupervisionMCPServer(
+        daemon.socket_path, vendor_session_id="", tmux_pane="%1", harness="claude"
+    )
+    compacting = subprocess.Popen(
+        [*ctl, "compact", "--edge-id", edge_id],
+        env={**session, "PATH": os.environ["PATH"]},
+        cwd=tmp_path,
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert started.wait(timeout=30)
+        for tool in ("supervision_status", "supervision_workers"):
+            reply = mcp._call_tool({"name": tool, "arguments": {}})
+            assert not reply["isError"], reply
+        assert edge_id in reply["content"][0]["text"]
+        assert compacting.poll() is None
+        release.set()
+        output, _ = compacting.communicate(timeout=30)
+        assert compacting.returncode == 0
+        assert json.loads(output)["result"]["status"] == "compacted"
+        caller = store.find_active_presence(tmux_pane="%1", tmux_server_pid=777)
+        assert caller is not None
+        assert caller["presence_id"] == supervisor
+        assert caller["endpoint_addr"] == session["CLAUDE_CODE_MESSAGING_SOCKET"]
+    finally:
+        release.set()
+        compacting.kill()
+        compacting.wait()
+        daemon.shutdown()
+        serving.join(timeout=2.0)
 
 
 def test_daemon_reclaims_stale_socket_and_refuses_unsafe_paths(tmp_path: Path) -> None:

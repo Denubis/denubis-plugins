@@ -27,6 +27,7 @@ from denubis_supervision.adapters.base import (
     AdapterResult,
     Capability,
     is_within_cwd_root,
+    still_compacting,
 )
 from denubis_supervision.codex_defaults import (
     LaunchSettingsError,
@@ -38,7 +39,7 @@ from denubis_supervision.process_owner import (
     ProcessCleanupError,
     ProcessOwner,
 )
-from denubis_supervision.protocol import ErrorCode
+from denubis_supervision.protocol import COMPACT_TIMEOUT, ErrorCode
 from denubis_supervision.tmux import (
     SpawnPolicyError,
     TmuxController,
@@ -2021,6 +2022,7 @@ class CodexAdapter:
         *,
         tmux: TmuxController | None = None,
         rpc_timeout: float = 15.0,
+        compact_timeout: float = COMPACT_TIMEOUT,
         settle_seconds: float = 0.2,
         post_approval_timeout: float = 15.0,
         catalogue_loader: Callable[[], dict[str, Any]] | None = None,
@@ -2034,6 +2036,7 @@ class CodexAdapter:
     ) -> None:
         self._tmux = tmux or TmuxController()
         self._rpc_timeout = rpc_timeout
+        self._compact_timeout = compact_timeout
         self._settle_seconds = settle_seconds
         self._post_approval_timeout = post_approval_timeout
         self._catalogue_loader = catalogue_loader or _load_cli_catalogue
@@ -3087,6 +3090,7 @@ class CodexAdapter:
 
     def compact(self, presence: dict[str, Any]) -> AdapterResult:
         """Compact thread; confirm via contextCompaction+turn/completed or compacted."""
+        deadline = time.monotonic() + self._compact_timeout
         try:
             endpoint, thread_id = self._endpoint_and_thread(presence)
             sock, client = self._connect(endpoint)
@@ -3097,10 +3101,13 @@ class CodexAdapter:
                 error_code=ErrorCode.SERVICE_UNAVAILABLE.value,
                 message=str(exc),
             )
+        started = False
         try:
             client.call("thread/resume", {"threadId": thread_id})
             start_idx = len(client.events)
             client.call("thread/compact/start", {"threadId": thread_id})
+            started = True
+            client.wire.deadline = deadline
             outcome = self._wait_compact_confirmation(client, thread_id, start_idx)
             return AdapterResult(
                 ok=True,
@@ -3108,6 +3115,15 @@ class CodexAdapter:
                 payload={"thread_id": thread_id, "outcome": outcome},
             )
         except CodexRpcError as exc:
+            if started and exc.status == "timed_out":
+                return still_compacting(self._compact_timeout, {"thread_id": thread_id})
+            if exc.status in {"timed_out", "disconnected"}:
+                return AdapterResult(
+                    ok=False,
+                    status="uncertain",
+                    error_code=ErrorCode.SERVICE_UNAVAILABLE.value,
+                    message=str(exc),
+                )
             return AdapterResult(
                 ok=False,
                 status="refused",

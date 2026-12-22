@@ -1,5 +1,26 @@
 # Changelog
 
+## [denubis-external-agents] 0.29.2
+
+**Fixed:** `supervision_compact` and `supervision-ctl compact` reported failure whenever a
+compaction outlasted the wait, while the worker went on compacting. The MCP tool waited 5
+seconds, the Codex adapter 15 and the command line 30. Of 59 Codex compactions recorded from
+October to December 2026, five finished within 15 seconds, and the longest took 228. The
+adapters now wait 270 seconds, and both clients 285.
+- When the wait runs out, the result is `running`. No compaction on record has taken that
+  long, so the tests use short waits and a stand-in for the worker.
+- `refused` is only for a request that Codex rejects, and for a compaction that fails or is
+  interrupted. The result is `uncertain` when Codex does not confirm what happened.
+- An Antigravity compaction that outlasts the wait is left to finish, because the command
+  rewrites the conversation on disk.
+- While `supervision_compact` waits, that session's other supervision tools wait too. The
+  operational notes in `supervising-codex` say how to compact in the background.
+
+**Tests:** `tests/test_supervision_codex_adapter.py`, `tests/test_supervision_agy_adapter.py`,
+`tests/test_supervision_mcp.py` and `tests/test_supervision_daemon.py`. A live test in
+`tests/test_supervision_live_matrix.py` starts its own Codex session and compacts it; it
+reported the compaction finished after 3.4 seconds.
+
 ## [denubis-basic-agents] 3.3.0
 
 **Changed:** the `deep-judgment` agent judges the request as well as the work

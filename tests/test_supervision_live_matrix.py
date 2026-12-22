@@ -874,6 +874,55 @@ def test_live_retire_closes_owned_codex_group(hub: LiveHub) -> None:
     hub.assert_no_app_servers()
 
 
+def test_live_codex_compaction_is_reported_when_it_finishes(hub: LiveHub) -> None:
+    caller, worker, pane, _owned = hub.spawn_owned_codex()
+    edge = hub.rpc(
+        "bind_edge", {"supervisee_presence_id": worker, "mandate": "verify"}, caller
+    )["edge_id"]
+    try:
+        suffix = uuid.uuid4().hex[:8]
+        hub.rpc(
+            "create_dispatch",
+            {
+                "edge_id": edge,
+                "mandate": "verify",
+                "subject": "Live compaction",
+                "prompt_text": (
+                    f"Reply with the word matrix immediately followed by {suffix}, "
+                    "then describe tmux in 300 words. Use no tools."
+                ),
+            },
+            caller,
+        )
+        _until(
+            lambda: "matrix" + suffix in "".join(hub.capture(pane).split()),
+            reason="codex did not answer before the compaction",
+        )
+        _until(
+            lambda: (
+                hub.rpc("inspect_edge", {"edge_id": edge}, caller)["live_status"].get(
+                    "thread_status"
+                )
+                == "idle"
+            ),
+            reason="codex did not go idle before the compaction",
+        )
+        server = SupervisionMCPServer(
+            socket_path=hub.socket, caller_presence_id=caller, harness="claude"
+        )
+        started = time.monotonic()
+        reply = server._call_tool(
+            {"name": "supervision_compact", "arguments": {"edge_id": edge}}
+        )
+        elapsed = time.monotonic() - started
+        result = json.loads(reply["content"][0]["text"])
+        print(f"live compaction: {elapsed:.1f}s {result}", flush=True)
+        assert not reply["isError"] and result["ok"], result
+        assert result["payload"]["outcome"] == "compacted"
+    finally:
+        assert hub.rpc("retire_edge", {"edge_id": edge}, caller)["ok"]
+
+
 class _RecordingOwner(ProcessOwner):
     def __init__(self, directory: Path) -> None:
         super().__init__(directory)

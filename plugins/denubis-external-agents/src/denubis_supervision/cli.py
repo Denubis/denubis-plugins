@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any
 
 from denubis_supervision.client import SupervisionClient, default_socket_path
 from denubis_supervision.inspection import format_inspection
+from denubis_supervision.protocol import COMPACT_IO_TIMEOUT
 from denubis_supervision.review_pass import DEFAULT_REVIEW_TIMEOUT, parse_review_timeout
 from denubis_supervision.tmux import registration_target
 
@@ -474,9 +475,10 @@ def _io_timeout_for_method(method: str, params: dict[str, Any]) -> float | None:
         "spawn_worker",
         "new_session",
         "create_dispatch",
-        "compact_edge",
     }:
         return 30.0
+    if method == "compact_edge":
+        return COMPACT_IO_TIMEOUT
     return None
 
 

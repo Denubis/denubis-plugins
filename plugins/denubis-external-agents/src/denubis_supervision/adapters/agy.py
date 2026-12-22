@@ -10,6 +10,7 @@ import subprocess
 import threading
 import time
 import uuid
+from concurrent.futures import Future, wait
 from contextlib import nullcontext
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -27,10 +28,11 @@ from denubis_supervision.adapters.base import (
     UNIVERSAL_CAPABILITIES,
     AdapterResult,
     Capability,
+    still_compacting,
 )
 from denubis_supervision.adapters.claude import _validate_approval_mandate
 from denubis_supervision.client import default_socket_path
-from denubis_supervision.protocol import ErrorCode
+from denubis_supervision.protocol import COMPACT_TIMEOUT, ErrorCode
 from denubis_supervision.tmux import (
     CommandRunner,
     SpawnPolicyError,
@@ -466,6 +468,7 @@ class AgyAdapter:
         plugin_root: Path | None = None,
         socket_path: Path | None = None,
         settlement_timeout: float = 2.0,
+        compact_timeout: float = COMPACT_TIMEOUT,
         guarded_decision_sender: Callable[[str, str], None] | None = None,
     ) -> None:
         self._secret_store = secret_store
@@ -476,6 +479,7 @@ class AgyAdapter:
         self._plugin_root = plugin_root or _default_plugin_root()
         self._socket_path = socket_path
         self._settlement_timeout = settlement_timeout
+        self._compact_timeout = compact_timeout
         self._send_guarded_decision = guarded_decision_sender or partial(
             send_guarded_agy_decision, runner=self._tmux_runner
         )
@@ -793,7 +797,19 @@ class AgyAdapter:
             return resolved
         env, conv_id = resolved
         cmd = ("agy", "conversations", "compact", conv_id, "--yes")
-        raw = self._run_agy(cmd, env)
+        pending: Future[str | AdapterResult] = Future()
+
+        def run() -> None:
+            try:
+                pending.set_result(self._run_agy(cmd, env))
+            except Exception as exc:
+                pending.set_exception(exc)
+
+        # agy rewrites the conversation on disk, so a slow command is left to finish.
+        threading.Thread(target=run, daemon=True).start()
+        if not wait([pending], timeout=self._compact_timeout).done:
+            return still_compacting(self._compact_timeout, {"conversation_id": conv_id})
+        raw = pending.result()
         if isinstance(raw, AdapterResult):
             return raw
         return AdapterResult(
