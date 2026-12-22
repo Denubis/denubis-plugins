@@ -492,6 +492,22 @@ def _is_continuation(line: str, column: int) -> bool:
     return bool(line.strip()) and len(line) - len(line.lstrip()) > column
 
 
+def _option_block(lines: list[str], columns: dict[int, int]) -> range:
+    """The last option list: its numbered lines and the continuations between them."""
+    last = max(columns)
+    end = last
+    while end + 1 < len(lines) and _is_continuation(lines[end + 1], columns[last]):
+        end += 1
+    start, column, index = last, columns[last], last - 1
+    while index >= 0:
+        if index in columns:
+            start, column = index, columns[index]
+        elif not _is_continuation(lines[index], column):
+            break
+        index -= 1
+    return range(start, end + 1)
+
+
 def _approval_options(content: str) -> list[tuple[str, str]]:
     """Read the numbered choices from the last option list Codex drew.
 
@@ -514,20 +530,8 @@ def _approval_options(content: str) -> list[tuple[str, str]]:
     if not columns:
         return []
 
-    last = max(columns)
-    end = last
-    while end + 1 < len(lines) and _is_continuation(lines[end + 1], columns[last]):
-        end += 1
-    start, column, index = last, columns[last], last - 1
-    while index >= 0:
-        if index in columns:
-            start, column = index, columns[index]
-        elif not _is_continuation(lines[index], column):
-            break
-        index -= 1
-
     collected: list[list[str]] = []
-    for index in range(start, end + 1):
+    for index in _option_block(lines, columns):
         if index in columns:
             body = _OPTION_LINE_LEAD.sub("", lines[index])
             collected.extend(
@@ -718,24 +722,30 @@ def advance(state: MonitorState, observation: Observation) -> Transition:
     return Transition(next_state, observation)
 
 
+def _pane_row(line: str) -> tuple[str, str, int]:
+    """Read one formatted tmux row as pane ID, foreground command and PID."""
+    fields = line.split("\t")
+    if len(fields) != 3:
+        raise MonitorError(f"malformed tmux pane row: {line!r}")
+    pane_id, command, pid_text = fields
+    if re.fullmatch(r"%(?:0|[1-9]\d*)", pane_id) is None or not command:
+        raise MonitorError(f"malformed tmux pane row: {line!r}")
+    try:
+        pane_pid = int(pid_text)
+    except ValueError as error:
+        raise MonitorError(f"malformed tmux pane row: {line!r}") from error
+    if pane_pid <= 0:
+        raise MonitorError(f"malformed tmux pane row: {line!r}")
+    return pane_id, command, pane_pid
+
+
 def select_codex_pane(panes: str) -> PaneCandidate:
     """Require exactly one foreground Codex process in formatted tmux rows."""
     candidates: list[PaneCandidate] = []
     for line in panes.splitlines():
         if not line:
             continue
-        fields = line.split("\t")
-        if len(fields) != 3:
-            raise MonitorError(f"malformed tmux pane row: {line!r}")
-        pane_id, command, pid_text = fields
-        if re.fullmatch(r"%(?:0|[1-9]\d*)", pane_id) is None or not command:
-            raise MonitorError(f"malformed tmux pane row: {line!r}")
-        try:
-            pane_pid = int(pid_text)
-        except ValueError as error:
-            raise MonitorError(f"malformed tmux pane row: {line!r}") from error
-        if pane_pid <= 0:
-            raise MonitorError(f"malformed tmux pane row: {line!r}")
+        pane_id, command, pane_pid = _pane_row(line)
         if Path(command).name.casefold() != "codex":
             continue
         candidates.append(PaneCandidate(pane_id, pane_pid))
@@ -2155,6 +2165,18 @@ def _open_files(pid_dir: Path) -> list[str] | None:
     return targets
 
 
+def _in_process_group(pid_dir: Path, process_group_id: int) -> bool:
+    """Whether a `/proc` entry is a process of this group that still exists."""
+    if not pid_dir.name.isdigit():
+        return False
+    try:
+        stat = (pid_dir / "stat").read_text()
+    except OSError:
+        # The process exited while the table was being read.
+        return False
+    return _process_group(stat) == process_group_id
+
+
 def held_sessions(process_group_id: int) -> HeldSessions | None:
     """Return the sessions the pane's foreground Codex holds, read from `/proc`.
 
@@ -2181,14 +2203,7 @@ def held_sessions(process_group_id: int) -> HeldSessions | None:
     except OSError:
         return None
     for pid_dir in processes:
-        if not pid_dir.name.isdigit():
-            continue
-        try:
-            stat = (pid_dir / "stat").read_text()
-        except OSError:
-            # The process exited while the table was being read.
-            continue
-        if _process_group(stat) != process_group_id:
+        if not _in_process_group(pid_dir, process_group_id):
             continue
         files = _open_files(pid_dir)
         if files is None:
@@ -2533,6 +2548,25 @@ class ContextReading:
     percent: int | None
 
 
+def _token_count_reading(info: object) -> ContextReading | None:
+    """The context left according to one token-count record, if it is well formed."""
+    if not isinstance(info, dict):
+        return None
+    usage = info.get("last_token_usage")
+    window = info.get("model_context_window")
+    used = usage.get("total_tokens") if isinstance(usage, dict) else None
+    if type(used) is not int or type(window) is not int or used < 0 or window <= 0:
+        return None
+    baseline = 12000
+    if window <= baseline:
+        return ContextReading(0)
+    effective = window - baseline
+    remaining = max(0, effective - max(0, used - baseline))
+    # Integer half-up rounding matches Rust's nonnegative f64::round,
+    # including ties where Python's round would choose the even integer.
+    return ContextReading((200 * remaining + effective) // (2 * effective))
+
+
 def rollout_context(rollout: Path) -> ContextReading | None:
     """Read latest context usage, never the cumulative billing token total.
 
@@ -2559,24 +2593,7 @@ def rollout_context(rollout: Path) -> ContextReading | None:
             continue
         if payload.get("type") != "token_count" or payload.get("info") is None:
             continue
-        reading = None
-        info = payload["info"]
-        if not isinstance(info, dict):
-            continue
-        usage = info.get("last_token_usage")
-        window = info.get("model_context_window")
-        used = usage.get("total_tokens") if isinstance(usage, dict) else None
-        if type(used) is not int or type(window) is not int or used < 0 or window <= 0:
-            continue
-        baseline = 12000
-        if window <= baseline:
-            reading = ContextReading(0)
-        else:
-            effective = window - baseline
-            remaining = max(0, effective - max(0, used - baseline))
-            # Integer half-up rounding matches Rust's nonnegative f64::round,
-            # including ties where Python's round would choose the even integer.
-            reading = ContextReading((200 * remaining + effective) // (2 * effective))
+        reading = _token_count_reading(payload["info"])
     return reading
 
 
@@ -2693,6 +2710,12 @@ def _settled_meter(pane_id: str) -> int | None:
     return None
 
 
+def _cleared_report(pane_id: str, previous_id: str, current_id: str) -> str:
+    left = _settled_meter(pane_id)
+    meter = f"context {left}% left" if left is not None else "meter unreadable"
+    return f"cleared {pane_id}: session {previous_id} -> {current_id}; Ready, {meter}"
+
+
 def _confirm_clear(target: PaneRef, previous_id: str) -> str:
     """Confirm a clear by reading a different session UUID from fresh status.
 
@@ -2721,12 +2744,7 @@ def _confirm_clear(target: PaneRef, previous_id: str) -> str:
         else:
             last_composer_error = None
             if rotated != previous_id:
-                left = _settled_meter(pane_id)
-                cleared = f"cleared {pane_id}: session {previous_id} -> {rotated}"
-                meter = (
-                    f"context {left}% left" if left is not None else "meter unreadable"
-                )
-                return f"{cleared}; Ready, {meter}"
+                return _cleared_report(pane_id, previous_id, rotated)
         time.sleep(SUBMIT_POLL_SECONDS)
     if not ready_at_last_observation:
         raise MonitorError(
@@ -2771,12 +2789,7 @@ def _confirm_clear_held(target: PaneRef, before: frozenset[str]) -> str:
         ready = re.search(r"\bready\b", pane_status(pane_id), re.IGNORECASE)
         if new and ready is not None:
             _require_joined_target(target)
-            left = _settled_meter(pane_id)
-            meter = f"context {left}% left" if left is not None else "meter unreadable"
-            return (
-                f"cleared {pane_id}: session {_session_list(before)} -> "
-                f"{_session_list(new)}; Ready, {meter}"
-            )
+            return _cleared_report(pane_id, _session_list(before), _session_list(new))
         if not new:
             new = _held_now(target, "/clear") - before
         time.sleep(SUBMIT_POLL_SECONDS)
@@ -2845,6 +2858,34 @@ def _confirm_compact(pane_id: str, before: int | None, seen: set[str]) -> str:
     return f"compacted {pane_id}: context {before}% -> {after}% left; {state}"
 
 
+def _unchanged_session(
+    target: PaneRef, held_before: frozenset[str] | None, previous_id: str | None
+) -> str:
+    """Name the session a compaction kept, refusing when it changed underneath."""
+    pane_id = target.pane_id
+    if held_before is not None:
+        appeared = _held_now(target, "/compact") - held_before
+        if appeared:
+            raise MonitorError(
+                f"session {_session_list(appeared)} appeared while compacting "
+                f"{pane_id}, which is what a clear does; inspect with --tail",
+                pane_id=pane_id,
+            )
+        return _session_list(held_before)
+    if previous_id is None:
+        raise MonitorError(
+            "internal error: /compact has no pre-command session", pane_id=pane_id
+        )
+    current_id = _probe_session_identity(target)
+    if current_id != previous_id:
+        raise MonitorError(
+            f"session changed from {previous_id} to {current_id} while compacting "
+            f"{pane_id}; inspect with --tail",
+            pane_id=pane_id,
+        )
+    return current_id
+
+
 def run_slash_command(command: str) -> str:
     """Type one slash command into the joined composer and confirm what it did.
 
@@ -2888,27 +2929,8 @@ def run_slash_command(command: str) -> str:
         return result
     result = _confirm_compact(pane_id, before, seen)
     _require_joined_target(target)
-    if held_before is not None:
-        appeared = _held_now(target, "/compact") - held_before
-        if appeared:
-            raise MonitorError(
-                f"session {_session_list(appeared)} appeared while compacting "
-                f"{pane_id}, which is what a clear does; inspect with --tail",
-                pane_id=pane_id,
-            )
-        return f"{result}; session {_session_list(held_before)} unchanged"
-    if previous_id is None:
-        raise MonitorError(
-            "internal error: /compact has no pre-command session", pane_id=pane_id
-        )
-    current_id = _probe_session_identity(target)
-    if current_id != previous_id:
-        raise MonitorError(
-            f"session changed from {previous_id} to {current_id} while compacting "
-            f"{pane_id}; inspect with --tail",
-            pane_id=pane_id,
-        )
-    return f"{result}; session {current_id} unchanged"
+    kept = _unchanged_session(target, held_before, previous_id)
+    return f"{result}; session {kept} unchanged"
 
 
 def send_prompt(prompt_file: str, *, under_floor: bool = False) -> str:
