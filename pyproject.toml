@@ -163,9 +163,8 @@ ignore = [
 "plugins/denubis-crash-recovery/scripts/crash_recovery/src/crash_recovery/__main__.py" = [
     "B008",
 ]
-# Dispatch/return tables and the audit harness's single linear pass (kept flat
-# for line-by-line auditability) — refactoring tested code for a count metric
-# isn't worth the risk.
+# Dispatch/return tables — refactoring tested code for a count metric isn't worth
+# the risk.
 "plugins/denubis-crash-recovery/scripts/crash_recovery/src/crash_recovery/jsonl.py" = [
     "PLR0911",
 ]
@@ -175,8 +174,6 @@ ignore = [
 "plugins/denubis-plan-and-execute/scripts/workflow_statusline/src/workflow_statusline/__main__.py" = [
     "PLR0915",
 ]
-"plugins/denubis-token-estimator/scripts/estimate.py" = ["PLR0912"]
-"plugins/denubis-token-estimator/scripts/verify.py" = ["PLR0912", "PLR0915"]
 # statusline caches/locks live at stable /tmp paths by design (cross-process,
 # survive restarts) — S108's "insecure temp file" warning doesn't apply.
 "plugins/denubis-plan-and-execute/scripts/workflow_statusline/src/workflow_statusline/cache.py" = [

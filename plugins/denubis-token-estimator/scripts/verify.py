@@ -39,6 +39,7 @@ import sys
 import tomllib
 from itertools import pairwise
 from pathlib import Path
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple, TypedDict
 
 from denubis_agent_logs.claude import (
     SUBAGENT_DIRECTORY,
@@ -50,6 +51,10 @@ from denubis_agent_logs.claude import (
 from denubis_agent_logs.records import ReadReport, iter_records, summarise
 from denubis_agent_logs.roots import claude_projects_root, codex_sessions_root
 from denubis_agent_logs.timestamps import parse_timestamp
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable, Iterator
+    from datetime import datetime
 
 CLAUDE_ROOT = claude_projects_root()
 CODEX_ROOT = codex_sessions_root()
@@ -433,6 +438,61 @@ def claude_pass(report=None):
 
 
 # ----------------------------------------------------------------- Codex pass
+type CounterMode = Literal[
+    "root",
+    "legacy-independent",
+    "fresh-counter",
+    "continued-parent-counter",
+    "fresh-after-replay",
+]
+
+
+class TokenEvent(NamedTuple):
+    """One reading of a thread's cumulative output counter, at a line of its file."""
+
+    line: int
+    when: datetime | None
+    output: int
+
+
+class CodexRollout(TypedDict):
+    """What one rollout file records about its thread, before anything is counted.
+
+    ``kind`` is ``sub`` for a subagent. ``task_seq`` is the line of the first
+    NEW_TASK message, or None in a file without one.
+    """
+
+    id: str
+    parent: str | None
+    kind: Literal["main", "sub"]
+    cwd: str | None
+    start: datetime | None
+    task_seq: int | None
+    events: list[TokenEvent]
+    user_texts: list[tuple[datetime | None, str]]
+    file: str
+
+
+class CodexThread(CodexRollout):
+    """A rollout with the output that the thread itself produced.
+
+    ``raw_max``, ``parent_max`` and ``parent_at_fork`` are cumulative counters as
+    recorded: this file's highest, the parent's highest, and the parent's highest by
+    the time this thread started. ``output_tokens`` and ``owned_events`` leave out
+    what was replayed from the parent.
+    """
+
+    raw_max: int
+    parent_max: int | None
+    parent_at_fork: int | None
+    replay_baseline: int
+    first_output: int | None
+    counter_mode: CounterMode
+    output_tokens: int
+    owned_events: list[tuple[datetime | None, int]]
+    own_counter_monotonic: bool
+
+
 def _is_new_task(payload):
     return payload.get("type") == "agent_message" and any(
         isinstance(item, dict)
@@ -442,157 +502,165 @@ def _is_new_task(payload):
     )
 
 
-def codex_threads():
-    """Return one child-owned output counter per Codex rollout thread.
+def _codex_records(path: Path) -> Iterator[tuple[int, dict[str, Any]]]:
+    """Yield each readable line's number and record; none if the file will not open."""
+    try:
+        fh = path.open(encoding="utf-8", errors="replace")
+    except OSError:
+        return
+    with fh:
+        for seq, line in enumerate(fh):
+            try:
+                record = json.loads(line)
+            except ValueError:
+                continue
+            yield seq, record
+
+
+def _cumulative_output(payload) -> int | None:
+    """Return the output counter that a token_count event carries, if it has one."""
+    if payload.get("type") != "token_count":
+        return None
+    usage = (payload.get("info") or {}).get("total_token_usage") or {}
+    output = usage.get("output_tokens")
+    return int(output) if isinstance(output, (int, float)) else None
+
+
+def _codex_user_text(payload) -> str:
+    """Return the text of a user message, or an empty string for any other item."""
+    if payload.get("type") != "message" or payload.get("role") != "user":
+        return ""
+    return "\n".join(
+        item["text"]
+        for item in payload.get("content") or []
+        if isinstance(item, dict) and item.get("text")
+    )
+
+
+def read_codex_rollout(path: Path) -> CodexRollout | None:
+    """Read one rollout file, or return None if it never names its thread."""
+    session: dict[str, Any] = {}
+    start = None
+    task_seq = None
+    events: list[TokenEvent] = []
+    user_texts: list[tuple[datetime | None, str]] = []
+    for seq, record in _codex_records(path):
+        payload = record.get("payload") or {}
+        when = parse_timestamp(record.get("timestamp"))
+        match record.get("type"):
+            case "session_meta" if session.get("id") is None:
+                session, start = payload, when
+            case "response_item" if task_seq is None and _is_new_task(payload):
+                task_seq = seq
+            case "response_item":
+                text = _codex_user_text(payload)
+                if text:
+                    user_texts.append((when, text))
+            case "event_msg":
+                output = _cumulative_output(payload)
+                if output is not None:
+                    events.append(TokenEvent(seq, when, output))
+    if not session.get("id"):
+        return None
+    return {
+        "id": session["id"],
+        "parent": session.get("parent_thread_id") or session.get("forked_from_id"),
+        "kind": "sub" if isinstance(session.get("source"), dict) else "main",
+        "cwd": session.get("cwd"),
+        "start": start,
+        "task_seq": task_seq,
+        "events": events,
+        "user_texts": user_texts,
+        "file": str(path),
+    }
+
+
+def _highest(events: Iterable[TokenEvent]) -> int:
+    return max((event.output for event in events), default=0)
+
+
+def _counter_mode(
+    rollout: CodexRollout, replay_baseline: int, first_output: int | None
+) -> CounterMode:
+    """Say how a thread's counter relates to its parent's."""
+    if rollout["kind"] == "main":
+        return "root"
+    if rollout["task_seq"] is None:
+        return "legacy-independent"
+    if not replay_baseline:
+        return "fresh-counter"
+    if first_output is not None and first_output >= replay_baseline:
+        return "continued-parent-counter"
+    return "fresh-after-replay"
+
+
+def _parent_at_fork(parent: CodexRollout | None, start: datetime | None) -> int | None:
+    if parent is None or start is None:
+        return None
+    return _highest(
+        event
+        for event in parent["events"]
+        if event.when is not None and event.when <= start
+    )
+
+
+def count_codex_thread(
+    rollout: CodexRollout, parent: CodexRollout | None
+) -> CodexThread:
+    """Work out which of a rollout's recorded output its own thread produced.
 
     Newer subagent files replay the parent's cumulative token events before the
     first NEW_TASK message. After that boundary the child either continues the
     replay baseline or starts a fresh counter. Older files contain no replay
     boundary and retain the original per-file MAX rule.
     """
-    raw_threads = []
-    for fp in codex_files():
-        thread = {
-            "id": None,
-            "parent": None,
-            "kind": "main",
-            "cwd": None,
-            "start": None,
-            "task_seq": None,
-            "events": [],
-            "user_texts": [],
-            "file": str(fp),
-        }
-        try:
-            fh = fp.open(encoding="utf-8", errors="replace")
-        except OSError:
-            continue
-        with fh:
-            for seq, line in enumerate(fh):
-                try:
-                    record = json.loads(line)
-                except ValueError:
-                    continue
-                record_type = record.get("type")
-                payload = record.get("payload") or {}
-                when = parse_timestamp(record.get("timestamp"))
-                if record_type == "session_meta" and thread["id"] is None:
-                    thread["id"] = payload.get("id")
-                    thread["parent"] = payload.get("parent_thread_id") or payload.get(
-                        "forked_from_id"
-                    )
-                    thread["kind"] = (
-                        "sub" if isinstance(payload.get("source"), dict) else "main"
-                    )
-                    thread["cwd"] = payload.get("cwd")
-                    thread["start"] = when
-                elif (
-                    record_type == "response_item"
-                    and thread["task_seq"] is None
-                    and _is_new_task(payload)
-                ):
-                    thread["task_seq"] = seq
-                elif (
-                    record_type == "event_msg" and payload.get("type") == "token_count"
-                ):
-                    output = (
-                        (payload.get("info") or {}).get("total_token_usage") or {}
-                    ).get("output_tokens")
-                    if isinstance(output, (int, float)):
-                        thread["events"].append((seq, when, int(output)))
-                elif (
-                    record_type == "response_item"
-                    and payload.get("type") == "message"
-                    and payload.get("role") == "user"
-                ):
-                    parts = [
-                        item.get("text", "")
-                        for item in payload.get("content") or []
-                        if isinstance(item, dict) and item.get("text")
-                    ]
-                    if parts:
-                        thread["user_texts"].append((when, "\n".join(parts)))
-        if thread["id"]:
-            raw_threads.append(thread)
+    events = rollout["events"]
+    task_seq = rollout["task_seq"]
+    after_task = [
+        event for event in events if task_seq is None or event.line > task_seq
+    ]
+    own, replayed = events, []
+    if rollout["kind"] == "sub" and task_seq is not None:
+        own = after_task
+        replayed = [event for event in events if event.line < task_seq]
 
-    by_id = {thread["id"]: thread for thread in raw_threads}
-    for thread in raw_threads:
-        values = [value for _seq, _when, value in thread["events"]]
-        raw_max = max(values, default=0)
-        parent = by_id.get(thread["parent"])
-        parent_max = (
-            max((value for _seq, _when, value in parent["events"]), default=0)
-            if parent
-            else None
-        )
-        parent_at_fork = None
-        if parent and thread["start"] is not None:
-            parent_at_fork = max(
-                (
-                    value
-                    for _seq, when, value in parent["events"]
-                    if when is not None and when <= thread["start"]
-                ),
-                default=0,
-            )
-
-        task_seq = thread["task_seq"]
-        replay_values = []
-        own_values = values
-        mode = "root"
-        if thread["kind"] == "sub" and task_seq is None:
-            mode = "legacy-independent"
-        elif thread["kind"] == "sub":
-            replay_values = [
-                value for seq, _when, value in thread["events"] if seq < task_seq
-            ]
-            own_values = [
-                value for seq, _when, value in thread["events"] if seq > task_seq
-            ]
-            mode = "fresh-counter"
-
-        replay_baseline = max(replay_values, default=0)
-        first_output = own_values[0] if own_values else None
-        own_max = max(own_values, default=0)
-        if thread["kind"] == "sub" and task_seq is not None and replay_baseline:
-            if first_output is not None and first_output >= replay_baseline:
-                mode = "continued-parent-counter"
-            else:
-                mode = "fresh-after-replay"
-        output_tokens = (
-            max(0, own_max - replay_baseline)
-            if mode == "continued-parent-counter"
-            else own_max
-        )
-        owned_events = [
-            (
-                when,
-                max(0, value - replay_baseline)
-                if mode == "continued-parent-counter"
-                else value,
-            )
-            for seq, when, value in thread["events"]
-            if task_seq is None or seq > task_seq
-        ]
-        thread.update(
-            {
-                "raw_max": raw_max,
-                "parent_max": parent_max,
-                "parent_at_fork": parent_at_fork,
-                "replay_baseline": replay_baseline,
-                "first_output": first_output,
-                "counter_mode": mode,
-                "output_tokens": output_tokens,
-                "owned_events": owned_events,
-                "own_counter_monotonic": all(
-                    previous <= current for previous, current in pairwise(own_values)
-                ),
-            }
-        )
-    return raw_threads
+    replay_baseline = _highest(replayed)
+    first_output = own[0].output if own else None
+    mode = _counter_mode(rollout, replay_baseline, first_output)
+    inherited = replay_baseline if mode == "continued-parent-counter" else 0
+    return {
+        **rollout,
+        "raw_max": _highest(events),
+        "parent_max": _highest(parent["events"]) if parent else None,
+        "parent_at_fork": _parent_at_fork(parent, rollout["start"]),
+        "replay_baseline": replay_baseline,
+        "first_output": first_output,
+        "counter_mode": mode,
+        "output_tokens": max(0, _highest(own) - inherited),
+        "owned_events": [
+            (event.when, max(0, event.output - inherited)) for event in after_task
+        ],
+        "own_counter_monotonic": all(
+            previous.output <= current.output for previous, current in pairwise(own)
+        ),
+    }
 
 
-def windowed_output(thread, start, end):
+def codex_threads() -> list[CodexThread]:
+    """Return one child-owned output counter per Codex rollout thread."""
+    rollouts = [
+        rollout
+        for path in codex_files()
+        if (rollout := read_codex_rollout(path)) is not None
+    ]
+    by_id = {rollout["id"]: rollout for rollout in rollouts}
+    return [
+        count_codex_thread(rollout, by_id.get(rollout["parent"]))
+        for rollout in rollouts
+    ]
+
+
+def windowed_output(thread: CodexThread, start, end):
     """Return a cumulative counter's output produced in ``[start, end)``."""
 
     before_start = max(
@@ -614,23 +682,12 @@ def windowed_output(thread, start, end):
     return max(0, before_end - before_start)
 
 
-def codex_pass():
-    """node 2 (tokens) + node 4 (human words), per rollout thread."""
-    threads = codex_threads()
-    main_tok = sum(
-        thread["output_tokens"] for thread in threads if thread["kind"] == "main"
-    )
-    sub_tok = sum(
-        thread["output_tokens"] for thread in threads if thread["kind"] == "sub"
-    )
-    n_main = sum(thread["kind"] == "main" for thread in threads)
-    n_sub = sum(thread["kind"] == "sub" for thread in threads)
+def _codex_human_words(mains: list[CodexThread]) -> dict[str, Any]:
+    """node 4: count the turns and words a human typed, and name what was left out."""
     n_turns = 0
     n_words = 0
     excl_hist = collections.Counter()
-    for thread in threads:
-        if thread["kind"] != "main":
-            continue
+    for thread in mains:
         for _when, text in thread["user_texts"]:
             marker = codex_machine_marker(text)
             if marker:
@@ -638,39 +695,56 @@ def codex_pass():
                 continue
             n_turns += 1
             n_words += len(text.split())
+    return {
+        "node4_turns": n_turns,
+        "node4_words": n_words,
+        "node4_excl": dict(excl_hist),
+    }
 
+
+def _doubtful_counters(subs: list[CodexThread]) -> dict[str, list[str]]:
+    """node 2: name the subagent threads that break an assumption of the count."""
+    return {
+        "replay_parent_mismatches": [
+            thread["id"]
+            for thread in subs
+            if thread["replay_baseline"]
+            and thread["parent_at_fork"] is not None
+            and thread["replay_baseline"] != thread["parent_at_fork"]
+        ],
+        "unresolved_replay_parents": [
+            thread["id"]
+            for thread in subs
+            if thread["replay_baseline"] and thread["parent_at_fork"] is None
+        ],
+        "post_task_nonmonotonic": [
+            thread["id"]
+            for thread in subs
+            if thread["task_seq"] is not None and not thread["own_counter_monotonic"]
+        ],
+        # Old files have no NEW_TASK boundary. A large first value would mean the old
+        # independent-counter assumption can no longer distinguish replay safely.
+        "legacy_large_starts": [
+            thread["id"]
+            for thread in subs
+            if thread["counter_mode"] == "legacy-independent"
+            and thread["first_output"] is not None
+            and thread["first_output"] >= 2_000
+        ],
+    }
+
+
+def codex_pass():
+    """node 2 (tokens) + node 4 (human words), per rollout thread."""
+    threads = codex_threads()
+    mains = [thread for thread in threads if thread["kind"] == "main"]
     subs = [thread for thread in threads if thread["kind"] == "sub"]
-    replay_parent_mismatches = [
-        thread["id"]
-        for thread in subs
-        if thread["replay_baseline"]
-        and thread["parent_at_fork"] is not None
-        and thread["replay_baseline"] != thread["parent_at_fork"]
-    ]
-    unresolved_replay_parents = [
-        thread["id"]
-        for thread in subs
-        if thread["replay_baseline"] and thread["parent_at_fork"] is None
-    ]
-    post_task_nonmonotonic = [
-        thread["id"]
-        for thread in subs
-        if thread["task_seq"] is not None and not thread["own_counter_monotonic"]
-    ]
-    # Old files have no NEW_TASK boundary. A large first value would mean the old
-    # independent-counter assumption can no longer distinguish replay safely.
-    legacy_large_starts = [
-        thread["id"]
-        for thread in subs
-        if thread["counter_mode"] == "legacy-independent"
-        and thread["first_output"] is not None
-        and thread["first_output"] >= 2_000
-    ]
-
+    main_tok = sum(thread["output_tokens"] for thread in mains)
+    sub_tok = sum(thread["output_tokens"] for thread in subs)
     return {
         "files": len(threads),
-        "n_main": n_main,
-        "n_sub": n_sub,
+        "n_main": len(mains),
+        "n_sub": len(subs),
         "main_tok": main_tok,
         "sub_tok": sub_tok,
         "share": pct(sub_tok, main_tok + sub_tok),
@@ -682,13 +756,8 @@ def codex_pass():
         "counter_modes": dict(
             collections.Counter(thread["counter_mode"] for thread in subs)
         ),
-        "replay_parent_mismatches": replay_parent_mismatches,
-        "unresolved_replay_parents": unresolved_replay_parents,
-        "post_task_nonmonotonic": post_task_nonmonotonic,
-        "legacy_large_starts": legacy_large_starts,
-        "node4_turns": n_turns,
-        "node4_words": n_words,
-        "node4_excl": dict(excl_hist),
+        **_doubtful_counters(subs),
+        **_codex_human_words(mains),
     }
 
 
