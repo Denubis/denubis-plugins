@@ -26,13 +26,13 @@ sed -n '532p' /home/brian/.claude/projects/-home-brian-people-Brian-brian-ed3d-p
 
 ## Context
 
-The `compact-nag` mod reminds a session at 40% context use to save its state before
-compaction. Part of that state is a worklog entry covering what is done, the decisions
-made, the open questions and the exact next step. The global instructions say a session
-may change a file in the notes directory only after Brian approves the proposal, except for
-open-question tickets and decision records. Under that rule, a session about to compact
-could only propose a worklog, and if Brian was away its state would be lost. This
-applies most to subagents and unattended sessions.
+The `compact-nag` mod reminds a session to save its state before compaction. Part of
+that state is a worklog entry covering what is done, the evidence and the exact next
+step. The global instructions say a session may change a file in the notes directory
+only after Brian approves the proposal, except for open-question tickets and decision
+records. Under that rule, a session about to compact could only propose a worklog, and
+if Brian was away its state would be lost. This applies most to subagents and unattended
+sessions.
 
 ## Decision
 

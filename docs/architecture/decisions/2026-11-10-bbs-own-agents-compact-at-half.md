@@ -56,16 +56,16 @@ Every agent file in this repository's plugins carries `autoCompactWindow: 500000
 
 - A subagent of one of these types gets a compaction window of 480000 tokens instead of
   980000 (observed for a `sonnet` subagent only). The point inside that window at which
-  it compacts (`autoCompactThreshold` in the declarations) was not observed. If a
-  model's window is already 500000 or smaller, the line changes nothing.
+  it compacts (`autoCompactThreshold` in the declarations) was not observed. If the
+  model's window or the session's compaction window is already 500000 or smaller, the
+  line changes nothing: under a session window of 400000 a subagent of one of these types
+  logged `effectiveWindow=380000`, as a built-in type did (2026-12-22, build 2.1.354, ADR
+  2026-12-22-bbs-compact-nag-follows-the-real-compaction-point).
 - Claude Code's built-in agent types and the main session are unchanged.
-- The mod's notes at 40% and 45% of a 1M window come before this point, so a subagent
-  that called `ready_to_compact` should have its brief used at this compaction. No
-  subagent has yet been observed reaching it.
+- The mod's notes come before this point, so a subagent that called `ready_to_compact`
+  should have its brief used at this compaction. No subagent has yet been observed
+  reaching it.
 - No test makes a new agent file carry the line.
 - The Antigravity projection (`scripts/project_antigravity_plugin.py`) rewrites an
   agent file's `model` and `tools` and passes this line through unchanged. Whether
   Antigravity reads the field has not been checked.
-- The compact-nag mod's notice to the main conversation still says "Subagents are not
-  compacted early". That is true of the mod but no longer of these agent types. Whether
-  to change that text is open.

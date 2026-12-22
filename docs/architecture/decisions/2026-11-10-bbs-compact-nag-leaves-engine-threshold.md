@@ -1,7 +1,9 @@
 # ADR 2026-11-10-bbs-compact-nag-leaves-engine-threshold — The compact-nag mod leaves Claude Code's own compaction point alone; it notes the need to prepare at 40% and the session asks for a compaction when it is ready
 
 **Status:** Accepted (2026-11-10). Records two human rulings on the `compact-nag` mod,
-made minutes apart.
+made minutes apart. The 40% in decision 2 and the 50% in decision 4 are superseded
+(2026-12-22) by ADR 2026-12-22-bbs-compact-nag-follows-the-real-compaction-point,
+which times the notes from Claude Code's own compaction point. Everything else stands.
 
 ## Authority evidence
 

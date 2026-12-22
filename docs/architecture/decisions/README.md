@@ -90,6 +90,7 @@ and consequences section. One ADR per decision.
 - [2026-11-09-bbs-codex-continuation-review — Terra reviews Codex stops, inactivity and completion of all workers](2026-11-09-bbs-codex-continuation-review.md)
 - [2026-11-10-bbs-pre-compaction-worklog-needs-no-approval — Before it compacts, a session may write or update its own worklog note in the notes directory without asking first](2026-11-10-bbs-pre-compaction-worklog-needs-no-approval.md)
 - [2026-11-10-bbs-compact-nag-leaves-engine-threshold — The compact-nag mod leaves Claude Code's own compaction point alone; it notes the need to prepare at 40%, the session asks for a compaction when it is ready, and past 50% each main-session stop gets an urgent note instead of a forced compaction](2026-11-10-bbs-compact-nag-leaves-engine-threshold.md)
+  (its 40% and 50% are superseded by 2026-12-22-bbs-compact-nag-follows-the-real-compaction-point)
 - [2026-11-10-bbs-own-agents-compact-at-half — Subagents of this repository's own agent types compact at about half their context window; every agent file carries `autoCompactWindow: 500000`](2026-11-10-bbs-own-agents-compact-at-half.md)
 - [2026-11-15-bbs-quiet-agents-names-agents-once — quiet-agents' turn-end nudge names each agent once, and again only after the main conversation sends it new work](2026-11-15-bbs-quiet-agents-names-agents-once.md)
 - [2026-11-15-bbs-waiting-agents-are-not-idle — quiet-agents treats an agent Claude Code lists as waiting on its own background work as not idle](2026-11-15-bbs-waiting-agents-are-not-idle.md)
@@ -167,3 +168,5 @@ found or return the ADR to Proposed until a focused human invocation resolves it
 - [2026-12-17 — A supervisor judges the work, the records and the code before accepting a return](2026-12-17-bbs-supervisors-judge-work-before-accepting-it.md)
 - [2026-12-22 — Claude Code's own worktrees for agents are switched off in software](2026-12-22-bbs-no-claude-made-agent-worktrees.md)
   (proposed; covers every agent a session starts, not only those a plan runs; narrows 2026-11-15-bbs-plans-run-agents-in-worktrees while the plugin is loaded)
+- [2026-12-22 — compact-nag times its notes from the point at which Claude Code really compacts, and says what a handover covers](2026-12-22-bbs-compact-nag-follows-the-real-compaction-point.md)
+  (supersedes the 40% and 50% of 2026-11-10-bbs-compact-nag-leaves-engine-threshold)

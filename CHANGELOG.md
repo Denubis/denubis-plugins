@@ -1,5 +1,20 @@
 # Changelog
 
+## [denubis-hook-compact-nag] 0.2.0
+
+The handover note comes before Claude Code compacts a session again, and asks for more (ADR 2026-12-22-bbs-compact-nag-follows-the-real-compaction-point). It was timed at 40% of the model's window, 400,000 tokens of 1,000,000. Since 11 December Claude Code has compacted these sessions by itself at about 367,000, so no session was noted and nearly every compaction ran without a handover.
+
+**Changed:**
+- The notes are timed from the point at which Claude Code reports it will compact. The first comes 45,000 tokens before it, with another at each further quarter of that lead; the second half is urgent. With a 400,000-token compaction window that is 322,000 and 344,500 tokens. In a small window the lead is a quarter of the point. The mod asks again as the conversation grows, so a change of window moves the notes with it.
+- With automatic compaction off, or no point reported, the point is placed 33,000 tokens under the window.
+- The main session's note asks it to bring up to date the documentation its work changed, decision records for rulings already made, the todo and plan, the project's one open-questions file (open questions only), and its worklog. A subagent is asked to finish; if it must go on, it updates its own files, adds any question for the person to the open-questions file (ADRs 0005 and 0041), and reports the rest to whoever dispatched it, including any listed question it found already answered.
+- `/compact-nag` shows tokens and the compaction point instead of a percentage.
+- The handover record holds tokens, so its shape tag is now `loops-3`. The first load of this version reads what 0.1.2 stored as empty: a session part-way through a handover is noted again.
+
+**Tests:** `claude plugin test plugins/denubis-hook-compact-nag` (22 pass). The new tests hold each note to its exact token count, and to the point Claude Code reports when only that moves. The ones for a 400,000- and a 1,000,000-token compaction window failed against 0.1.2: no note at 322,000 in the first, and one already sent before 922,000 in the second. Live on build 2.1.354: a session under the real 400,000-token window was noted at 325,000 tokens, and a main session and a subagent under a 100,000-token window each handed over before Claude Code compacted them.
+
+**Not verified:** the mod's own compaction and the resume after it, in a live session on this version: `claude -p` ends before they run. No long session has yet handed over under the 400,000-token window. The subagent's note has not been run live since it began asking for its questions to be filed and for answered ones to be reported.
+
 ## [denubis-hook-agent-worktrees] 0.1.0
 
 A Claude Code mod that stops Claude Code from making its own worktrees for agents in
