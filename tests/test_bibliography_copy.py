@@ -523,6 +523,23 @@ class TestMainFind:
             "",
         )
 
+    def test_names_an_institutional_first_author(self, zotero, monkeypatch, capsys):
+        report = {
+            "key": "WHO12345",
+            "itemType": "report",
+            "creators": [{"creatorType": "author", "name": "Bureau of Statistics"}],
+            "date": "2021",
+            "title": "Census",
+        }
+        zotero.answer("GET", "/api/users/0/items", [{"data": report}])
+        zotero.answer("GET", GROUP_ITEMS, [])
+        assert run_main(monkeypatch, copy_mod, "--find", "census") == 0
+        assert capsys.readouterr() == (
+            f"  key=WHO12345 | libraryID=1    | {'Personal':32} "
+            "| Bureau of Statis 2021  | Census\n",
+            "",
+        )
+
     def test_searches_every_field_of_each_library(self, zotero, monkeypatch):
         run_main(monkeypatch, copy_mod, "--find", "machine learning")
         assert zotero.requests() == [

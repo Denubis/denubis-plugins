@@ -65,6 +65,7 @@ import httpx
 # credential headers, and the request is what it always was.
 import zotero_auth
 from zotero_connection import LOCAL_API, PLUS_API, list_libraries, read_banner
+from zotero_local_api import creator_name
 
 COPY_ITEM_ENDPOINT = f"{PLUS_API}/copy-item"
 
@@ -388,7 +389,7 @@ def _hit(library: dict, data: dict) -> dict:
         "libraryID": library.get("libraryID"),
         "library": library.get("name"),
         "itemType": data.get("itemType"),
-        "creator": (creators[0].get("lastName") if creators else "?"),
+        "creator": (creator_name(creators[0]) if creators else "") or "?",
         "date": (data.get("date") or "")[:4],
         "title": data.get("title", ""),
     }

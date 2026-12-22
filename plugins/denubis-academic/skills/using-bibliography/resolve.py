@@ -66,6 +66,7 @@ from renderer import extraction_label, render_metadata_is_current, suggests_forc
 from zotero_connection import PLUS_API, call_bbt, load_config, require_zotero
 from zotero_local_api import (
     LibrarySearch,
+    creator_name,
     item_in_trash,
     search_doi_items,
     search_items,
@@ -554,21 +555,12 @@ def paper_from_local_item(item: dict) -> Paper:
     NAME is what enrich_paper resolves against, and it is shared by both APIs.
     """
     data = item.get("data") or {}
-    authors: list[str] = []
-    for creator in data.get("creators") or []:
-        # Two-field creators carry lastName; single-field (institutional) ones
-        # carry `name`. normalize_bbt_hit drops the CSL `literal` equivalent of
-        # the latter, but keeping it here can only ADD matches — matches_query
-        # compares surnames for equality — and silently dropping an author is
-        # the class of failure this module exists to remove.
-        surname = (creator.get("lastName") or creator.get("name") or "").strip()
-        if surname:
-            authors.append(surname)
+    names = [creator_name(creator) for creator in data.get("creators") or []]
     return Paper(
         citekey=(data.get("citationKey") or "").strip(),
         doi=(data.get("DOI") or "").strip(),
         title=data.get("title") or "",
-        authors=tuple(authors),
+        authors=tuple(name for name in names if name),
         year=_year_from_date(data.get("date")),
         library=(item.get("library") or {}).get("name") or "",
         library_id=None,

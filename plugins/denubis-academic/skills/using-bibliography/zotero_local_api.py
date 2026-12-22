@@ -97,6 +97,15 @@ def item_library(item: dict) -> str:
     return (item.get("library") or {}).get("name") or ""
 
 
+def creator_name(creator: dict) -> str:
+    """A creator's surname, or the whole name of an institution.
+
+    Two-field creators carry `lastName`; single-field (institutional) ones carry
+    `name`. Returns "" when the record holds neither.
+    """
+    return (creator.get("lastName") or creator.get("name") or "").strip()
+
+
 def item_in_trash(item: dict) -> bool:
     """True when a stock envelope says the item is in Zotero's trash."""
     return bool((item.get("data") or {}).get("deleted"))
