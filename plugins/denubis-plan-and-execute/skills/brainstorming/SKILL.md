@@ -51,9 +51,9 @@ their rejection is itself a durable decision with continuing consequences.
 
 ## Recommend and resolve
 
-Recommend one design. Explain why its evidence and tradeoffs fit the settled goals. Name
-uncertainties honestly; do not use fluent prose to make an untested assumption sound
-settled.
+Recommend one design. Explain why its evidence and tradeoffs fit the settled goals. Check
+each assumption it rests on that can be checked. For one that cannot, say why beside the
+choice it affects; do not use fluent prose to make it sound settled.
 
 If evidence determines the choice, proceed without asking. If materially different viable
 designs remain, ask one pointed question at a time with what each answer implies. Capture

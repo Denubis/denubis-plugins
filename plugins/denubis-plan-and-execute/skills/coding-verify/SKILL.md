@@ -1,6 +1,6 @@
 ---
 name: coding-verify
-description: Use before reporting code complete, fixed, clean, or passing - runs the check that owns each claim and reports its fresh result, scope, and exclusions
+description: Use before reporting code complete, fixed, clean, or passing - runs the check that owns each claim and reports its fresh result and what it covered
 user-invocable: false
 ---
 
@@ -82,7 +82,7 @@ after the pipeline and reports or exits with that value. A plain `pytest ... | t
 reports `tail`'s status, not pytest's. Do not use `head` on verification output: it can
 close the pipe early and replace the producer's result with a SIGPIPE failure.
 
-State scope and exclusions. A focused test can establish its behavior but not the entire
+State what each check covered. A focused test can establish its behavior but not the entire
 suite. A linter cannot establish runtime correctness. A successful build cannot establish
 human usability.
 
@@ -92,6 +92,7 @@ generated findings file proves only that the record exists.
 
 ## Report
 
-Report each command or observation, its exit status or value, the positive signal, and any
-unverified boundary. If a check fails or cannot run, state the actual status and blocker;
-do not convert expected future success into a completion claim.
+Run every check that a claim depends on and that can be run. Report each command or
+observation, its exit status or value, and the positive signal. If a check fails or cannot
+run, state the actual status, the reason and what would settle it, beside the claim it
+affects; do not convert expected future success into a completion claim.

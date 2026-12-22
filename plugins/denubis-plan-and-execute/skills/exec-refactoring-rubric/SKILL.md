@@ -19,9 +19,9 @@ Take these steps in order over the whole diff from its base:
    complexity, and dead code. Use the project's configured runner where it has one. Read
    warnings even when the command exits 0, and fix what they show in the code the work
    changed. A complexity warning is the exception: judge it in step 2, and do not split code
-   only to satisfy the number. Name any of the five that was not made, because the project
-   has no tool for it or its configuration skips those files. Adding a dependency needs the
-   human's approval.
+   only to satisfy the number. Where the project has no tool for one of the five, or its
+   configuration skips those files, give that as the check's result. Adding a dependency
+   needs the human's approval.
 2. **Judge the change.** Clean output is necessary but not sufficient. Read the diff with
    the consumers of what it changed. Remove code the work made redundant or duplicated, and
    make every other refactor that qualifies below. `smell-assessor` suits a named concern
@@ -30,7 +30,8 @@ Take these steps in order over the whole diff from its base:
 3. **Correct the documentation.** In living documentation, fix what the work made stale, remove
    what it superseded, and leave each fact with one owner.
 4. **Rerun the checks the clean-up affected, then report** what was removed, refactored and
-   corrected, what each check returned, and what was left, with the reason.
+   corrected, and what each check returned. If a problem in the work's own code stays, give
+   the reason beside the check that shows it.
 
 Stay with the code and documents the work touched or made stale, and list older problems
 for the human. Do not add a suppression or weaken a test to get a clean result.
@@ -85,7 +86,7 @@ For each prescription, state:
 - behavioral coverage and command;
 - expected structural improvement;
 - rollback boundary if the check fails; and
-- exclusions not assessed.
+- the source, consumers and tests examined.
 
 ## Evidence
 

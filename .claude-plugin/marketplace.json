@@ -22,7 +22,7 @@
     {
       "name": "denubis-plan-and-execute",
       "description": "Design, implementation, debugging, verification, architecture, and Git lifecycle procedures for Claude Code.",
-      "version": "4.5.0",
+      "version": "4.5.1",
       "source": "./plugins/denubis-plan-and-execute",
       "author": {
         "name": "Brian Ballsun-Stanton",
@@ -33,7 +33,7 @@
     {
       "name": "denubis-basic-agents",
       "description": "Core agents for general-purpose tasks with Python/academic domain variants, and the skill that briefs any worker. Other plugins expect this to exist.",
-      "version": "3.2.0",
+      "version": "3.2.1",
       "source": "./plugins/denubis-basic-agents",
       "author": {
         "name": "Brian Ballsun-Stanton",
@@ -44,7 +44,7 @@
     {
       "name": "denubis-research-agents",
       "description": "Agents for codebase investigation and internet research.",
-      "version": "1.3.6",
+      "version": "1.3.7",
       "source": "./plugins/denubis-research-agents",
       "author": {
         "name": "Brian Ballsun-Stanton",
@@ -55,7 +55,7 @@
     {
       "name": "denubis-extending-agents",
       "description": "Authoring and maintaining agent extensions for Claude Code and Codex: plugins, agents, skills, directives, CLAUDE.md and AGENTS.md files, marketplaces, and upstream sync",
-      "version": "2.1.4",
+      "version": "2.2.0",
       "source": "./plugins/denubis-extending-agents",
       "author": {
         "name": "Brian Ballsun-Stanton",
@@ -149,7 +149,7 @@
     {
       "name": "denubis-academic",
       "description": "Scholarly workflow for Claude Code: academic writing, manuscript review, literature scouting, annotated bibliographies, and Zotero-managed sources rendered to page-keyed Markdown.",
-      "version": "0.21.1",
+      "version": "0.21.2",
       "source": "./plugins/denubis-academic",
       "author": {
         "name": "Brian Ballsun-Stanton",

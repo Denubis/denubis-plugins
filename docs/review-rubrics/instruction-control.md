@@ -90,6 +90,9 @@ not return an approval token or a general verdict.
   restore the workspace.
 - Reviewers are read-only. Their findings cite current sources and carry the proof that
   each flaw exists now; no status file or token binds later work.
+- An instruction to report asks for sources, for the scope as what was examined, and for the
+  reason beside any claim that could not be checked. None asks for general hedging, or for a
+  list, section or heading of what was not checked, however limited.
 - Refactoring, architecture, and assumption tools operate only on a named question with a
   consumer, except the clean-up that finished work goes through before it merges to main.
   Metrics, smell names, frameworks, and self-critique do not authorise work.

@@ -15,7 +15,8 @@ complete behavior with its first consumer, and rerun focused and affected checks
 non-code surface, use a real consumer or positive operational probe. Preserve pre-existing
 work and do not begin later outcomes, weaken tests, or add unrelated cleanup.
 
-Return the exact diff, behavior established, commands and results, and unresolved boundary.
+Return the exact diff, behavior established, commands and results, and any blocker. If a
+claim could not be checked, say why, and what would settle it, beside it.
 In a worktree and branch of your own you may commit locally on that branch. In a shared
 checkout, leave changes uncommitted unless the human or an approved plan grants commits. Do
 not push, merge, publish, or deploy; the caller owns integration.

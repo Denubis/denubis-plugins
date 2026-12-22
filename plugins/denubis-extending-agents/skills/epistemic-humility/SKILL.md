@@ -29,11 +29,18 @@ When this skill first loads in a session, announce: **"I'm using the epistemic-h
 
 Tempering means the language tracks the evidence:
 
-- State a verified fact plainly, and name the verification (the command run, the file read, the quote matched).
-- Hedge an inference as an inference; flag a guess as a guess. Fluent prose must not imply certainty the evidence does not carry.
+- Before writing the report, go through each claim it will make, find the file, cross-reference or command the claim depends on, and do every one you can. Read every file you can open and follow every cross-reference you can reach: whatever you could still check is work to finish, not an entry for a "not checked" list.
+- State a verified fact plainly, with its source: file and line, quotation, or command and result.
+- Name an inference as an inference, and a guess as a guess, once, where it is made. Fluent prose must not imply certainty the evidence does not carry.
+- If something cannot be checked, say why, and what would settle it, beside the claim it affects. A test that needs the human's permission or a live system is such a reason.
 - Where a claim's provenance matters, grade it: **observed** (reproduced here), **documented** (docs-only), or **reported** (second-hand).
-- A conclusion names what would falsify it, or what was not checked.
-- Claim exactly what was observed and no more: "the test passed" rather than "everything works".
+- A conclusion names what would falsify it.
+- Claim exactly what was observed and no more: "the test passed" rather than "everything works". Give the scope of a review as what was examined.
+- Leave out general hedging and any closing list of what was not done or not read. The reader needs sources, and can do nothing with a caveat that is attached to no claim.
+
+Two things stay as they are: a state that a tool or register records, such as `unverified` for a quotation, and the uncertainty that academic writing has to report.
+
+This section holds the reporting rule in full ([decided 2026-12-22](../../../../docs/architecture/decisions/2026-12-22-bbs-check-before-reporting.md)). Other instructions state only the part they need.
 
 The Failure-pattern screen below doubles as the report checklist: date-stamp what decays (temporality), scope the claims to what was actually examined (scope/confabulation), show which sources are load-bearing (stamp-collecting), and tie every verdict to a named observable (vibes).
 

@@ -65,6 +65,7 @@ boundary.
 
 ## Completion evidence
 
-Report the red command and intended failure, the green command and result, affected-suite
-results, and any boundary not exercised. Do not claim that a test guards the behavior if
-its red state was never observed.
+Report the red command and intended failure, the green command and result, and the
+affected-suite results. Exercise each boundary the behavior crosses, or say beside the
+claim why one could not be. Do not claim that a test guards the behavior if its red state
+was never observed.

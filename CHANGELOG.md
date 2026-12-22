@@ -1,5 +1,47 @@
 # Changelog
 
+## [denubis-extending-agents] 2.2.0
+
+**Changed:** `epistemic-humility` holds the reporting rule in full
+(`2026-12-22-bbs-check-before-reporting`). Before writing a report, go through its claims and
+do every file read, cross-reference and command they depend on that can be done. Give each
+claim its source, and say beside a claim why it could not be checked and what would settle
+it. A report has no closing list of what was not done and no general hedging.
+The skill used to accept "what was not checked" as the end of a conclusion.
+
+**Changed:** the changelog format in `maintaining-a-marketplace` has each entry tested before
+the release, with the reason beside any change that could not be.
+
+## [denubis-basic-agents] 3.2.1
+
+**Changed** (`2026-12-22-bbs-check-before-reporting`): the `general-purpose` and
+`deep-judgment` agents, and the standing rules that `briefing-a-worker` copies into every
+brief, tell a worker to check first, cite sources, and give the reason beside a claim it
+could not check. They used to ask for what was left unchecked.
+
+## [denubis-plan-and-execute] 4.5.1
+
+**Changed** (`2026-12-22-bbs-check-before-reporting`):
+- Reviews state what they examined, and give the reason beside a question they could not
+  settle. This covers `critical-peer-review`, `requesting-code-review` and its template,
+  `exec-coherence-review`, `exec-refactoring-rubric`, and the `code-reviewer` and
+  `coherence-reviewer` agents. They used to list what they had not inspected.
+- `coding-verify`, `coding-tdd`, `systematic-debugging` and the `task-implementor` agent run
+  every check a claim depends on that can be run, or give the reason beside the claim.
+- `brainstorming` checks the assumptions a recommendation rests on, where it used to name
+  uncertainties.
+
+## [denubis-research-agents] 1.3.7
+
+**Changed:** `researching-on-the-internet` says why beside a claim it could not confirm. It
+used to ask for "appropriate caveats" (`2026-12-22-bbs-check-before-reporting`).
+
+## [denubis-academic] 0.21.2
+
+**Changed:** `paper-review` puts a limit of access or expertise beside the finding it affects,
+and reports the sources examined. It used to end with what was not inspected
+(`2026-12-22-bbs-check-before-reporting`).
+
 ## [denubis-external-agents] 0.29.1
 
 **Fixed:** `codex-ponytail` could start an endless chain of `node` or `codex` processes when they are Volta shims and `HOME` or `VOLTA_HOME` names another Volta home. A shim whose home has no version of the tool runs the same name from `PATH`, skipping only `$VOLTA_HOME/bin`, and can find itself again. The launcher now asks `volta which` what the shim would run, and sets `VOLTA_HOME` to the home whose answer is not a shim. If there is none, it stops before it creates any Codex state, branch or worktree. The command that `--dry-run` prints includes a `VOLTA_HOME` the launcher set, and never one it inherited.

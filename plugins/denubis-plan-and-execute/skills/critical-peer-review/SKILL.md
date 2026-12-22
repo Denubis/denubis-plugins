@@ -67,9 +67,9 @@ criterion, and downstream conclusion that depends on it.
 
 ## Return
 
-Return findings ordered by consequence, followed by the exact sources and checks used and
-the relevant surface not inspected. When none survive, state that bounded result without
-certifying the whole artifact.
+Return findings ordered by consequence, followed by the exact sources and checks used.
+When something a finding depends on cannot be checked, say why beside that finding. When
+none survive, state what was examined without certifying the whole artifact.
 
 Do not write a review file unless the human requested one or a named workflow has a durable
 consumer for it. Do not edit the reviewed artifact, issue an approval status, or require a

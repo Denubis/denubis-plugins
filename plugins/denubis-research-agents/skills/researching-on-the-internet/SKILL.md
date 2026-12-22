@@ -114,7 +114,7 @@ Always note source tier in findings.
 - "No official documentation found for [topic]" is valid
 - Explain what you searched and where you looked
 - Distinguish "doesn't exist" from "couldn't find reliable information"
-- Present what you found with appropriate caveats
+- If a claim could not be confirmed, say why beside it
 - Suggest alternative search terms or approaches
 
 ## Common Mistakes

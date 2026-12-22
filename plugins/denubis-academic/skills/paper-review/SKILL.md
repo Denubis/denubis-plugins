@@ -106,8 +106,9 @@ status certificate.
 Recheck that every in-scope central claim and named review question received the relevant
 facet coverage; do not demand an all-paragraph-by-all-facet matrix. Preserve disagreements
 that evidence does not resolve. Verify source identities and quotations through the
-bibliography procedure, and state inaccessible material or expertise limits.
+bibliography procedure. Where inaccessible material or a limit of expertise affects a
+finding, say so beside that finding.
 
 Return findings ordered by consequence, followed by strengths relevant to interpretation,
-questions requiring the author, sources and checks used, and the bounded surface not
-inspected. Do not edit until the author selects a finding or requests a revision pass.
+questions requiring the author, and the sources examined and checks used. Do not edit
+until the author selects a finding or requests a revision pass.

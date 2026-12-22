@@ -39,7 +39,9 @@ Cover each of these in plain sentences:
    > to the human and report any gap you find. File each question for the human in the
    > project's open-questions file, as `denubis-project-notes:recording-project-notes` sets
    > out, and name it in your report. If you may not write there, put the question in the
-   > report. Say what you left unchecked.
+   > report. Before you report, check everything your report depends on that can be
+   > checked, and give each claim its source. If something cannot be checked, say why, and
+   > what would settle it, beside the claim.
 
 8. **Report.** What to return and how long it may be: files changed, commands run with
    their results, and findings with file, line and quotation, keeping what was observed

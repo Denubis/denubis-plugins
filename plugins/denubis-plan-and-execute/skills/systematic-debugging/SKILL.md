@@ -78,8 +78,8 @@ settle it.
 
 A diagnostic experiment is not automatically the fix. A mechanism earns a strong causal
 claim when the failure appears with it and stops when that mechanism alone is removed on
-the relevant path. When only one border or a synthetic path was tested, say what remains
-inferred.
+the relevant path. When only one border or a synthetic path was tested, test the relevant
+path too. If that cannot be done, call the cause inferred and say why beside it.
 
 ## Decide whether to fix
 
@@ -116,7 +116,8 @@ Fresh completion evidence includes:
 - the regression test demonstrating the before/after behavior;
 - affected project checks passing;
 - a diff inspection showing the fix is minimal and diagnostics are removed; and
-- any production or external boundary explicitly left untested.
+- each production or external boundary the fix crosses exercised, or the reason it could
+  not be, beside the claim it affects.
 
 Report the causal chain at the strength established by those observations. Do not claim a
 universal root cause when the experiment covered one environment or path.

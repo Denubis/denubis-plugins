@@ -84,6 +84,7 @@ lost. A grammatical remainder is not proof the cut is safe.
 
 ## Reviewer self-audit
 
-State expertise and source gaps, inapplicable criteria, and any effect of outcome,
-novelty, prestige, familiarity, or confirmation bias on scrutiny. Do not claim independent
-review when a reader saw the desired verdict or sibling findings first.
+Beside each finding it affects, state any gap in expertise or sources, inapplicable
+criterion, or effect of outcome, novelty, prestige, familiarity, or confirmation bias on
+scrutiny. Do not claim independent review when a reader saw the desired verdict or
+sibling findings first.

@@ -142,6 +142,7 @@ and consequences section. One ADR per decision.
   (amends 0006 and 0027)
 - [2026-12-22-bbs-no-pinned-agent-models — Nothing shipped here fixes an agent to one release of a model](2026-12-22-bbs-no-pinned-agent-models.md)
   (extends 0027)
+- [2026-12-22-bbs-check-before-reporting — An agent checks what can be checked before it reports, and says why beside any claim it could not check](2026-12-22-bbs-check-before-reporting.md)
 
 ## Status lifecycle
 

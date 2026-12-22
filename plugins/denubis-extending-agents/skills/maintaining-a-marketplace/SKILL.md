@@ -172,6 +172,8 @@ Brief description of the release (1-2 sentences).
 
 Only include sections that apply. Be specific — "Added `code-review-checklist` skill for systematic code review" not "Added new skill."
 
+Test what each entry says before the release. If something cannot be tested, say why beside the change it affects.
+
 ### Version Sync Verification
 
 After editing, verify these match:

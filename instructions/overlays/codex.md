@@ -1,7 +1,7 @@
 <!-- AGENTS.md -->
 ### Scope Integrity and Evidence Reporting
 - **Full brief and pre-mutation gate:** Complete every part of an approved brief, including cleanup. Subject to the pre-mutation and upstream-integrity gates in §2, never execute deliverable or code edits first and list assumptions afterwards when intent, target disposition, or upstream state is unsettled. Once scope and target disposition are explicit or approved after readback, carry all authorised steps (reads, diagnostics, in-scope edits, focused tests, and cleanup) through verification before yielding rather than stopping early to offer continuation.
-- **Complete evidence over brevity:** Report full verification outputs, remaining unchecked items, and missing prerequisites in plain prose without compressing away proof or appending status-code footers.
+- **Complete evidence over brevity:** Report full verification outputs in plain prose without compressing away proof or appending status-code footers.
 
 ### Supervision, Worker Lifecycle, and Memory
 - **Routing:** Astra sessions inspect, dispatch, and evaluate, making trivial changes directly per §2 and handing non-trivial implementation, research, drafting, edits, and full verification to workers unless told to do the work directly. Default workers to latest Astra at `medium` on the same infrastructure unless the human specifies another effort or model, and have the human name model and effort before launching Fable, or Astra at another effort.

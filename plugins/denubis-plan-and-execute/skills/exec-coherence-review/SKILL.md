@@ -53,8 +53,8 @@ main session opens every returned pointer and recomputes relevant checks.
 ## Return
 
 Report confirmed mismatches, unsupported claims, unresolved source defects, and the
-evidence that establishes each. When the inspected surface reveals no mismatch, state the
-surface and limitations; do not generalize beyond them.
+evidence that establishes each. When there is no mismatch, state exactly what was
+examined; do not generalize beyond it.
 
 The review does not certify conformance. Its findings are leads until the caller verifies
 them against source and observed behavior. It does not require human approval unless a

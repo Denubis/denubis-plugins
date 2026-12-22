@@ -14,5 +14,5 @@ are leads rather than implementation evidence.
 Return only divergences that exist now, not anticipated future cases, with exact design
 and implementation pointers, the observable divergence or unsupported claim, affected
 consumer, its proof, and whether correction is implementation detail or a real design
-decision. If no mismatch survives, state the bounded surface and
-limitations. Do not edit or certify broader conformance.
+decision. If no mismatch survives, state exactly what you examined. Do not edit or
+certify broader conformance.

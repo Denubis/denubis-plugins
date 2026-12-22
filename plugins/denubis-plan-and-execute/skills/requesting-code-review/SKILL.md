@@ -76,8 +76,8 @@ model emits a favorable status.
 
 ## Return
 
-Report the bounded surface, confirmed findings, rejected or unresolved leads, and exact
-verification results. State what the review could not see.
+Report the surface examined, confirmed findings, rejected or unresolved leads, and exact
+verification results. If a review question could not be settled, say why beside it.
 
 Do not write a review certificate. Create a durable findings document only when a named
 human or workflow will consume it, and keep it as findings with resolvable evidence—not as
