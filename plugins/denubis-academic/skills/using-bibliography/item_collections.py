@@ -26,6 +26,9 @@ resolved through zotero-api-plus `/api/plus/libraries`.
 # /// script
 # requires-python = ">=3.11"
 # dependencies = ["httpx"]
+# [tool.ty.environment]
+# python-version = "3.11"
+# root = ["."]  # resolve the sibling modules, as uv run does
 # ///
 
 from __future__ import annotations

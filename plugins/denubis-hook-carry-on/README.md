@@ -94,7 +94,7 @@ Repository checks:
 ```fish
 uv run --frozen pytest -q tests/test_carry_on.py
 uv run --frozen ruff check plugins/denubis-hook-carry-on/hooks tests/test_carry_on.py
-uv run --frozen ty check --extra-search-path plugins/denubis-hook-carry-on/hooks plugins/denubis-hook-carry-on/hooks tests/test_carry_on.py
+uv run --frozen ty check plugins/denubis-hook-carry-on/hooks tests/test_carry_on.py
 ```
 
 These checks establish deterministic behavior at simulated transport boundaries.

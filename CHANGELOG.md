@@ -1,5 +1,21 @@
 # Changelog
 
+## [denubis-academic] 0.21.3
+
+**Fixed:** `ty` finds the modules beside `trash_item.py` and `item_collections.py`. It
+reported four false findings in the first and five in the second, which blocked any commit
+that touched them. Each script's header now names its own folder. The scripts run as before.
+
+## [denubis-hook-carry-on] 0.1.2
+
+**Changed:** `carry-on.py` names its own folder for `ty`, so the type check in the README
+needs no `--extra-search-path`. The hook runs as before.
+
+## [denubis-hook-question-zone] 0.4.2
+
+**Changed:** `codex-question-zone.py` names its own folder for `ty`, so the type check in the
+README needs no `--extra-search-path`. The hook runs as before.
+
 ## [denubis-external-agents] 0.29.2
 
 **Fixed:** `supervision_compact` and `supervision-ctl compact` reported failure whenever a

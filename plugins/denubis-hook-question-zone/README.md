@@ -503,7 +503,7 @@ installed-hook execution.
 ```fish
 uv run --frozen pytest -q tests/test_question_zone_codex.py
 uv run --frozen ruff check plugins/denubis-hook-question-zone/hooks/question_zone_codex plugins/denubis-hook-question-zone/hooks/codex-question-zone.py tests/test_question_zone_codex.py
-uv run --frozen ty check --extra-search-path plugins/denubis-hook-question-zone/hooks plugins/denubis-hook-question-zone/hooks/question_zone_codex plugins/denubis-hook-question-zone/hooks/codex-question-zone.py tests/test_question_zone_codex.py
+uv run --frozen ty check plugins/denubis-hook-question-zone/hooks/question_zone_codex plugins/denubis-hook-question-zone/hooks/codex-question-zone.py tests/test_question_zone_codex.py
 ```
 
 ### Claude mod

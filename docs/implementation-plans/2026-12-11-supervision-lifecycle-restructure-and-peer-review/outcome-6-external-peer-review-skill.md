@@ -94,8 +94,10 @@ descriptions name the new skill.
   - `select_codex_pane` 18;
   - `_approval_options` 20;
   - `rollout_context` 24.
-- The fixes stay inside the file. Ticket L5e asks whether this hash-pinned script may
-  import library code its pin does not cover, and that ticket is open.
+- The fixes stay inside the file, and so does its copy of the screen classifier.
+  [ADR 0040](../../architecture/decisions/0040-the-shared-supervision-library-is-an-installable-package-in-this-plugin-and-the-daemon-lives-in-the-private-repository.md), decision 4, gives the classifier one
+  owner, the package, "and no copies". Removing this copy waits for ticket L5e, which asks
+  whether a hash-pinned script may import library code its pin does not cover.
 
 **`tests/test_codex_supervisor_default_model.py`:** remove the two `--default-model` verb
 tests, `test_default_model_verb_prints_the_slug_alone` (`:162-183`) and

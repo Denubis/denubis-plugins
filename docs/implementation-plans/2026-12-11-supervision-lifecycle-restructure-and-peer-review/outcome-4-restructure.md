@@ -98,7 +98,9 @@ merge by itself.
   whole offline suite, so record the failure in the worklog and commit the test with its change.
 - **Tests change only where they import a moved private name.** Any other test change goes
   in the worklog with its reason.
-- **`legacy_classifier.py` is not touched here.** See "Waiting on Brian" in the other plan.
+- **`legacy_classifier.py` is not touched here.** It is the one owner of the screen classifier
+  ([ADR 0040](../../architecture/decisions/0040-the-shared-supervision-library-is-an-installable-package-in-this-plugin-and-the-daemon-lives-in-the-private-repository.md), decision 4). Removing the copy in
+  `scripts/codex_supervisor.py` waits for ticket L5e, under "Waiting on Brian" in the other plan.
 - **If a check goes red, revert that move.** The commit is the rollback boundary.
 
 **Checks for every piece**, with the results recorded in the worklog:
@@ -150,7 +152,7 @@ file changes.
      41 of the 65 are called from tests, in hundreds of places. Grouping their arguments would
      mean rewriting those calls, against the rule above on changing tests. The accepted design
      (decision 6) expected every finding to be fixed, so this narrows it.
-   - *`legacy_classifier.py`*, two numbers, while its future waits for Brian.
+   - *`legacy_classifier.py`*, two numbers, because this outcome does not touch that file.
 6. Record the baseline: test count, the PostgreSQL run and branch coverage per module.
 
 **Shows it works.** Each guard is seen to fail once on a deliberate breach, and the breach
@@ -230,8 +232,8 @@ question P2 for mail. This piece keeps that behaviour.
 **Cost it removes.** One new request needs about ten edits: the handler table
 (`service.py:6558`), three lists of names (`:93`, `:102`, `:117`), the MCP tool map, the MCP
 wait list, the command-line wait list, and the tool and command definitions. Forgetting one
-is how `compact` came to report failure every time. Working out who is calling has six
-routes (`:3979`, `:4817`, `:4822`, `:7071`, `:7092`, `:7117`).
+is how the MCP server came to give up on `compact` after 5 seconds. Working out who is calling
+has six routes (`:3979`, `:4817`, `:4822`, `:7071`, `:7092`, `:7117`).
 
 **Files.** Create `requests.py` and `callers.py`. Modify `service.py`, `mcp_server.py`,
 `cli.py` and their tests.

@@ -4,6 +4,7 @@
 # dependencies = ["websockets==16.0"]
 # [tool.ty.environment]
 # python-version = "3.14"
+# root = ["."]  # resolve the sibling package, as uv run does
 # ///
 
 """Search for an earlier answer to a native Codex question once it is shown."""

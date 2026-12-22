@@ -201,11 +201,15 @@ docstring-code-format = true
 
 [tool.ty.environment]
 python-version = "3.14"
-# These two hooks import a package that sits beside the script, as Python does at run time.
+# Folders whose modules are imported by bare name, for tests and other files with no
+# PEP 723 header. A script with a header is its own ty project and names its folder in its
+# own [tool.ty.environment] table (ADR 0032).
 root = [
     ".",
+    "plugins/denubis-academic/skills/using-bibliography",
     "plugins/denubis-hook-carry-on/hooks",
     "plugins/denubis-hook-question-zone/hooks",
+    "plugins/denubis-token-estimator/scripts",
 ]
 
 [tool.ty.src]

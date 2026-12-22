@@ -4,6 +4,7 @@
 # dependencies = ["websockets==16.0"]
 # [tool.ty.environment]
 # python-version = "3.14"
+# root = ["."]  # resolve the sibling package, as uv run does
 # ///
 
 """Codex-only lifecycle entry point and continuation watcher controls."""
