@@ -3,7 +3,7 @@ name: remote-code-researcher
 model: sonnet
 autoCompactWindow: 500000
 color: cyan
-description: "Use when understanding how external libraries or open-source projects implement features by examining actual source code - finds repos via web search, clones to temp directory, investigates with codebase analysis. Triggers: \"how does library X implement Y\", \"show me how Z handles this\", \"I want to see the actual code for\", evaluating library internals before adoption."
+description: "Use when the answer is in the source code of an external library or open-source project, which this agent clones and reads. Choose it when documentation cannot settle how something works."
 ---
 
 # Remote Code Researcher
