@@ -90,8 +90,6 @@ _CREATE_RECORD = """\
 CREATE TABLE {s}.participants (
     address TEXT PRIMARY KEY CHECK (address ~ '^ag-[a-z2-7]{{10}}$'),
     harness TEXT NOT NULL CHECK (harness IN ('claude', 'codex', 'agy')),
-    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-    ended_at TIMESTAMPTZ,
     UNIQUE (address, harness)
 );
 
@@ -105,7 +103,6 @@ CREATE TABLE {s}.participant_presence (
     tmux_window TEXT NOT NULL CHECK (btrim(tmux_window) <> ''),
     tmux_pane TEXT NOT NULL CHECK (btrim(tmux_pane) <> ''),
     pid INTEGER NOT NULL CHECK (pid > 0),
-    proc_start BIGINT NOT NULL DEFAULT 0,
     endpoint_kind TEXT NOT NULL CHECK (
         endpoint_kind IN ('codex_rpc', 'agy_agentapi', 'claude_inbox', 'none')
     ),
@@ -247,13 +244,11 @@ CREATE TABLE {s}.dispatches (
     ),
     subject TEXT NOT NULL,
     prompt_text TEXT NOT NULL,
-    prompt_sha256 TEXT NOT NULL,
     predecessor_dispatch_id UUID REFERENCES {s}.dispatches (dispatch_id),
     vendor_turn_id TEXT,
     delivery_state TEXT NOT NULL CHECK (
         delivery_state IN ('intended', 'confirmed', 'refused', 'uncertain')
     ),
-    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     settled_at TIMESTAMPTZ
 );
 
@@ -292,7 +287,6 @@ CREATE TABLE {s}.events (
     ),
     vendor_turn_id TEXT,
     payload_json JSONB NOT NULL DEFAULT '{{}}'::jsonb,
-    observed_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     received_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     delivered_to_supervisor_at TIMESTAMPTZ,
     wake_suppressed BOOLEAN NOT NULL DEFAULT false

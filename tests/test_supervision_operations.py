@@ -168,7 +168,7 @@ def test_replay_dispatch_preserves_content_and_lineage() -> None:
     replay = _rpc(service, "replay_dispatch", dispatch_id=original["dispatch_id"])
     assert replay["dispatch_id"] != original["dispatch_id"]
     assert replay["predecessor_dispatch_id"] == original["dispatch_id"]
-    for key in ("edge_id", "mandate", "subject", "prompt_text", "prompt_sha256"):
+    for key in ("edge_id", "mandate", "subject", "prompt_text"):
         assert replay[key] == original[key]
     service.settle_dispatch(original["dispatch_id"], "uncertain")
     rejected = service.handle_request(

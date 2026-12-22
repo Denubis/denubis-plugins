@@ -418,12 +418,7 @@ class InMemoryStore(SupervisionStore):
 
     def create_participant(self, address: str, harness: str) -> dict[str, Any]:
         with self._lock:
-            rec = {
-                "address": address,
-                "harness": harness,
-                "created_at": _now_iso(),
-                "ended_at": None,
-            }
+            rec = {"address": address, "harness": harness}
             self.participants[address] = rec
             return dict(rec)
 
@@ -1161,9 +1156,9 @@ class PostgresStore(SupervisionStore):
                     "INSERT INTO {s}.participant_presence ("
                     "presence_id, address, harness, vendor_session_id, "
                     "project_realpath, "
-                    "tmux_server_pid, tmux_window, tmux_pane, pid, proc_start, "
+                    "tmux_server_pid, tmux_window, tmux_pane, pid, "
                     "endpoint_kind, endpoint_addr, capabilities"
-                    ") VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, "
+                    ") VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, "
                     "%s::jsonb)"
                 ),
                 (
@@ -1176,7 +1171,6 @@ class PostgresStore(SupervisionStore):
                     record["tmux_window"],
                     record["tmux_pane"],
                     record["pid"],
-                    record.get("proc_start", 0),
                     record["endpoint_kind"],
                     record.get("endpoint_addr"),
                     json.dumps(record.get("capabilities", [])),
@@ -1659,9 +1653,9 @@ class PostgresStore(SupervisionStore):
         self._execute(
             self._q(
                 "INSERT INTO {s}.dispatches ("
-                "dispatch_id, edge_id, mandate, subject, prompt_text, prompt_sha256, "
+                "dispatch_id, edge_id, mandate, subject, prompt_text, "
                 "predecessor_dispatch_id, vendor_turn_id, delivery_state"
-                ") VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)"
+                ") VALUES (%s, %s, %s, %s, %s, %s, %s, %s)"
             ),
             (
                 record["dispatch_id"],
@@ -1669,7 +1663,6 @@ class PostgresStore(SupervisionStore):
                 record["mandate"],
                 record["subject"],
                 record["prompt_text"],
-                record["prompt_sha256"],
                 record.get("predecessor_dispatch_id"),
                 record.get("vendor_turn_id"),
                 record["delivery_state"],
@@ -2889,7 +2882,6 @@ class SupervisionService:
         endpoint_addr: str | None = None,
         vendor_session_id: str | None = None,
         address: str | None = None,
-        proc_start: int = 0,
         capabilities: list[str] | None = None,
     ) -> dict[str, Any]:
         """Register or refresh a live pane-backed participant presence."""
@@ -2904,7 +2896,6 @@ class SupervisionService:
             endpoint_addr=endpoint_addr,
             vendor_session_id=vendor_session_id,
             address=address,
-            proc_start=proc_start,
             capabilities=capabilities,
         )
 
@@ -2919,7 +2910,6 @@ class SupervisionService:
         endpoint_addr: str | None = None,
         vendor_session_id: str | None = None,
         address: str | None = None,
-        proc_start: int = 0,
         capabilities: list[str] | None = None,
     ) -> dict[str, Any]:
         if harness not in schema.HARNESSES:
@@ -2943,7 +2933,6 @@ class SupervisionService:
             "tmux_window": membership.window_id,
             "tmux_pane": membership.pane_id,
             "pid": membership.pane_pid,
-            "proc_start": proc_start,
             "endpoint_kind": endpoint_kind,
             "endpoint_addr": endpoint_addr,
             "capabilities": list(capabilities or []),
@@ -3712,11 +3701,9 @@ class SupervisionService:
             "mandate": mandate,
             "subject": subject,
             "prompt_text": prompt_text,
-            "prompt_sha256": hashlib.sha256(prompt_text.encode("utf-8")).hexdigest(),
             "predecessor_dispatch_id": predecessor_dispatch_id,
             "vendor_turn_id": vendor_turn_id,
             "delivery_state": delivery_state,
-            "created_at": _now_iso(),
             "settled_at": None,
         }
         stored = self.store.create_dispatch(record)
@@ -4229,7 +4216,6 @@ class SupervisionService:
             "kind": kind,
             "vendor_turn_id": vendor_turn_id,
             "payload_json": dict(payload_json or {}),
-            "observed_at": _now_iso(),
             "received_at": _now_iso(),
             "delivered_to_supervisor_at": None,
         }
@@ -5955,7 +5941,6 @@ class SupervisionService:
                     "edge_id": edge_id,
                     "kind": "error",
                     "payload_json": {"cleanup_errors": cleanup_errors},
-                    "observed_at": now,
                     "received_at": now,
                     "delivered_to_supervisor_at": now,
                 }
@@ -6006,7 +5991,6 @@ class SupervisionService:
                 "kind": "completion" if stored["ok"] else "error",
                 "payload_json": stored,
                 "wake_suppressed": not wake,
-                "observed_at": _now_iso(),
                 "received_at": _now_iso(),
                 "delivered_to_supervisor_at": None,
             }
@@ -6196,7 +6180,6 @@ class SupervisionService:
                     "presence_id": worker["presence_id"],
                     "edge_id": edge_id,
                     "kind": "session_start",
-                    "observed_at": now,
                     "received_at": now,
                     "delivered_to_supervisor_at": now,
                     "payload_json": {

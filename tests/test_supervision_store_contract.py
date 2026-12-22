@@ -1841,7 +1841,6 @@ def test_sibling_exclusions(store, edge, state):
             "vendor_turn_id": "turn",
             "payload_json": {},
             "received_at": EARLIER,
-            "observed_at": EARLIER,
             "delivered_to_supervisor_at": None,
             "wake_suppressed": state == "suppressed",
         }

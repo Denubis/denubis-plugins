@@ -199,3 +199,29 @@ def test_the_hook_sends_only_the_session_for_a_tool_call(
     key = params.pop("producer_key")
     assert key.startswith(f"claude:{SESSION}:{event}:")
     assert params == {"vendor_session_id": SESSION, "kind": kind}
+
+
+def test_the_record_has_no_field_that_nothing_reads(hub: Hub) -> None:
+    store = hub.service.store
+    edge = hub.bind()
+    dispatch = hub.service.create_dispatch(
+        edge, mandate="execute", subject="s", prompt_text="p", deliver=False
+    )
+    hub.hook("Stop")
+    worker = store.get_presence(hub.worker)
+    assert worker is not None
+    kept = {
+        "participants": store.get_participant(worker["address"]),
+        "participant_presence": worker,
+        "dispatches": store.get_dispatch(dispatch["dispatch_id"]),
+        "events": hub.rows()[0],
+    }
+    unread = {
+        "participants": {"created_at", "ended_at"},
+        "participant_presence": {"proc_start"},
+        "dispatches": {"prompt_sha256", "created_at"},
+        "events": {"observed_at"},
+    }
+    assert {name: unread[name] & set(row or ()) for name, row in kept.items()} == {
+        name: set() for name in unread
+    }

@@ -283,8 +283,8 @@ def _assert_live_audit_return_event_constraints(
         cur.execute(
             f"INSERT INTO {test_schema}.dispatches "
             "(dispatch_id, edge_id, mandate, subject, prompt_text, "
-            "prompt_sha256, delivery_state) VALUES "
-            "(%s, %s, 'execute', 'sub', 'prompt', 'sha', 'confirmed')",
+            "delivery_state) VALUES "
+            "(%s, %s, 'execute', 'sub', 'prompt', 'confirmed')",
             (disp1, edge1),
         )
         conn.commit()

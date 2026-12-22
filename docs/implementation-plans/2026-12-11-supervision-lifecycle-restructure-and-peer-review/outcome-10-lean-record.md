@@ -18,8 +18,8 @@ Measured on the live database on 2026-12-23, read only.
 | What | Rows | Size | Who reads it |
 |---|---|---|---|
 | Output of every Claude tool call (`tool_response`) | 53,519 | 688 MB as text, nearly all of the table's 561 MB on disk | `supervision_inspect`, `supervision_tail` and `inspect --json` returned whole rows, so a supervisor was shown it. No code used it |
-| Input of every Claude tool call (`tool_input` on `completion`) | 53,519 | 44 MB as text | To be traced in step 2 |
-| Last message of a turn (`last_assistant_message` on `stop`) | 3,110 | 3 MB | No reader found in the service |
+| Input of every Claude tool call (`tool_input` on `completion`) | 53,519 | 44 MB as text | The same three commands showed it. No code used it |
+| Last message of a turn (`last_assistant_message` on `stop`) | 3,110 | 3 MB | The same three commands show it for a supervised session. No code uses it |
 | Everything else in the database | | About 2 MB | Links, grants, dispatches, returns, sessions |
 
 - **Where it comes from.** `hooks/supervision-claude.py` maps `PostToolUse` to `completion` and

@@ -1997,11 +1997,6 @@
           "required": false
         },
         {
-          "default": 0,
-          "name": "proc_start",
-          "required": false
-        },
-        {
           "name": "project_realpath",
           "required": true
         },
