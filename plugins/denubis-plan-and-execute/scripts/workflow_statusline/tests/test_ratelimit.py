@@ -502,18 +502,8 @@ class TestFormatClockTime:
         assert format_clock_time(None, now=0.0) == ""
 
     def test_same_day_shows_time_only(self) -> None:
-        # Epoch 1700000000 = 2023-11-14 22:13:20 UTC. Don't assume TZ in the test —
-        # just test that same-day output has no weekday prefix.
-        import time as _time
-
-        now = _time.time()
-        later = now + 60 * 60  # 1h from now
-        result = format_clock_time(later, now=now)
-        # Either the hour or ":00" should appear, and no weekday prefix
-        assert not any(
-            day in result for day in ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
-        )
-        assert result  # non-empty
+        midday = _ts(2026, 4, 18, 12, 0)
+        assert format_clock_time(midday + 60 * 60, now=midday) == "1pm"
 
     def test_other_day_includes_weekday(self) -> None:
         import time as _time
