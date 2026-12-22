@@ -42,6 +42,7 @@ from denubis_supervision.codex_defaults import LaunchSettingsError
 from denubis_supervision.delivery import WakeDelivery, stop_deadline
 from denubis_supervision.process_owner import ProcessCleanupError, ProcessOwner
 from denubis_supervision.protocol import ErrorCode, ProtocolError, Request, Response
+from denubis_supervision.retention import is_tool_call
 from denubis_supervision.review_gate import (
     append_ac13_open_question,
     compute_artifact_manifest_sha256,
@@ -4031,7 +4032,10 @@ class SupervisionService:
         payload_json: dict[str, Any] | None = None,
         schedule_wake: bool = True,
     ) -> dict[str, Any]:
-        """Record a deduplicated event and return its wake message."""
+        """Record a deduplicated event and return its wake message.
+
+        A Claude tool call settles a held request and is not stored.
+        """
         deadline = _hook_deadline.get() or stop_deadline()
         if producer_key.startswith(
             (
@@ -4055,6 +4059,9 @@ class SupervisionService:
                 ErrorCode.INVALID_REQUEST,
                 "presence_id could not be resolved from hook payload",
             )
+        if is_tool_call(producer_key, kind):
+            self._release_held_permission(resolved_presence)
+            return {"presence_id": resolved_presence, "kind": kind, "stored": False}
         continuing = False
         if kind == "stop" and producer_key.startswith("agy:"):
             self._clear_agy_on_stop(resolved_presence)
@@ -4193,11 +4200,6 @@ class SupervisionService:
             self._record_hook_evidence(record)
             if record.get("wake_suppressed"):
                 schedule_wake = False
-        if kind in {"completion", "error"} and producer_key.startswith("claude:"):
-            # A Claude worker's hook reports each tool call. It settles a held
-            # request but is not the worker finishing, so it wakes no one.
-            record["wake_suppressed"] = True
-            schedule_wake = False
         # Claude registers before publication. Serialise the audit
         # check and insert with answers from another approval's remaining list.
         # Codex offers instead hold the pending snapshot lock and reuse IDs.
@@ -4373,12 +4375,8 @@ class SupervisionService:
         created: bool,
         schedule_wake: bool = True,
     ) -> None:
-        if _pointer_kind(stored) in {"completion", "error", "stop"} and (
-            self.permission_coordinator is not None
-        ):
-            self.permission_coordinator.retire_on_native_answer(
-                "running", presence_id=resolved_presence
-            )
+        if kind == "stop":
+            self._release_held_permission(resolved_presence)
         if created:
             self._notify_change()
             if (
@@ -4387,6 +4385,13 @@ class SupervisionService:
                 and kind in _WAIT_EVENT_KINDS
             ):
                 self._schedule_push_wake(stored)
+
+    def _release_held_permission(self, presence_id: str) -> None:
+        """The session moved on, so its held request was answered in the pane."""
+        if self.permission_coordinator is not None:
+            self.permission_coordinator.retire_on_native_answer(
+                "running", presence_id=presence_id
+            )
 
     def _clear_agy_on_stop(self, presence_id: str) -> None:
         coordinator = getattr(self.adapters.get("agy"), "approval_coordinator", None)

@@ -766,19 +766,16 @@ def test_unknown_stop(store: SupervisionStore, edge: dict, state: str) -> None:
 @pytest.mark.parametrize(
     ("hook", "kind"), [("PostToolUse", "completion"), ("PostToolUseFailure", "error")]
 )
-def test_a_claude_workers_tool_calls_are_history_and_wake_no_one(
+def test_a_claude_workers_tool_calls_are_not_stored_and_wake_no_one(
     store: SupervisionStore, edge: dict, hook: str, kind: str
 ) -> None:
     service, pointers = _wake_service(store, edge)
     worker = edge["supervisee_presence_id"]
-    tool = service.record_event(
+    service.record_event(
         producer_key=f"claude:session:{hook}:call-1", presence_id=worker, kind=kind
     )
     assert pointers == []
-    assert tool["event_id"] in {
-        event["event_id"]
-        for event in store.list_events_for_edge(edge["edge_id"], limit=10)
-    }
+    assert store.list_events_for_edge(edge["edge_id"], limit=10) == []
     assert service.wait_event(edge_id=edge["edge_id"], timeout=0)["timed_out"]
     busy = service.record_event(
         producer_key="sup:stop", presence_id=edge["supervisor_presence_id"], kind="stop"

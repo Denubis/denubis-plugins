@@ -51,6 +51,8 @@ _EVENT_KIND_MAP: dict[str, str] = {
     "PostToolUse": "completion",
     "PostToolUseFailure": "error",
 }
+# The daemon only needs to know that the session has moved on.
+_TOOL_CALL_EVENTS = frozenset({"PostToolUse", "PostToolUseFailure"})
 _DECISION_MAP: dict[str, str] = {
     "allow": "allow",
     "accept": "allow",
@@ -167,13 +169,14 @@ def _format_permission_output(result: dict[str, Any]) -> dict[str, Any] | None:
     }
 
 
-def _build_params(
+def _session_params(
     payload: dict[str, Any],
     *,
     event_name: str,
     kind: str,
     session_id: str,
 ) -> dict[str, Any]:
+    """Say which session an event came from, and nothing about its content."""
     turn_id = payload.get("turn_id")
     vendor_turn_id = turn_id if isinstance(turn_id, str) and turn_id else None
     req_token = (
@@ -181,6 +184,25 @@ def _build_params(
         if payload.get("request_id") is not None
         else (vendor_turn_id or str(uuid.uuid7()))
     )
+    params: dict[str, Any] = {
+        "producer_key": f"claude:{session_id}:{event_name}:{req_token}",
+        "vendor_session_id": session_id,
+        "kind": kind,
+    }
+    if vendor_turn_id is not None:
+        params["vendor_turn_id"] = vendor_turn_id
+    presence_id = payload.get("presence_id")
+    if isinstance(presence_id, str) and presence_id:
+        params["presence_id"] = presence_id
+    edge_id = payload.get("edge_id")
+    if isinstance(edge_id, str) and edge_id:
+        params["edge_id"] = edge_id
+    return params
+
+
+def _event_payload(
+    payload: dict[str, Any], *, event_name: str, session_id: str
+) -> dict[str, Any]:
     event_payload: dict[str, Any] = {
         "session_id": session_id,
         "hook_event": event_name,
@@ -188,8 +210,6 @@ def _build_params(
     for key in (
         "tool_name",
         "tool_input",
-        "tool_response",
-        "error",
         "cwd",
         "model",
         "stop_reason",
@@ -199,20 +219,7 @@ def _build_params(
     ):
         if key in payload:
             event_payload[key] = payload[key]
-    params: dict[str, Any] = {
-        "producer_key": f"claude:{session_id}:{event_name}:{req_token}",
-        "vendor_session_id": session_id,
-        "kind": kind,
-        "vendor_turn_id": vendor_turn_id,
-        "payload_json": event_payload,
-    }
-    presence_id = payload.get("presence_id")
-    if isinstance(presence_id, str) and presence_id:
-        params["presence_id"] = presence_id
-    edge_id = payload.get("edge_id")
-    if isinstance(edge_id, str) and edge_id:
-        params["edge_id"] = edge_id
-    return params
+    return event_payload
 
 
 def _handle_permission_request(
@@ -247,9 +254,13 @@ def _dispatch_event(payload: dict[str, Any], event_name: str, session_id: str) -
     kind = _EVENT_KIND_MAP.get(event_name)
     if kind is None:
         return
-    params = _build_params(
+    params = _session_params(
         payload, event_name=event_name, kind=kind, session_id=session_id
     )
+    if event_name not in _TOOL_CALL_EVENTS:
+        params["payload_json"] = _event_payload(
+            payload, event_name=event_name, session_id=session_id
+        )
     if event_name == "PermissionRequest":
         _handle_permission_request(payload, params, session_id)
         return

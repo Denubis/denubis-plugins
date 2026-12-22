@@ -1,0 +1,187 @@
+"""What the supervision record stores, checked through the real Claude hook."""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, NamedTuple
+
+import pytest
+from denubis_supervision.adapters.claude import HeldPermissionCoordinator
+from denubis_supervision.client import SupervisionClient
+from denubis_supervision.daemon import SupervisionDaemon
+from denubis_supervision.service import SupervisionService
+from supervision_fake_tmux import FakeTmux
+from test_supervision_store_contract import store
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+
+    from denubis_supervision.service import SupervisionStore
+
+__all__ = ["store"]
+
+HOOK = (
+    Path(__file__).resolve().parents[1]
+    / "plugins/denubis-external-agents/hooks/supervision-claude.py"
+)
+TOOL_CALLS = [("PostToolUse", "completion"), ("PostToolUseFailure", "error")]
+SESSION = "claude-session"
+
+
+class Hub(NamedTuple):
+    service: SupervisionService
+    client: SupervisionClient
+    holds: HeldPermissionCoordinator
+    worker: str
+    supervisor: str
+
+    def bind(self) -> str:
+        instance = self.service.start_supervisor_instance(
+            self.supervisor, granted_by="human"
+        )
+        edge = self.service.bind_edge(
+            instance["instance_id"], self.worker, mandate="execute"
+        )
+        return edge["edge_id"]
+
+    def rows(self) -> list[dict[str, Any]]:
+        return self.service.store.list_events_for_presence(
+            self.worker, wake_only=False, limit=1000
+        )
+
+    def hook(self, event: str, **payload: Any) -> None:
+        proc = subprocess.run(
+            [sys.executable, str(HOOK)],
+            input=json.dumps(
+                {"hook_event_name": event, "session_id": SESSION, **payload}
+            ),
+            text=True,
+            capture_output=True,
+            env={
+                **os.environ,
+                "DENUBIS_SUPERVISION_SOCKET": str(self.client.socket_path),
+            },
+            check=False,
+            timeout=10,
+        )
+        assert (proc.returncode, proc.stdout, proc.stderr) == (0, "", "")
+
+
+@pytest.fixture
+def hub(store: SupervisionStore, tmp_path: Path) -> Iterator[Hub]:
+    holds = HeldPermissionCoordinator()
+    service = SupervisionService(
+        store,
+        tmux=FakeTmux(100, {"%1": ("@1", 201), "%2": ("@1", 202)}),
+        permission_coordinator=holds,
+    )
+    supervisor, worker = (
+        service.register_presence(
+            harness=harness,
+            project_realpath=str(tmp_path),
+            tmux_server_pid=100,
+            tmux_window="@1",
+            tmux_pane=f"%{number}",
+            pid=200 + number,
+            vendor_session_id=session,
+        )["presence_id"]
+        for number, harness, session in ((1, "codex", "lead"), (2, "claude", SESSION))
+    )
+    daemon = SupervisionDaemon(tmp_path / "hub.sock", service)
+    thread = threading.Thread(target=daemon.serve_forever, daemon=True)
+    thread.start()
+    daemon.wait_until_ready(timeout=5)
+    try:
+        yield Hub(
+            service, SupervisionClient(daemon.socket_path), holds, worker, supervisor
+        )
+    finally:
+        daemon.shutdown()
+        thread.join(timeout=5)
+
+
+@pytest.mark.parametrize("supervised", [True, False])
+def test_a_hundred_large_tool_calls_add_no_row(hub: Hub, supervised: bool) -> None:
+    if supervised:
+        hub.bind()
+
+    def call(number: int) -> None:
+        event, _ = TOOL_CALLS[number % 2]
+        hub.hook(
+            event,
+            tool_name="Read",
+            tool_input={"file_path": f"/tmp/{number}"},
+            tool_response="x" * 100_000,
+        )
+
+    with ThreadPoolExecutor(8) as pool:
+        list(pool.map(call, range(100)))
+    assert hub.rows() == []
+
+
+@pytest.mark.parametrize("supervised", [True, False])
+@pytest.mark.parametrize(("event", "kind"), TOOL_CALLS)
+def test_the_installed_hooks_payload_is_discarded(
+    hub: Hub, supervised: bool, event: str, kind: str
+) -> None:
+    """Sessions keep the hook they started with, which still sends tool output."""
+    if supervised:
+        hub.bind()
+    reply = hub.client.call(
+        "record_event",
+        {
+            "producer_key": f"claude:{SESSION}:{event}:call-1",
+            "vendor_session_id": SESSION,
+            "kind": kind,
+            "vendor_turn_id": None,
+            "payload_json": {
+                "session_id": SESSION,
+                "hook_event": event,
+                "tool_name": "Read",
+                "tool_response": "x" * 100_000,
+            },
+        },
+    )
+    assert reply.ok, reply.error
+    assert hub.rows() == []
+
+
+@pytest.mark.parametrize(("event", "kind"), TOOL_CALLS)
+def test_a_tool_call_still_releases_a_held_request(
+    hub: Hub, event: str, kind: str
+) -> None:
+    edge = hub.bind()
+    held = hub.holds.register_pending(
+        "held", presence_id=hub.worker, edge_id=edge, tool_name="Bash"
+    )
+    # Larger than the daemon reads in one request, so it must stay in the session.
+    hub.hook(event, tool_name="Bash", tool_response="x" * 2_000_000)
+    assert held.state == "retired", kind
+
+
+@pytest.mark.parametrize(("event", "kind"), TOOL_CALLS)
+def test_the_hook_sends_only_the_session_for_a_tool_call(
+    hub: Hub, monkeypatch: pytest.MonkeyPatch, event: str, kind: str
+) -> None:
+    sent: list[dict[str, Any]] = []
+    monkeypatch.setattr(
+        hub.service, "record_event", lambda **params: sent.append(params) or {}
+    )
+    hub.hook(
+        event,
+        cwd="/tmp",
+        tool_name="Read",
+        tool_input={"file_path": "/tmp/a"},
+        tool_response="text",
+        error="text",
+    )
+    [params] = sent
+    key = params.pop("producer_key")
+    assert key.startswith(f"claude:{SESSION}:{event}:")
+    assert params == {"vendor_session_id": SESSION, "kind": kind}

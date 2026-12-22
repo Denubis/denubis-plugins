@@ -390,9 +390,11 @@ and actions the human’s allow rules already permit go through without asking.
 Review the diff before accepting the work. Binding a human-started session
 leaves its mode alone. Bound reviews keep their read-only flags.
 
-A Claude worker's hook reports each finished or failed tool call. The daemon keeps it in
-the edge's history and wakes no one. The worker's permission requests and its stop still
-wake the supervisor.
+A Claude worker's hook tells the daemon when a tool call finishes or fails, so that a
+permission request answered in the pane stops waiting. The report names the session and
+nothing else. The daemon does not store it and wakes no one, so `inspect` and `tail` do not
+list a Claude worker's tool calls. Its permission requests and its stop still wake the
+supervisor.
 
 ### Wake delivery
 
