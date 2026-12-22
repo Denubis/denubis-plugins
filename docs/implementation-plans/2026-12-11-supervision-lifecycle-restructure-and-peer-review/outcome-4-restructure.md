@@ -1,264 +1,448 @@
-# Outcome 4: the same behaviour, in modules under the ceiling, with no private reach
+# Outcome 4: the same behaviour, in modules a person can read
 
-Part of [the plan](index.md). Release 2. Worktree:
-`/home/brian/people/Brian/brian-ed3d-plugins/.worktrees/supervision-restructure`, branch
-`supervision-restructure`, cut from `main` after release 1 is merged and verified live.
+Part of [the plan](index.md). Release 2. Branch `supervision-restructure`, cut from `main`
+after outcome 1 of the
+[plan for the work outside supervision](../2026-12-22-refactor-outside-supervision/plan.md)
+has merged. Refreshed 2026-12-22 against `46000860`.
 
-**Goal:** `service.py` and `adapters/codex.py` are divided along their existing concerns,
-and these hold:
-- every module in the package is under 1,000 lines;
-- the wire-contract listing is unchanged;
-- every name an external consumer imports stays importable from its current location;
-- no package module imports a private name from another module, or reaches a private
-  attribute of an object other than itself;
-- the daemon sets no service attribute after construction;
-- ruff, with `PLR0913` and `PLR2004` enabled for the package, plus ty and complexipy, pass
-  with no inline suppression;
-- the reported version equals the plugin version.
+**Goal.** The supervision package does exactly what it does today, and:
+- every module is under 1,000 lines;
+- each rule is written once, or, where Python and SQL must both hold it, side by side;
+- adding a request type means adding one row and one function;
+- no module reaches into another module's private names;
+- the daemon changes nothing on the service after building it;
+- the package passes lint, types and complexity with no inline suppression, and a test
+  enforces `PLR0913` (too many arguments) and `PLR2004` (unexplained numbers) on it, apart from
+  the functions piece 1 names.
 
-**Depends on:** release 1, merged and verified live; outcome 1's suites; outcome 3's wire
-snapshot. Two conditional stops in the index govern single steps here: the
-mandate-validation stop (the mandate step, and release 2's hand-over for merge) and the
-daemon-construction stop (the construction move).
+**Why now.** Agent mail will add requests, stored rows and wakes to this package. Today
+that means editing a 7,246-line file, writing every rule twice and touching about ten
+places for each request.
 
-**Owns:** AC-08 and AC-09.
+**Owns:** AC-08 and AC-09. **Design:** section 5 of the
+[accepted design](../../design-plans/2026-12-11-supervision-lifecycle-restructure-and-peer-review.md).
 
-## Files and consumers
+## The code as it is
 
-- **Store.** Create store modules under `plugins/denubis-external-agents/src/denubis_supervision/`:
-  the `SupervisionStore` protocol, `InMemoryStore` and `PostgresStore`, now
-  `service.py:163-1385`. `service` re-exports `InMemoryStore`, `PostgresStore` and
-  `SupervisionStore`.
-- **Service.** Create one module per concern the class already has:
-  - presence and instances;
-  - edges, mandates and approvals;
-  - dispatch, return and review;
-  - event notification and wake;
-  - spawn, bind and retire;
-  - held permissions;
-  - review passes;
-  - inspection;
-  - a request router that owns the RPC table and caller resolution.
+| File | Lines on 2026-12-11 | Lines now | What it holds |
+|---|---|---|---|
+| `service.py` | 4,377 | 7,246 | Two stores, then one class of 191 methods |
+| `adapters/codex.py` | 2,820 | 3,713 | Connection, folder rules, watcher, approvals, launch |
+| `review_pass.py` | 906 | 1,048 | Copying the review tree, checking quotes, running reviewers |
+| `adapters/agy.py` | under 1,000 | 1,043 | Pending-approval records, then the adapter |
 
-  `service.py` keeps `SupervisionService`, composed from them. Each concern owns its lock.
-  The condition variable becomes the event-notification component the others call. Today's
-  shared state is three locks and one condition variable; the design's "four locks" counts
-  the condition variable.
-- **Construction.** This move changes `SupervisionDaemon`'s constructor contract, as
-  design section 5 directs (index, "Daemon construction").
-  - *Today.* `SupervisionDaemon.__init__` (`daemon.py:195-225`) completes the service it
-    is handed:
-    - it assigns `adapters=` onto the service (`:214`), or, when the service has none,
-      builds the default adapters with the service's private event callback and assigns
-      them (`:216-219`);
-    - it calls the service's private `_wire_adapter_callbacks()` (`:221`);
-    - it assigns a permission coordinator when the service has none (`:223`).
+A scan finds 37 private reaches between classes or modules: 17 in `adapters/codex.py` (15 of
+them into its own watcher), 8 in `service.py`, 7 in `delivery.py`, 4 in `daemon.py` and 1 in
+`adapters/agy.py`.
 
-    `daemon.main` relies on this: it hands the daemon a service built without adapters
-    (`:358-359`). So do `tests/test_supervision_daemon.py:343-350`, which asserts that a
-    bare service gains the default adapters and a coordinator, and
-    `tests/test_supervision_step25_27.py:680`, which passes `permission_coordinator=`.
-  - *After.* A public factory in the service's construction module creates the
-    event-notification component first, then the default adapters with it, the permission
-    coordinator, and the service with all of them. `daemon.main` builds its service with
-    the factory.
-  - `SupervisionDaemon(socket_path, service, *, secret_store=, adapters=, permission_coordinator=)`
-    keeps accepting those keywords, because permission-queue's wrapper test passes
-    `secret_store=` and `adapters=`
-    (`/home/brian/people/Brian/permission-queue/tests/test_supervision_daemon_wrapper.py:106-108`).
-    It takes the service as built and assigns nothing onto it. It uses `adapters=` and
-    `permission_coordinator=` only for its own lifecycle, such as stopping adapters at
-    shutdown, and refuses at construction, naming the keyword, a value that is not the one
-    the service already holds. permission-queue passes the same `agy` adapter to both, so
-    its suite stays unmodified.
-  - The plugins tests that hand the daemon a service and rely on it to complete the
-    service change to build it with the factory. `rg -c 'SupervisionDaemon\('` on `main`
-    finds 33 constructions across `tests/test_supervision_daemon.py` (21),
-    `tests/test_supervision_mcp.py` (5), `tests/test_supervision_step23_24.py` (3),
-    `tests/test_supervision_claude_adapter.py` (2), `tests/test_supervision_agy_adapter.py`
-    (1) and `tests/test_supervision_step25_27.py` (1).
-    `tests/test_supervision_daemon.py:343-350` is rewritten to assert the factory's
-    defaults, and a new case asserts the refusal of a mismatched keyword.
-  - These are the move's only test changes beyond imports. They are listed in the
-    worklog with the reason for each.
-- **Codex adapter.** Split `adapters/codex.py` into:
-  - the wire and RPC client: `CodexRpcWire` `:376`, `CodexRpcClient` `:556`;
-  - the socket watcher: `CodexSocketWatcher` `:1105`;
-  - path scoping together with approval execution;
-  - the adapter proper.
+Already done, so no longer work here: both version constants now come from the installed
+package's metadata. One inline suppression remains, at `daemon.py:169`.
 
-  Process ownership already lives in `process_owner.py` (outcome 2).
+## Order
 
-  *Why approval execution moves with path scoping.* `CodexAdapter` (`:1478`) alone is
-  1,311 lines. Its approval methods total about 340 lines:
-  - `_execute_approval`;
-  - `pending_approvals`;
-  - `_approve_via_watcher`;
-  - `_validate_pending_approval`;
-  - `approve`;
-  - `_send_approval_and_capture`;
-  - `_wait_request_resolved`.
+Eight pieces, one worker, in this order. After each one the tests pass and the branch could
+merge by itself.
 
-  Approval handling is an existing concern, and the class would otherwise stay over the
-  ceiling.
+| # | Piece | Starts after | Mail waits for it? |
+|---|---|---|---|
+| 1 | Guard tests and baselines | Outcome 1 of the other plan | Yes, everything rests on it |
+| 2 | The store | 1 | Yes |
+| 3 | Event keys and wakes | 2 | Yes |
+| 4 | Sessions and binding | 3 | Yes |
+| 5 | Requests and caller identity | 4 | Yes |
+| | **Hand over for merge: the refactoring mail needs is done** | | |
+| 6 | The rest of the service, and construction | 5 | No |
+| 7 | Adapters, review file and grant rule | 6 | No |
+| 8 | One client for the hooks | 1 | No |
+| | **Hand over for merge: outcome complete** | | |
 
-  *What stays.* Codex quota parsing stays in the adapter proper (ticket L5d).
-- **Public replacements for private reach between modules.** Each owner exposes a
-  public name or seam for:
-  - `tmux._default_runner`, imported at `adapters/codex.py:31` and compared at
-    `:1598-1614`, including the read of another object's private runner,
-    `self._tmux._run`, at `:1606`;
-  - `adapters/claude.py`'s `_validate_approval_mandate`, imported by `adapters/agy.py:28`;
-  - `review_pass._default_execute_review` and `review_pass._evaluate_review_output`,
-    imported at `service.py:36-37`;
-  - `schema._validate_identifier`, used at `service.py:701`;
-  - the `agy` secret store, read by `getattr(adapter, "_secret_store", None)` at
-    `service.py:1637`;
-  - the service's `_on_adapter_event` and `_wire_adapter_callbacks`, reached from
-    `daemon.py:219` and `:221`, which the construction move removes.
-- **Mandate validation.** Outcome 1's table across the four sites decides this step.
-  - If the four agree, they get one owner, and the other three call it.
-  - If the table shows any disagreement, this step waits for Brian's ruling on which
-    behaviour is the contract (index, "Mandate validation"). The other moves continue.
-    Once he rules, the one owner implements the ruled behaviour, with red-first tests for
-    each site whose verdict changes. Release 2 is not handed over for merge before then.
-- **Lint configuration.** Modify the root `pyproject.toml`. `PLR0913` and `PLR2004` move
-  from the global `ignore` (`:107`) to a negated `per-file-ignores` entry that exempts
-  everything except `plugins/denubis-external-agents/src/**`.
-  - Probe first that ruff 0.16.9 honours the negation: a package file then reports
-    `PLR0913`, and a file elsewhere does not.
-  - If it does not, give `plugins/denubis-external-agents/pyproject.toml` a `[tool.ruff]`
-    section that extends the root configuration without those two ignores. Probe it the
-    same way.
-  - `S603`, `S607` and `S404` stay ignored.
-- **Lint fixes.** Parameter groups become small typed records, and magic numbers become
-  named constants. Every keyword an external consumer passes stays accepted. Remove the
-  inline suppression at `daemon.py:166`.
-- **Version.** `__init__.py:14` and `mcp_server.py:20` stop carrying literals. The version
-  is read from distribution metadata when it is reported, and importing the package does
-  not read it. The hooks and `scripts/supervision_ctl.py` import the package from a source
-  path with no installed distribution.
-- **Tests.**
-  - Create `tests/test_supervision_public_surface.py` before the first move. It imports
-    every name external consumers use from its current location, and asserts the keyword
-    parameters they pass. The names:
-    - `client.default_socket_path`, `client.SupervisionClient` and `client.call_fail_open`;
-    - `daemon.main`, with `claude_state_checker=`;
-    - `daemon.SupervisionDaemon`, with `secret_store=` and `adapters=`;
-    - `daemon.EphemeralSecretStore`;
-    - `adapters.agy_input_guard.is_agy_permission_dialog_visible`, and
-      `foreground_identity` as a patch target;
-    - the `legacy_classifier` members permission-queue uses, including `_main_rollout`;
-    - `service.InMemoryStore` and `service.SupervisionService`, with `adapters=`;
-    - the `agy` adapter classes `AgyAdapter` and `AgyApprovalCoordinator`;
-    - the five console-script targets: `supervision-ctl`, `supervision-daemon`,
-      `supervision-mcp`, `codexw` and `supervision-migrate`;
-    - the four RPC verbs permission-queue calls: `status`, `list_pending_agy_approvals`,
-      `human_answer_agy_approval` and `retire_held_permission`.
-  - Create `tests/test_supervision_module_size.py`, the 1,000-line ceiling over every
-    module in the package.
-  - Create `tests/test_supervision_private_imports.py`. It parses every package module
-    and fails on:
-    - an import of an underscore name from another package module;
-    - an attribute access whose name starts with one underscore, on any object other than
-      a bare `self` or `cls`. Dunder names such as `__file__` are not private;
-    - a `getattr`, `setattr` or `hasattr` call whose name argument is a string literal
-      starting with one underscore.
-  - Create `tests/test_supervision_construction.py`. A `SupervisionService` subclass
-    records every attribute assignment made on it after its own `__init__` returns, with
-    the module of the frame that made it. The test builds a daemon each way the daemon is
-    constructed (bare, with `adapters=`, with `permission_coordinator=`, and through the
-    path `daemon.main` uses) and fails when any recorded assignment came from outside the
-    service's own modules.
-  - Create a version test asserting the reported version equals
-    `plugins/denubis-external-agents/.claude-plugin/plugin.json`'s version.
-  - Update test imports of moved private names, move by move.
-- **First real consumers:**
-  - permission-queue's unmodified suite;
-  - the console scripts;
-  - outcome 5, whose transport changes land in the review-pass module rather than the
-    monolith.
+- **Side by side.** Pieces 2 to 7 all edit `service.py`, so they cannot run together. Piece
+  8 shares no file with 2 to 7, tests and the lists from piece 1 included, and could go to a
+  second worker any time after piece 1. The whole outcome runs beside the rest of the other
+  plan once that plan's outcome 1 has merged. The two share no file except the version files,
+  which only the coordinating session edits.
+- **Why two hand-overs and not eight.** The running daemon loads this package from the main
+  checkout, so each merge needs the stop, merge and start in the index's deployment order,
+  and a restart ends every live supervision link.
+- **What mail waits for.** Piece 5 ends the refactoring that mail needs. It does not settle
+  mail's design. Two questions wait for Brian:
+  - *Who a mailbox belongs to* waits for ticket P2: "Should a session keep its mail address
+    after `/clear`, or get a new one?"
+  - *Mail's tables and first scope* wait for ticket P3: "Should the first version of mail
+    include mailboxes that several sessions read, or only one session writing to another?"
+  - *With neither answer*, a worker could build only the parts that store and address nothing:
+    checking a message's form and size, the text a session is shown, and a mail kind of wake
+    for a session that is running now, tested without a store.
+- **Mail and pieces 6 and 7.** Mail can be built beside them if it lives in modules of its
+  own. Both would touch only the request table from piece 5; whichever lands second rebases
+  that one file.
 
-## Work
+## Rules for every piece
 
-1. **Before any move.** Record the baseline on this branch:
-   - the wire snapshot test passes;
-   - the public-surface test passes;
-   - the coverage of the code each move touches. Where a moved unit has uncovered
-     branches, write the tests first, red against a broken implementation, as the design
-     requires.
-   - **Guard controls on `main`'s code.** Write the private-reach guard and the
-     construction test first, and run them against the unmoved code:
-     - the private-reach guard must report exactly the nine sites listed under the
-       public replacements: `adapters/agy.py:28`, `adapters/codex.py:31`,
-       `service.py:36`, `service.py:37`, `service.py:701`, `daemon.py:219`, `daemon.py:221`,
-       `adapters/codex.py:1606` and `service.py:1637`. Any further site it reports is
-       added to the public replacements before the moves start;
-     - the construction test must record the assignments of `adapters` and
-       `permission_coordinator` from `daemon.py`.
+- **Nothing outside may notice.** These stay exactly as they are:
+  - every request name, argument and reply, and `tests/fixtures/supervision_wire_contract.json`;
+  - stored data, including the text of every event key;
+  - what the permission-queue repository imports: `client` (`SupervisionClient`,
+    `call_fail_open`, `default_socket_path`), `daemon` (`main` with
+    `claude_state_checker=`, `SupervisionDaemon` with `secret_store=` and `adapters=`,
+    `EphemeralSecretStore`), `service` (`InMemoryStore`, `SupervisionService` with
+    `adapters=`), `adapters.agy` (`AgyAdapter`, `AgyApprovalCoordinator`),
+    `adapters.agy_input_guard`, `tmux` (`TmuxController`, `TmuxError`),
+    `process_owner.SHUTDOWN_BUDGET_SECONDS` and `legacy_classifier`;
+  - the console scripts.
+- **Separate parts, not one class in slices.** Each new module holds an object that is given
+  what it needs when it is built. Spreading `SupervisionService` over parent classes that
+  share `self` would pass the size test and change nothing.
+- **A move changes no behaviour.** Where a piece does change behaviour, this file says so,
+  and that change is its own commit that starts with a failing test. The commit hook runs the
+  whole offline suite, so record the failure in the worklog and commit the test with its change.
+- **Tests change only where they import a moved private name.** Any other test change goes
+  in the worklog with its reason.
+- **`legacy_classifier.py` is not touched here.** See "Waiting on Brian" in the other plan.
+- **If a check goes red, revert that move.** The commit is the rollback boundary.
 
-     Record both red outputs.
-2. **One behaviour-preserving move at a time**, under
-   `denubis-plan-and-execute:exec-refactoring-rubric`, in this order:
-   1. the store;
-   2. each service concern;
-   3. construction, once Brian has confirmed;
-   4. the public replacements;
-   5. the Codex split;
-   6. mandate validation, as the table or Brian's ruling decides.
+**Checks for every piece**, with the results recorded in the worklog:
 
-   After each move, run the supervision suite and the wire snapshot and record the result.
-   If either goes red, revert that move; the tests are not weakened.
-3. **Lint.** Probe and enable the two rules. Fix their findings as each file is moved.
-   Remove the suppression.
-4. **Version.** Derive it from metadata. A test imports `denubis_supervision.tmux` from a
-   source path in an interpreter with no installed distribution. It must pass before and
-   after.
-5. **Size guard.** Add it. Show it failing once: pad a module past 1,000 lines, run the
-   guard, record the red output, restore.
+| Check | Command | Passes when |
+|---|---|---|
+| Behaviour | `uv run --frozen --all-packages pytest -q -rs tests/test_supervision_*.py` | pytest exits 0, with no fewer tests than the baseline and no test skipped that the baseline ran |
+| Requests unchanged | `git diff main -- tests/fixtures/supervision_wire_contract.json` | Empty, with the wire-contract test passing |
+| Outside user | permission-queue's unmodified suite against this worktree, as the index sets out | All pass, with the package path under this worktree |
+| Lint | `scripts/lint.sh` naming every touched file | Exit 0, read as the index says |
+| PostgreSQL (pieces 1 to 4) | `DENUBIS_LIVE_TESTS=1 uv run --frozen --all-packages --all-extras pytest -rs tests/test_supervision_store_contract.py tests/test_supervision_schema.py` | Both stores pass, with no skip line |
 
-## Verification
+Run the PostgreSQL check before and after the piece. The default suite skips it, so without
+this step nothing tests the store that production uses. Approval of the plan already covers
+the throwaway schemas it creates.
 
-- **AC-08, wire listing identical.**
-  - Run: `uv run --frozen --all-packages pytest -q tests/test_supervision_wire_contract.py`.
-    Also run `git diff main -- tests/fixtures/supervision_wire_contract.json`.
-  - Positive signal: the test passes and the diff is empty.
-  - Failure signal: the test fails, or the fixture changed.
-- **AC-08, permission-queue unmodified.** Run its suite unmodified against this worktree,
-  as the index sets out.
-  - Positive signal: all pass, and the reported `denubis_supervision.__file__` is under
-    this worktree.
-  - Failure signal: any failure.
-- **AC-08, guards.**
-  - Run: `uv run --frozen --all-packages pytest -q tests/test_supervision_module_size.py tests/test_supervision_private_imports.py tests/test_supervision_construction.py tests/test_supervision_public_surface.py`.
-  - Positive signal: all pass. The worklog holds the recorded red runs from step 1 (the
-    nine private-reach sites and the two daemon assignments) and step 5 (the padded
-    module).
-  - Failure signal: any failure, or a missing red record.
-- **AC-09, lint, types and complexity.**
-  - Run: `scripts/lint.sh $(find plugins/denubis-external-agents/src/denubis_supervision -name '*.py') <touched tests>`,
-    plus `rg -n 'type: ignore|noqa|ty: ignore' plugins/denubis-external-agents/src/denubis_supervision`.
-  - Positive signal: `lint.sh` meets the signals under "Join order and combined checks"
-    in the index, with no finding in the named files; the search prints nothing. Its
-    positive control is the same search on `main`, which finds `daemon.py:166`. One
-    function given a sixth parameter makes ruff report `PLR0913`: recorded red, then
-    restored.
-  - Failure signal: exit 1, a `FAIL` line with zero findings, or any suppression found.
-- **AC-09, version.**
-  - Run the version test, and `uv run --frozen --all-packages supervision-mcp --harness claude`
-    with an `initialize` request on standard input.
-  - Positive signal: both report the version in `plugin.json`.
-  - Failure signal: `0.24.5`, or any other mismatch.
-- **Store contract on PostgreSQL.**
-  - Run: `DENUBIS_LIVE_TESTS=1 uv run --frozen --all-packages --all-extras pytest -rs tests/test_supervision_store_contract.py`.
-  - Positive signal: both stores pass, with no skip line.
-  - Failure signal: a skip line, or a failure.
-- **Live matrix.**
-  - Run outcome 2's live command once, at the end, with harness versions recorded.
-  - Positive signal: every case passes.
-  - Failure signal: any failure or skip line.
+## Piece 1: guard tests and baselines
 
-## Finished-work implication
+**Cost it removes.** Nothing today stops a module growing or a new private reach.
+`service.py` grew by 2,869 lines in eleven days.
 
-None: automated evidence settles it. The unit stop and start and `doctor` are Brian's
-go-ahead steps, in the index's deployment order.
+**Files.** Create `tests/test_supervision_public_surface.py`,
+`tests/test_supervision_module_size.py`, `tests/test_supervision_private_imports.py`,
+`tests/test_supervision_construction.py` and `tests/test_supervision_lint_rules.py`. No package
+file changes.
+
+**Work.**
+1. *Public names.* Import every name listed under "Nothing outside may notice" from where it
+   is now, and check the keyword arguments shown there.
+2. *Size.* Fail on any module over 1,000 lines. The four files above are listed with their
+   present sizes. A listed file may shrink but not grow, and the test fails if a listed file
+   no longer needs its entry.
+3. *Private reach.* Parse every module. Fail on an underscore name imported from another
+   module, an underscore attribute on anything but `self` or `cls`, and an underscore name
+   given as text to `getattr`, `setattr` or `hasattr`. Today's 37 are listed. An entry may
+   move with its code to a new module, but the list may only get shorter.
+4. *Construction.* Record every attribute set on the service from outside it after it is
+   built, for each of the four ways the daemon is built: bare, with `adapters=`, with
+   `permission_coordinator=`, and through `daemon.main`. Today that records `adapters`,
+   `permission_coordinator` and the process owner, so the test starts as a strict expected
+   failure.
+5. *Lint rules.* A test runs ruff with only `PLR0913` and `PLR2004` on the package and
+   compares the result with a list of today's 88 findings (65 and 23), by function. An entry
+   may move with its function, and each piece removes the ones it clears. `pyproject.toml` does
+   not change, so no piece shares it with the other plan. These entries stay, and approving
+   the plan approves them:
+   - *Functions that tests or permission-queue call by argument name*, such as `record_event`,
+     `register_presence`, `create_dispatch`, `record_return` and `client.call_fail_open`. Up to
+     41 of the 65 are called from tests, in hundreds of places. Grouping their arguments would
+     mean rewriting those calls, against the rule above on changing tests. The accepted design
+     (decision 6) expected every finding to be fixed, so this narrows it.
+   - *`legacy_classifier.py`*, two numbers, while its future waits for Brian.
+6. Record the baseline: test count, the PostgreSQL run and branch coverage per module.
+
+**Shows it works.** Each guard is seen to fail once on a deliberate breach, and the breach
+is then removed.
+
+## Piece 2: the store
+
+**Cost it removes.** The two stores restate the same rules in Python and in SQL, 1,790
+lines inside a file about something else. The default test suite reaches only the in-memory
+half.
+
+**Files.** From `service.py:242-2033`, create `store.py` (the interface, and the row helpers
+both stores use), `store_memory.py` and `store_postgres.py`. `service.py` keeps importing
+`InMemoryStore`, `PostgresStore` and `SupervisionStore`, because other code imports them from
+there. `daemon.py` and the tests follow the move.
+
+**Work.**
+1. Move the three classes without editing their bodies.
+2. `PostgresStore` alone is 975 lines. Keep its file under the limit by putting shared row
+   helpers in `store.py`, not by splitting the class.
+3. Remove `pop_undelivered_event_for_supervisor`. It has one definition, on the interface
+   (`service.py:370`), and both stores inherit it. Only tests call it: `_store_contract.py`,
+   `_schema.py` and `_service.py`. Move them to the calls the daemon makes, `pending_wakes`
+   and claiming an event, so the behaviour they check stays checked.
+4. Give `schema._validate_identifier`, which the store uses (`service.py:1064`), a public
+   name.
+
+**Watch for.** See "Not settled" for the parked branch and the first database version. Both
+touch this piece.
+
+## Piece 3: event keys and wakes
+
+**Cost it removes.** What an event means is worked out from the first few letters of its
+key, in more than 20 places across `service.py`, `delivery.py` and one SQL statement.
+Who receives a wake is written once in Python (`_wake_owner`, `service.py:226`) and again in
+SQL (`_PENDING_WAKE_SQL`, `:1043`). A new kind of event, such as mail, must be added to all
+of them, and a missed one loses a wake without an error.
+
+**Files.** Create `event_keys.py` and `events.py`. Modify `service.py`, `delivery.py` and
+both store modules.
+
+**Work.**
+1. First add tests that build one event of each kind and check, on both stores, who is woken
+   and whether a retired link still delivers it.
+2. `event_keys.py` builds every key and answers every question now asked with `startswith`.
+   The Python rule and the SQL text for wake ownership sit together there and use the same
+   list of key kinds. Key text does not change.
+3. `events.py` holds recording an event, the condition variable and change counter, waiting
+   for a change, and deciding whether a wake is still wanted (`service.py:2443-2623`,
+   `:4021-4434`, `:4657-4770`).
+4. `WakeDelivery` is given that object in place of the whole service, which removes the
+   seven private reaches in `delivery.py` and the event ones in `daemon.py`.
+5. Remove `_pop_pending_wake_pointer` (`:4363`). Only two test files call it. Point them at
+   `WakeDelivery.collect`, which it wraps.
+
+## Piece 4: sessions and binding
+
+**Cost it removes.** Registering a session, checking it is alive, and linking a supervisor
+to a worker are mixed with launching and reviewing, and share locks with them. Mail needs
+"who is this session and is it reachable" without the rest.
+
+**Files.** Create `sessions.py` (`service.py:2792-3051`, `:6475-6553`) and `binding.py`
+(`:2720-2791`, `:3052-3216`, `:5036-5130`). Modify `service.py` and tests. Delete
+`tmux.same_window_and_server` and `EphemeralSecretStore.clear_presence`, which production
+never calls, with the test of the first.
+
+**Work.**
+1. Check branch coverage of these lines and add tests for uncovered branches first.
+2. Move sessions, then binding. Each takes its own lock with it. The per-worker binding lock
+   is also held while granting and answering, so binding offers it as a public method.
+
+**Not here.** A session gets a new address when its session id changes, which is open
+question P2 for mail. This piece keeps that behaviour.
+
+## Piece 5: requests and caller identity
+
+**Cost it removes.** One new request needs about ten edits: the handler table
+(`service.py:6558`), three lists of names (`:93`, `:102`, `:117`), the MCP tool map, the MCP
+wait list, the command-line wait list, and the tool and command definitions. Forgetting one
+is how `compact` came to report failure every time. Working out who is calling has six
+routes (`:3979`, `:4817`, `:4822`, `:7071`, `:7092`, `:7117`).
+
+**Files.** Create `requests.py` and `callers.py`. Modify `service.py`, `mcp_server.py`,
+`cli.py` and their tests.
+
+**Work.**
+1. Before moving anything, write a test that lists, for every request: how the caller is
+   found, whether it only reads, which caller fields are passed on, and how long each client
+   waits. It records today's answers. `review_pass` has a row for each mode, because its wait
+   depends on whether the caller asks to wait for the result.
+2. `requests.py` holds one row per request with those facts and its handler. The service,
+   the MCP server and the command line read that table. The accepted design gives the
+   request table one owner; this is that owner.
+3. `callers.py` holds one function for finding the caller. The differences between the six
+   routes, such as "never register a caller for this request", become named settings in the
+   table. The recorded answers must not change.
+4. *Behaviour change, in its own commit, failing test first.* Both clients wait the same
+   time for the same request, using the longer of the two values where they differ today. No
+   other row of the recorded list may change.
+
+   | Request | Command line now | MCP now | Both, after |
+   |---|---|---|---|
+   | `tail_edge` | 25 s | 5 s | 25 s |
+   | `inspect_edge`, `list_workers` | 5 s | 30 s | 30 s |
+   | `record_approval` | 25 s | 30 s | 30 s |
+   | `review_pass`, not waiting for the result | 60 s (`cli.py:471`) | 600 s (`mcp_server.py:488`) | 600 s |
+   | `review_pass`, waiting for the result | Its timeout plus 60 s | The same | Unchanged |
+
+**Shows it works.** Add a throwaway request in a test with one row and one function, and
+call it through the service, MCP and the command line.
+
+## Piece 6: the rest of the service, and construction
+
+**Cost it removes.** What is left is about 3,100 lines in one class, so any change to
+reviewing means reading past approvals and launching. The daemon also finishes building the
+service after creating it, by setting its fields and calling its private methods.
+
+**Files.** Create these, and leave `service.py` as the class that holds them together:
+
+| Module | From `service.py` |
+|---|---|
+| `approvals.py`: finding, answering and recording permission requests, for supervisors and for people | 3217-3637, 4435-4595 |
+| `permission_holds.py`: Claude's held requests and Antigravity's dialog polling | 5322-5780 |
+| `dispatches.py`: work sent, returned and reviewed | 3638-3978 |
+| `workers.py`: start, new session, steer, interrupt, compact, retire | 4771-5035, 5131-5321 |
+| `review_runs.py`: running and finishing reviews | 5781-6474 |
+| `listing.py`: list, inspect, tail and health checks | 2624-2719, 6630-7070 |
+| `session_messages.py`: messages and replies used by the voice bridge | 4596-4656 |
+| `build.py`: builds the event object, adapters, permission coordinator and service, in that order | `daemon.py:182-204`, `:230-244` |
+
+**Work.**
+1. Move one module at a time, adding tests first for any uncovered branch it contains.
+2. *Construction, a deliberate change to how the daemon is built, as the design directs.*
+   `daemon.main` builds through `build.py`. `SupervisionDaemon` still accepts the keywords
+   it accepts now, but sets nothing on the service, and refuses a value that differs from
+   the one the service already holds. permission-queue passes the same adapter to both, so
+   its suite does not change.
+   The process owner is set late today because it depends on the socket path, so `build.py`
+   takes that path. permission-queue builds a service and a daemon itself, without
+   `build.py`, and that must keep working.
+3. Fourteen test files build a `SupervisionDaemon`. Those that rely on it completing a bare
+   service use `build.py` instead.
+4. The construction test from piece 1 now passes. Remove its expected failure in the same
+   commit, because a strict one that passes fails the suite.
+
+**Watch for.** `review_runs.py` and `test_closing_bound_reviewer_pane_stops_review_process_group`
+(`tests/test_supervision_tmux.py:145`). That test fails now and then. Find the cause before
+moving the code. Do not loosen the test.
+
+## Piece 7: adapters, review file and grant rule
+
+**Cost it removes.** The Codex adapter has 15 reaches into its own watcher's locks and
+lists, so neither can change alone. The rule for whether a grant is valid is written five
+times.
+
+**Files.**
+
+| Module | Takes |
+|---|---|
+| `adapters/codex_connection.py` | `CodexRpcWire`, `CodexRpcClient` and the errors (`codex.py:107-121`, `:330-606`) |
+| `adapters/codex_watcher.py` | `CodexSocketWatcher` and what it knows about threads (`:1090-2010`) |
+| `adapters/codex_approvals.py` | Folder and command rules, and the adapter's 14 approval methods, about 540 lines |
+| `adapters/codex_launch.py` | Starting the app server and the worker, about 200 lines |
+| `adapters/codex.py` | The adapter itself, about 930 lines; quota parsing stays (ticket L5d) |
+| `adapters/agy_approvals.py` | The pending-approval records (`agy.py:66-340`); `adapters.agy` keeps importing them |
+| `review_staging.py` | Copying the review tree (`review_pass.py:209-417`) |
+| `grants.py` | The grant rule |
+
+**Work.**
+1. Give the watcher public methods for the questions the adapter asks of it, then split the
+   file. Then replace the other private reaches with public names on their owners.
+2. Delete three functions that only tests call. Their tests change in the same commit:
+
+   | Function | Test | What the test checks instead |
+   |---|---|---|
+   | `should_halt_at_stop` | `tests/test_supervision_review_gate.py:20`, `:78`, `:139` | The two assertions become checks that the link holds the mandate it was bound with. The rest of each test already checks what matters: under `execute` a second dispatch is accepted; under the other three the return is marked `halted` and there is only one dispatch |
+   | `build_roles_ddl`, with its template | `tests/test_supervision_schema.py:131-134` | Nothing more. Lines 106 and 107 check the app and reader roles in the grants, which production uses. `test_migration_command_uses_record_owner` checks the owner role |
+   | `stage_review_tree` | `tests/test_supervision_review_pass.py` | The same results from `stage_review_tree_with_map`, which it wraps |
+
+3. *One grant rule.* `grants.py` answers "is this grant valid, and does it cover this path?"
+   for `_inactive_reason`, `_mandate_covers_path`, `_validate_approval_mandate_fields`
+   (`service.py:2127`, `:2252`, `:2301`), and the checks in `adapters/claude.py:120-170` and
+   `adapters/codex.py:609`. Each caller keeps its own wording and refusal code.
+
+**The grant rule, case by case.** `tests/test_supervision_mandate_characterisation.py` records
+what each place does now. **Approving this plan approves the last column.** Bold marks what
+changes.
+
+| Case | Approving a path (`_mandate_covers_path`) | Creating a grant (`_validate_…_fields`) | Recording an approval (`_inactive_reason`) | Claude and Antigravity | Codex | The one rule |
+|---|---|---|---|---|---|---|
+| Valid, expiry as text | Yes | Yes | Yes | Yes | Yes | Yes |
+| Valid, expiry as a `datetime` | Yes | Yes | Yes | Yes | **No** | Yes |
+| Expired | No | No | No | No | No | No |
+| No expiry | No | No | No, as `invalid_request` | No | No | No |
+| No task statement | No | No | **Yes** | No | No | No |
+| No folder | No | No | **Yes** | **Yes**, if no path is given | No | No |
+| Same model family | No | No | **Yes** | No | No | No |
+| Revoked | No | Not asked: a new grant is never revoked | No | No | No | No |
+| Path outside the folder and temporary directories | No | Not asked | Not asked | No | Checked separately | No, wherever a path is given |
+
+- **What "no" looks like stays as it is in each place.** Approving a path sends the request to
+  Brian. Creating a grant, recording an approval and the adapters answer `mandate_violation`,
+  except that recording an approval with no expiry answers `invalid_request`. The three cases
+  that recording will newly refuse answer `mandate_violation`.
+- **Listings use the rule too.** `_grant_status` calls `_inactive_reason` for the grant state it
+  shows. It keeps its four words: none, live, expired and revoked.
+- **What the records settle.** They settle which grants are refused:
+
+| Case | Decision record |
+|---|---|
+| Supervisor and worker from the same model family | [ADR 0011](../../architecture/decisions/0011-same-family-sessions-use-native-infrastructure.md) |
+| No task statement | [ADR 0013](../../architecture/decisions/0013-a-driving-supervisor-answers-only-what-its-task-narrowly-needs.md): "A mandate without a task statement grants nothing." |
+| No expiry, expired, or no folder | [ADR 0022](../../architecture/decisions/0022-mandate-rails-are-expiry-and-directory-only-and-the-blind-approve-is-soft-retired.md) |
+| A file change outside the folder and the temporary directories | [ADR 0022](../../architecture/decisions/0022-mandate-rails-are-expiry-and-directory-only-and-the-blind-approve-is-soft-retired.md), [temporary files](../../architecture/decisions/2026-12-17-bbs-temporary-files-are-inside-every-grant.md) |
+
+- **What no record settles.** Whether an expiry may be a `datetime` as well as text, and which
+  code a refusal carries. This plan proposes both forms, and each place's present code. The
+  plan once stopped here for a ruling; the index records why that stop was lifted, under
+  "Conditional stops".
+
+A Codex *command* that mentions an outside path still goes to the supervisor's judgement
+([decision](../../architecture/decisions/2026-12-17-bbs-supervisors-judge-commands-that-mention-outside-paths.md)).
+
+No real grant changes. Creating a grant already refuses the bad cases, the database refuses
+to store them, and expiry always leaves the store as text. The disagreements appear only
+when a test puts a bad grant straight into the in-memory store. The bold cells are the failing
+tests for this commit.
+
+## Piece 8: one client for the hooks
+
+**Cost it removes.** Finding the socket, sending a line and reading the reply is written five
+times: `client.py`, `hooks/supervision-claude.py`, `hooks/supervision-codex.py`,
+`scripts/agy_hook.py` and `scripts/agy_approver_intake.py`. A protocol change must be made in
+all of them.
+[ADR 0040](../../architecture/decisions/0040-the-shared-supervision-library-is-an-installable-package-in-this-plugin-and-the-daemon-lives-in-the-private-repository.md)
+item 5 says to write it once, in the package. Three of the four copies already load the
+package from the plugin's own source folder, so ADR 0046's rule about Git-pinned libraries
+does not apply.
+
+**Files.** The four hook files named above, and `client.py`. New tests go in
+`tests/test_supervision_hook_client.py`. No existing test file changes, because pieces 3, 5 and
+6 may edit those at the same time.
+
+**Work.**
+1. Tests first, for each of the four: daemon absent, daemon silent, malformed reply. Each
+   hook exits 0 and prints what it prints now.
+2. Each calls `client.call_fail_open` with its own present waits. The constants
+   `_IO_TIMEOUT` (both hooks) and `IO_TIMEOUT` (`agy_hook.py`) keep their names and values,
+   because `tests/test_supervision_stop_budget.py` reads them and checks them against
+   `STOP_HOOK_TIMEOUTS`.
+3. `agy_approver_intake.py` does not load the package today. If the package cannot be
+   loaded, it must still pass the approver's answer through unchanged. Test that first.
+
+## Finishing
+
+- The size and private-reach lists from piece 1 are empty, the lint-rule list holds only the
+  entries piece 1 says will stay, and the suppression at
+  `daemon.py:169` is gone. `rg -n 'type: ignore|noqa|ty: ignore'` over the package prints
+  nothing; on `main` it prints that line.
+- Outcome 2's live matrix runs once, with the harness versions recorded.
+- Refactor pass over the whole diff under `denubis-plan-and-execute:exec-refactoring-rubric`,
+  then the checker.
+
+**What a person needs to judge:** nothing. Automated evidence settles it.
+
+## Not settled
+
+These wait for Brian. None is assumed above. Mail's two questions are under "Order".
+
+- **Freeze the first database version?** `schema.py:114` builds version 1 from today's lists
+  of allowed values. Adding an event kind silently changes version 1 on new machines, while
+  existing ones need a migration.
+  - *Yes:* piece 2 also stores version 1 as fixed text, with one test that it equals today's
+    output and one that a fresh database matches an upgraded one. Mail waits for it.
+  - *No:* mail's migration must work both on databases that already allow the new kind and
+    on those that do not.
+- **Land or drop the parked branch `cross-window-meta-supervisor`?** It changes the store's
+  binding insert, the binding rules, the listing, and claims database migration 4.
+  - *Land:* it merges before piece 2 starts, after the review and live tests it still owes.
+  - *Drop:* piece 2 starts straight away and migration 4 is free for mail.
+- **Run the PostgreSQL store tests in every commit check?** The accepted design keeps the
+  default suite offline.
+  - *Yes:* piece 1 changes the gate and the commit hook, and the extra step above goes.
+  - *No:* the step stays.
+
+## Left out on purpose
+
+- The two Codex approval routes stay two; they share their checks, and the second is the
+  fallback when nothing is watching.
+- `inspection.py` stays as it is.
+- Review-pass routes are outcome 5's work.
+- `adapters/claude.py:416` falls back to an address from the daemon's own environment. No
+  wrong delivery has been seen. Mail should settle it before using that path.
+- `agy_approver_intake.py:31` has a personal path as its default. Changing it changes how
+  the hook is installed, so it is not a refactor.

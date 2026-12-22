@@ -37,14 +37,17 @@
   - **permission-queue paths** are named as such, and are relative to
     `/home/brian/people/Brian/permission-queue`.
 
-## Current state and order of work (2026-12-17)
+## Current state and order of work (2026-12-22)
 
 This section governs wherever the older text below differs from it.
 
-- **Shipped:** release 1 (outcomes 1–3), with Codex helper approvals, as
-  `denubis-external-agents` 0.26.0, `main` at `b41566db`.
-- **Shipped since:** 0.26.1, the database upgrade fix and temporary files, `main` at
-  `43075750`.
+- **Shipped:** outcomes 1, 2, 3, 7 and 9. `denubis-external-agents` is at 0.29.1. Outcome 7
+  is in the question-zone plugin's 0.4.0; Brian's check with a real phone is not recorded.
+- **Next: the split, before any new feature.** Brian, 2026-12-22: "yes, no, we're going to be
+  doing proper refactoring before we do any proper code, we have horrible lint, we have
+  horrible code smells."
+  (`ccchat:v1:claude:360d1dac-28fc-42b8-9d48-db649f5eaecf:uuid:130b1556-acf8-43c3-aaf1-f0070e7046a1`)
+  Refactoring outside this package has [its own plan](../2026-12-22-refactor-outside-supervision/plan.md).
 - **Rules every outcome below keeps:**
   - One permission request is one wake and one `approve`, with no other supervision
     command ([decision](../../architecture/decisions/2026-12-17-bbs-one-approve-per-permission-request.md)).
@@ -61,22 +64,31 @@ This section governs wherever the older text below differs from it.
 
 | Step | Outcome | Release | Branch | Starts after |
 |---|---|---|---|---|
-| A | [9](outcome-9-one-exchange-critical-supervision.md), one exchange per request and critical supervision | 0.27.0 | `supervision-critical-engagement` | Now |
-| B | [8](outcome-8-approver-ask.md), the approver's reason in the same message | Its own | `supervision-permission-ask` | A shipped, and Brian's review of the approver branch `codex-approver-report` |
-| C | [4](outcome-4-restructure.md), the code split | 2 | `supervision-restructure` | A shipped. If B still waits on Brian's review, C goes first |
-| D | [5](outcome-5-review-transport.md) then [6](outcome-6-external-peer-review-skill.md) | 3 | `external-peer-review` | C shipped |
+| A | [4](outcome-4-restructure.md), the code split | 2 | `supervision-restructure` | Outcome 1 of the other plan has merged |
+| B | [8](outcome-8-approver-ask.md), the approver's reason in the same message | Its own | `supervision-permission-ask` | A shipped, and Brian's ruling on whether a wake may carry the approver's reason |
+| C | [5](outcome-5-review-transport.md) then [6](outcome-6-external-peer-review-skill.md) | 3 | `external-peer-review` | A shipped |
 
-  Outcome 7 is built on `question-zone-phone-repair` and waits for Brian's phone check
-  and merge. It can land between any two steps.
-- **Roles.** Brian, 2026-12-17: "right, well, go... update the implementation plan and go
-  critically supervise codex doing the work please". One Codex worker implements, on
-  `gpt-6.3-astra` at `low` (his ruling of 2026-12-12 for this plan's Codex workers,
-  worklog). The coordinating session supervises, commits and owns this plan. Each
-  outcome still gets its fresh Opus checker.
+  Agent mail has no plan yet. The refactoring it needs ends at outcome 4's first hand-over,
+  after piece 5. Mail itself also waits for two rulings: whether a session keeps its address
+  after `/clear` (ticket P2), and whether the first version has shared mailboxes (ticket P3).
+  Outcome 4, under "Order", says what can be built without them.
+- **Roles.** Codex does the work and a Claude session supervises it critically. Brian,
+  2026-12-17: "right, well, go... update the implementation plan and go critically supervise
+  codex doing the work please"
+  (`ccchat:v1:claude:e81260cb-320a-4fd6-8587-88e19943848f:uuid:8e5806eb-440d-4e35-8562-4eef8de009fe`).
+  - *Implementer:* one Codex worker on the latest Astra at `medium`. Brian, 2026-12-22:
+    "honestly, right now, codex should default 6.3 astra medium."
+    (`ccchat:v1:claude:360d1dac-28fc-42b8-9d48-db649f5eaecf:uuid:14415e8a-a53c-4649-aafa-b0b1a3f02083`;
+    [decision](../../architecture/decisions/2026-12-22-bbs-codex-defaults-to-astra-medium.md)).
+    This is later than his ruling of 2026-12-12 for `low`, which the worklog records.
+  - *Supervisor:* the coordinating Claude session, which also owns this plan.
+  - *Checker:* a fresh Opus, the latest, at `xhigh`.
+  - A worker commits in its own worktree
+    ([decision](../../architecture/decisions/2026-12-22-bbs-agents-commit-in-own-worktrees.md)).
 - **Acceptance of every outcome** goes through the acceptance gate in
   `skills/supervising-codex/SKILL.md`: the coordinator reads the whole diff and answers
   yes to fit for purpose, better code, on the goal, and honest records. No outcome adds
-  to `service.py` or `adapters/codex.py` what can live in a module of its own; step C
+  to `service.py` or `adapters/codex.py` what can live in a module of its own; step A
   splits both.
 - **Where the plan lives.** Plan, `todo.md` and `worklog.md` are tracked, and edited only
   by the coordinator on the current task branch. The main checkout stays clean, because
@@ -178,9 +190,8 @@ Running the install command on this machine is one of the go-ahead steps below.
 - **Daemon construction (outcome 4).** Today `SupervisionDaemon` completes the service it
   is handed: it installs `adapters=`, or default adapters when the service has none, wires
   their callbacks, and sets a permission coordinator when the service has none
-  (`daemon.py:208-223`). `tests/test_supervision_daemon.py:343-350` and
-  `tests/test_supervision_step25_27.py:680` rely on that, and `daemon.main` hands the
-  daemon a service built without adapters (`daemon.py:358-359`). Design section 5 ends
+  (`daemon.py:202-244`). Some tests rely on that, and `daemon.main` hands the daemon a
+  service built without adapters. Design section 5 ends
   it ("Post-hoc attribute assignment and calls to private methods end"), and AC-08 tests
   that the daemon sets no service attribute after construction. The plan reads this as a
   deliberate change to `SupervisionDaemon`'s constructor contract inside an otherwise
@@ -191,22 +202,29 @@ Running the install command on this machine is one of the go-ahead steps below.
 
 Each stops only the step it names. None blocks work before that step.
 
-- **Mandate validation.** It stops outcome 4's mandate step, and the hand-over of
-  release 2 for merge.
-  - The design gives mandate validation one owner "once the suite has shown whether the
-    four agree". Outcome 1 records a characterisation table across the four sites:
-    - `service.py:1487` `_mandate_covers_path`;
-    - `service.py:1542` `_validate_approval_mandate_fields`;
-    - `adapters/claude.py:128` `_validate_approval_mandate`, which `adapters/agy.py:28`
-      imports;
-    - `adapters/codex.py:653` `_validate_approval_mandate`.
-  - Reading suggests they disagree. The Codex site accepts `expires_at` only as a string
-    and takes no target path. The service's coverage check accepts a datetime or a string.
-    Only the creation check refuses a missing `expires_at` with its own message.
-  - If the four agree, outcome 4 gives them one owner with no ruling.
-  - If the table shows any disagreement, Brian rules which behaviour is the contract.
-    Outcome 4's other moves continue meanwhile. Release 2 is not handed over for merge
-    until he has ruled and the one owner he ruled for is in place and checked.
+- **Mandate validation: lifted on 2026-12-22, for Brian to confirm when he approves the
+  refreshed outcome 4.**
+  - *What it said:* if outcome 1's table showed the mandate checks disagreeing, "Brian rules
+    which behaviour is the contract", and release 2 was not handed over for merge until he had.
+    The table does show them disagreeing.
+  - *Why it was lifted:* accepted decision records already settle which grants are refused.
+    - Same model family: refused. ADR 0011 quotes Brian: "I would yes, like that same-model
+      family just use their normal infra, this is for cross-provider."
+    - No task statement: refused. ADR 0013 says "A mandate without a task statement grants
+      nothing."
+    - No expiry, expired, or no folder: refused, from ADR 0022. This rests on the record
+      alone. He was asked about expiry, folder and a decision count together, and his answer
+      addressed only the count.
+    - A file change outside the folder and the temporary directories: refused, from ADR 0022
+      and the decision on temporary files. The folder limit rests on the record in the same
+      way.
+  - *What the records do not settle:* whether an expiry may be a `datetime` as well as text,
+    and which code a refusal carries. Outcome 4, piece 7, has a table of every case with a
+    proposal for these two. Approving outcome 4 approves that table.
+  - *Effect:* no grant that can be stored today is treated differently. Piece 7 links the
+    records and gives the reasoning.
+  - *If he disagrees with any case:* piece 7's grant rule waits for his ruling, and pieces 1
+    to 6 and 8 go on.
 - **Claude's resolved model identifier.** Outcome 5 step 5 makes one live call. If
   Claude's JSON output does not report the resolved model identifier, outcome 5 stops for
   Brian's ruling. No alias is stored in its place.
@@ -273,7 +291,6 @@ Any change to the live schema or its rows stays behind the go-ahead above.
 |---|---|---|
 | `uv run --frozen` in the permission-queue worktree resolves the package through the `brian-ed3d-plugins` link described under Environment | Coordinator, outcome 2 | The import control under Environment. On failure, stop and ask Brian where that worktree may live |
 | `--all-extras` brings `psycopg` into a worktree's environment | Coordinator, each worktree | `python -c 'import psycopg'` under Environment |
-| ruff 0.16.9 honours a negated `per-file-ignores` pattern | Outcome 4 | The probe in outcome 4, with the named alternative |
 | Claude's JSON output reports the resolved model for `--model opus` | Outcome 5 | One live call, step 5; on failure, the stop under Conditional stops |
 | Codex or `agy` can discover and load the unreleased packaged skill for one session | Outcome 6 | Step 5: each harness's own help for a per-session plugin or skill path, then a session whose record shows the harness invoking the skill by name. If a harness cannot be shown to do so before release, its AC-14 evidence is taken after the installed-plugin update (outcome 6) |
 | Every supported Codex install keeps its app-server in the launcher's process group (design) | Outcome 2 | The live AC-01 case on codex-cli 0.174.0 is the only install checked |
@@ -475,7 +492,7 @@ updating the installed plugins.
 | Outcome 2, lifecycle repair | Same role, fresh session; same plugins worktree, plus the permission-queue worktree on `supervision-lifecycle-repair`, cut from permission-queue `main` | Outcome 1 checked | Same as outcome 1 |
 | Outcome 3, diagnostics and unit | Same role, fresh session; same two worktrees | Outcome 2 checked | Same as outcome 1 |
 | Release 1 integration: metadata, combined checks | Coordinating session, in the release 1 worktrees | Outcome 3 checked | Same role as outcome 1, on the metadata diff |
-| Outcome 4, restructure | Same role; the plugins worktree on `supervision-restructure`, cut from `main` | Release 1 merged and verified live | Same as outcome 1 |
+| Outcome 4, restructure | One Codex worker on the latest Astra at `medium`, supervised by the coordinating Claude session; the plugins worktree on `supervision-restructure`, cut from `main`. Piece 8 may go to a second worker in its own worktree on `supervision-hook-client`, cut from the task branch | Outcome 1 of the [other plan](../2026-12-22-refactor-outside-supervision/plan.md) merged | A fresh Opus, the latest, at `xhigh`, at each of the two hand-overs |
 | Release 2 integration: metadata, combined checks | Coordinating session, in the release 2 worktree | Outcome 4 checked | Same role as outcome 1, on the metadata diff |
 | Outcome 5, review transport | Same role; the plugins worktree on `external-peer-review`, cut from `main` | Release 2 merged and verified live | Same as outcome 1 |
 | Outcome 6, external peer review skill | Same role, fresh session; same worktree as outcome 5 | Outcome 5 checked | Same as outcome 1 |
@@ -575,7 +592,8 @@ from outside the worktree. It confirms each removal with `git worktree list` and
 | plugins | Branch `supervision-lifecycle-repair` and its worktree | Release 1's plugins merge |
 | permission-queue | Branch `supervision-lifecycle-repair` and its worktree | Release 1's permission-queue merge |
 | permission-queue | The `brian-ed3d-plugins` link, an untracked symbolic link in the ignored folder that holds that repository's worktrees (see Environment) | Release 1's permission-queue merge, with `rm` and then `ls -la` on that folder |
-| plugins | Branch `supervision-restructure` and its worktree | Release 2's merge |
+| plugins | Branch `supervision-restructure` and its worktree | Release 2's second merge |
+| plugins | Branch `supervision-hook-client` and its worktree, if a second worker built piece 8 | Its join into `supervision-restructure` |
 | plugins | Branch `external-peer-review` and its worktree | Release 3's merge |
 | plugins | Branch `question-zone-phone-repair` and its worktree | Release 4's merge; or, if outcome 7 stops at its phone check, as Brian names at his ruling |
 
@@ -588,7 +606,7 @@ its check. The names avoid the existing `supervision-infrastructure` and
 
 **Creating worktrees.** Each worktree is created through
 `denubis-plan-and-execute:using-git-worktrees`. Setup follows `.ed3d/worktree-setup.md`:
-`uv sync --all-packages`, then one narrow check:
+`uv sync --all-packages --all-extras`, then one narrow check:
 `uv run --frozen --all-packages pytest -q tests/test_supervision_protocol.py`. In the
 release 4 worktree the narrow check is
 `claude plugin test plugins/denubis-hook-question-zone` instead.
