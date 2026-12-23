@@ -122,6 +122,7 @@ Exit codes:
 Usage:
   python3 phase_05_cross_ref_audit.py [--repo-root PATH] [--dump-matches]
 """
+
 from __future__ import annotations
 
 import argparse
@@ -165,9 +166,11 @@ LINK_REF_RE = re.compile(
 # exists, use it") and should not fail the audit when absent. Kept explicit
 # and tiny; new entries require a review of whether the path is truly
 # conditional-by-design or just a broken reference.
-CONDITIONAL_PATHS: frozenset[str] = frozenset({
-    ".ed3d/implementation-plan-guidance.md",  # impl-plan-write finalization hook — optional project-local guidance
-})
+CONDITIONAL_PATHS: frozenset[str] = frozenset(
+    {
+        ".ed3d/implementation-plan-guidance.md",  # impl-plan-write finalization hook — optional project-local guidance
+    }
+)
 
 
 def resolve_xref(plugin: str, name: str, repo_root: Path) -> Path | None:
@@ -259,7 +262,9 @@ def main() -> int:
                 if args.dump_matches:
                     print(f"MATCH [{kind}] {rel}:{line_num} — {message}")
                 else:
-                    print(f"FAIL [{kind}] {rel}:{line_num} — {message}", file=sys.stderr)
+                    print(
+                        f"FAIL [{kind}] {rel}:{line_num} — {message}", file=sys.stderr
+                    )
                     total_failures += 1
 
     if args.dump_matches:

@@ -52,28 +52,34 @@ The module exposes:
    ```python
    from typing import Final
 
-   LIVENESS_REASONS: Final[frozenset[str]] = frozenset({
-       "live_pid_present_boot_current",
-       "liveness_boot_id_mismatch",
-       "liveness_dead_pid_tool_use_no_result",
-       "liveness_dead_pid_ask_question_no_reply",
-       "liveness_dead_pid_agent_dispatch_no_result",
-       "liveness_dead_pid_unknown_tail",
-   })
-   NO_LIVENESS_REASONS: Final[frozenset[str]] = frozenset({
-       "no_liveness_clean_end_turn",
-       "no_liveness_dangling_tool_use",
-       "no_liveness_dangling_ask_question",
-       "no_liveness_dangling_agent_dispatch",
-   })
-   JSONL_ONLY_REASONS: Final[frozenset[str]] = frozenset({
-       "malformed_tail",
-       "empty_file",
-       "missing_jsonl_on_disk",
-       "unknown_tail_kind",
-       "ambiguous_match",
-       "unmatched",
-   })
+   LIVENESS_REASONS: Final[frozenset[str]] = frozenset(
+       {
+           "live_pid_present_boot_current",
+           "liveness_boot_id_mismatch",
+           "liveness_dead_pid_tool_use_no_result",
+           "liveness_dead_pid_ask_question_no_reply",
+           "liveness_dead_pid_agent_dispatch_no_result",
+           "liveness_dead_pid_unknown_tail",
+       }
+   )
+   NO_LIVENESS_REASONS: Final[frozenset[str]] = frozenset(
+       {
+           "no_liveness_clean_end_turn",
+           "no_liveness_dangling_tool_use",
+           "no_liveness_dangling_ask_question",
+           "no_liveness_dangling_agent_dispatch",
+       }
+   )
+   JSONL_ONLY_REASONS: Final[frozenset[str]] = frozenset(
+       {
+           "malformed_tail",
+           "empty_file",
+           "missing_jsonl_on_disk",
+           "unknown_tail_kind",
+           "ambiguous_match",
+           "unmatched",
+       }
+   )
    ```
 
    These three sets MUST be disjoint and MUST exhaustively cover every reason emitted by Phase 2's `RULES` plus Phase 4's `ambiguous_match` override. A separate test (Task 6) asserts this partition.
@@ -86,6 +92,7 @@ The module exposes:
    from dataclasses import dataclass
    from enum import StrEnum
 
+
    class SectionKey(StrEnum):
        CURRENTLY_UNFINISHED = "currently_unfinished"
        IDLE_LIVE_KILLED = "idle_live_killed"
@@ -94,11 +101,12 @@ The module exposes:
        RECENTLY_CONCLUDED = "recently_concluded"
        IRRECOVERABLE = "irrecoverable"
 
+
    @dataclass(frozen=True)
    class Section:
        key: SectionKey
-       header: str            # "## Currently unfinished"
-       empty_message: str     # rendered when section has zero rows
+       header: str  # "## Currently unfinished"
+       empty_message: str  # rendered when section has zero rows
    ```
 
 3. **`SECTIONS: tuple[Section, ...]`** — ordered tuple (this order is the document order). Six entries matching the six SectionKey values.
@@ -237,6 +245,7 @@ Implementation:
 import sqlite3
 from contextlib import closing
 from pathlib import Path
+
 
 def render(db_path: Path) -> str:
     with closing(sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)) as conn:
@@ -397,6 +406,7 @@ def render(
     os.replace(tmp_path, resolved_out)
     # Count rows for the user-visible confirmation
     import sqlite3
+
     with sqlite3.connect(f"file:{resolved_db}?mode=ro", uri=True) as conn:
         (n,) = conn.execute("SELECT COUNT(*) FROM sessions").fetchone()
     typer.echo(f"Rendered {n} sessions to {resolved_out}")
@@ -446,7 +456,9 @@ def triage(
     ctx = _scan.ScanContext(
         db_path=_resolve(db_path, "CRASH_RECOVERY_DB", "~/.claude/crash-recovery.db"),
         run_dir=_resolve(run_dir, "CRASH_RECOVERY_RUN_DIR", "~/.claude/run"),
-        projects_root=_resolve(projects_root, "CRASH_RECOVERY_PROJECTS_ROOT", "~/.claude/projects"),
+        projects_root=_resolve(
+            projects_root, "CRASH_RECOVERY_PROJECTS_ROOT", "~/.claude/projects"
+        ),
         now=int(time.time()),
     )
     _scan.run_scan(ctx)
@@ -507,8 +519,8 @@ class DbFixtureRow:
     classification_reason: str
     state_summary: str
     user_notes: str | None
-    last_scanned: int       # fixed epoch for determinism (e.g., 1700000000 + index*60)
-    first_seen: int         # same fixed scheme
+    last_scanned: int  # fixed epoch for determinism (e.g., 1700000000 + index*60)
+    first_seen: int  # same fixed scheme
     classifier_version: int = 1
     project_path: str = "/decoded/project/path"
     jsonl_path: str = "/jsonl/path.jsonl"

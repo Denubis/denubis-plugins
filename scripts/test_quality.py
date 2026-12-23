@@ -198,13 +198,11 @@ def _is_document_path_expression(
         result = any(_is_markdown_literal(value) for value in expression.values)
     elif isinstance(expression, ast.Call):
         function = expression.func
-        is_path_constructor = (
-            isinstance(function, ast.Name) and function.id == "Path"
-        )
-        is_path_enumerator = (
-            isinstance(function, ast.Attribute)
-            and function.attr in {"glob", "rglob"}
-        )
+        is_path_constructor = isinstance(function, ast.Name) and function.id == "Path"
+        is_path_enumerator = isinstance(function, ast.Attribute) and function.attr in {
+            "glob",
+            "rglob",
+        }
         result = (is_path_constructor or is_path_enumerator) and any(
             _is_document_path_expression(
                 argument,
@@ -230,9 +228,7 @@ def _assigned_names(targets: list[ast.expr]) -> set[str]:
 def _module_document_path_names(module: ast.Module) -> set[str]:
     names: set[str] = set()
     assignments = [
-        node
-        for node in module.body
-        if isinstance(node, (ast.Assign, ast.AnnAssign))
+        node for node in module.body if isinstance(node, (ast.Assign, ast.AnnAssign))
     ]
     changed = True
     while changed:
@@ -315,8 +311,7 @@ def _is_raw_text_expression(
                 temp_path_names=temp_path_names,
             )
         elif (
-            isinstance(function, ast.Attribute)
-            and function.attr in _RAW_STRING_METHODS
+            isinstance(function, ast.Attribute) and function.attr in _RAW_STRING_METHODS
         ):
             result = _is_raw_text_expression(
                 function.value,
@@ -469,9 +464,7 @@ def _uses_content_probe(
     raw_functions: set[str],
 ) -> bool:
     for node in ast.walk(expression):
-        if not isinstance(node, ast.Call) or not isinstance(
-            node.func, ast.Attribute
-        ):
+        if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
             continue
         if node.func.attr in _CONTENT_PROBE_METHODS and _is_raw_text_expression(
             node.func.value,

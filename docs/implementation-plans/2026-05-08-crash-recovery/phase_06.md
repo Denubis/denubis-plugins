@@ -214,8 +214,12 @@ git commit -m "feat(crash-recovery): add note module with set_note, clear_note, 
 @app.command()
 def note(
     uuid: str = typer.Argument(..., help="Session UUID."),
-    text: str = typer.Argument(None, help="Note text. Omit and pass --clear to remove."),
-    clear: bool = typer.Option(False, "--clear", help="Remove the existing note for this UUID."),
+    text: str = typer.Argument(
+        None, help="Note text. Omit and pass --clear to remove."
+    ),
+    clear: bool = typer.Option(
+        False, "--clear", help="Remove the existing note for this UUID."
+    ),
     db_path: Path = typer.Option(None, "--db"),
 ) -> None:
     """Set, overwrite, or clear the user note for a session."""
@@ -223,7 +227,9 @@ def note(
     try:
         if clear:
             if text is not None:
-                raise typer.BadParameter("--clear cannot be combined with a text argument")
+                raise typer.BadParameter(
+                    "--clear cannot be combined with a text argument"
+                )
             _note.clear_note(resolved_db, uuid)
             typer.echo(f"Cleared note for {uuid}")
         else:
@@ -320,10 +326,14 @@ def history(
     if not entries:
         typer.echo(f"No history for {uuid}", err=True)
         raise typer.Exit(code=1)
-    typer.echo(f"{'scan_id':>8} {'ts':>11} {'classification':<16} {'reason':<40} {'cv':>3}")
+    typer.echo(
+        f"{'scan_id':>8} {'ts':>11} {'classification':<16} {'reason':<40} {'cv':>3}"
+    )
     for e in entries:
         reason = e.reason or ""
-        typer.echo(f"{e.scan_id:>8} {e.scan_ts:>11} {e.classification:<16} {reason:<40} {e.classifier_version:>3}")
+        typer.echo(
+            f"{e.scan_id:>8} {e.scan_ts:>11} {e.classification:<16} {reason:<40} {e.classifier_version:>3}"
+        )
 ```
 
 Update `EXPECTED_SUBCOMMANDS` to include `"history"`.
@@ -398,7 +408,9 @@ def survey(db_path: Path) -> PruneSurvey:
         if cv != CLASSIFIER_VERSION:
             # AC7.7: prune does not touch rows whose classification was computed
             # under an older rule table. Count them for the warning.
-            if user_notes is None and (jsonl_path is None or not Path(jsonl_path).exists()):
+            if user_notes is None and (
+                jsonl_path is None or not Path(jsonl_path).exists()
+            ):
                 stale_count += 1
             continue
         # AC7.5: skip rows with a user note.
@@ -473,7 +485,9 @@ git commit -m "feat(crash-recovery): add prune module with four-condition guard 
 ```python
 @app.command()
 def prune(
-    dry_run: bool = typer.Option(False, "--dry-run", help="List candidate rows; do not delete."),
+    dry_run: bool = typer.Option(
+        False, "--dry-run", help="List candidate rows; do not delete."
+    ),
     confirm: bool = typer.Option(False, "--confirm", help="Execute deletion."),
     db_path: Path = typer.Option(None, "--db"),
 ) -> None:
@@ -573,18 +587,21 @@ class LiveEntry:
 def survey_live(run_dir: Path) -> tuple[LiveEntry, ...]:
     """Return liveness records whose PID is alive AND whose boot_id matches current."""
     from crash_recovery.liveness import list_liveness_files, pid_alive, current_boot_id
+
     current_bid = current_boot_id()
     entries: list[LiveEntry] = []
     for live in list_liveness_files(run_dir):
         if not pid_alive(live.pid):
             continue
-        entries.append(LiveEntry(
-            pid=live.pid,
-            cwd=live.cwd,
-            started=live.started,
-            argv=live.argv,
-            boot_id_current=(live.boot_id == current_bid),
-        ))
+        entries.append(
+            LiveEntry(
+                pid=live.pid,
+                cwd=live.cwd,
+                started=live.started,
+                argv=live.argv,
+                boot_id_current=(live.boot_id == current_bid),
+            )
+        )
     return tuple(entries)
 ```
 
@@ -593,17 +610,26 @@ CLI subcommand:
 ```python
 import json
 
+
 @app.command(name="list-live")
 def list_live(
     run_dir: Path = typer.Option(None, "--run-dir"),
-    json_out: bool = typer.Option(False, "--json", help="Emit JSON array instead of plain table."),
+    json_out: bool = typer.Option(
+        False, "--json", help="Emit JSON array instead of plain table."
+    ),
 ) -> None:
     """List currently-running Claude wrappers per liveness data."""
     resolved_run_dir = _resolve(run_dir, "CRASH_RECOVERY_RUN_DIR", "~/.claude/run")
     entries = _list_live.survey_live(resolved_run_dir)
     if json_out:
         payload = [
-            {"pid": e.pid, "cwd": e.cwd, "started": e.started, "argv": e.argv, "boot_id_current": e.boot_id_current}
+            {
+                "pid": e.pid,
+                "cwd": e.cwd,
+                "started": e.started,
+                "argv": e.argv,
+                "boot_id_current": e.boot_id_current,
+            }
             for e in entries
         ]
         typer.echo(json.dumps(payload, indent=2))
@@ -613,7 +639,9 @@ def list_live(
         return
     typer.echo(f"{'pid':>8} {'started':>11} {'boot_ok':>7} {'cwd':<40} argv")
     for e in entries:
-        typer.echo(f"{e.pid:>8} {e.started:>11} {'yes' if e.boot_id_current else 'NO':>7} {e.cwd:<40} {e.argv}")
+        typer.echo(
+            f"{e.pid:>8} {e.started:>11} {'yes' if e.boot_id_current else 'NO':>7} {e.cwd:<40} {e.argv}"
+        )
 ```
 
 Update `EXPECTED_SUBCOMMANDS` to include `"list-live"`.

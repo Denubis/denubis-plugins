@@ -12,6 +12,7 @@ import sys
 from pathlib import Path
 
 import tomlkit
+from tomlkit.exceptions import ParseError
 from tomlkit.items import InlineTable, Table
 
 
@@ -82,15 +83,13 @@ def main(argv: list[str] | None = None) -> int:
     """Update one staged profile, reporting parse and filesystem errors cleanly."""
     arguments = list(sys.argv[1:] if argv is None else argv)
     if len(arguments) != 3:
-        sys.stderr.write(
-            "usage: update_codex_profile.py PROFILE OUTPUT SKILL_LIST\n"
-        )
+        sys.stderr.write("usage: update_codex_profile.py PROFILE OUTPUT SKILL_LIST\n")
         return 2
 
     profile, output, skill_list = map(Path, arguments)
     try:
         update_file(profile, output, skill_list)
-    except (OSError, UnicodeError, ValueError, tomlkit.exceptions.ParseError) as error:
+    except (OSError, UnicodeError, ValueError, ParseError) as error:
         sys.stderr.write(f"could not update Codex profile {profile}: {error}\n")
         return 1
     return 0

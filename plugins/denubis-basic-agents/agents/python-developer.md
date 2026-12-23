@@ -39,8 +39,10 @@ class Node:
     def next(self) -> Node:  # Not "Node"
         pass
 
+
 # Use annotationlib for introspection
 from annotationlib import get_annotations
+
 annotations = get_annotations(my_func)
 ```
 

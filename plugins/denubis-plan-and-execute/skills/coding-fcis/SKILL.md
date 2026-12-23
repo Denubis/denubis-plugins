@@ -25,8 +25,8 @@ other external state. Keep coordination and boundary-specific error handling her
 Typical shape:
 
 ```python
-def decide_order(order: Order, rules: Rules, now: datetime) -> OrderDecision:
-    ...  # deterministic domain decision
+# Deterministic domain decision.
+def decide_order(order: Order, rules: Rules, now: datetime) -> OrderDecision: ...
 
 
 def process_order(order_id: str, repository: OrderRepository, clock: Clock) -> None:

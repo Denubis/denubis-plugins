@@ -17,7 +17,7 @@ Artifact reviewed: `/home/brian/people/Brian/brian-ed3d-plugins/docs/implementat
 - `test-requirements.md` (read in full)
 - `uat-requirements.md` (read in full)
 - `critical-peer-review-2026-04-17.md` (read for prior-finding context; NOT applied as current findings)
-- `../design-plans/2026-04-17-skill-skills-upstream-sync.md` (spot-checked for terminology propagation and line-count claim)
+- `docs/design-plans/2026-04-17-skill-skills-upstream-sync.md` (spot-checked for terminology propagation and line-count claim)
 - `plugins/denubis-plan-and-execute/skills/impl-plan-write/SKILL.md` (spot-checked at lines 675-720, 830-885, 1285 — line references verified)
 - `plugins/denubis-extending-claude/skills/writing-claude-directives/SKILL.md` (spot-checked for pre-restructure state)
 - `plugins/denubis-extending-claude/skills/writing-claude-directives/long-running-state-patterns.md` (verified stale Opus 4.5 anchors at lines 15, 114, 132, 133)
@@ -104,7 +104,7 @@ Decision rule: H_RFS requires zero `−`. It has 6 strong `−`. H_RFPR is the b
 
 **Issue:** `phase_06.md` Task 4 Step 3 verification (line 437) asserts:
 ```python
-assert 'Second defensive layer' in content, 'two-layer framing missing'
+assert "Second defensive layer" in content, "two-layer framing missing"
 ```
 Reading `content` = contents of `impl-plan-write/SKILL.md` after Task 4 Step 2 inserts the Collation audit block. But the Step 2 content block (phase_06.md lines 398-420) does NOT contain the phrase "Second defensive layer" anywhere. The phrase appears only in the commit message (line 458) and in phase_05.md's CHANGELOG entry (line 347) — neither of which writes to `impl-plan-write/SKILL.md`.
 
@@ -121,7 +121,7 @@ Reading `content` = contents of `impl-plan-write/SKILL.md` after Task 4 Step 2 i
 
 **Issue:** The M6 revision (2026-04-18) reframed Task 3's step 6.5 from "authoring-time rejection gate" to "pre-presentation self-audit" and explicitly REMOVED the "Do NOT proceed to step 7" blocking language. `phase_06.md` Task 3 Step 3 (lines 322-331) now asserts:
 ```python
-assert 'Pre-presentation self-audit' in content
+assert "Pre-presentation self-audit" in content
 # No "Do NOT proceed to step 7" assertion
 ```
 But `test-requirements.md` line 357 still reads:
@@ -339,10 +339,14 @@ The plan never instructs the executor to create a feature branch. It doesn't ref
 
 **Issue:** phase_02.md Task 3 Step 3 check:
 ```python
-has_haiku_retirement = any([
-    'retired' in content.lower() and 'Haiku' in content,
-    'not supported' in content.lower() and ('judgement' in content.lower() or 'judgment' in content.lower()) and 'Haiku' in content,
-])
+has_haiku_retirement = any(
+    [
+        "retired" in content.lower() and "Haiku" in content,
+        "not supported" in content.lower()
+        and ("judgement" in content.lower() or "judgment" in content.lower())
+        and "Haiku" in content,
+    ]
+)
 ```
 The file has a `## Haiku 4.5` H2 — so `'Haiku' in content` is always True. If the word "retired" appears ANYWHERE in the file (including unrelated notes like "retired Anthropic engineer"), the check passes. The check is weaker than the L2-revision narrative claims. Same for the second arm — `'not supported' in content.lower()` can match unrelated prose.
 **Severity:** Low — the belt-and-braces check (lines 354-355) on the ABSENCE of "struggles with judgement" is the real guard and is solid.

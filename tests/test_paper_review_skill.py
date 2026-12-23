@@ -6,13 +6,7 @@ import re
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-SKILL_ROOT = (
-    REPO_ROOT
-    / "plugins"
-    / "denubis-academic"
-    / "skills"
-    / "paper-review"
-)
+SKILL_ROOT = REPO_ROOT / "plugins" / "denubis-academic" / "skills" / "paper-review"
 
 REQUIRED_FILES = (
     "SKILL.md",
@@ -59,16 +53,14 @@ def test_reference_material_is_reachable_from_the_skill() -> None:
     linked = set(re.findall(r"\[[^]]+\]\((references/[^)#]+)", skill))
     expected = {name for name in REQUIRED_FILES if name.startswith("references/")}
 
-    assert expected <= linked, f"unreachable paper-review references: {expected - linked}"
+    assert expected <= linked, (
+        f"unreachable paper-review references: {expected - linked}"
+    )
 
 
 def test_evidence_base_retains_source_identifiers() -> None:
-    evidence = (SKILL_ROOT / "references/evidence-base.md").read_text(
-        encoding="utf-8"
-    )
-    observed = set(
-        re.findall(r"10\.\d{4,9}/[-._;()/:A-Za-z0-9]+|\b\d{13}\b", evidence)
-    )
+    evidence = (SKILL_ROOT / "references/evidence-base.md").read_text(encoding="utf-8")
+    observed = set(re.findall(r"10\.\d{4,9}/[-._;()/:A-Za-z0-9]+|\b\d{13}\b", evidence))
     required = {
         "10.1038/s41559-018-0545-z",
         "10.1177/14782715251369964",

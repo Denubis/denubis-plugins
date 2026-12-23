@@ -6,6 +6,7 @@ import pytest
 import tomlkit
 from hypothesis import given, settings
 from hypothesis import strategies as st
+from tomlkit.exceptions import ParseError
 
 _EDITOR = (
     Path(__file__).parents[1]
@@ -50,7 +51,7 @@ trusted_hash = "sha256:test-hook-trust"
     assert parsed["hooks"]["state"]["test"]["trusted_hash"] == (
         "sha256:test-hook-trust"
     )
-    assert '# user comment' in result
+    assert "# user comment" in result
 
 
 def test_rewrite_accepts_inline_skills_table_and_preserves_siblings() -> None:
@@ -105,7 +106,7 @@ def test_rewrite_preserves_arbitrary_root_values(
 
 
 def test_rewrite_rejects_invalid_toml() -> None:
-    with pytest.raises(tomlkit.exceptions.ParseError):
+    with pytest.raises(ParseError):
         profile_editor.rewrite_profile("stale profile\n", [])
 
 

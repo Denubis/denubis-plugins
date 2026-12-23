@@ -4,13 +4,13 @@ from pathlib import Path
 from runpy import run_path
 
 ROOT = Path(__file__).resolve().parents[1]
-find_prose_change_assertions = run_path(
-    str(ROOT / "scripts" / "test_quality.py")
-)["find_prose_change_assertions"]
+find_prose_change_assertions = run_path(str(ROOT / "scripts" / "test_quality.py"))[
+    "find_prose_change_assertions"
+]
 
 
 def test_detector_finds_direct_document_wording_assertion() -> None:
-    source = '''
+    source = """
 from pathlib import Path
 
 SKILL = Path("plugin") / "SKILL.md"
@@ -18,7 +18,7 @@ SKILL = Path("plugin") / "SKILL.md"
 def test_rule_is_present():
     text = SKILL.read_text()
     assert "required wording" in text
-'''
+"""
 
     violations = find_prose_change_assertions(source, filename="test_rule.py")
 
@@ -26,7 +26,7 @@ def test_rule_is_present():
 
 
 def test_detector_follows_whitespace_normalising_helpers() -> None:
-    source = '''
+    source = """
 from pathlib import Path
 
 SKILL = Path("plugin") / "SKILL.md"
@@ -38,7 +38,7 @@ def test_rule_is_absent():
     text = _skill()
     for scar in {"old wording", "another phrase"}:
         assert scar not in text
-'''
+"""
 
     violations = find_prose_change_assertions(source, filename="test_rule.py")
 
@@ -46,12 +46,12 @@ def test_rule_is_absent():
 
 
 def test_detector_finds_inline_path_read() -> None:
-    source = '''
+    source = """
 from pathlib import Path
 
 def test_rule_is_present():
     assert "required" in Path("SKILL.md").read_text()
-'''
+"""
 
     violations = find_prose_change_assertions(source, filename="test_rule.py")
 
@@ -59,7 +59,7 @@ def test_rule_is_present():
 
 
 def test_detector_finds_wording_comparison_nested_in_all() -> None:
-    source = '''
+    source = """
 from pathlib import Path
 
 SKILL = Path("SKILL.md")
@@ -67,7 +67,7 @@ SKILL = Path("SKILL.md")
 def test_rules_are_present():
     text = SKILL.read_text()
     assert all(word in text for word in ("required",))
-'''
+"""
 
     violations = find_prose_change_assertions(source, filename="test_rule.py")
 
@@ -75,7 +75,7 @@ def test_rules_are_present():
 
 
 def test_detector_finds_regex_probe_of_raw_document() -> None:
-    source = '''
+    source = """
 import re
 from pathlib import Path
 
@@ -83,7 +83,7 @@ SKILL = Path("SKILL.md")
 
 def test_rule_is_present():
     assert re.search("required", SKILL.read_text())
-'''
+"""
 
     violations = find_prose_change_assertions(source, filename="test_rule.py")
 
@@ -91,17 +91,17 @@ def test_rule_is_present():
 
 
 def test_detector_allows_assertions_on_program_output() -> None:
-    source = '''
+    source = """
 def test_cli_result():
     output = run_cli()
     assert "ready" in output
-'''
+"""
 
     assert find_prose_change_assertions(source, filename="test_cli.py") == []
 
 
 def test_detector_allows_assertions_on_parsed_structure() -> None:
-    source = '''
+    source = """
 import json
 from pathlib import Path
 
@@ -110,23 +110,23 @@ MANIFEST = Path("candidate.json")
 def test_manifest_state():
     manifest = json.loads(MANIFEST.read_text())
     assert manifest["state"] == "candidate"
-'''
+"""
 
     assert find_prose_change_assertions(source, filename="test_manifest.py") == []
 
 
 def test_detector_allows_assertions_on_tmp_path_markdown_output() -> None:
-    source = '''
+    source = """
 def test_rendered_markdown(tmp_path):
     out = tmp_path / "out"
     assert "rendered line" in (out / "pages" / "001.md").read_text()
-'''
+"""
 
     assert find_prose_change_assertions(source, filename="test_render.py") == []
 
 
 def test_detector_still_flags_repo_markdown_in_tmp_path_test() -> None:
-    source = '''
+    source = """
 from pathlib import Path
 
 SKILL = Path("plugin") / "SKILL.md"
@@ -134,7 +134,7 @@ SKILL = Path("plugin") / "SKILL.md"
 def test_rule_is_present(tmp_path):
     _ = tmp_path / "out"
     assert "required wording" in SKILL.read_text()
-'''
+"""
 
     violations = find_prose_change_assertions(source, filename="test_rule.py")
 

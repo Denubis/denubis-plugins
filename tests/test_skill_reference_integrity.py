@@ -55,6 +55,7 @@ class Skill(NamedTuple):
     def rel(self) -> str:
         return str(self.path.relative_to(REPO_ROOT))
 
+
 def _load_skills() -> list[Skill]:
     return [
         Skill(

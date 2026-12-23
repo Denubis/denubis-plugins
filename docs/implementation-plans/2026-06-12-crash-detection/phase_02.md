@@ -108,9 +108,9 @@ Keep the atomic `mv` and the unchanged cleanup block (exit 0/130 removal).
       except OSError:
           return None
       try:
-          after = data.rsplit(")", 1)[1]      # comm-safe: split on the LAST ')'
-          return int(after.split()[19])        # field 22 = index 19 after the ')'
-      except (IndexError, ValueError):
+          after = data.rsplit(")", 1)[1]  # comm-safe: split on the LAST ')'
+          return int(after.split()[19])  # field 22 = index 19 after the ')'
+      except IndexError, ValueError:
           return None
   ```
 - Add `pid_alive_checked(pid, expected_start_time)`:
@@ -119,7 +119,7 @@ Keep the atomic `mv` and the unchanged cleanup block (exit 0/130 removal).
       if not pid_alive(pid):
           return False
       if expected_start_time is None:
-          return True                          # back-compat: legacy marker, bare kill -0
+          return True  # back-compat: legacy marker, bare kill -0
       actual = _proc_start_time(pid)
       return actual is not None and actual == expected_start_time
   ```

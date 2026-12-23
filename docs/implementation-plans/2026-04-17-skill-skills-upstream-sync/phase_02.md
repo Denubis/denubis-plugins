@@ -438,23 +438,27 @@ This mirrors the dated-header pattern from `model-tier-notes.md` (Task 3 Step 1)
 **Step 3: Verification (inline Python)**
 
 ```python
-content = open('plugins/denubis-extending-claude/skills/writing-claude-directives/long-running-state-patterns.md').read()
+content = open(
+    "plugins/denubis-extending-claude/skills/writing-claude-directives/long-running-state-patterns.md"
+).read()
 
 # Stale anchors must be absent
-assert 'Opus 4.5' not in content, 'Opus 4.5 still present — H6 regression'
-assert 'Sonnet 4.5' not in content, 'Sonnet 4.5 still present — H6 regression'
-assert 'Claude 4.5+' not in content, 'Claude 4.5+ still present — H6 regression'
+assert "Opus 4.5" not in content, "Opus 4.5 still present — H6 regression"
+assert "Sonnet 4.5" not in content, "Sonnet 4.5 still present — H6 regression"
+assert "Claude 4.5+" not in content, "Claude 4.5+ still present — H6 regression"
 
 # Current anchors must be present
-assert 'Opus 4.7' in content, 'Opus 4.7 not added'
-assert 'Sonnet 4.6' in content, 'Sonnet 4.6 not added'
-assert 'Haiku 4.5' in content, 'Haiku 4.5 removed (should stay — current model)'
+assert "Opus 4.7" in content, "Opus 4.7 not added"
+assert "Sonnet 4.6" in content, "Sonnet 4.6 not added"
+assert "Haiku 4.5" in content, "Haiku 4.5 removed (should stay — current model)"
 
 # Dated header + URL present
-assert 'Last verified' in content, 'dated header missing'
-assert 'platform.claude.com/docs/en/about-claude/models/overview' in content, 'source URL missing'
+assert "Last verified" in content, "dated header missing"
+assert "platform.claude.com/docs/en/about-claude/models/overview" in content, (
+    "source URL missing"
+)
 
-print('long-running-state-patterns.md model anchors updated per H6')
+print("long-running-state-patterns.md model anchors updated per H6")
 ```
 
 **Step 4: Commit**

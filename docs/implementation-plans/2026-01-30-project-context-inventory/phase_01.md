@@ -53,6 +53,7 @@ Discovers and extracts project context for Claude Code subagents:
 
 Outputs structured markdown to stdout or specified file.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -118,6 +119,7 @@ Discovers and extracts project context for Claude Code subagents:
 
 Outputs structured markdown to stdout or specified file.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -139,7 +141,7 @@ def get_git_root() -> Path | None:
             check=True,
         )
         return Path(result.stdout.strip())
-    except (subprocess.CalledProcessError, FileNotFoundError):
+    except subprocess.CalledProcessError, FileNotFoundError:
         return None
 
 
@@ -153,7 +155,7 @@ def get_current_commit_sha() -> str | None:
             check=True,
         )
         return result.stdout.strip()
-    except (subprocess.CalledProcessError, FileNotFoundError):
+    except subprocess.CalledProcessError, FileNotFoundError:
         return None
 
 
@@ -168,14 +170,18 @@ def find_markdown_files(root: Path, filename: str) -> list[dict[str, str | list[
         parts = path.parts
         if any(part.startswith(".") and part != "." for part in parts):
             continue
-        if any(part in ("node_modules", "__pycache__", "venv", ".venv") for part in parts):
+        if any(
+            part in ("node_modules", "__pycache__", "venv", ".venv") for part in parts
+        ):
             continue
 
         sections = extract_h2_headers(path)
-        results.append({
-            "path": str(path.relative_to(root)),
-            "sections": sections,
-        })
+        results.append(
+            {
+                "path": str(path.relative_to(root)),
+                "sections": sections,
+            }
+        )
 
     return sorted(results, key=lambda x: x["path"])
 
@@ -188,7 +194,7 @@ def extract_h2_headers(filepath: Path) -> list[str]:
         for line in content.splitlines():
             if line.startswith("## "):
                 headers.append(line[3:].strip())
-    except (OSError, UnicodeDecodeError):
+    except OSError, UnicodeDecodeError:
         pass
     return headers
 
@@ -228,7 +234,8 @@ def main() -> int:
         description="Discover project context for Claude Code subagents"
     )
     parser.add_argument(
-        "-o", "--output",
+        "-o",
+        "--output",
         type=Path,
         help="Output file path (default: stdout)",
     )
@@ -265,17 +272,21 @@ def main() -> int:
         "",
     ]
 
-    output_lines.append(format_markdown_files_section(
-        claude_files,
-        "CLAUDE.md Files",
-        "Project instruction files that Claude Code reads for context.",
-    ))
+    output_lines.append(
+        format_markdown_files_section(
+            claude_files,
+            "CLAUDE.md Files",
+            "Project instruction files that Claude Code reads for context.",
+        )
+    )
 
-    output_lines.append(format_markdown_files_section(
-        agents_files,
-        "AGENTS.md Files",
-        "Subagent configuration and documentation files.",
-    ))
+    output_lines.append(
+        format_markdown_files_section(
+            agents_files,
+            "AGENTS.md Files",
+            "Subagent configuration and documentation files.",
+        )
+    )
 
     output = "\n".join(output_lines)
 
@@ -386,7 +397,7 @@ def extract_command_patterns(filepath: Path) -> list[str]:
             if match not in seen:
                 seen.add(match)
                 patterns.append(match)
-    except (OSError, UnicodeDecodeError):
+    except OSError, UnicodeDecodeError:
         pass
 
     return patterns
@@ -408,16 +419,20 @@ def find_markdown_files(root: Path, filename: str) -> list[dict[str, str | list[
         parts = path.parts
         if any(part.startswith(".") and part != "." for part in parts):
             continue
-        if any(part in ("node_modules", "__pycache__", "venv", ".venv") for part in parts):
+        if any(
+            part in ("node_modules", "__pycache__", "venv", ".venv") for part in parts
+        ):
             continue
 
         sections = extract_h2_headers(path)
         commands = extract_command_patterns(path)
-        results.append({
-            "path": str(path.relative_to(root)),
-            "sections": sections,
-            "commands": commands,
-        })
+        results.append(
+            {
+                "path": str(path.relative_to(root)),
+                "sections": sections,
+                "commands": commands,
+            }
+        )
 
     return sorted(results, key=lambda x: x["path"])
 ```
@@ -549,11 +564,13 @@ def find_mcp_configs(project_root: Path) -> list[dict[str, str | list[str]]]:
                     if isinstance(mcp_servers, dict):
                         servers = list(mcp_servers.keys())
 
-                results.append({
-                    "path": str(config_path),
-                    "servers": servers,
-                })
-            except (OSError, json.JSONDecodeError, UnicodeDecodeError):
+                results.append(
+                    {
+                        "path": str(config_path),
+                        "servers": servers,
+                    }
+                )
+            except OSError, json.JSONDecodeError, UnicodeDecodeError:
                 pass
 
     return results
@@ -657,14 +674,16 @@ def find_installed_plugins() -> list[dict[str, str]]:
             if isinstance(install, dict):
                 # Parse plugin name from key (format: "name@source")
                 name = plugin_key.split("@")[0] if "@" in plugin_key else plugin_key
-                results.append({
-                    "name": name,
-                    "version": install.get("version", "unknown"),
-                    "scope": install.get("scope", "unknown"),
-                })
+                results.append(
+                    {
+                        "name": name,
+                        "version": install.get("version", "unknown"),
+                        "scope": install.get("scope", "unknown"),
+                    }
+                )
 
         return sorted(results, key=lambda x: x["name"])
-    except (OSError, json.JSONDecodeError, UnicodeDecodeError):
+    except OSError, json.JSONDecodeError, UnicodeDecodeError:
         return []
 
 

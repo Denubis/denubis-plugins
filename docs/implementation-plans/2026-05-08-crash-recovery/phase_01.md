@@ -330,7 +330,7 @@ git commit -m "feat(crash-recovery): register denubis-crash-recovery 0.1.0 in ma
        first_seen            INTEGER NOT NULL,
        last_scanned          INTEGER NOT NULL,
        user_notes            TEXT,
-       CHECK (classification IN ({', '.join(f"'{v}'" for v in CLASSIFICATION_VALUES)}))
+       CHECK (classification IN ({", ".join(f"'{v}'" for v in CLASSIFICATION_VALUES)}))
    )
    """
 
@@ -354,7 +354,7 @@ git commit -m "feat(crash-recovery): register denubis-crash-recovery 0.1.0 in ma
        PRIMARY KEY (uuid, scan_id),
        FOREIGN KEY (uuid) REFERENCES sessions(uuid) ON DELETE CASCADE,
        FOREIGN KEY (scan_id) REFERENCES scan_runs(id) ON DELETE RESTRICT,
-       CHECK (classification IN ({', '.join(f"'{v}'" for v in CLASSIFICATION_VALUES)}))
+       CHECK (classification IN ({", ".join(f"'{v}'" for v in CLASSIFICATION_VALUES)}))
    )
    """
 

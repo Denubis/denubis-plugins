@@ -51,13 +51,14 @@ Pure module, no I/O beyond reading the snapshot files it is given a dir for.
 ```python
 @dataclass(frozen=True)
 class Pane:
-    window_title: str          # field 6, verbatim (may start with ✳ or a spinner glyph)
-    cwd: str                   # field 7 with the leading ':' stripped
-    command: str               # field 9 (the shell, not claude)
+    window_title: str  # field 6, verbatim (may start with ✳ or a spinner glyph)
+    cwd: str  # field 7 with the leading ':' stripped
+    command: str  # field 9 (the shell, not claude)
+
 
 @dataclass(frozen=True)
 class Snapshot:
-    ts: int                    # unix epoch parsed from the filename's YYYYMMDDTHHMMSS (local time)
+    ts: int  # unix epoch parsed from the filename's YYYYMMDDTHHMMSS (local time)
     panes: tuple[Pane, ...]
 ```
 

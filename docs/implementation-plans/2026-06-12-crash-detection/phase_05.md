@@ -67,6 +67,7 @@ class ReapableMarker:
     uuid: str
     classification: str
 
+
 def survey_markers(db_path: Path, run_dir: Path) -> tuple[ReapableMarker, ...]:
     """Read-only: dead, start-time-checked markers whose correlated session is
     concluded/hard_crash. MUST NOT mutate the DB or the filesystem."""

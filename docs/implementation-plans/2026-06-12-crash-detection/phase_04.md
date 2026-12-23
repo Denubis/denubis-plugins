@@ -57,8 +57,11 @@
   ```python
   _ADDITIVE_SESSION_COLUMNS = (("pane_title", "TEXT"), ("last_substantive", "TEXT"))
 
+
   def _migrate_additive_columns(conn) -> None:
-      existing = {row[1] for row in conn.execute("PRAGMA table_info(sessions)").fetchall()}
+      existing = {
+          row[1] for row in conn.execute("PRAGMA table_info(sessions)").fetchall()
+      }
       for name, decl in _ADDITIVE_SESSION_COLUMNS:
           if name not in existing:
               conn.execute(f"ALTER TABLE sessions ADD COLUMN {name} {decl}")
@@ -150,7 +153,7 @@ Add `last_substantive_text(path, n=...) -> str | None`: read the last `n` lines 
 - `SectionKey`: rename `IDLE_LIVE_KILLED` → `PROBABLE_CRASH_VICTIMS` (value `"probable_crash_victims"`); make it the FIRST entry in `SECTIONS` with header `## Probable system-crash victims` and an appropriate empty message. `_section_for_row`: `hard_crash → SectionKey.PROBABLE_CRASH_VICTIMS`. (This is a rename+reorder; section count stays 6, the full roster is preserved — all-means-all.)
 - **Update the dependent test + fixtures for the rename** (these reference the old name and WILL break otherwise): in `tests/test_render.py`, the `_EXPECTED_SECTIONS` mapping (every `("hard_crash", ...) : SectionKey.IDLE_LIVE_KILLED` entry → `SectionKey.PROBABLE_CRASH_VICTIMS`) and the section-comment docstrings (~lines 76, 412); and the snapshot fixtures under `tests/fixtures/snapshots/` (`expected_empty.md`, `expected_all_concluded.md`, `expected_mixed.md`) whose `## Idle-live killed` heading and ordering change to `## Probable system-crash victims` at the top. Regenerate the snapshot fixtures to match the new output.
 - SELECT: build the column list defensively. Read `cols = {row[1] for row in conn.execute("PRAGMA table_info(sessions)")}` first; select `pane_title`/`last_substantive` if present else `NULL AS pane_title`/`NULL AS last_substantive`. Also select `jsonl_last_ts`. Add `_COL_*` constants for the new columns. This satisfies AC7.3 (render-only on un-migrated DB does not crash).
-- `_render_entry`: 
+- `_render_entry`:
   - Header (non-irrecoverable): lead with `**{pane_title or last_substantive-snippet or "(session " + uuid_full[:8] + ")"}**` then `` `claudew --resume {uuid_full}` `` (FULL uuid). AC5.2's "row header uses full UUID" is satisfied by the full UUID appearing in the resume-command line (the bold label is the human-meaningful pane-title/snippet, not a truncated hash). The 8-char form may appear ONLY as a last-resort parenthetical when no pane_title/last_substantive exists — never as the primary identifier and never replacing the full UUID in the resume line.
   - Add lines when present: `- Last activity: {utc_iso(jsonl_last_ts)}`, `- Last substantive: {last_substantive}`.
   - Keep `Working dir`, `Classification`, `State`, reduced-confidence, Notes lines. Irrecoverable rows keep the strikethrough no-resume opener but may still show pane_title/last activity.

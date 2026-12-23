@@ -54,12 +54,13 @@ The module exposes:
    from dataclasses import dataclass
    from pathlib import Path
 
+
    @dataclass(frozen=True)
    class ScanContext:
        db_path: Path
-       run_dir: Path           # ~/.claude/run/ (or override)
-       projects_root: Path     # ~/.claude/projects/ (or override)
-       now: int                # unix epoch at scan start; injected for test determinism
+       run_dir: Path  # ~/.claude/run/ (or override)
+       projects_root: Path  # ~/.claude/projects/ (or override)
+       now: int  # unix epoch at scan start; injected for test determinism
    ```
 
 2. **`ScanRunResult`** — frozen dataclass returned from `run_scan`:
@@ -67,8 +68,8 @@ The module exposes:
    ```python
    @dataclass(frozen=True)
    class ScanRunResult:
-       scan_run_id: int        # rowid of the scan_runs row written
-       sessions_scanned: int   # count of sessions touched on filesystem
+       scan_run_id: int  # rowid of the scan_runs row written
+       sessions_scanned: int  # count of sessions touched on filesystem
        sessions_reclassified: int  # count of orphan-sweep rows updated
    ```
 
@@ -78,15 +79,21 @@ The module exposes:
    @dataclass(frozen=True)
    class SessionFact:
        uuid: str
-       project_path: str          # encoded project dir as a string for storage
-       cwd: str                   # real cwd (resolved via Phase 3's _project_dir_for_cwd)
-       jsonl_path: str | None     # absolute path to the JSONL on disk; None if no JSONL ever written
-       jsonl_mtime: int | None    # unix epoch; for cache invalidation
-       tail_summary: "TailSummary"            # from Phase 2's parse_tail
-       liveness: "Liveness | None"            # the correlated Liveness record, if any
-       pid_alive_value: bool | None           # result of pid_alive(liveness.pid); None when liveness is None
-       boot_id_current: bool = False          # True iff liveness.boot_id == current_boot_id(); defaults False when no liveness
-       ambiguity_candidates: tuple[str, ...] = ()  # full candidate list when correlate returned AMBIGUOUS; () otherwise
+       project_path: str  # encoded project dir as a string for storage
+       cwd: str  # real cwd (resolved via Phase 3's _project_dir_for_cwd)
+       jsonl_path: (
+           str | None
+       )  # absolute path to the JSONL on disk; None if no JSONL ever written
+       jsonl_mtime: int | None  # unix epoch; for cache invalidation
+       tail_summary: "TailSummary"  # from Phase 2's parse_tail
+       liveness: "Liveness | None"  # the correlated Liveness record, if any
+       pid_alive_value: (
+           bool | None
+       )  # result of pid_alive(liveness.pid); None when liveness is None
+       boot_id_current: bool = False  # True iff liveness.boot_id == current_boot_id(); defaults False when no liveness
+       ambiguity_candidates: tuple[
+           str, ...
+       ] = ()  # full candidate list when correlate returned AMBIGUOUS; () otherwise
    ```
 
    Walk strategy:
@@ -118,6 +125,7 @@ The module exposes:
    from crash_recovery.liveness import LivenessState, current_boot_id, pid_alive
    from crash_recovery.jsonl import TailSummary, TailKind, parse_tail
    from crash_recovery.correlate import CorrelationKind, correlate
+
 
    def _classify_fact(fact: SessionFact) -> Classification:
        # AC6.3: ambiguous correlation gets a hardcoded BORDERLINE/ambiguous_match.
@@ -171,15 +179,18 @@ The module exposes:
        seen_uuids = {fact.uuid for fact in facts}
        # Collect live PIDs for the scan_runs.live_pids column.
        # Sorted for determinism so identical inputs produce identical DB content.
-       live_pids: list[int] = sorted({
-           fact.liveness.pid
-           for fact in facts
-           if fact.liveness is not None and fact.pid_alive_value is True
-       })
+       live_pids: list[int] = sorted(
+           {
+               fact.liveness.pid
+               for fact in facts
+               if fact.liveness is not None and fact.pid_alive_value is True
+           }
+       )
        with closing(db.open_db(ctx.db_path)) as conn:
-           with conn:                            # context manager = transaction
+           with conn:  # context manager = transaction
                run_id = _write_scan_run(
-                   conn, ctx,
+                   conn,
+                   ctx,
                    sessions_scanned=len(facts),
                    live_pids=live_pids,
                )
@@ -187,7 +198,11 @@ The module exposes:
                    _upsert_session(conn, fact, classification, ctx, run_id)
                    _append_history(conn, fact.uuid, run_id, classification)
                reclassified = _orphan_sweep(conn, ctx, run_id, seen_uuids)
-       return ScanRunResult(scan_run_id=run_id, sessions_scanned=len(facts), sessions_reclassified=reclassified)
+       return ScanRunResult(
+           scan_run_id=run_id,
+           sessions_scanned=len(facts),
+           sessions_reclassified=reclassified,
+       )
    ```
 
    Note: the `with conn:` context manager wraps the entire write block in a single transaction; sqlite3 commits on `__exit__` if no exception, rolls back otherwise. This honours DR1's transactional invariant.
@@ -339,7 +354,12 @@ def _orphan_sweep(conn, ctx, scan_run_id, seen_uuids) -> int:
                 value=ClassificationValue.IRRECOVERABLE,
                 reason="missing_jsonl_on_disk",
             )
-            tail_summary = TailSummary(kind=TailKind.MISSING_FILE, last_ts=None, total_entries=0, state_summary="jsonl missing on disk")
+            tail_summary = TailSummary(
+                kind=TailKind.MISSING_FILE,
+                last_ts=None,
+                total_entries=0,
+                state_summary="jsonl missing on disk",
+            )
         else:
             tail_summary = parse_tail(Path(jsonl_path_str))
             ls = LivenessState(present=False, boot_id_current=False)
@@ -347,8 +367,14 @@ def _orphan_sweep(conn, ctx, scan_run_id, seen_uuids) -> int:
         conn.execute(
             "UPDATE sessions SET classification = ?, classification_reason = ?, "
             "classifier_version = ?, state_summary = ?, last_scanned = ? WHERE uuid = ?",
-            (new_classification.value, new_classification.reason, CLASSIFIER_VERSION,
-             tail_summary.state_summary, ctx.now, uuid),
+            (
+                new_classification.value,
+                new_classification.reason,
+                CLASSIFIER_VERSION,
+                tail_summary.state_summary,
+                ctx.now,
+                uuid,
+            ),
         )
         _append_history(conn, uuid, scan_run_id, new_classification)
         updated += 1
@@ -431,7 +457,9 @@ def scan(
     ctx = _scan.ScanContext(
         db_path=_resolve(db_path, "CRASH_RECOVERY_DB", "~/.claude/crash-recovery.db"),
         run_dir=_resolve(run_dir, "CRASH_RECOVERY_RUN_DIR", "~/.claude/run"),
-        projects_root=_resolve(projects_root, "CRASH_RECOVERY_PROJECTS_ROOT", "~/.claude/projects"),
+        projects_root=_resolve(
+            projects_root, "CRASH_RECOVERY_PROJECTS_ROOT", "~/.claude/projects"
+        ),
         now=int(time.time()),
     )
     try:
@@ -486,11 +514,17 @@ git commit -m "feat(crash-recovery): add scan subcommand with --db/--run-dir/--p
 class FixtureSession:
     uuid: str
     cwd: str
-    tail_kind: TailKind          # what the synthetic JSONL should look like
+    tail_kind: TailKind  # what the synthetic JSONL should look like
     has_liveness: bool
-    pid_alive: bool | None       # if has_liveness, what kill -0 should return; None otherwise
-    boot_id_current: bool        # if has_liveness, whether the recorded boot_id matches current
-    started_offset: int = -3600  # liveness.started = now + offset (seconds; defaults to 1 hour ago)
+    pid_alive: (
+        bool | None
+    )  # if has_liveness, what kill -0 should return; None otherwise
+    boot_id_current: (
+        bool  # if has_liveness, whether the recorded boot_id matches current
+    )
+    started_offset: int = (
+        -3600
+    )  # liveness.started = now + offset (seconds; defaults to 1 hour ago)
 ```
 
 **Required tests:**

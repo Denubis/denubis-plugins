@@ -72,9 +72,7 @@ def _ts(index: int) -> int:
 
 def _markdown_facts(text: str) -> tuple[list[str], set[str]]:
     headings = [
-        line.lstrip("#").strip()
-        for line in text.splitlines()
-        if line.startswith("#")
+        line.lstrip("#").strip() for line in text.splitlines() if line.startswith("#")
     ]
     short_uuids = set(re.findall(r"\b[0-9a-f]{8}\b", text))
     return headings, short_uuids

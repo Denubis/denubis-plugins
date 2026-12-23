@@ -99,8 +99,7 @@ def test_parse_tail_classifies_agent_dispatch_no_result(tmp_path: Path) -> None:
 
 
 def test_parse_tail_handles_attachment_interleave(tmp_path: Path) -> None:
-    """Attachment between tool_use and tool_result must NOT trigger TOOL_USE_NO_RESULT.
-    """
+    """An attachment before the tool_result must NOT trigger TOOL_USE_NO_RESULT."""
     p = tmp_path / "interleave.jsonl"
     make_attachment_interleaved_then_concluded(p)
     summary = parse_tail(p)
@@ -156,8 +155,7 @@ def test_parse_tail_respects_n_window(tmp_path: Path) -> None:
 
 
 def test_parse_tail_extracts_last_ts(tmp_path: Path) -> None:
-    """last_ts is unix epoch seconds parsed from the final filtered entry's timestamp.
-    """
+    """last_ts is the final filtered entry's timestamp, in unix epoch seconds."""
     p = tmp_path / "ts.jsonl"
     make_concluded(p)
     summary = parse_tail(p)

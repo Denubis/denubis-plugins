@@ -43,7 +43,7 @@ CR="uv run --project ${BATS_TEST_DIRNAME}/../plugins/denubis-crash-recovery/scri
 The marketplace.json `open()` call (line 67) is also anchored:
 
 ```python
-m = json.load(open('${BATS_TEST_DIRNAME}/../.claude-plugin/marketplace.json'))
+m = json.load(open("${BATS_TEST_DIRNAME}/../.claude-plugin/marketplace.json"))
 ```
 
 The `open()` call is inside a double-quoted `-c` string, so the shell expands `${BATS_TEST_DIRNAME}` before Python receives the path — correct. Verified: 6/6 pass from /tmp, which was the failure condition the finding identified.

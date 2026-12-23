@@ -61,14 +61,15 @@ The module exposes:
    from dataclasses import dataclass
    from pathlib import Path
 
+
    @dataclass(frozen=True)
    class Liveness:
-       path: Path     # absolute path to the .live file
-       pid: int       # extracted from filename: ~/.claude/run/<pid>.live
-       cwd: str       # the cwd= line value
-       started: int   # the started= line value, parsed as unix epoch (int)
-       argv: str      # the argv= line value (string after the = sign, raw)
-       boot_id: str   # the boot_id= line value (kernel UUID, lowercase)
+       path: Path  # absolute path to the .live file
+       pid: int  # extracted from filename: ~/.claude/run/<pid>.live
+       cwd: str  # the cwd= line value
+       started: int  # the started= line value, parsed as unix epoch (int)
+       argv: str  # the argv= line value (string after the = sign, raw)
+       boot_id: str  # the boot_id= line value (kernel UUID, lowercase)
    ```
 
 2. **`read_liveness(path: Path) -> Liveness`** — parses a key=value file with four required keys. Implementation contract:
@@ -87,6 +88,7 @@ The module exposes:
    ```python
    import os
    import warnings
+
 
    def pid_alive(pid: int) -> bool:
        try:
@@ -119,11 +121,25 @@ The module exposes:
    import shutil
    import subprocess
 
-   _REFUSED_FSTYPES_EXACT = frozenset({
-       "nfs", "nfs4", "cifs", "smb3", "smbfs", "sshfs", "davfs",
-       "glusterfs", "ceph", "beegfs", "lustre", "afs", "fuse",
-   })
+   _REFUSED_FSTYPES_EXACT = frozenset(
+       {
+           "nfs",
+           "nfs4",
+           "cifs",
+           "smb3",
+           "smbfs",
+           "sshfs",
+           "davfs",
+           "glusterfs",
+           "ceph",
+           "beegfs",
+           "lustre",
+           "afs",
+           "fuse",
+       }
+   )
    _REFUSED_FSTYPE_PREFIXES = ("fuse.",)  # fuse.<anything> — fuseiso, fuse.gvfsd, etc.
+
 
    def _detect_fstype(path: Path) -> str | None:
        """Return the filesystem type for `path` (e.g. 'ext4', 'nfs4', 'tmpfs'),
@@ -132,7 +148,9 @@ The module exposes:
        if shutil.which("findmnt"):
            result = subprocess.run(
                ["findmnt", "-no", "FSTYPE", "-T", str(path)],
-               capture_output=True, text=True, check=False,
+               capture_output=True,
+               text=True,
+               check=False,
            )
            if result.returncode == 0:
                return result.stdout.strip() or None
@@ -148,10 +166,13 @@ The module exposes:
            if len(parts) < 3:
                continue
            mount_point, fstype = parts[1], parts[2]
-           if resolved == mount_point or resolved.startswith(mount_point.rstrip("/") + "/"):
+           if resolved == mount_point or resolved.startswith(
+               mount_point.rstrip("/") + "/"
+           ):
                if len(mount_point) > len(best_mount):
                    best_mount, best_fstype = mount_point, fstype
        return best_fstype
+
 
    def assert_local_filesystem(path: Path) -> None:
        fstype = _detect_fstype(path)
@@ -284,8 +305,10 @@ class CorrelationKind(StrEnum):
 @dataclass(frozen=True)
 class CorrelationResult:
     kind: CorrelationKind
-    uuid: Optional[str] = None                       # set for DIRECT_MATCH and MTIME_MATCH
-    candidates: tuple[str, ...] = field(default_factory=tuple)  # full list for AMBIGUOUS
+    uuid: Optional[str] = None  # set for DIRECT_MATCH and MTIME_MATCH
+    candidates: tuple[str, ...] = field(
+        default_factory=tuple
+    )  # full list for AMBIGUOUS
 
 
 def _project_dir_for_cwd(projects_root: Path, cwd: str) -> Optional[Path]:
@@ -306,7 +329,7 @@ def _project_dir_for_cwd(projects_root: Path, cwd: str) -> Optional[Path]:
                 if not first.strip():
                     continue
                 entry = json.loads(first)
-            except (OSError, json.JSONDecodeError):
+            except OSError, json.JSONDecodeError:
                 continue
             entry_cwd = entry.get("cwd")
             if isinstance(entry_cwd, str) and entry_cwd == cwd:
@@ -361,7 +384,10 @@ Add to `correlate.py`:
    import re
    import shlex
 
-   _UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.IGNORECASE)
+   _UUID_RE = re.compile(
+       r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.IGNORECASE
+   )
+
 
    def _extract_resume_uuid(argv: str) -> Optional[str]:
        """Return the UUID following --resume in argv, or None if not present."""
@@ -384,6 +410,7 @@ Add to `correlate.py`:
    ```python
    from crash_recovery.liveness import Liveness
 
+
    def correlate(liveness: Liveness, projects_root: Path) -> CorrelationResult:
        # 1. Argv direct-match.
        resume_uuid = _extract_resume_uuid(liveness.argv)
@@ -391,7 +418,9 @@ Add to `correlate.py`:
        if resume_uuid is not None and project_dir is not None:
            jsonl_path = project_dir / f"{resume_uuid}.jsonl"
            if jsonl_path.exists():
-               return CorrelationResult(kind=CorrelationKind.DIRECT_MATCH, uuid=resume_uuid)
+               return CorrelationResult(
+                   kind=CorrelationKind.DIRECT_MATCH, uuid=resume_uuid
+               )
            # argv claimed a UUID but the JSONL is gone — fall through to mtime
            # so we still report something useful.
 
@@ -416,7 +445,9 @@ Add to `correlate.py`:
            return CorrelationResult(kind=CorrelationKind.NO_MATCH)
        if len(candidates) == 1:
            return CorrelationResult(kind=CorrelationKind.MTIME_MATCH, uuid=candidates[0])
-       return CorrelationResult(kind=CorrelationKind.AMBIGUOUS, candidates=tuple(candidates))
+       return CorrelationResult(
+           kind=CorrelationKind.AMBIGUOUS, candidates=tuple(candidates)
+       )
    ```
 
 3. **`_jsonl_first_entry_ts_meets_threshold(jsonl: Path, threshold: int) -> bool`** — opens the JSONL, reads the first line, parses it as JSON, extracts `timestamp`, converts to unix epoch, returns whether `entry_ts >= threshold - 60` (60-second grace for clock skew). On any parsing error: return False (be conservative — exclude the candidate).

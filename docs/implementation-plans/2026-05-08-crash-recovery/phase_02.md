@@ -60,9 +60,9 @@ The module exposes:
    @dataclass(frozen=True)
    class TailSummary:
        kind: TailKind
-       last_ts: int | None        # unix epoch (seconds) parsed from `timestamp`; None if unknown
-       total_entries: int          # number of JSON-parseable lines observed in the read window
-       state_summary: str          # one-line human-readable description for sessions.state_summary
+       last_ts: int | None  # unix epoch (seconds) parsed from `timestamp`; None if unknown
+       total_entries: int  # number of JSON-parseable lines observed in the read window
+       state_summary: str  # one-line human-readable description for sessions.state_summary
    ```
 
 3. **`parse_tail(path: Path, n: int = 20) -> TailSummary`** — read last `n` lines using `collections.deque(maxlen=n)`, JSON-parse each, then walk the parsed window from the end forwards to determine `TailKind`. Specifics:
@@ -256,8 +256,10 @@ Add to `classify.py`:
    ```python
    @dataclass(frozen=True)
    class LivenessState:
-       present: bool          # is there a liveness file describing this session?
-       boot_id_current: bool  # if present, does the recorded boot_id match the current boot?
+       present: bool  # is there a liveness file describing this session?
+       boot_id_current: (
+           bool  # if present, does the recorded boot_id match the current boot?
+       )
    ```
 
    `pid_alive: bool | None` is passed as a separate argument to `classify()` (None when no liveness file exists, otherwise the result of `kill -0` from Phase 3).
@@ -267,6 +269,7 @@ Add to `classify.py`:
    ```python
    from typing import Optional
    from crash_recovery.jsonl import TailKind
+
 
    @dataclass(frozen=True)
    class Rule:
@@ -319,13 +322,22 @@ Add to `classify.py`:
                "got None. Phase 3 caller must run kill -0 when a liveness file exists."
            )
        for rule in RULES:
-           if rule.trailing_kind is not None and rule.trailing_kind is not tail_summary.kind:
+           if (
+               rule.trailing_kind is not None
+               and rule.trailing_kind is not tail_summary.kind
+           ):
                continue
-           if rule.liveness_present is not None and rule.liveness_present is not liveness_state.present:
+           if (
+               rule.liveness_present is not None
+               and rule.liveness_present is not liveness_state.present
+           ):
                continue
            if rule.pid_alive is not None and rule.pid_alive is not pid_alive:
                continue
-           if rule.boot_id_current is not None and rule.boot_id_current is not liveness_state.boot_id_current:
+           if (
+               rule.boot_id_current is not None
+               and rule.boot_id_current is not liveness_state.boot_id_current
+           ):
                continue
            return Classification(value=rule.classification, reason=rule.reason)
        # No rule matched: deliberate review-queue route. The rule table covers

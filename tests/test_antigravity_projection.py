@@ -47,7 +47,9 @@ def test_all_skill_plugins_project_without_changing_shared_source(
 ) -> None:
     roots = _skill_plugin_roots()
     assert roots
-    source_agent_count = sum(len(list((root / "agents").glob("*.md"))) for root in roots)
+    source_agent_count = sum(
+        len(list((root / "agents").glob("*.md"))) for root in roots
+    )
     changed_models = 0
     preserved_commands = 0
     projected_agents = 0
@@ -89,7 +91,10 @@ def test_all_skill_plugins_project_without_changing_shared_source(
                 assert projected_metadata["model"] == "inherit"
             if "tools" in original_metadata:
                 assert projected_metadata["tools"] == [
-                    "view_file", "grep_search", "find_by_name", "run_command"
+                    "view_file",
+                    "grep_search",
+                    "find_by_name",
+                    "run_command",
                 ]
         assert not (target / "scripts" / "workflow_statusline" / ".venv").exists()
 
@@ -138,8 +143,7 @@ def test_projection_rejects_agent_symlinks_without_writing_source(
     actual_agents = tmp_path / "actual-agents"
     actual_agents.mkdir()
     original = (
-        "---\nname: worker\ndescription: worker\nmodel: opus\n---\n\n"
-        "Keep this body.\n"
+        "---\nname: worker\ndescription: worker\nmodel: opus\n---\n\nKeep this body.\n"
     )
     actual = actual_agents / "worker.md"
     actual.write_text(original, encoding="utf-8")
