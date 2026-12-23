@@ -6,6 +6,9 @@ committed (``--staged``, or files named on the command line, relative to the
 repository root) are printed and make the exit status 1. Other findings are
 counted and warn only, unless ``LINT_STRICT=1`` makes any tool failure exit 1.
 
+``--other`` runs the checks for the other languages instead: the TypeScript plugins'
+own tests, shellcheck and bats. Any failure exits 1, and so does a missing tool.
+
 Run through ``scripts/lint.sh``, which is the documented entry point.
 """
 
@@ -25,8 +28,16 @@ if TYPE_CHECKING:
 _LOCATED = re.compile(r"^(?P<path>[^\s:][^:]*):\d+:")
 # complexipy --plain: "path function complexity".
 _COMPLEXIPY = re.compile(r"^(?P<path>\S+\.py) \S+ \d+$")
+# Failed tests, which these runners name without a path on the same line. bats
+# prints TAP when its output is captured.
+_PLUGIN_TEST = re.compile(r"^\(fail\) ")
+_BATS = re.compile(r"^not ok ")
+_SHELL_SHEBANG = re.compile(rb"^#!.*\b(?:ba|da|k)?sh\b")
 # Inside the Git directory: outside the working tree, and per worktree.
 REPORT = "lint-report.txt"
+OTHER_REPORT = "lint-report-other.txt"
+# What a shell returns for a command it cannot find.
+NOT_FOUND = 127
 
 
 @dataclass(frozen=True)
@@ -49,9 +60,9 @@ class Summary:
     exit_code: int
 
 
-# Every tool runs through the uv-locked dev group, so its version matches uv.lock.
-# ty resolves the workspace members and their dependencies only when they are
-# installed; --all-packages installs them.
+# The Python checks. Each runs through the uv-locked dev group, so its version
+# matches uv.lock. ty resolves the workspace members and their dependencies only
+# when they are installed; --all-packages installs them.
 TOOLS = (
     Tool(
         "ruff check",
@@ -83,13 +94,46 @@ TOOLS = (
 )
 
 
+def _is_shell_script(path: Path) -> bool:
+    if path.suffix == ".sh":
+        return True
+    if path.suffix or not path.is_file():
+        return False
+    with path.open("rb") as script:
+        return _SHELL_SHEBANG.match(script.readline()) is not None
+
+
+def _other_tools(root: Path) -> list[Tool]:
+    """Return the checks for the tracked TypeScript, shell and bats files."""
+    tracked = [name for name in _git(root, "ls-files", "-z").split("\0") if name]
+    plugins = {
+        "/".join(name.split("/")[:2])
+        for name in tracked
+        if name.startswith("plugins/") and name.endswith((".test.ts", ".test.tsx"))
+    }
+    scripts = [name for name in tracked if _is_shell_script(root / name)]
+    suites = [name for name in tracked if name.endswith(".bats")]
+    return [
+        *(
+            Tool(
+                plugin.removeprefix("plugins/"),
+                ("claude", "plugin", "test", plugin),
+                _PLUGIN_TEST,
+            )
+            for plugin in sorted(plugins)
+        ),
+        Tool("shellcheck", ("shellcheck", "--format=gcc", *scripts), _LOCATED),
+        Tool("bats", ("bats", *suites), _BATS),
+    ]
+
+
 def _findings(run: ToolRun) -> list[tuple[str, str]]:
-    """Return (path, line) for each finding line in the tool's output."""
+    """Return (path, line) for each finding line; the path is empty if not given."""
     found = []
     for line in run.output.splitlines():
         match = run.tool.finding.match(line)
         if match:
-            found.append((match["path"], line))
+            found.append((match.groupdict().get("path", ""), line))
     return found
 
 
@@ -97,13 +141,24 @@ def _plural(count: int) -> str:
     return f"{count} finding" if count == 1 else f"{count} findings"
 
 
-def _tool_lines(run: ToolRun, committing: frozenset[str]) -> tuple[list[str], int]:
+def _status(run: ToolRun) -> str:
+    if run.exit_code == 0:
+        return "ok"
+    if run.exit_code == NOT_FOUND:
+        return "FAIL (not found)"
+    return f"FAIL (exit {run.exit_code})"
+
+
+def _tool_lines(
+    run: ToolRun, committing: frozenset[str], width: int
+) -> tuple[list[str], int]:
     """Return the tool's summary line and its findings in committed files."""
     found = _findings(run)
     mine = [line for path, line in found if path in committing]
-    status = "ok" if run.exit_code == 0 else f"FAIL (exit {run.exit_code})"
     detail = f", {len(mine)} in files being committed" if mine else ""
-    header = f"{run.tool.name:<12} {status:<14} {_plural(len(found))}{detail}"
+    header = (
+        f"{run.tool.name:<{width}} {_status(run):<16} {_plural(len(found))}{detail}"
+    )
     return [header, *(f"  {line}" for line in mine)], len(mine)
 
 
@@ -113,8 +168,9 @@ def summarise(
     """Build the terminal summary and exit status from completed tool runs."""
     lines = []
     blocking = 0
+    width = max(len(run.tool.name) for run in runs)
     for run in runs:
-        tool_lines, mine = _tool_lines(run, committing)
+        tool_lines, mine = _tool_lines(run, committing, width)
         lines.extend(tool_lines)
         blocking += mine
     failed = [run.tool.name for run in runs if run.exit_code != 0]
@@ -123,7 +179,7 @@ def summarise(
         lines.append(f"blocked: {_plural(blocking)} in files being committed")
         return Summary(lines, 1)
     if failed and strict:
-        lines.append(f"failed (LINT_STRICT=1): {', '.join(failed)}")
+        lines.append(f"failed: {', '.join(failed)}")
         return Summary(lines, 1)
     if failed:
         lines.append("warn-only (LINT_STRICT=1 to fail)")
@@ -142,14 +198,17 @@ def _staged_files(root: Path) -> set[str]:
 
 
 def _run(tool: Tool, root: Path) -> ToolRun:
-    done = subprocess.run(
-        tool.command,
-        cwd=root,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        check=False,
-    )
+    try:
+        done = subprocess.run(
+            tool.command,
+            cwd=root,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            check=False,
+        )
+    except FileNotFoundError as error:
+        return ToolRun(tool, NOT_FOUND, f"{error}\n")
     return ToolRun(tool, done.returncode, done.stdout)
 
 
@@ -168,21 +227,30 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--staged", action="store_true", help="treat the staged files as committed"
     )
     parser.add_argument(
+        "--other",
+        action="store_true",
+        help="run the TypeScript, shell and bats checks instead",
+    )
+    parser.add_argument(
         "files", nargs="*", help="files to treat as committed (repository-relative)"
     )
     args = parser.parse_args(argv)
+    if args.other and (args.staged or args.files):
+        parser.error("--other checks every tracked file; it takes no files")
     root = Path(__file__).resolve().parent.parent
     committing = set(args.files)
     if args.staged:
         committing |= _staged_files(root)
-    runs = [_run(tool, root) for tool in TOOLS]
-    git_path = _git(root, "rev-parse", "--path-format=absolute", "--git-path", REPORT)
+    tools = _other_tools(root) if args.other else TOOLS
+    runs = [_run(tool, root) for tool in tools]
+    name = OTHER_REPORT if args.other else REPORT
+    git_path = _git(root, "rev-parse", "--path-format=absolute", "--git-path", name)
     report = Path(git_path.strip())
     _write_report(report, runs)
     summary = summarise(
         runs,
         frozenset(committing),
-        strict=os.environ.get("LINT_STRICT", "0") == "1",
+        strict=args.other or os.environ.get("LINT_STRICT", "0") == "1",
         report=report,
     )
     print("\n".join(summary.lines))

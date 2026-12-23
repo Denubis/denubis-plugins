@@ -2,6 +2,7 @@
 # Run every lint, format, type and complexity check over the tree and report.
 #
 # Usage: scripts/lint.sh [--staged] [FILE...]
+#        scripts/lint.sh --other
 #
 # scripts/lint_report.py runs ruff check, ruff format --check, ty, complexipy
 # and vulture over the whole tree, writes each tool's full output to
@@ -16,7 +17,13 @@
 # be warn only before we have a massive refactor"): it is counted and the
 # script exits 0. Set LINT_STRICT=1 to exit non-zero when any tool fails.
 #
-# Every tool runs through the uv-locked dev group so the versions here can
+# --other runs the checks for the other languages instead, over the tracked files:
+# `claude plugin test` on each plugin with TypeScript tests, shellcheck on the
+# shell scripts, and every bats suite. It uses the tools installed on this
+# machine, writes lint-report-other.txt, and exits 1 on any failure; a missing
+# tool is a failure. No commit hook runs it.
+#
+# Every Python tool runs through the uv-locked dev group so the versions here can
 # never disagree with uv.lock. Nothing here autofixes: `ruff format` only
 # checks, so the py314 formatter never rewrites a py311 script by surprise
 # (the per-file-target-version table in pyproject.toml is the real guard).

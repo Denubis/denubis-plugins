@@ -193,4 +193,4 @@ if [[ "$EXIT_CODE" -eq 0 ]]; then
     fi
 fi
 
-exit $EXIT_CODE
+exit "$EXIT_CODE"

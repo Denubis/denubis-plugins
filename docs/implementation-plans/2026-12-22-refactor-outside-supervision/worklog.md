@@ -72,3 +72,52 @@ Plan: [plan.md](plan.md).
   one library stopped the whole `--find`; repaired, with a test for each command. One sentence in
   `troubleshooting.md` was too broad; corrected. Three constants removed from `copy_item.py` stay
   removed, because nothing in this repository imports them.
+
+## 2026-12-23: outcome 2 merged
+
+- Merged to local `main` as `6004d74f` to `f2ba1fc6`. Brian: "yes"
+  (`ccchat:v1:claude:360d1dac-28fc-42b8-9d48-db649f5eaecf:uuid:9c431a40-c77c-4e21-a871-8540f0e19cbe`).
+  `cc-search-chats` does not resolve this message or outcome 3's, because each was sent while
+  the session was busy and is stored as a queued message. The raw record is line 15921 of
+  `/home/brian/.claude/projects/-home-brian-people-Brian-brian-ed3d-plugins/360d1dac-28fc-42b8-9d48-db649f5eaecf.jsonl`.
+
+## 2026-12-23: outcome 4 implemented
+
+- `LINT_STRICT=1 scripts/lint.sh`, at `f2ba1fc6` and after:
+
+  | Tool | Before | After |
+  |---|---|---|
+  | ruff check | 25 | 22 |
+  | ruff format | 35 | 3 |
+  | ty | 77 | 67 |
+  | complexipy | 29 | 29 |
+  | vulture | 7 | 7 |
+
+  Every finding left is in a file or group that the plan names under "Waiting on Brian" or
+  "Left out on purpose".
+- Full suite: 4,612 passed and 354 skipped; 4,601 and 354 before. The 11 more are the tests of
+  `--other`, and the same tests are skipped.
+- `tests/script_loader.py` replaces the loader in 32 of the 40 test files. Eight keep theirs:
+  - the six that the plan leaves out, because their findings wait for a ruling;
+  - `test_codex_supervisor_python_floor.py`, whose loader runs in another Python interpreter;
+  - `test_usage_profile.py`, whose loader takes the module out of `sys.modules` again.
+- `scripts/lint.sh --other` exits 0 in just under two minutes: 209 tests in the five TypeScript
+  plugins, 21 shell scripts, and 225 bats cases, none skipped.
+- Planted faults, all removed. The run exited 1 and named each one:
+
+  | Language | Fault | Report |
+  |---|---|---|
+  | TypeScript | `expect(1).toBe(2)` in `agent-worktrees.test.ts` | `(fail) an agent is refused a worktree…` |
+  | Shell | `echo $PLANTED` in `tmux-send-guard` | `tmux-send-guard:116:6: … [SC2086]` |
+  | bats | A test that runs `false`, in `test_agy_wrapper.bats` | `not ok 11 planted` |
+
+  Tests take each tool away in turn: the report says `FAIL (not found)` and the run exits 1.
+- No file was left out because another open branch had changed it.
+- One citation in an old review under `docs/implementation-plans/` named the design plan by a path
+  that does not resolve. The commit check refuses it, so it is corrected.
+- Found and left, because the plan runs `shellcheck` on shell scripts and not on `.bats` files:
+  three bats assertions can never fail, because bats ignores a failed `! command` that is not a
+  test's last line (SC2314). They are `test_update_live_marker.bats:45` and `:114`, and
+  `test_crash_recovery_smoke.bats:45`. Made able to fail in a trial, two hold. The one at line 45
+  of `test_update_live_marker.bats` fails: it expects the old session id nowhere in the marker,
+  but the test's own `argv=` line holds it and the hook rightly keeps that line.

@@ -3,8 +3,7 @@
 Plan: [plan.md](plan.md). Finished items move to [worklog.md](worklog.md). Only the
 coordinating session edits these two files.
 
-- [ ] Outcome 2, bibliography: merge.
-- [ ] Outcome 4, lint report: implement, check, merge. Starts after 2 and 3 have merged.
+- [ ] Outcome 4, lint report: merge.
 - [ ] Remove each worktree and branch after its merge, as Brian names.
 
 ## Waiting on Brian

@@ -6,7 +6,9 @@ with ``--failed --plain``, vulture 2.16).
 """
 
 import os
+import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -194,3 +196,131 @@ def test_staged_files_are_added_modified_and_renamed_paths(tmp_path):
         "added.py",
         "new name.py",
     }
+
+
+# The other languages: `--other` runs the real script in a scratch repository, with
+# stand-ins on PATH that fail, in each tool's own output, on a file holding FAULT.
+PLUGIN_TEST = """\
+#!/bin/sh
+[ "$1 $2" = "plugin test" ] || exit 64
+grep -qr FAULT "$3/tests" || { echo "(pass) it works [1.00ms]"; exit 0; }
+echo "(fail) it works [1.00ms]"
+exit 1
+"""
+SHELLCHECK = """\
+#!/bin/sh
+shift
+grep -q FAULT "$@" || exit 0
+echo "$(grep -l FAULT "$@"):2:6: note: Double quote to prevent globbing. [SC2086]"
+exit 1
+"""
+BATS = """\
+#!/bin/sh
+echo 1..1
+grep -q FAULT "$@" || { echo "ok 1 it works"; exit 0; }
+echo "not ok 1 it works"
+echo "# (in test file $1, line 2)"
+exit 1
+"""
+STAND_INS = {"claude": PLUGIN_TEST, "shellcheck": SHELLCHECK, "bats": BATS}
+PLUGIN = "denubis-hook-example"
+OTHER_FILES = {
+    f"plugins/{PLUGIN}/tests/one.test.ts": "test\n",
+    f"plugins/{PLUGIN}/tests/two.test.tsx": "test\n",
+    "plugins/untested/hooks/register.ts": "code\n",
+    "bin/with-suffix.sh": "echo\n",
+    "bin/with-shebang": "#!/usr/bin/env bash\necho\n",
+    "bin/python-script": "#!/usr/bin/env python3\nprint()\n",
+    "docs/evidence.sh.txt": "#!/usr/bin/env bash\necho\n",
+    "tests/example.bats": "test\n",
+}
+
+
+@pytest.fixture
+def other_repo(tmp_path: Path) -> Path:
+    root = tmp_path / "repo"
+    for name, text in OTHER_FILES.items():
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+    (root / "scripts").mkdir()
+    shutil.copy(SCRIPT, root / "scripts")
+    subprocess.run(["git", "init", "-q", str(root)], check=True)
+    subprocess.run(["git", "-C", str(root), "add", "."], check=True)
+    return root
+
+
+def _run_other(root: Path, *args: str, missing: str = "") -> tuple[int, dict[str, str]]:
+    """Run `--other`; return its exit status and the summary line of each check."""
+    tools = root.parent / "bin"
+    tools.mkdir(exist_ok=True)
+    for name, text in STAND_INS.items():
+        if name != missing:
+            (tools / name).write_text(text)
+            (tools / name).chmod(0o755)
+    for name in ("git", "grep"):
+        found = shutil.which(name)
+        assert found is not None
+        (tools / name).symlink_to(found)
+    done = subprocess.run(
+        [sys.executable, str(root / "scripts" / SCRIPT.name), "--other", *args],
+        env=os.environ | {"PATH": str(tools)},
+        capture_output=True,
+        text=True,
+    )
+    lines = {line.split()[0]: line for line in done.stdout.splitlines() if line}
+    return done.returncode, lines
+
+
+def test_other_languages_pass_when_every_check_passes(other_repo):
+    code, lines = _run_other(other_repo)
+
+    assert code == 0
+    assert {name for name, line in lines.items() if " ok " in line} == {
+        PLUGIN,
+        "shellcheck",
+        "bats",
+    }
+
+
+@pytest.mark.parametrize(
+    ("faulty", "check"),
+    [
+        (f"plugins/{PLUGIN}/tests/two.test.tsx", PLUGIN),
+        ("bin/with-suffix.sh", "shellcheck"),
+        ("bin/with-shebang", "shellcheck"),
+        ("tests/example.bats", "bats"),
+    ],
+)
+def test_a_fault_in_another_language_fails_its_own_check(other_repo, faulty, check):
+    with (other_repo / faulty).open("a") as file:
+        file.write("FAULT\n")
+
+    code, lines = _run_other(other_repo)
+
+    assert code == 1
+    assert {name for name, line in lines.items() if "FAIL" in line} == {check}
+    assert "1 finding" in lines[check]
+
+
+@pytest.mark.parametrize("name", ["bin/python-script", "docs/evidence.sh.txt"])
+def test_shellcheck_is_given_only_shell_scripts(other_repo, name):
+    with (other_repo / name).open("a") as file:
+        file.write("FAULT\n")
+
+    assert _run_other(other_repo)[0] == 0
+
+
+@pytest.mark.parametrize(
+    ("missing", "check"),
+    [("claude", PLUGIN), ("shellcheck", "shellcheck"), ("bats", "bats")],
+)
+def test_a_missing_tool_is_a_failure(other_repo, missing, check):
+    code, lines = _run_other(other_repo, missing=missing)
+
+    assert code == 1
+    assert "FAIL (not found)" in lines[check]
+
+
+def test_other_languages_refuse_the_commit_hooks_arguments(other_repo):
+    assert _run_other(other_repo, "--staged")[0] == 2
