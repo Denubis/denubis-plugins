@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import threading
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from time import monotonic
@@ -13,6 +14,8 @@ from typing import TYPE_CHECKING, Any
 from denubis_supervision.wake import MAX_STOP_BLOCK_BYTES
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from denubis_supervision.service import SupervisionService
 
 _LOG = logging.getLogger(__name__)
@@ -20,6 +23,11 @@ _LOG = logging.getLogger(__name__)
 # Standalone hooks (Claude, Codex, Antigravity). The contract test loads all three.
 STOP_HOOK_TIMEOUTS = (0.45, 0.45, 0.4)
 _STOP_RESERVE = min(STOP_HOOK_TIMEOUTS) / 4
+# A hook can give up while its request waits in the socket's queue, which no
+# deadline measures, so ask whether it has gone just before claiming its wakes.
+caller_gone: ContextVar[Callable[[], bool]] = ContextVar(
+    "caller_gone", default=lambda: False
+)
 
 
 def stop_deadline() -> float:
@@ -364,7 +372,7 @@ class WakeDelivery:
         try:
             self._ack(owner, receiver)
             messages = self._stop_messages(owner, deadline)
-            if not messages or monotonic() >= deadline:
+            if not messages or monotonic() >= deadline or caller_gone.get()():
                 return None
             claimed = self.store.claim_stop_batch(
                 owner, list(messages), datetime.now(UTC).isoformat(), deadline=deadline

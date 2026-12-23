@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import socket
 import subprocess
 import sys
 import threading
@@ -15,15 +16,16 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 import pytest
 from denubis_supervision.adapters.claude import HeldPermissionCoordinator
 from denubis_supervision.client import SupervisionClient
-from denubis_supervision.daemon import SupervisionDaemon
+from denubis_supervision.daemon import SupervisionDaemon, _UnixNDJSONServer
+from denubis_supervision.protocol import Request, encode_message
 from denubis_supervision.service import SupervisionService
 from supervision_fake_tmux import FakeTmux
 from test_supervision_store_contract import store
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Callable, Iterator
 
-    from denubis_supervision.protocol import Request, Response
+    from denubis_supervision.protocol import Response
     from denubis_supervision.service import SupervisionStore
 
 __all__ = ["store"]
@@ -148,8 +150,7 @@ def test_a_hundred_large_tool_calls_add_no_row(
             tool_response="x" * 100_000,
         )
 
-    # The service's socket holds a few waiting calls, and the hook drops any more.
-    with ThreadPoolExecutor(4) as pool:
+    with ThreadPoolExecutor(8) as pool:
         list(pool.map(call, range(100)))
     # The hook reports no failure, and may leave before the service has answered.
     deadline = time.monotonic() + 5
@@ -329,3 +330,84 @@ def test_a_cursor_from_an_unsupervised_stop_finds_the_next_one(hub: Hub) -> None
     second = _tell(hub, "error", "codex:second")
     found = _wait(hub, after_event_id=first["event_id"])["event"]
     assert (found["event_id"], found["kind"]) == (second["event_id"], "error")
+
+
+def _until(done: Callable[[], bool]) -> bool:
+    deadline = time.monotonic() + 5
+    while not done() and time.monotonic() < deadline:
+        time.sleep(0.01)
+    return done()
+
+
+@pytest.fixture
+def busy(hub: Hub, monkeypatch: pytest.MonkeyPatch) -> Iterator[threading.Event]:
+    """Keep the service from accepting connections until the event is set."""
+    release, held = threading.Event(), threading.Event()
+    accept = _UnixNDJSONServer.process_request
+
+    def wait_then_accept(server: _UnixNDJSONServer, *connection: Any) -> None:
+        held.set()
+        release.wait(10)
+        accept(server, *connection)
+
+    monkeypatch.setattr(_UnixNDJSONServer, "process_request", wait_then_accept)
+    with socket.socket(socket.AF_UNIX) as first:
+        first.connect(str(hub.client.socket_path))
+        assert held.wait(5)
+        yield release
+        release.set()
+
+
+def test_a_stop_sent_in_a_burst_is_not_lost(hub: Hub, busy: threading.Event) -> None:
+    hub.bind()
+    burst = [socket.socket(socket.AF_UNIX) for _ in range(64)]
+    try:
+        for connection in burst:
+            connection.settimeout(0.35)
+            connection.connect_ex(str(hub.client.socket_path))
+        hub.hook("Stop")
+    finally:
+        for connection in burst:
+            connection.close()
+    busy.set()
+    assert _until(lambda: [row["kind"] for row in hub.rows()] == ["stop"])
+
+
+@pytest.mark.parametrize("leaves", ["in the queue", "while its wakes are prepared"])
+def test_a_stop_whose_hook_has_gone_leaves_the_wake_for_the_next(
+    hub: Hub, busy: threading.Event, monkeypatch: pytest.MonkeyPatch, leaves: str
+) -> None:
+    edge = hub.bind()
+    worker_stop = hub.service.record_event(
+        producer_key="claude:worker-stop", kind="stop", presence_id=hub.worker
+    )
+    supervisor_stop = {"kind": "stop", "vendor_session_id": "lead"}
+    late = Request("record_event", supervisor_stop | {"producer_key": "codex:late"})
+    handle, handled = hub.service.handle_request_with_context, threading.Event()
+    prepare = hub.service.store.pending_wakes
+
+    def handle_late(request: Request) -> tuple[Response, str | None]:
+        try:
+            return handle(request)
+        finally:
+            handled.set()
+
+    def leave_then_prepare(owner: str) -> list[dict[str, Any]]:
+        gone.close()
+        return prepare(owner)
+
+    with socket.socket(socket.AF_UNIX) as gone, monkeypatch.context() as patch:
+        patch.setattr(hub.service, "handle_request_with_context", handle_late)
+        patch.setattr(hub.service.store, "pending_wakes", leave_then_prepare)
+        gone.connect(str(hub.client.socket_path))
+        gone.sendall(encode_message(late).encode())
+        if leaves == "in the queue":
+            gone.close()
+        busy.set()
+        assert handled.wait(5)
+    reply = hub.client.call(
+        "record_event", supervisor_stop | {"producer_key": "codex:next"}
+    )
+    assert reply.ok and reply.result, reply
+    wake = reply.result["pending_wake"]
+    assert edge in wake and worker_stop["event_id"] in wake

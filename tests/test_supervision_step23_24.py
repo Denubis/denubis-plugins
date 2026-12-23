@@ -96,6 +96,7 @@ def test_cli_allows_25_seconds_for_live_approval(monkeypatch, capsys) -> None:
 
 
 def test_daemon_accepts_a_client_disconnect_after_request_processing() -> None:
+    import socket
     from io import BytesIO
     from unittest.mock import Mock
 
@@ -110,7 +111,9 @@ def test_daemon_accepts_a_client_disconnect_after_request_processing() -> None:
         process.return_value = Response.success("test", {"recorded": True})
         handler.wfile = Mock()
         handler.wfile.write.side_effect = disconnect
-        handler.handle()
+        handler.connection, client = socket.socketpair()
+        with handler.connection, client:
+            handler.handle()
         process.assert_called_once_with(b"request\n")
         handler.wfile.write.assert_called_once()
 

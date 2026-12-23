@@ -6,12 +6,15 @@ import argparse
 import contextlib
 import fcntl
 import os
+import select
 import signal
+import socket
 import socketserver
 import stat
 import sys
 import tempfile
 import threading
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -22,6 +25,7 @@ from denubis_supervision.adapters.claude import (
 )
 from denubis_supervision.adapters.codex import CodexAdapter
 from denubis_supervision.client import default_socket_path
+from denubis_supervision.delivery import caller_gone
 from denubis_supervision.process_owner import ProcessOwner
 from denubis_supervision.protocol import (
     ProtocolError,
@@ -155,6 +159,8 @@ class EphemeralSecretStore:
 class _UnixNDJSONServer(socketserver.ThreadingUnixStreamServer):
     daemon_threads = True
     allow_reuse_address = True
+    # A full queue refuses a hook at once, and the hook cannot say so.
+    request_queue_size = socket.SOMAXCONN
 
     def __init__(
         self,
@@ -166,6 +172,13 @@ class _UnixNDJSONServer(socketserver.ThreadingUnixStreamServer):
         super().__init__(server_address, handler_cls)
 
 
+def _has_gone(connection: socket.socket) -> bool:
+    """Whether the caller closed its end, rather than only finished sending."""
+    poll = select.poll()
+    poll.register(connection, 0)
+    return any(flags & select.POLLHUP for _, flags in poll.poll(0))
+
+
 class _RequestHandler(socketserver.StreamRequestHandler):
     server: _UnixNDJSONServer  # type: ignore[assignment]
 
@@ -173,7 +186,8 @@ class _RequestHandler(socketserver.StreamRequestHandler):
         raw_line = self.rfile.readline(1024 * 1024)
         if not raw_line:
             return
-        response = self.server.daemon_ref.process_raw_line(raw_line)
+        with caller_gone.set(partial(_has_gone, self.connection)):
+            response = self.server.daemon_ref.process_raw_line(raw_line)
         with contextlib.suppress(BrokenPipeError, ConnectionResetError):
             self.wfile.write(encode_message(response).encode("utf-8"))
             self.wfile.flush()

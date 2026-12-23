@@ -558,7 +558,7 @@ def test_only_codex_exec_leaves_the_panes_session_alone(
 
 @pytest.mark.parametrize("session", CLAUDE_SESSIONS)
 def test_a_headless_claudes_command_keeps_the_panes_inbox(
-    supervising, monkeypatch: pytest.MonkeyPatch, session: str
+    supervising, session: str
 ) -> None:
     from denubis_supervision import cli
 
