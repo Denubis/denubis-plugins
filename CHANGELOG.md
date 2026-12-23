@@ -1,5 +1,10 @@
 # Changelog
 
+## [denubis-basic-agents] 3.3.1
+
+**Changed:** `briefing-a-worker` has a brief name the commit skill whenever the worker may commit.
+Workers whose briefs left it out committed without it.
+
 ## [denubis-plan-and-execute] 4.6.0
 
 **Fixed:** `starting-a-design-plan` reads a project's `.ed3d/design-plan-guidance.md` when it

@@ -30,7 +30,8 @@ Cover each of these in plain sentences:
    sessions to hand non-trivial work to workers unless told to do it directly, and a default
    Codex worker is an Astra session, so without that sentence it may hand the job on again.
 5. **Workspace, scratch and commit authority**, as set out below.
-6. **Skills to load**, by full name, including this one if the worker will dispatch others.
+6. **Skills to load**, by full name, including this one if the worker will dispatch others,
+   and `denubis-git-commit:commit` if it may commit.
 7. **Standing rules**, copied in:
 
    > Follow the human rulings quoted here and flag anything that contradicts them. When

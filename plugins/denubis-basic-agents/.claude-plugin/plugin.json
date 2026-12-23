@@ -1,7 +1,7 @@
 {
   "name": "denubis-basic-agents",
   "description": "Core agents for general-purpose tasks with Python/academic domain variants, and the skill that briefs any worker. Other plugins expect this to exist.",
-  "version": "3.3.0",
+  "version": "3.3.1",
   "author": {
     "name": "Brian Ballsun-Stanton",
     "github": "denubis"
