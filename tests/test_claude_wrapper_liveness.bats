@@ -62,7 +62,7 @@ EOF
 
 @test "AC5.7 — clean exit removes the marker BEFORE the archive-prompt block" {
   # A clean claude exit (0) in a transcripting project makes the wrapper block on
-  # "Press Enter to archive transcript". The marker cleanup MUST happen before that
+  # "Press Enter to archive …". The marker cleanup MUST happen before that
   # blocking prompt, not after it — otherwise closing the terminal at the prompt
   # strands a dead-PID marker that triage reads as a crash (the archive-prompt-close
   # false positive: a concluded session that looks abnormal). This pins the ordering
@@ -401,7 +401,7 @@ EOF
   # block structurally reachable for non-zero exits, where pre-Phase-8 `set -e` would
   # have aborted before reaching it. The exit-0 gate preserves the pre-Phase-8
   # effective contract. This test locks the gate: on a non-zero claude exit, the
-  # "Press Enter to archive transcript" prompt MUST NOT fire even when the cwd is a
+  # "Press Enter to archive …" prompt MUST NOT fire even when the cwd is a
   # transcripting project and a transcript JSONL exists.
   export HOME="$CR_TEST_DIR/home"
   mkdir -p "$HOME/.claude/projects/test-project"
@@ -424,10 +424,57 @@ EOF
   chmod +x "$CR_TEST_DIR/jsonl-claude.sh"
 
   cd "$PROJECT_DIR"
-  CLAUDE_REAL_BINARY="$CR_TEST_DIR/jsonl-claude.sh" run "$WRAPPER"
+  CLAUDE_REAL_BINARY="$CR_TEST_DIR/jsonl-claude.sh" run "$WRAPPER" </dev/null
 
   [ "$status" -eq 1 ]
-  ! echo "$output" | grep -q "Press Enter to archive transcript"
+  [[ "$output" != *"Press Enter to archive"* ]]
+}
+
+# Run the wrapper as a clean session of a transcripting project and press Enter at the
+# archive prompt. The stand-in claude-research-transcript takes the commands and options
+# that the wrapper may use and refuses any other with exit 2, as the real one does. It
+# records an accepted call in $CR_TEST_DIR/archived and exits with $1.
+_cr_press_enter_to_archive() {
+  export HOME="$CR_TEST_DIR/home"
+  export ARCHIVE_EXIT_CODE="$1"
+  mkdir -p "$HOME/.claude/projects/test-project" "$CR_TEST_DIR/bin" \
+    "$CR_TEST_DIR/project/ai_transcripts"
+  cat > "$CR_TEST_DIR/bin/claude" <<'EOF'
+#!/usr/bin/env bash
+while [[ "$1" != "--session-id" ]]; do shift; done
+touch "$HOME/.claude/projects/test-project/$2.jsonl"
+EOF
+  cat > "$CR_TEST_DIR/bin/claude-research-transcript" <<'EOF'
+#!/usr/bin/env bash
+call="$*"
+while (($#)); do
+  case "$1" in
+    generate|update|annotate|review-annotations) shift ;;
+    --repo|--source) shift 2 ;;
+    *) echo "claude-research-transcript: error: not recognised: $1" >&2; exit 2 ;;
+  esac
+done
+echo "$call" >> "$CR_TEST_DIR/archived"
+exit "$ARCHIVE_EXIT_CODE"
+EOF
+  chmod +x "$CR_TEST_DIR/bin/claude" "$CR_TEST_DIR/bin/claude-research-transcript"
+  cd "$CR_TEST_DIR/project"
+  PATH="$CR_TEST_DIR/bin:$PATH" CLAUDE_REAL_BINARY="$CR_TEST_DIR/bin/claude" \
+    run "$WRAPPER" <<<""
+}
+
+@test "Enter at the archive prompt runs a command that the transcript tool has" {
+  _cr_press_enter_to_archive 0
+  [ "$status" -eq 0 ]
+  [[ "$(cat "$CR_TEST_DIR/archived")" == "generate "* ]]
+  [[ "$output" != *"warning:"* ]]
+}
+
+@test "a failed archive is reported and leaves the wrapper's exit code alone" {
+  _cr_press_enter_to_archive 1
+  [ -f "$CR_TEST_DIR/archived" ]
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"warning:"*"exit 1"* ]]
 }
 
 # ---------------------------------------------------------------------------

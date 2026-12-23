@@ -132,3 +132,13 @@ Plan: [plan.md](plan.md).
   level SC2314 also names six assertions that are a test's last line. Those can fail, so they are
   not reported and are unchanged. A `! true` planted at the start of a test in
   `test_agy_wrapper.bats` was reported, and the suite itself still passed.
+- Archiving on exit works again in `claude-wrapper.sh`. It called `archive`, which
+  `claude-research-transcript` no longer has, and the refusal replaced the wrapper's exit code.
+  - It now runs `generate --repo . --source claude`. Read in version 1.0.3, whose installed code
+    is the same as its source: `generate` ignores `--session-id`, archives every new or changed
+    session of the repository, and writes to `ai_transcripts/` at the worktree's root. The prompt
+    says so.
+  - Two tests with a stand-in failed before the repair and pass after it. The real tool's parser
+    accepts the new arguments and refuses the old ones. No real session was archived.
+  - The prompt also appears where only the older `.ai-transcripts/` exists. Enter then creates
+    `ai_transcripts/` beside it.

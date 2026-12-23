@@ -22,13 +22,16 @@
 #   To turn agent teams off you must change BOTH places.
 #
 # Post-session transcript:
-#   Fresh interactive sessions get a pre-assigned --session-id. After exit,
-#   prompts "Press Enter to archive transcript" only if the project already
-#   does transcripting (ai_transcripts/ or .ai-transcripts/ exists in PWD or
-#   git root). On Enter, invokes claude-research-transcript directly — no
-#   second claude session. Ctrl-C skips. Resumed/print/bare sessions are
-#   excluded (resumed sessions get the reminder only when in a transcripting
-#   project).
+#   Fresh interactive sessions get a pre-assigned --session-id. After a clean
+#   exit, prompts to archive only if the session left a transcript and the
+#   project already does transcripting (ai_transcripts/ or .ai-transcripts/
+#   exists in PWD or git root). On Enter, runs claude-research-transcript
+#   directly — no second claude session. That tool has no command for one
+#   session: it archives every new or changed Claude Code session of the
+#   repository, from all its worktrees, into ai_transcripts/ at the root of the
+#   current worktree. A failed archive prints a warning and does not change the
+#   exit code. Ctrl-C skips. Resumed/print/bare sessions are excluded (resumed
+#   sessions get the reminder only when in a transcripting project).
 #
 # Usage:
 #   Fish: alias claude '~/.claude/plugins/marketplaces/denubis-plugins/plugins/denubis-plan-and-execute/scripts/claude-wrapper.sh'
@@ -153,7 +156,7 @@ EXIT_CODE=${EXIT_CODE:-0}
 # below: that prompt blocks on `read`, and a terminal closed at the prompt would
 # otherwise strand the marker on a cleanly-concluded session — which triage then
 # misreads as a crash (the archive-prompt-close false positive). Archiving keys
-# off SESSION_ID/TRANSCRIPT_PATH, not the marker, so removing it here is safe.
+# off the session's transcript, not the marker, so removing it here is safe.
 if [ "$EXIT_CODE" -eq 0 ] || [ "$EXIT_CODE" -eq 130 ]; then
     rm -f "$CR_LIVE_FILE"
 fi
@@ -164,24 +167,16 @@ fi
 # non-zero exits; that guard is now explicit to preserve the intended contract.
 if [[ "$EXIT_CODE" -eq 0 ]]; then
     if [[ "$SHOULD_TRANSCRIPT" == true ]] && has_transcripts_dir; then
-        # Locate the JSONL by exact session_id match — deterministic against
-        # concurrent sessions in other worktrees.
-        TRANSCRIPT_PATH=""
-        for f in "$HOME"/.claude/projects/*/"$SESSION_ID".jsonl; do
-            if [[ -f "$f" ]]; then
-                TRANSCRIPT_PATH="$f"
-                break
-            fi
-        done
-
-        if [[ -n "$TRANSCRIPT_PATH" ]]; then
+        # Without a transcript there is nothing to archive.
+        if compgen -G "$HOME/.claude/projects/*/$SESSION_ID.jsonl" >/dev/null; then
             echo ""
-            echo "Press Enter to archive transcript, or Ctrl-C to skip."
+            echo "Press Enter to archive every new or changed Claude Code session of this"
+            echo "repository, from all its worktrees, into ai_transcripts/. Ctrl-C to skip."
             if read -r 2>/dev/null; then
                 if command -v claude-research-transcript >/dev/null 2>&1; then
-                    claude-research-transcript archive \
-                        --transcript "$TRANSCRIPT_PATH" \
-                        --session-id "$SESSION_ID"
+                    claude-research-transcript generate --repo . --source claude || {
+                        echo "warning: archiving failed (exit $?); some sessions may not be archived." >&2
+                    }
                 else
                     echo "warning: claude-research-transcript not on PATH; skipping archive." >&2
                 fi
