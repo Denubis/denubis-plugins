@@ -343,3 +343,28 @@ git show 8c34a501:docs/implementation-plans/2026-12-11-supervision-lifecycle-res
   [worklog of the plan outside supervision](../2026-12-22-refactor-outside-supervision/worklog.md).
   Approval lifted the mandate-validation stop and accepted piece 7's grant table and piece 1's
   lint-rule entries.
+
+## 2026-12-24: 0.30.1 deployed
+
+- With Brian's go-ahead the service stopped at 09:41 and started on 0.30.1 at 09:47. `main`
+  and GitHub are at `ae6ad8b9`, permission-queue's lock at `c107490`. `supervision-ctl doctor`
+  reported no failure.
+
+## 2026-12-24: outcome 4, piece 1
+
+- Implemented by Codex, read and accepted by the coordinator. Five test files, no package
+  file changed. The plan's counts all held: 7,305, 3,729, 1,059 and 1,048 lines, 37 private
+  accesses, and 65 and 23 lint findings, of which 38 and 2 stay.
+- Each guard failed on a deliberate breach in a scratch copy of the package and passed once
+  it was undone: a renamed `main` keyword, one line added to `service.py`, three kinds of
+  private access, an extra attribute through all four ways of building the daemon, a
+  six-argument function, and a comparison with 777. A listed file cut to 1,000 lines failed
+  too, as an entry no longer needed.
+- Baseline: 988 supervision tests pass offline, 371 are skipped because they need a live run,
+  and four fail as expected (the construction guard). permission-queue: 289 pass against this worktree. The wire
+  contract is the same as on `main`.
+- Branch coverage, 2,476 of 3,198 (77%). By module: `service.py` 83%, `adapters/codex.py` 73%,
+  `adapters/agy.py` 75%, `adapters/claude.py` 82%, `delivery.py` 71%, `daemon.py` 84%,
+  `mcp_server.py` 80%, `cli.py` 87%, `review_pass.py` 82%, `process_owner.py` 77%,
+  `tmux.py` 88%, `client.py` 64%, `protocol.py` 63%, `schema.py` 45%, `codexw.py` 3%,
+  `legacy_classifier.py` 14%.

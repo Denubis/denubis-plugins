@@ -7,8 +7,6 @@ coordinating session is the only writer of this file and the worklog.
 
 Order and roles: "Current state and order of work" in the index.
 
-- [ ] Deploy 0.30.1, with Brian's go-ahead: stop the unit, merge, permission-queue's lock, start the
-  unit, `supervision-ctl doctor`. The database does not change.
 - [ ] **Step A, outcome 4** (list below).
 - [ ] **Step B, outcome 8.** Waits on step A.
 - [ ] **Step C, outcomes 5 and 6** (list below).
@@ -47,7 +45,8 @@ index.
 
 - [ ] Coordinator: record the baseline.
 - [ ] **Outcome 4, restructure** ([outcome-4](outcome-4-restructure.md)).
-  - [ ] Piece 1: guard tests and baselines.
+  - [x] Piece 1: guard tests, and every baseline but PostgreSQL's (worklog, 24 December).
+  - [ ] PostgreSQL baseline, on the tests' own temporary server, before piece 2.
   - [ ] Piece 2: the store.
   - [ ] Piece 3: event keys and wakes.
   - [ ] Piece 4: sessions and binding.
