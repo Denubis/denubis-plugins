@@ -22,7 +22,8 @@
     [3](outcome-3-diagnostics-and-unit.md), [4](outcome-4-restructure.md),
     [5](outcome-5-review-transport.md), [6](outcome-6-external-peer-review-skill.md),
     [7](outcome-7-question-zone-phone-repair.md),
-    [8](outcome-8-approver-ask.md), [9](outcome-9-one-exchange-critical-supervision.md);
+    [8](outcome-8-approver-ask.md), [9](outcome-9-one-exchange-critical-supervision.md),
+    [10](outcome-10-lean-record.md);
   - [todo.md](todo.md) for pending and blocked work;
   - [worklog.md](worklog.md) for completed work and evidence.
 - **How paths are written.** Paths are relative to the working root, with these
@@ -37,15 +38,13 @@
   - **permission-queue paths** are named as such, and are relative to
     `/home/brian/people/Brian/permission-queue`.
 
-## Current state and order of work (2026-12-23)
+## Current state and order of work (2026-12-24)
 
 This section governs wherever the older text below differs from it.
 
-- **Shipped:** outcomes 1, 2, 3, 7 and 9. `denubis-external-agents` is at 0.29.2. Outcome 7
+- **Shipped:** outcomes 1, 2, 3, 7, 9 and 10. `denubis-external-agents` is at 0.30.0. Outcome 7
   is in the question-zone plugin's 0.4.0; Brian's check with a real phone is not recorded.
-- **First: outcome 10.** The service stores the output of every Claude tool call and nothing
-  reads it. [Outcome 10](outcome-10-lean-record.md) stops that and starts the database afresh.
-- **Then the split, before any new feature.** It includes one piece of new behaviour that
+- **Next: the split, before any new feature.** It includes one piece of new behaviour that
   Brian asked for, workers in other tmux windows (outcome 4, piece 5b). Brian, 2026-12-22:
   "yes, no, we're going to be doing proper refactoring before we do any proper code, we have
   horrible lint, we have horrible code smells."
@@ -67,8 +66,7 @@ This section governs wherever the older text below differs from it.
 
 | Step | Outcome | Release | Branch | Starts after |
 |---|---|---|---|---|
-| First | [10](outcome-10-lean-record.md), a lean record | Its own | `supervision-lean-record` | Now |
-| A | [4](outcome-4-restructure.md), the code split | 2 | `supervision-restructure` | Outcome 10 has merged |
+| A | [4](outcome-4-restructure.md), the code split | 2 | `supervision-restructure` | Now |
 | B | [8](outcome-8-approver-ask.md), the approver's reason in the same message | Its own | `supervision-permission-ask` | A shipped, and Brian's ruling on whether a wake may carry the approver's reason |
 | C | [5](outcome-5-review-transport.md) then [6](outcome-6-external-peer-review-skill.md) | 3 | `external-peer-review` | A shipped |
 
@@ -80,8 +78,7 @@ This section governs wherever the older text below differs from it.
   2026-12-17: "right, well, go... update the implementation plan and go critically supervise
   codex doing the work please"
   (`ccchat:v1:claude:e81260cb-320a-4fd6-8587-88e19943848f:uuid:8e5806eb-440d-4e35-8562-4eef8de009fe`).
-  - *Implementer:* one Codex worker on the latest Astra at `medium`. Outcome 10 is an Opus
-    worker at `high`, reviewed by Codex, because it cannot wait for the refreshed Codex plugin. Brian, 2026-12-22:
+  - *Implementer:* one Codex worker on the latest Astra at `medium`. Brian, 2026-12-22:
     "honestly, right now, codex should default 6.3 astra medium."
     (`ccchat:v1:claude:360d1dac-28fc-42b8-9d48-db649f5eaecf:uuid:14415e8a-a53c-4649-aafa-b0b1a3f02083`;
     [decision](../../architecture/decisions/2026-12-22-bbs-codex-defaults-to-astra-medium.md)).

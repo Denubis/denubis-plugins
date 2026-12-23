@@ -3,14 +3,15 @@
 Plan: [index.md](index.md). Completed items move to [worklog.md](worklog.md). The
 coordinating session is the only writer of this file and the worklog.
 
-## Now (2026-12-23)
+## Now (2026-12-24)
 
 Order and roles: "Current state and order of work" in the index.
 
-- [ ] **First, outcome 10** ([the record keeps only what something reads](outcome-10-lean-record.md)):
-  its own release on branch `supervision-lean-record`. At the merge, with Brian's go-ahead: stop
-  the unit, merge, save the small tables, rebuild `agent_record` empty, permission-queue's lock,
-  start the unit, `supervision-ctl doctor`.
+- [ ] Outcome 10, deploying 0.30.0, with Brian's go-ahead: stop the unit, merge, save the small
+  tables and the review results, rebuild `agent_record` empty, permission-queue's lock, start the
+  unit, `supervision-ctl doctor`.
+- [ ] Tests that fail now and then, and a headless `claude -p` run that takes over its parent
+  session's pane: branch `supervision-flaky-tests`.
 - [ ] **Step A, outcome 4** (list below).
 - [ ] **Step B, outcome 8.** Waits on step A and Brian's ruling on the approver's reason.
 - [ ] **Step C, outcomes 5 and 6** (list below).

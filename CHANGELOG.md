@@ -1,5 +1,28 @@
 # Changelog
 
+## [denubis-external-agents] 0.30.0
+
+**Breaking:** the supervision database starts afresh. The service refuses a database built by an
+earlier version, and its message names the steps: "Rebuild the record" in the plugin's README.
+Rebuilding deletes past events, links, approvals and review results. One creation script now
+builds the whole database. `register_presence` no longer takes `proc_start`.
+
+**Changed:** the output of a Claude session's tool calls is no longer sent or stored. It was nearly
+all of a 560 MB database, and no code used it. `inspect` and `tail` no longer list those calls.
+- Events are deleted seven days after their link or session ended. Review results and the approval
+  log stay.
+- For a session without a supervisor, only stops and errors are stored, without their text.
+- Six columns that nothing read are gone.
+- `supervision-migrate` also runs outside tmux.
+
+**Added:** `workers` and `inspect` show whether a Claude worker is `running`, `idle` or `waiting`.
+The state is `unknown` when the host program gives the service no way to ask.
+
+**Fixed:** a permission request answered in the pane stayed held when the command's output was
+larger than 1 MiB. A session gets this repair when it starts with the updated plugin.
+
+**Fixed:** the supervising skill said that `tail` shows a worker's state. Only `inspect` does.
+
 ## [denubis-basic-agents] 3.3.1
 
 **Changed:** `briefing-a-worker` has a brief name the commit skill whenever the worker may commit.

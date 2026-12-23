@@ -44,7 +44,7 @@ Each step is its own commit, and each change of behaviour starts with a failing 
    installed hook until the plugin is refreshed.
 2. **Every stored field has a reader.** Trace each column, and each key in `payload_json` for
    each kind of event and each producer (Claude, Codex, Antigravity, adapters, offers,
-   reviews), to the code that reads it back. Put the table in the worklog. Stop storing what
+   reviews), to the code that reads it back. Put the table under "Result" below. Stop storing what
    has none. Fields a supervisor is shown count as read: say where they are shown.
 3. **Sessions nobody supervises.** The only known reader of their events is the wait for a
    session's next stop (`wait_presence_event`, used by `experiments/voice-bridge`). Store what
@@ -96,6 +96,64 @@ Each step is its own commit, and each change of behaviour starts with a failing 
 - **Rebuild.** The README steps are rehearsed on a throwaway database.
 - **Nothing else changed.** All supervision tests, the voice-bridge tests and permission-queue's
   own suite pass, as the index sets out. The wire contract is unchanged, or each difference is
-  explained in the worklog.
+  explained under "Result".
 
 **What a person needs to judge:** nothing. The live rebuild needs Brian's go-ahead.
+
+## Result (2026-12-24)
+
+Implemented by an Opus worker at `high`, reviewed by Codex on Astra at `medium`.
+
+**Columns and their readers.** Checked in the store's queries, the handlers that return rows, the
+package, its hooks and scripts, voice-bridge and permission-queue.
+
+| Table | Read by code, or shown to a supervisor | Dropped, because nothing read it |
+|---|---|---|
+| `events` | The rest: wakes, waits, duplicate checks, `inspect`, `tail` | `observed_at`, equal to `received_at` in every row |
+| `participants` | `address`, `harness` | `created_at`; `ended_at`, never written |
+| `participant_presence` | The rest; `capabilities` only in `status` | `proc_start`, 0 in every row |
+| `supervisor_instances` | All; `granted_by` only in `status` | |
+| `supervision_edges` | All: `inspect`, `status`, binding checks | |
+| `dispatches` | The rest: replay, rejection count, matching a stop | `prompt_sha256`, `created_at` |
+| `returns` | All: the review gate and the `review` reply | |
+| `approval_mandates`, `approval_audit` | The approval log, kept whole | |
+| `schema_migrations` | `version`; the other two describe its one row | |
+
+**Event text and its readers**
+
+| Producer | Read by | Kept |
+|---|---|---|
+| Claude tool call | Nothing in code; `inspect` and `tail` showed it | Never stored |
+| Claude, Codex and Antigravity stops | `inspect`, `tail`, and `last_stop` in `workers` | When supervised |
+| Permission requests and Codex offers | The wake, the ownership check, `inspect` | When supervised |
+| Bound review | `supervision_review_result`, and cleaning up its pane | Always |
+| Service restart, pane gone, lost sight, hold ended | The wake's text | When supervised |
+
+**Evidence**
+- 100 tool calls of 100 KB through the real hook reach the service and add no row, supervised or
+  not. The hook's older form adds none either.
+- Output over 1 MiB, with the installed 0.27.1 hook: the request stayed `pending` after both a
+  successful and a failed call, because the service refused the report. The new hook sends no output.
+- Live, on a private socket with a Haiku worker: four requests answered in the pane were released
+  0.22 to 0.23 seconds later. The record held two permission requests and two stops.
+- `pg_dump` of a schema built by migrations 1 to 3 against one built by the new script: only the six
+  columns differ, and `DELETE` on `events` for `agent_record_app`.
+- Rebuild rehearsed on a throwaway database, since dropped. The migration command and the service
+  both refused the old database. The rebuilt one matched in owner, encoding, collation and grants.
+- 487 PostgreSQL tests on the final code, voice-bridge's 40 and permission-queue's 289 passed; the offline suite passed
+  in each commit's hook.
+- Wire contract: `register_presence` loses `proc_start`. Nothing else changes.
+
+**Live tests.** They lock their schema's name in PostgreSQL, and the next live test drops any schema
+whose name is free. `sup_live_matrix_*` (three), `sup_live_step3` and
+`supervision_rehearsal_outcome2_20261211_1208` go with the rebuild.
+
+**Review.** Ten findings. Four led to changes: two tests that could not fail, the skill's line on
+`tail`, and four fields in the Claude hook that Claude never sends (none in 59,181 stored reports).
+Six described states that the creation script and this machine cannot reach, or do no harm.
+
+**Tests removed** with the repair of old rows they covered: the `legacy_presence_rows` fixture,
+`test_migration_keeps_only_the_newest_confirmed_active_presence`, two cases of
+`test_migration_command_rolls_back_when_tmux_cannot_finish_observing`,
+`test_supervision_migrate_refuses_outside_tmux`, `test_stop_wake_migration_preserves_deliveries`, and
+the `gap` case of `test_database_startup_checks_every_version`.
