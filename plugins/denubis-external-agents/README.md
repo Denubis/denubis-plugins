@@ -155,9 +155,14 @@ the daemon yourself, stop and start it instead. The dump leaves out the contents
 the prompts sent to workers, so keep it private. If `agent_record_owner` does not exist,
 leave out `--owner`.
 
-The new record does not know the sessions that are already open. Each one is registered
-when it next starts, resumes, clears or compacts, or when it uses a supervision command.
-Until then no other session can bind it.
+The new record does not know the sessions that are already open. In a Claude Code session
+that was open while the plugin was updated, type `/reload-plugins` first: until then it uses
+the old version's hooks. Each session is registered when it next starts, resumes, clears or
+compacts. To register it sooner, run
+`supervision-ctl register` in that session. Any other `supervision-ctl` command except
+`workers` and `doctor` also registers it. Of the MCP tools, only `supervision_spawn` and
+`supervision_bind` do. Until it is registered, no other session can bind it, and its own
+`supervision_workers` answers "registered supervisor required".
 
 ### 4. Start `supervision-daemon`
 
