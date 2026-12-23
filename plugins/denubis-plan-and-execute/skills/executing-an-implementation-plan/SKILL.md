@@ -22,10 +22,10 @@ an optional convenience, not an execution prerequisite.
 
 This skill is self-contained for ordinary plan execution. Scale investigation, tracking,
 specialist guidance, verification, and communication to the change's actual uncertainty
-and consequence. Do not load general coding, testing, language, verification, project
-memory, or UAT skills merely because their topic overlaps this workflow. Load another
-procedure only when this workflow names it, the plan or project explicitly requires it, or
-a concrete unresolved condition makes its additional method necessary.
+and consequence. Do not load general coding, testing, language, verification, or project
+memory skills merely because their topic overlaps this workflow. Load another procedure
+only when this workflow names it, the plan or project explicitly requires it, or a concrete
+unresolved condition makes its additional method necessary.
 
 Use the plan directory's owners directly. `plan.md` or `index.md` holds stable outcomes;
 `todo.md` holds only pending, in-progress, or blocked work; `worklog.md` holds completed
@@ -161,9 +161,10 @@ new approach. Stop sooner if the recovery path or unrelated data is threatened.
 
 Once all outcomes are assembled on the task branch, clean up the whole change as
 `denubis-plan-and-execute:exec-refactoring-rubric` sets out, and record its report in
-`worklog.md`. The checks, review and UAT below then all see the code that will merge. A
-later fix that changes code materially, including one after failed UAT, is cleaned up the
-same way before its checks are repeated.
+`worklog.md`. If the change made a `CLAUDE.md` or `AGENTS.md` untrue, correct it here with
+`denubis-extending-agents:maintaining-project-context`. The checks, review and UAT below
+then all see the code that will merge. A later fix that changes code materially, including
+one after failed UAT, is cleaned up the same way before its checks are repeated.
 
 ## Verify the complete implementation
 
@@ -205,16 +206,9 @@ verify the changed result before UAT.
 
 ## Human UAT on the finished implication
 
-Only after all implementation, mechanical checks, diff/status inspection, documentation
-reconciliation, and the fresh worker's verification pass, present the irreducible human
-judgment. Name the finished surface, one concrete interaction, the implication being
-judged, and what experience would falsify acceptance. The human touches the finished
-public surface and its implications; they do not merely read a report or repeat a
-unit-test assertion.
-
-If UAT fails, record the exact observation, return to implementation, and repeat relevant
-mechanical checks and the fresh worker's verification before presenting UAT again. Silence, model agreement, or a
-commit is not acceptance.
+Only after everything above passes, the fresh worker's verification included, put the
+judgment that remains to the human through `denubis-plan-and-execute:exec-uat-gate`. It
+owns how the judgment is presented, what counts as acceptance, and what follows a failure.
 
 Keep the isolated task branch unmerged through UAT. The human is judging the finished
 implication, not accepting an integration target or a checkpoint series.

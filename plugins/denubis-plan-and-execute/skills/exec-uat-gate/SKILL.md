@@ -8,11 +8,11 @@ user-invocable: false
 
 ## Boundary
 
-UAT is the human touching an implication of the complete built surface. It owns only
-irreducible judgment that remains after implementation, automated and operational checks,
-independent sanity review, documentation reconciliation, and diff/status inspection.
-It is not a phase transition, test-report review, permission ritual, or substitute for a
-literal expected value.
+UAT is the human touching the finished public surface and judging what it implies. It owns
+only irreducible judgment that remains after implementation, automated and operational
+checks, a fresh worker's independent verification, documentation reconciliation, and
+diff/status inspection. It is not a phase transition, test-report review, permission
+ritual, or substitute for a literal expected value.
 
 Before presenting an entry, confirm that the surface exists now, every mechanical
 prerequisite has fresh positive evidence, the human can perform the action, and informed
@@ -36,14 +36,14 @@ unit test, review the agent's checklist, or generically approve the project.
 ## Consume the observation
 
 The response is authority only for the judgment actually expressed. Silence, ambiguity,
-politeness, and comments about another surface are not acceptance. Ask one pointed
-follow-up when the named falsifier remains unresolved.
+politeness, model agreement, a commit, and comments about another surface are not
+acceptance. Ask one pointed follow-up when the named falsifier remains unresolved.
 
 - Accepted: record the observation in the existing plan or tracker and proceed to the
   next planned entry.
-- Falsifier observed: leave acceptance open, return the exact observation to
-  implementation, then require affected mechanical and sanity checks before another UAT
-  attempt.
+- Falsifier observed: leave acceptance open, record the exact observation and return it to
+  implementation, then require the affected mechanical checks and a fresh worker's
+  verification of the changed result before another UAT attempt.
 - Design changed: stop dependent work until the accepted design and plan agree.
 
 After every required entry is explicitly accepted, return to execution for final history

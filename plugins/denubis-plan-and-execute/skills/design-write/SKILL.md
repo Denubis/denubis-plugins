@@ -116,6 +116,10 @@ names its dependencies, the criteria it owns, and the state it leaves working. P
 interface with its first real consumer. Avoid phases consisting only of speculative
 abstractions or cleanup of untested code.
 
+Run the project's checks on the existing files the design will change, and look at their
+shape. Give the clean-up they owe to the phase that changes them, ahead of the change that
+needs it.
+
 ## Challenge and acceptance
 
 Before asking for acceptance, resolve technical inconsistencies directly and have the

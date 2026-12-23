@@ -29,6 +29,10 @@ say so in the plan and ask the human.
 Use current official documentation for external public contracts and upstream source for
 undocumented internals. Record the version and source when they affect the implementation.
 
+Run the project's checks on the existing files the plan will change, and look at their
+shape. Plan the clean-up they owe as the first work of the outcome that changes them;
+`denubis-plan-and-execute:exec-refactoring-rubric` owns what qualifies and how it is done.
+
 Compare design assumptions with current state. Correct implementation detail in the
 plan. If evidence invalidates the accepted direction or exposes materially different
 consequences, stop that branch and ask one pointed question. Do not manufacture options:
