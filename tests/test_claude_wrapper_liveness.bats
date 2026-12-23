@@ -407,7 +407,7 @@ EOF
   mkdir -p "$HOME/.claude/projects/test-project"
 
   PROJECT_DIR="$CR_TEST_DIR/project"
-  mkdir -p "$PROJECT_DIR/.ai-transcripts"
+  mkdir -p "$PROJECT_DIR/ai_transcripts"
 
   # Stub that creates the JSONL the wrapper's transcript-lookup expects, then exits 1.
   cat > "$CR_TEST_DIR/jsonl-claude.sh" <<'EOF'

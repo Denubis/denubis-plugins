@@ -144,9 +144,10 @@ Wraps `claude` to disable conflicting built-in tools (`NotebookEdit`, `EnterPlan
 `ReadMcpResourceTool`, `RemoteTrigger`, `CronCreate`, `CronDelete`, `CronList`), enable
 agent teams (`CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS=1`, `--teammate-mode=auto`), manage
 the crash-recovery liveness marker (`$CRASH_RECOVERY_RUN_DIR/$$.live`, default
-`~/.claude/run`, exported as `CR_LIVE_FILE`), and prompt to archive transcripts on clean
-exit when `ai_transcripts/` or `.ai-transcripts/` exists. Requires `uuidgen` on `PATH`
-on every launch (and `claude-research-transcript` on `PATH` to run archiving).
+`~/.claude/run`, exported as `CR_LIVE_FILE`), and prompt to archive on clean exit when
+`ai_transcripts/` exists. Enter archives every new or changed Claude Code session of the
+repository, from all its worktrees, into `ai_transcripts/`. Requires `uuidgen` on `PATH`
+on every launch. Archiving also needs `claude-research-transcript` on `PATH`, and Gitleaks.
 
 Install from a local checkout (or from `~/.claude/plugins/marketplaces/denubis-plugins/`):
 

@@ -95,14 +95,14 @@ Plan: [plan.md](plan.md).
 
   Every finding left is in a file or group that the plan names under "Waiting on Brian" or
   "Left out on purpose".
-- Full suite: 4,612 passed and 354 skipped; 4,601 and 354 before. The 11 more are the tests of
+- Full suite: 4,613 passed and 354 skipped; 4,601 and 354 before. The 12 more are the tests of
   `--other`, and the same tests are skipped.
 - `tests/script_loader.py` replaces the loader in 32 of the 40 test files. Eight keep theirs:
   - the six that the plan leaves out, because their findings wait for a ruling;
   - `test_codex_supervisor_python_floor.py`, whose loader runs in another Python interpreter;
   - `test_usage_profile.py`, whose loader takes the module out of `sys.modules` again.
 - `scripts/lint.sh --other` exits 0 in just under two minutes: 209 tests in the five TypeScript
-  plugins, 21 shell scripts, and 225 bats cases, none skipped.
+  plugins, 21 shell scripts, and 227 bats cases, none skipped.
 - Planted faults, all removed. The run exited 1 and named each one:
 
   | Language | Fault | Report |
@@ -140,5 +140,3 @@ Plan: [plan.md](plan.md).
     says so.
   - Two tests with a stand-in failed before the repair and pass after it. The real tool's parser
     accepts the new arguments and refuses the old ones. No real session was archived.
-  - The prompt also appears where only the older `.ai-transcripts/` exists. Enter then creates
-    `ai_transcripts/` beside it.

@@ -24,14 +24,14 @@
 # Post-session transcript:
 #   Fresh interactive sessions get a pre-assigned --session-id. After a clean
 #   exit, prompts to archive only if the session left a transcript and the
-#   project already does transcripting (ai_transcripts/ or .ai-transcripts/
-#   exists in PWD or git root). On Enter, runs claude-research-transcript
-#   directly — no second claude session. That tool has no command for one
-#   session: it archives every new or changed Claude Code session of the
-#   repository, from all its worktrees, into ai_transcripts/ at the root of the
-#   current worktree. A failed archive prints a warning and does not change the
-#   exit code. Ctrl-C skips. Resumed/print/bare sessions are excluded (resumed
-#   sessions get the reminder only when in a transcripting project).
+#   project already does transcripting (ai_transcripts/ exists in PWD or git
+#   root). On Enter, runs claude-research-transcript directly — no second claude
+#   session. That tool has no command for one session: it archives every new or
+#   changed Claude Code session of the repository, from all its worktrees, into
+#   ai_transcripts/ at the root of the current worktree. A failed archive prints
+#   a warning and does not change the exit code. Ctrl-C skips. Resumed/print/bare
+#   sessions are excluded (resumed sessions get the reminder only when in a
+#   transcripting project).
 #
 # Usage:
 #   Fish: alias claude '~/.claude/plugins/marketplaces/denubis-plugins/plugins/denubis-plan-and-execute/scripts/claude-wrapper.sh'
@@ -81,17 +81,10 @@ done
 
 # True when the current project already does transcripting.
 has_transcripts_dir() {
-    local dir
-    for dir in "$PWD/ai_transcripts" "$PWD/.ai-transcripts"; do
-        [[ -d "$dir" ]] && return 0
-    done
+    [[ -d "$PWD/ai_transcripts" ]] && return 0
     local git_root
     git_root="$(git rev-parse --show-toplevel 2>/dev/null)" || return 1
-    [[ -n "$git_root" ]] || return 1
-    for dir in "$git_root/ai_transcripts" "$git_root/.ai-transcripts"; do
-        [[ -d "$dir" ]] && return 0
-    done
-    return 1
+    [[ -n "$git_root" && -d "$git_root/ai_transcripts" ]]
 }
 
 # --- crash-recovery liveness file write (atomic) ---
