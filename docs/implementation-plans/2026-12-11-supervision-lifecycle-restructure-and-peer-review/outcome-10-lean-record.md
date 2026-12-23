@@ -157,3 +157,37 @@ Six described states that the creation script and this machine cannot reach, or 
 `test_migration_command_rolls_back_when_tmux_cannot_finish_observing`,
 `test_supervision_migrate_refuses_outside_tmux`, `test_stop_wake_migration_preserves_deliveries`, and
 the `gap` case of `test_database_startup_checks_every_version`.
+
+## Deployed (2026-12-24)
+
+Version 0.30.0 is on `main`, pushed and installed, and the service has run it since 08:30. Brian:
+"yes", asked "Should I empty the supervision database and put the fixed service into use now?"
+(`ccchat:v1:claude:360d1dac-28fc-42b8-9d48-db649f5eaecf:uuid:7197c1d9-56f2-4b1b-920d-54d4bd6d8921`, raw record
+`/home/brian/.claude/projects/-home-brian-people-Brian-brian-ed3d-plugins/360d1dac-28fc-42b8-9d48-db649f5eaecf.jsonl:18457`).
+
+- Before the service stopped there was no open link and no other connection to the database.
+- The dump was restored into a scratch database: every table had the same row count, and `events`
+  was empty as intended.
+- `agent_record` went from 618 MB to 8 MB, at schema version 4. `supervision-ctl doctor` passed.
+
+## Repairs after the release: 0.30.1
+
+Branch `supervision-flaky-tests`. The database and the wire contract do not change.
+
+- **A headless run took over its parent's pane.** A `claude -p`, `codex exec` or Codex subagent run
+  inherits `TMUX_PANE`, registered as the pane's new session, and so ended the parent's links and
+  reviews. It no longer registers, and its commands act for the session that owns the pane. Claude
+  marks such a run with an sdk entrypoint. Codex writes the source on the first line of the
+  transcript, which is on disk before `SessionStart` runs (`core/src/session/mod.rs:6912-6914` at
+  `rust-v0.179.0`), and gives no transcript path for `--ephemeral`.
+- **A Stop was lost in a burst of calls.** The socket held about six waiting connections and the
+  kernel refused the rest. It now holds as many as the system allows. A Stop whose hook has already
+  given up leaves its wakes for the next one, which the service checks just before it claims them.
+- **Closing a review pane gave a false clean-up error**, because the pane's leader exits before the
+  process that keeps the reviewer's stderr. Clean-up now gives that group two seconds to empty.
+- **Tests asked the developer's own tmux server** about the pane that ran pytest. They no longer
+  inherit its pane or session.
+
+**Review.** Nine findings. Two led to changes: the check just before the claim, and an unused test
+parameter. Settling a third against Codex's source added the `--ephemeral` case. Six were
+refused: each describes intended behaviour, needs a command typed by hand, or already ends safely.

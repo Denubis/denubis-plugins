@@ -7,11 +7,8 @@ coordinating session is the only writer of this file and the worklog.
 
 Order and roles: "Current state and order of work" in the index.
 
-- [ ] Outcome 10, deploying 0.30.0, with Brian's go-ahead: stop the unit, merge, save the small
-  tables and the review results, rebuild `agent_record` empty, permission-queue's lock, start the
-  unit, `supervision-ctl doctor`.
-- [ ] Tests that fail now and then, and a headless `claude -p` run that takes over its parent
-  session's pane: branch `supervision-flaky-tests`.
+- [ ] Deploy 0.30.1, with Brian's go-ahead: stop the unit, merge, permission-queue's lock, start the
+  unit, `supervision-ctl doctor`. The database does not change.
 - [ ] **Step A, outcome 4** (list below).
 - [ ] **Step B, outcome 8.** Waits on step A and Brian's ruling on the approver's reason.
 - [ ] **Step C, outcomes 5 and 6** (list below).

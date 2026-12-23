@@ -1,5 +1,18 @@
 # Changelog
 
+## [denubis-external-agents] 0.30.1
+
+**Fixed:** a `claude -p`, `codex exec` or Codex subagent run no longer takes over its parent's pane
+or ends its links and reviews.
+
+**Fixed:** a Stop sent during a burst of calls is no longer lost, nor are wakes collected by a hook
+that has gone.
+
+**Fixed:** closing a review pane no longer gives a false clean-up error.
+
+**Changed:** the README says which commands register a session that was open before the record was
+rebuilt, and that such a session types `/reload-plugins` after an update.
+
 ## [denubis-plan-and-execute] 4.6.1
 
 **Fixed:** pressing Enter at `claudew`'s archive prompt works again with the current
@@ -1060,7 +1073,6 @@ running Python checker produce explicit denial. Automatic answer citations and
 Claude's prompt-band UI are not ported. See the README for activation and
 verification boundaries.
 
-||||||| 7af35a7b
 ## [denubis-git-commit] 1.6.0
 
 The durable-record checker remembers human-accepted citation findings in a project-owned exception list, so recurring accepted references do not need another approval.

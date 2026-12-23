@@ -42,7 +42,7 @@
 
 This section governs wherever the older text below differs from it.
 
-- **Shipped:** outcomes 1, 2, 3, 7, 9 and 10. `denubis-external-agents` is at 0.30.0. Outcome 7
+- **Shipped:** outcomes 1, 2, 3, 7, 9 and 10. `denubis-external-agents` is at 0.30.1. Outcome 7
   is in the question-zone plugin's 0.4.0; Brian's check with a real phone is not recorded.
 - **Next: the split, before any new feature.** It includes one piece of new behaviour that
   Brian asked for, workers in other tmux windows (outcome 4, piece 5b). Brian, 2026-12-22:

@@ -156,3 +156,11 @@ Plan: [plan.md](plan.md).
   - Old plans show `except A, B:`, which needs Python 3.14.
     [ADR 0031](../../architecture/decisions/0031-ruff-formats-markdown-code-blocks-except-vendored-files.md)
     accepts that "as cosmetic".
+
+## 2026-12-24: outcome 4 merged
+
+- Merged to `main` as `78651533` to `8c34a501`, pushed and installed: `denubis-plan-and-execute`
+  4.6.1 and `denubis-basic-agents` 3.3.2. Brian: "yes"
+  (`ccchat:v1:claude:360d1dac-28fc-42b8-9d48-db649f5eaecf:uuid:0acda700-a204-47d3-b789-0e03811c9fc2`, raw record
+  `/home/brian/.claude/projects/-home-brian-people-Brian-brian-ed3d-plugins/360d1dac-28fc-42b8-9d48-db649f5eaecf.jsonl:19162`).
+- `scripts/lint.sh --other` exited 0 on the rebased branch. All four outcomes of this plan are done.
