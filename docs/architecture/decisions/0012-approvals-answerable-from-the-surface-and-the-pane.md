@@ -65,8 +65,11 @@ PermissionRequest hooks in `~/.codex/hooks.json`. agy has no PermissionRequest e
   and not on a manual deny. PostToolUse covers a pane-answered allow; a pane-answered
   deny is learnt only at turn end (Stop or UserPromptSubmit) unless a live test finds
   an earlier signal. The ruling is unaffected.
-- An intake hook may wrap the approver's existing Codex and agy entries and add a Claude
-  PermissionRequest registration (proposal 06 Q4, answered by this ruling's "one place").
+- Intake hooks may wrap the existing Codex and agy approver entries and Claude's PreToolUse
+  approver entry, and add a Claude PermissionRequest registration. Claude's PreToolUse wrapper only
+  reports the consultation; for Claude the PermissionRequest hook remains the sole supervisor hold
+  (proposal 06 Q4, and
+  [the sentence Brian approved on 12 December](2026-12-12-bbs-a-permission-wake-carries-the-approvers-reason.md)).
 - Antigravity uses the thin `agy_approver_intake.py` pass-through wrapper around
   `agy_approver.py`. The wrapper preserves the approver's output and exit status,
   reports the effective `PreToolUse` decision, and reports `PostToolUse` to clear

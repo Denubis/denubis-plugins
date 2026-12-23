@@ -125,6 +125,7 @@ and consequences section. One ADR per decision.
   (widens 2026-11-10-bbs-pre-compaction-worklog-needs-no-approval)
 - [2026-12-11-bbs-phone-questions-in-chat — State a waiting question's decision once in chat when a phone is attached](2026-12-11-bbs-phone-questions-in-chat.md)
   (amends the silence rule and its exceptions in 2026-11-08-bbs-questions-go-in-question-zone)
+- [2026-12-12-bbs-a-permission-wake-carries-the-approvers-reason — The message that asks a supervisor for permission also says why the approver asked](2026-12-12-bbs-a-permission-wake-carries-the-approvers-reason.md)
 - [2026-12-16-bbs-a-supervisors-grant-covers-codex-helpers — A supervisor's grant covers the helpers its Codex worker started, and a request a reconnect hides is shown, not recovered](2026-12-16-bbs-a-supervisors-grant-covers-codex-helpers.md)
 - [2026-12-17-bbs-one-approve-per-permission-request — A permission request reaches the supervisor whole and is answered with one `approve`](2026-12-17-bbs-one-approve-per-permission-request.md)
 - [2026-12-17-bbs-temporary-files-are-inside-every-grant — A supervisor may approve work on temporary files](2026-12-17-bbs-temporary-files-are-inside-every-grant.md)

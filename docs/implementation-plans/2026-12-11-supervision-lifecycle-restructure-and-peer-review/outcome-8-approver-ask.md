@@ -32,15 +32,9 @@ approver change on a separate branch for his review before installation.
   Codex PreToolUse report. Record this exception to the design’s “Any change to
   the approver” exclusion under differences from the design.
 
-**Proposed amendment to ADR 0012:68–69.** Brian must approve extending the wrapping
-permission to Claude’s approver entry before registration changes.
-
-> Intake hooks may wrap the existing Codex and agy approver entries and Claude’s
-> PreToolUse approver entry, and add a Claude PermissionRequest registration
-> (proposal 06 Q4, answered by this ruling’s “one place”; Claude entry added by
-> Brian’s approval, resolver recorded here when given). Claude’s PreToolUse
-> wrapper only reports the consultation; for Claude the PermissionRequest hook
-> remains the sole supervisor hold.
+**Authority.** [The decision](../../architecture/decisions/2026-12-12-bbs-a-permission-wake-carries-the-approvers-reason.md)
+records Brian's agreement to this design, to the wrappers and to the one change in the approver, and
+amends ADR 0012.
 
 ## Files and consumers
 

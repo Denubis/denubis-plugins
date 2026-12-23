@@ -67,13 +67,13 @@ This section governs wherever the older text below differs from it.
 | Step | Outcome | Release | Branch | Starts after |
 |---|---|---|---|---|
 | A | [4](outcome-4-restructure.md), the code split | 2 | `supervision-restructure` | Now |
-| B | [8](outcome-8-approver-ask.md), the approver's reason in the same message | Its own | `supervision-permission-ask` | A shipped, and Brian's ruling on whether a wake may carry the approver's reason |
+| B | [8](outcome-8-approver-ask.md), the approver's reason in the same message | Its own | `supervision-permission-ask` | A shipped. Brian has agreed to it ([decision](../../architecture/decisions/2026-12-12-bbs-a-permission-wake-carries-the-approvers-reason.md)) |
 | C | [5](outcome-5-review-transport.md) then [6](outcome-6-external-peer-review-skill.md) | 3 | `external-peer-review` | A shipped |
 
   Agent mail has no plan yet. The refactoring it needs ends at outcome 4's first hand-over,
-  after piece 5b. Mail itself also waits for two rulings: whether a session keeps its address
-  after `/clear` (ticket P2), and whether the first version has shared mailboxes (ticket P3).
-  Outcome 4, under "Order", says what can be built without them.
+  after piece 5b. Mail itself also waits for one ruling, whether the first version has shared
+  mailboxes (ticket P3). Outcome 4, under "Order", says what can be built without it, and records
+  Brian's answer that a session gets a new address after `/clear`.
 - **Roles.** Codex does the work and a Claude session supervises it critically. Brian,
   2026-12-17: "right, well, go... update the implementation plan and go critically supervise
   codex doing the work please"
@@ -513,8 +513,8 @@ updating the installed plugins.
 - Brian named the implementers: "I'd like you to use the external agents and supervise
   sol to do the work please." Resolver: `sed -n '1697p' "$LOG"`, the queued-command record
   of 2026-12-11T10:13:37Z.
-- A Codex worker does not commit. The coordinating session inspects each return and makes
-  the checkpoint commits on the task branch.
+- A worker commits in its own worktree. The coordinating session inspects each return before the
+  next piece starts.
 - Model and effort are checked when each worker is dispatched, and recorded in the
   worklog together with the harness version.
 - No Fable worker, and no Astra worker at an effort other than `medium`, runs unless Brian

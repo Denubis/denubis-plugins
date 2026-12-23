@@ -10,7 +10,7 @@ Order and roles: "Current state and order of work" in the index.
 - [ ] Deploy 0.30.1, with Brian's go-ahead: stop the unit, merge, permission-queue's lock, start the
   unit, `supervision-ctl doctor`. The database does not change.
 - [ ] **Step A, outcome 4** (list below).
-- [ ] **Step B, outcome 8.** Waits on step A and Brian's ruling on the approver's reason.
+- [ ] **Step B, outcome 8.** Waits on step A.
 - [ ] **Step C, outcomes 5 and 6** (list below).
 - [ ] **Outcome 7:** Brian's check with a real phone.
 
@@ -55,7 +55,7 @@ index.
   - [ ] Piece 5b: workers in other windows, when Brian asks. It carries a database migration, so
     the release notes open with the upgrade steps, and the live upgrade needs Brian's go-ahead.
   - [ ] Checker, release metadata, combined checks, and the first hand-over. This ends
-    the refactoring that mail needs; mail itself also waits for tickets P2 and P3.
+    the refactoring that mail needs; mail itself also waits for ticket P3.
   - [ ] Piece 6: the rest of the service, and construction.
   - [ ] Piece 7: adapters, review file and grant rule.
   - [ ] Piece 8: one client for the hooks. Any time after piece 1.
