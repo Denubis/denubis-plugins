@@ -1648,10 +1648,12 @@ def voice_codex(voice_hub, tmp_path):
 
 def test_codex_supervisor_covers_worker_and_helper_until_expiry(voice_codex):
     client, service, server, presence, owner = voice_codex
+    lineage = server.held_reads["child"] = threading.Event()
     _push_approval(server, "worker", 1)
     _push_approval(server, "worker", 2, owner="child")
-    rows = _human_rows(service.adapters["codex"], presence, 2)
-    assert all(row["can_answer"] for row in rows)
+    _human_rows(service.adapters["codex"], presence, 2, answerable=1)
+    lineage.set()
+    _human_rows(service.adapters["codex"], presence, 2, answerable=2)
 
     def pending():
         return _voice_result(client, "list_human_approvals")["pending"]

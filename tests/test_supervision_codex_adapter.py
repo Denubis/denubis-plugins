@@ -131,6 +131,8 @@ class FakeCodexAppServer:
         self.received: list[dict[str, Any]] = []
         self.client_responses: list[dict[str, Any]] = []
         self.threads: dict[str, dict[str, Any]] = {}
+        # A thread's record is not sent until its event here is set.
+        self.held_reads: dict[str, threading.Event] = {}
         self.loaded_threads: list[str] = []
         self.account: dict[str, Any] = {
             "account": {"type": "chatgpt"},
@@ -335,6 +337,8 @@ class FakeCodexAppServer:
         self, conn: socket.socket, req_id: Any, params: dict[str, Any]
     ) -> None:
         tid = params["threadId"]
+        if held := self.held_reads.get(tid):
+            held.wait(timeout=5)
         thread = self.threads.get(tid)
         if thread is None:
             _ws_server_send_json(
@@ -2253,13 +2257,24 @@ def _push_approval(
 
 
 def _human_rows(
-    adapter: CodexAdapter, presence: dict[str, Any], size: int
+    adapter: CodexAdapter,
+    presence: dict[str, Any],
+    size: int,
+    *,
+    answerable: int | None = None,
 ) -> list[dict[str, Any]]:
+    """Wait for `size` rows, of which `answerable` can be answered.
+
+    A helper's request is listed at once, and can be answered only after Codex
+    has said which thread started the helper.
+    """
     deadline = time.monotonic() + 2
     while True:
         rows = adapter.human_approval_requests(presence, edge_id="edge-1")
-        if len(rows) == size or time.monotonic() >= deadline:
-            assert len(rows) == size
+        ready = sum(row["can_answer"] for row in rows)
+        wanted = (size, ready if answerable is None else answerable)
+        if (len(rows), ready) == wanted or time.monotonic() >= deadline:
+            assert (len(rows), ready) == wanted
             return rows
         time.sleep(0.01)
 
