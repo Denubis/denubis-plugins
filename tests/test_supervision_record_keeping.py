@@ -4,17 +4,22 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import socket
 import subprocess
 import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 import pytest
-from denubis_supervision.adapters.claude import HeldPermissionCoordinator
+from denubis_supervision.adapters.claude import (
+    HeldPermissionCoordinator,
+    HeldPermissionRequest,
+)
 from denubis_supervision.client import SupervisionClient
 from denubis_supervision.daemon import SupervisionDaemon, _UnixNDJSONServer
 from denubis_supervision.protocol import Request, encode_message
@@ -36,6 +41,26 @@ HOOK = (
 )
 TOOL_CALLS = [("PostToolUse", "completion"), ("PostToolUseFailure", "error")]
 SESSION = "claude-session"
+
+
+class Held(NamedTuple):
+    entry: HeldPermissionRequest
+    proc: subprocess.Popen[str]
+
+    @property
+    def waiting(self) -> bool:
+        return self.entry.state == "pending"
+
+    def output(self) -> str:
+        """What the hook tells Claude once its request is no longer held."""
+        out, err = self.proc.communicate(timeout=10)
+        assert (self.proc.returncode, err) == (0, "")
+        return out
+
+
+def _call(command: str, agent: str | None = None) -> dict[str, Any]:
+    call = {"tool_name": "Bash", "tool_input": {"command": command}}
+    return call | ({"agent_id": agent} if agent else {})
 
 
 class Hub(NamedTuple):
@@ -60,22 +85,49 @@ class Hub(NamedTuple):
             self.worker, wake_only=False, limit=1000
         )
 
-    def hook(self, event: str, **payload: Any) -> None:
-        proc = subprocess.run(
+    def start_hook(self, event: str, **payload: Any) -> subprocess.Popen[str]:
+        proc = subprocess.Popen(
             [sys.executable, str(HOOK)],
-            input=json.dumps(
-                {"hook_event_name": event, "session_id": SESSION, **payload}
-            ),
             text=True,
-            capture_output=True,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
             env={
                 **os.environ,
                 "DENUBIS_SUPERVISION_SOCKET": str(self.client.socket_path),
             },
-            check=False,
-            timeout=10,
         )
-        assert (proc.returncode, proc.stdout, proc.stderr) == (0, "", "")
+        assert proc.stdin is not None
+        with proc.stdin as stdin:
+            json.dump(
+                {"hook_event_name": event, "session_id": SESSION, **payload}, stdin
+            )
+        proc.stdin = None
+        return proc
+
+    def hook(self, event: str, **payload: Any) -> None:
+        proc = self.start_hook(event, **payload)
+        assert proc.communicate(timeout=10) == ("", "")
+        assert proc.returncode == 0
+
+    @contextmanager
+    def held(self, call: dict[str, Any]) -> Iterator[Held]:
+        """Hold a call through the real hook, as Claude does while it asks."""
+        before = {row["request_id"] for row in self.holds.list_pending()}
+        proc = self.start_hook("PermissionRequest", **call)
+        try:
+            assert _until(lambda: len(self.holds.list_pending()) > len(before))
+            [new] = [
+                row["request_id"]
+                for row in self.holds.list_pending()
+                if row["request_id"] not in before
+            ]
+            entry = self.holds.get(new)
+            assert entry is not None
+            yield Held(entry, proc)
+        finally:
+            proc.kill()
+            proc.communicate(timeout=10)
 
 
 @pytest.fixture
@@ -187,21 +239,110 @@ def test_the_installed_hooks_payload_is_discarded(
     assert hub.rows() == []
 
 
+@pytest.mark.parametrize("event", [event for event, _ in TOOL_CALLS])
+def test_another_calls_end_leaves_a_held_request_answerable(
+    hub: Hub, event: str
+) -> None:
+    hub.bind()
+    with (
+        hub.held(_call("deploy")) as main,
+        hub.held(_call("deploy", "helper")) as helper,
+    ):
+        for other in (
+            _call("ls", "helper"),
+            _call("ls", "another"),
+            _call("deploy", "another"),
+            _call("ls"),
+        ):
+            hub.hook(event, **other, tool_use_id="toolu_other")
+        assert main.waiting and helper.waiting
+        assert hub.holds.resolve(helper.entry.request_id, decision="allow")
+        assert '"behavior": "allow"' in helper.output()
+        assert main.waiting
+        # Larger than the daemon reads in one request, so it must stay in the session.
+        hub.hook(event, **_call("deploy"), tool_response="x" * 2_000_000)
+        assert main.output() == ""
+        assert main.entry.state == "retired"
+
+
+def test_a_finish_ends_only_the_oldest_of_identical_calls(hub: Hub) -> None:
+    hub.bind()
+    with hub.held(_call("deploy")) as first, hub.held(_call("deploy")) as second:
+        hub.hook("PostToolUse", **_call("deploy"))
+        assert first.output() == ""
+        assert first.entry.state == "retired"
+        assert second.waiting
+        hub.hook("PostToolUse", **_call("deploy"))
+        assert second.output() == ""
+        assert second.entry.state == "retired"
+
+
+def test_a_finished_call_is_no_longer_put_to_the_supervisor(hub: Hub) -> None:
+    """After a Yes in the pane the request stays listed only until the call ends."""
+    edge = hub.bind()
+
+    def listed() -> tuple[int, int]:
+        [worker] = hub.service.list_workers(hub.supervisor)["workers"]
+        inspected = hub.client.call("inspect_edge", {"edge_id": edge}).result or {}
+        return len(worker["requests"]), len(inspected["pending_approvals"])
+
+    with hub.held(_call("deploy")) as held:
+        assert listed() == (1, 1)
+        hub.hook("PostToolUse", **_call("deploy"))
+        assert held.output() == ""
+    assert listed() == (0, 0)
+    [row] = hub.rows()
+    assert row["kind"] == "permission_request"
+    wake = hub.service._event_wake(row)
+    assert json.loads(wake.split(" request=", 1)[1])["can_answer"] is False
+
+
+@pytest.mark.parametrize("asks_as", ["helper", None])
+def test_an_idle_parent_leaves_its_helpers_request_answerable(
+    hub: Hub, asks_as: str | None
+) -> None:
+    """Whether or not Claude says in the request which agent asks."""
+    hub.bind()
+    hub.claude_states[:] = ["blocked"]
+    with hub.held(_call("deploy", asks_as)) as helper:
+        time.sleep(0.15)
+        hub.claude_states[:] = ["idle"]
+        hub.hook("PostToolUse", **_call("ls", "another"))
+        hub.hook("Stop")
+        time.sleep(0.15)
+        assert helper.waiting
+        assert hub.holds.resolve(helper.entry.request_id, decision="allow")
+        assert '"behavior": "allow"' in helper.output()
+    [asked] = [row for row in hub.rows() if row["kind"] == "permission_request"]
+    assert asked["payload_json"].get("agent_id") == asks_as
+
+
+def test_a_no_in_the_pane_ends_only_the_request_whose_hook_it_stops(hub: Hub) -> None:
+    """Claude cancels the hook of a refused call and lets an accepted call's run on."""
+    hub.bind()
+    with hub.held(_call("one")) as refused, hub.held(_call("two")) as other:
+        refused.proc.kill()
+        assert _until(lambda: refused.entry.state == "retired")
+        assert other.waiting
+
+
 @pytest.mark.parametrize(("event", "kind"), TOOL_CALLS)
-def test_a_tool_call_still_releases_a_held_request(
+def test_a_report_that_names_no_call_ends_no_request(
     hub: Hub, event: str, kind: str
 ) -> None:
+    """Sessions keep the hook they started with, which does not name the call."""
     edge = hub.bind()
-    held = hub.holds.register_pending(
-        "held", presence_id=hub.worker, edge_id=edge, tool_name="Bash"
+    unnamed = hub.holds.register_pending(
+        "unnamed", presence_id=hub.worker, edge_id=edge, tool_name="Bash"
     )
-    # Larger than the daemon reads in one request, so it must stay in the session.
-    hub.hook(event, tool_name="Bash", tool_response="x" * 2_000_000)
-    assert held.state == "retired", kind
+    with hub.held(_call("deploy")) as named:
+        _tell(hub, kind, f"claude:{SESSION}:{event}:1", tool_name="Bash")
+        assert unnamed.state == "pending"
+        assert named.waiting
 
 
 @pytest.mark.parametrize(("event", "kind"), TOOL_CALLS)
-def test_the_hook_sends_only_the_session_for_a_tool_call(
+def test_the_hook_sends_no_text_of_a_tool_call(
     hub: Hub, monkeypatch: pytest.MonkeyPatch, event: str, kind: str
 ) -> None:
     sent: list[dict[str, Any]] = []
@@ -219,6 +360,9 @@ def test_the_hook_sends_only_the_session_for_a_tool_call(
     [params] = sent
     key = params.pop("producer_key")
     assert key.startswith(f"claude:{SESSION}:{event}:")
+    payload = params.pop("payload_json")
+    assert list(payload) == ["call"]
+    assert re.fullmatch("[0-9a-f]{64}", payload["call"])
     assert params == {"vendor_session_id": SESSION, "kind": kind}
 
 

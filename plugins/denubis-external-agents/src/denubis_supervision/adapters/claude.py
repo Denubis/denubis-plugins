@@ -188,6 +188,8 @@ class HeldPermissionRequest:
     tool_name: str
     target_path: str | None = None
     vendor_request_id: str | None = None
+    # A digest, absent when the session's hook is too old to send one.
+    call: str | None = None
     state: str = "pending"
     decision: str | None = None
     reason: str | None = None
@@ -223,6 +225,7 @@ class HeldPermissionCoordinator:
         target_path: str | None = None,
         vendor_request_id: str | None = None,
         tool_args: dict[str, Any] | None = None,
+        call: str | None = None,
     ) -> HeldPermissionRequest:
         """Register a new held PermissionRequest."""
         with self._lock:
@@ -234,6 +237,7 @@ class HeldPermissionCoordinator:
                 target_path=target_path,
                 vendor_request_id=vendor_request_id,
                 tool_args=dict(tool_args or {}),
+                call=call,
             )
             self._requests[request_id] = entry
             self._order.append(request_id)
@@ -305,16 +309,34 @@ class HeldPermissionCoordinator:
         self._changed()
         return entry
 
+    def _end(
+        self,
+        matches: Callable[[HeldPermissionRequest], bool],
+        *,
+        state: str = "retired",
+        oldest: bool = False,
+    ) -> list[str]:
+        """End the waiting requests that match, or only the oldest of them."""
+        with self._lock:
+            ended = [
+                entry
+                for entry in self._requests.values()
+                if entry.state == "pending" and matches(entry)
+            ]
+            if oldest:
+                del ended[1:]
+            for entry in ended:
+                entry.state = state
+                entry.resolved.set()
+        if ended:
+            self._changed()
+        return [entry.request_id for entry in ended]
+
     def expire(self, request_id: str) -> bool:
         """Only the caller ending a still-pending hold may publish a reminder."""
-        with self._lock:
-            entry = self._requests.get(request_id)
-            if entry is None or entry.state != "pending":
-                return False
-            entry.state = "expired"
-            entry.resolved.set()
-        self._changed()
-        return True
+        return bool(
+            self._end(lambda entry: entry.request_id == request_id, state="expired")
+        )
 
     def retire_on_native_answer(
         self,
@@ -333,14 +355,27 @@ class HeldPermissionCoordinator:
         )
         if state_val == "blocked":
             return []
-        with self._lock:
-            target = self._select_retirement_target(req_id=req_id, pres_id=pres_id)
-            if target is None:
-                return []
-            target.state = "retired"
-            target.resolved.set()
-        self._changed()
-        return [target.request_id]
+        if req_id is not None:
+            return self._end(lambda entry: entry.request_id == req_id)
+        return self._end(
+            lambda entry: pres_id in (None, entry.presence_id), oldest=True
+        )
+
+    def call_finished(self, presence_id: str, call: str) -> list[str]:
+        """End the oldest waiting request for a finished call.
+
+        Claude gives a permission request no id of its call, so a finish is matched on
+        the agent, tool and input. It shows prompts in order, so of identical calls the
+        oldest was answered.
+        """
+        return self._end(
+            lambda entry: (entry.presence_id, entry.call) == (presence_id, call),
+            oldest=True,
+        )
+
+    def withdraw(self, request_id: str) -> list[str]:
+        """End a request whose hook Claude stopped, as it does on a No in the pane."""
+        return self._end(lambda entry: entry.request_id == request_id)
 
     def _parse_state_signal(
         self,
@@ -355,21 +390,6 @@ class HeldPermissionCoordinator:
             pres_id = presence_id or _opt_str(claude_state.get("presence_id"))
             return state_val, req_id, pres_id
         return str(claude_state), request_id, presence_id
-
-    def _select_retirement_target(
-        self, *, req_id: str | None, pres_id: str | None
-    ) -> HeldPermissionRequest | None:
-        if req_id is not None:
-            entry = self._requests.get(req_id)
-            return entry if entry is not None and entry.state == "pending" else None
-        for candidate_id in self._order:
-            entry = self._requests[candidate_id]
-            if entry.state != "pending":
-                continue
-            if pres_id is not None and entry.presence_id != pres_id:
-                continue
-            return entry
-        return None
 
 
 def _opt_str(value: Any) -> str | None:

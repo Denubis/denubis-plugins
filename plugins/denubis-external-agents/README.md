@@ -440,11 +440,21 @@ and actions the human’s allow rules already permit go through without asking.
 Review the diff before accepting the work. Binding a human-started session
 leaves its mode alone. Bound reviews keep their read-only flags.
 
-A Claude worker's hook tells the daemon when a tool call finishes or fails, so that a
-permission request answered in the pane stops waiting. The report names the session and
-nothing else. The daemon does not store it and wakes no one, so `inspect` and `tail` do not
-list a Claude worker's tool calls. Its permission requests and its stop still wake the
-supervisor.
+A Claude worker's permission request waits up to 280 seconds for your answer. It stops
+waiting sooner only when that call finishes, or when Claude stops the hook, as it does on a No
+in the pane. After a Yes in the pane, the request stays listed until the call finishes, and
+your answer changes nothing. Other tool calls and the end of the worker's turn leave it
+waiting. Claude Code 2.1.357 shows a subagent's prompt in the pane only after this wait, so
+until then only you can answer it.
+
+To make this work, a Claude worker's hook tells the daemon when a tool call finishes or
+fails. The report holds the session and a digest of the agent, tool and input, and no text
+from the call. It ends the oldest waiting request with the same digest. The daemon does not
+store the report and wakes no one, so `inspect` and `tail` do not list a Claude worker's tool
+calls. Its permission requests and its stop still wake the supervisor.
+
+A session that still runs the hook of a release before 0.30.2 sends no digest, so its
+requests do not end when the call finishes.
 
 `workers` and `inspect` show whether a Claude worker is `running`, `idle` or `waiting`,
 read from Claude at that moment. `waiting` with no request listed means that only an

@@ -15,6 +15,7 @@ compaction/handover so ~80 s compaction is not nudged prematurely.
 
 from __future__ import annotations
 
+import hashlib
 import importlib
 import json
 import os
@@ -51,7 +52,7 @@ _EVENT_KIND_MAP: dict[str, str] = {
     "PostToolUse": "completion",
     "PostToolUseFailure": "error",
 }
-# The daemon only needs to know that the session has moved on.
+# The daemon only needs to know which call has ended.
 _TOOL_CALL_EVENTS = frozenset({"PostToolUse", "PostToolUseFailure"})
 _DECISION_MAP: dict[str, str] = {
     "allow": "allow",
@@ -178,6 +179,12 @@ def _session_params(*, event_name: str, kind: str, session_id: str) -> dict[str,
     }
 
 
+def _call_key(payload: dict[str, Any]) -> str:
+    """Name a call alike when it asks, which carries no call id, and when it ends."""
+    call = [payload.get(key) for key in ("agent_id", "tool_name", "tool_input")]
+    return hashlib.sha256(json.dumps(call, sort_keys=True).encode()).hexdigest()
+
+
 def _event_payload(
     payload: dict[str, Any], *, event_name: str, session_id: str
 ) -> dict[str, Any]:
@@ -186,6 +193,7 @@ def _event_payload(
         "hook_event": event_name,
     }
     for key in (
+        "agent_id",
         "tool_name",
         "tool_input",
         "cwd",
@@ -210,7 +218,7 @@ def _handle_permission_request(
         "tmux_pane": os.environ.get("TMUX_PANE"),
         "tool_name": str(payload.get("tool_name") or ""),
         "tool_input": tool_input if isinstance(tool_input, dict) else {},
-        "payload_json": params["payload_json"],
+        "payload_json": params["payload_json"] | {"call": _call_key(payload)},
     }
     result = _send_ndjson_once(
         "hold_permission_request", hold_params, io_timeout=_PERMISSION_IO_TIMEOUT
@@ -229,10 +237,11 @@ def _dispatch_event(payload: dict[str, Any], event_name: str, session_id: str) -
     if kind is None:
         return
     params = _session_params(event_name=event_name, kind=kind, session_id=session_id)
-    if event_name not in _TOOL_CALL_EVENTS:
-        params["payload_json"] = _event_payload(
-            payload, event_name=event_name, session_id=session_id
-        )
+    params["payload_json"] = (
+        {"call": _call_key(payload)}
+        if event_name in _TOOL_CALL_EVENTS
+        else _event_payload(payload, event_name=event_name, session_id=session_id)
+    )
     if event_name == "PermissionRequest":
         _handle_permission_request(payload, params, session_id)
         return

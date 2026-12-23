@@ -304,24 +304,14 @@ def test_unified_exclusive_claim_wake_and_endpoint_retry() -> None:
     assert disp3["wake_delivery"] == "push"
 
 
-def test_claude_held_permission_approve_and_native_retirement(tmp_path: Path) -> None:
+def test_claude_held_permission_approve(tmp_path: Path) -> None:
     store = InMemoryStore()
     coord = HeldPermissionCoordinator()
-    state_box = {"state": "blocked"}
-    blocked_sampled = threading.Event()
-
-    def observe_state(_presence: Any) -> str:
-        state = state_box["state"]
-        if state == "blocked":
-            blocked_sampled.set()
-        return state
-
     svc = SupervisionService(
         store,
         tmux=FakeTmux(100, {"%1": ("@1", 200), "%2": ("@1", 201)}),
         adapters={"claude": ClaudeAdapter(permission_coordinator=coord)},
         permission_coordinator=coord,
-        claude_state_checker=observe_state,
         sync_push_wake=True,
     )
     sup = svc.register_presence(
@@ -362,7 +352,7 @@ def test_claude_held_permission_approve_and_native_retirement(tmp_path: Path) ->
         granted_by="brian",
     )
 
-    # 1. Held request resolved via supervisor record_approval -> allow
+    # Held request resolved via supervisor record_approval -> allow
     hold_res: dict[str, Any] = {}
 
     def _run_hold(key: str) -> None:
@@ -396,56 +386,6 @@ def test_claude_held_permission_approve_and_native_retirement(tmp_path: Path) ->
     th.join(timeout=2.0)
     assert audit["decision"] == "accept"
     assert hold_res["out"]["decision"] == "allow"
-
-    # 2. Native pane answer retires held request via claude_state != 'blocked',
-    # leaving a second identical request answerable.
-    hold_res2: dict[str, Any] = {}
-
-    def _run_hold2() -> None:
-        hold_res2["out"] = svc.hold_permission_request(
-            producer_key="perm-hold-2",
-            vendor_session_id="claude-sess-1",
-            tool_name="Read",
-            tool_input={"file_path": str(tmp_path / "a.py")},
-            hold_timeout=5.0,
-        )
-
-    th2 = threading.Thread(target=_run_hold2, daemon=True)
-    blocked_sampled.clear()
-    th2.start()
-    assert blocked_sampled.wait(timeout=2.0)
-    state_box["state"] = "running"
-    th2.join(timeout=2.0)
-    assert hold_res2["out"]["state"] == "retired"
-    assert hold_res2["out"]["decision"] is None
-
-
-def test_claude_hold_samples_native_prompt_before_first_wait(monkeypatch) -> None:
-    coord = HeldPermissionCoordinator()
-    entry = coord.register_pending(
-        "request", presence_id="worker", edge_id="edge", tool_name="Bash"
-    )
-    now = 0.0
-
-    def advance(timeout: float) -> bool:
-        nonlocal now
-        now += timeout
-        return entry.resolved.is_set()
-
-    monkeypatch.setattr(time, "monotonic", lambda: now)
-    monkeypatch.setattr(entry.resolved, "wait", advance)
-    svc = SupervisionService(
-        InMemoryStore(),
-        permission_coordinator=coord,
-        claude_state_checker=lambda _: (
-            "blocked" if now == 0 else "unknown" if now < 0.08 else "idle"
-        ),
-    )
-
-    svc._await_held_permission(entry, presence={}, request_id="request", hold_timeout=1)
-
-    assert entry.state == "retired"
-    assert now >= 0.08
 
 
 def test_agy_input_guard_bridge_43_col_and_refusals(tmp_path: Path) -> None:

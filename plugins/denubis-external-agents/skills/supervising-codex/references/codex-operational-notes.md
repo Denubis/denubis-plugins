@@ -38,9 +38,9 @@ list with `workers` while keeping the completed decision.
   the temporary directories bound the worker's directory and file change targets. You
   judge the paths a command names.
 - **Native-answer retirement (Claude).** When a human answers a Claude permission prompt
-  natively in the terminal, `claude_state` leaves `"blocked"` and the held request is
-  retired immediately while leaving any second concurrent or subsequent pending request
-  answerable.
+  natively in the terminal, the held request is retired and any other pending request stays
+  answerable. On a No, Claude stops the request's hook. On a Yes, the request ends when its
+  call finishes. A subagent's prompt opens in the pane only after its hold has ended.
 - **Question widgets.** Codex spawns with `request_user_input_async` /
   `send_user_message_async` stripped from its model catalogue; Claude spawns with
   `--disallowed-tools AskUserQuestion`. Questions go to `.notes/project_open-questions.md`

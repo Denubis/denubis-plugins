@@ -1258,18 +1258,18 @@ def test_edge_wait_does_not_hold_condition_over_store_reads(voice_hub, monkeypat
         assert future.result().ok
 
 
-@pytest.mark.parametrize("ending", ["expire", "running", "idle", "answer"])
+@pytest.mark.parametrize("ending", ["expire", "finish", "answer"])
 def test_voice_hook_completion_without_reminder(voice_hub, monkeypatch, ending):
     client, _, worker, _, _, _, blocked, service = voice_hub
     monkeypatch.setattr(service, "_reminder_edge_active", lambda edge_id: False)
-    state = ["blocked"]
-    sampled = threading.Event()
+    held = threading.Event()
+    wait = service._await_held_permission
 
-    def check(_presence):
-        sampled.set()
-        return state[0]
+    def wait_when_held(entry, **kwargs):
+        held.set()
+        wait(entry, **kwargs)
 
-    service.claude_state_checker = check
+    monkeypatch.setattr(service, "_await_held_permission", wait_when_held)
     with ThreadPoolExecutor() as pool:
         hook = pool.submit(
             client.call,
@@ -1279,10 +1279,11 @@ def test_voice_hook_completion_without_reminder(voice_hub, monkeypatch, ending):
                 "tool_name": "Read",
                 "presence_id": worker,
                 "tool_input": {"file_path": "/tmp/example"},
+                "payload_json": {"call": "digest"},
                 "hold_timeout": 0.35 if ending == "expire" else 2,
             },
         )
-        assert sampled.wait(1)
+        assert held.wait(1)
         (row,) = _voice_result(client, "list_human_approvals")["pending"]
 
         def finish():
@@ -1296,8 +1297,16 @@ def test_voice_hook_completion_without_reminder(voice_hub, monkeypatch, ending):
                     decision="decline",
                     reason="no",
                 )["settled"]
-            elif ending != "expire":
-                state[0] = ending
+            elif ending == "finish":
+                assert client.call(
+                    "record_event",
+                    {
+                        "producer_key": "claude:finish",
+                        "kind": "completion",
+                        "presence_id": worker,
+                        "payload_json": {"call": "digest"},
+                    },
+                ).ok
 
         _wait_for_change(client, blocked, finish)
         result = hook.result(timeout=0.5).result

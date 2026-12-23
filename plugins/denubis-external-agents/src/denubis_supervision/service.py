@@ -39,7 +39,7 @@ from denubis_supervision.adapters.codex import (
 )
 from denubis_supervision.agy_transcript import read_transcript
 from denubis_supervision.codex_defaults import LaunchSettingsError
-from denubis_supervision.delivery import WakeDelivery, stop_deadline
+from denubis_supervision.delivery import WakeDelivery, caller_gone, stop_deadline
 from denubis_supervision.process_owner import ProcessCleanupError, ProcessOwner
 from denubis_supervision.protocol import ErrorCode, ProtocolError, Request, Response
 from denubis_supervision.retention import (
@@ -4066,7 +4066,7 @@ class SupervisionService:
     ) -> dict[str, Any]:
         """Record a deduplicated event and return its wake message.
 
-        A Claude tool call settles a held request and is not stored. Nor is an
+        A Claude tool call ends its own held request and is not stored. Nor is an
         unsupervised session's event that no wait can return.
         """
         deadline = _hook_deadline.get() or stop_deadline()
@@ -4093,7 +4093,7 @@ class SupervisionService:
                 "presence_id could not be resolved from hook payload",
             )
         if is_tool_call(producer_key, kind):
-            self._release_held_permission(resolved_presence)
+            self._end_finished_call(resolved_presence, (payload_json or {}).get("call"))
             return _not_stored(resolved_presence, kind)
         continuing = False
         if kind == "stop" and producer_key.startswith("agy:"):
@@ -4262,7 +4262,6 @@ class SupervisionService:
         self._post_record_event_side_effects(
             stored,
             kind=kind,
-            resolved_presence=resolved_presence,
             resolved_edge=str(resolved_edge) if resolved_edge is not None else None,
             created=created,
             schedule_wake=schedule_wake,
@@ -4284,7 +4283,6 @@ class SupervisionService:
         self._post_record_event_side_effects(
             stored,
             kind=kind,
-            resolved_presence=presence_id,
             resolved_edge=None,
             created=created,
         )
@@ -4425,13 +4423,10 @@ class SupervisionService:
         stored: dict[str, Any],
         *,
         kind: str,
-        resolved_presence: str,
         resolved_edge: str | None,
         created: bool,
         schedule_wake: bool = True,
     ) -> None:
-        if kind == "stop":
-            self._release_held_permission(resolved_presence)
         if created:
             self._notify_change()
             if (
@@ -4441,12 +4436,10 @@ class SupervisionService:
             ):
                 self._schedule_push_wake(stored)
 
-    def _release_held_permission(self, presence_id: str) -> None:
-        """The session moved on, so its held request was answered in the pane."""
-        if self.permission_coordinator is not None:
-            self.permission_coordinator.retire_on_native_answer(
-                "running", presence_id=presence_id
-            )
+    def _end_finished_call(self, presence_id: str, call: str | None) -> None:
+        # A hook from before 0.30.2 does not say which call finished.
+        if call is not None and self.permission_coordinator is not None:
+            self.permission_coordinator.call_finished(presence_id, call)
 
     def _clear_agy_on_stop(self, presence_id: str) -> None:
         coordinator = getattr(self.adapters.get("agy"), "approval_coordinator", None)
@@ -5383,23 +5376,21 @@ class SupervisionService:
         self,
         entry: Any,
         *,
-        presence: Mapping[str, Any],
         request_id: str,
         hold_timeout: float,
     ) -> None:
+        """Wait until the request ends, its hook is stopped or the time is over.
+
+        A closing prompt and the end of a turn may be the parent's when a subagent
+        asks, so neither ends a request.
+        """
         deadline = time.monotonic() + max(0.05, float(hold_timeout))
-        checker = self.claude_state_checker
         coordinator = self.permission_coordinator
-        if checker is None or coordinator is None:
-            entry.resolved.wait(timeout=max(0.0, deadline - time.monotonic()))
+        if coordinator is None:
             return
-        saw_blocked = False
         while not entry.resolved.is_set() and time.monotonic() < deadline:
-            state_val = checker(presence)
-            if state_val == "blocked":
-                saw_blocked = True
-            elif saw_blocked and state_val in {"idle", "running"}:
-                coordinator.retire_on_native_answer(state_val, request_id=request_id)
+            if caller_gone.get()():
+                coordinator.withdraw(request_id)
                 return
             entry.resolved.wait(
                 timeout=min(0.05, max(0.0, deadline - time.monotonic()))
@@ -5430,11 +5421,12 @@ class SupervisionService:
         if resolved_edge is None:
             return {"held": False, "decision": None}
         request_id = str(uuid.uuid7())
+        payload = dict(payload_json or {})
+        call = payload.pop("call", None)
         target_path = _extract_target_path(tool_input)
         if tool_name == "Bash":
             target_path = (
-                _extract_target_path({"cwd": (payload_json or {}).get("cwd")})
-                or target_path
+                _extract_target_path({"cwd": payload.get("cwd")}) or target_path
             )
         entry = self.permission_coordinator.register_pending(
             request_id,
@@ -5443,9 +5435,10 @@ class SupervisionService:
             tool_name=tool_name,
             target_path=target_path,
             tool_args=tool_input,
+            call=call,
         )
         ev_payload = {
-            **dict(payload_json or {}),
+            **payload,
             "request_id": request_id,
             "tool_name": tool_name,
             "tool_input": tool_input or {},
@@ -5461,7 +5454,6 @@ class SupervisionService:
         presence = self._require_live_presence(resolved_presence)
         self._await_held_permission(
             entry,
-            presence=presence,
             request_id=request_id,
             hold_timeout=hold_timeout,
         )
