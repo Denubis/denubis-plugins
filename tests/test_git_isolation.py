@@ -1,8 +1,11 @@
-"""Tests never inherit the git repository of the process that launched pytest."""
+"""Tests never inherit the repository or session of what launched pytest."""
 
 import os
+import runpy
 import subprocess
 from pathlib import Path
+
+import pytest
 
 
 def test_scratch_repository_commands_stay_in_the_scratch_repository(
@@ -29,3 +32,17 @@ def test_scratch_repository_commands_stay_in_the_scratch_repository(
         check=True,
     ).stdout.strip()
     assert Path(top).resolve() == scratch.resolve()
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["TMUX", "TMUX_PANE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SESSION_ATTENDED"],
+)
+def test_the_launching_session_does_not_reach_a_test(
+    monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    assert name not in os.environ
+    monkeypatch.setenv(name, "inherited")
+    configuration = runpy.run_path(str(Path(__file__).parents[1] / "conftest.py"))
+    configuration["pytest_configure"]()
+    assert name not in os.environ
