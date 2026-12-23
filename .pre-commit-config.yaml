@@ -3,9 +3,9 @@
 # The lint, type and complexity tools run through scripts/lint.sh --staged: the
 # hook prints one line per tool and the path of the full report, blocks the
 # commit on findings in the staged files, and only warns about findings
-# elsewhere unless LINT_STRICT=1 is set. The other blocking hooks are plugin
-# validation, pytest, and the checks for a secret, a broken file or a conflict
-# marker.
+# elsewhere unless LINT_STRICT=1 is set. The other blocking hooks are the checks
+# for TypeScript, shell and bats, plugin validation, pytest, and the checks for a
+# secret, a broken file or a conflict marker.
 repos:
   - repo: local
     hooks:
@@ -17,8 +17,19 @@ repos:
         pass_filenames: false
         verbose: true
 
-      # Every commit. check-merge-conflict below runs only during a merge, and
-      # then looks inside Markdown code fences too, which this one allows.
+      # always_run, because pre-commit never starts a file-matched hook for a commit
+      # that only deletes files. The script itself skips what it need not check.
+      - id: lint-other
+        name: TypeScript, shell and bats checks (what the staged files need)
+        entry: scripts/lint.sh --other --staged
+        language: system
+        always_run: true
+        pass_filenames: false
+        verbose: true
+
+      # Every commit. It allows a marker quoted inside a Markdown code fence. During a
+      # merge, check-merge-conflict below looks there too, because a real conflict can
+      # fall inside a fence.
       - id: conflict-markers
         name: leftover conflict markers in added lines
         entry: uv run --frozen scripts/check_conflict_markers.py

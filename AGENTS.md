@@ -26,7 +26,7 @@ Shared source repository for Claude Code, Codex, and Antigravity CLI plugins (`p
 - `uv run --frozen --all-packages pytest -q` — full Python suite. `DENUBIS_LIVE_TESTS=1` adds the live Postgres, tmux, and harness tests.
 - `bats tests/<name>.bats` — one shell integration suite.
 - `scripts/lint.sh [--staged] [FILE...]` — lint, format, type, complexity, and dead-code report for Python.
-- `scripts/lint.sh --other` — the TypeScript plugins' tests, `shellcheck`, and every bats suite. No commit hook runs these.
+- `scripts/lint.sh --other` — the TypeScript plugins' tests, `shellcheck`, and every bats suite. The commit hook adds `--staged`, which runs only those that the staged files need.
 - `claude plugin validate . --strict` — validate the Claude marketplace and plugin manifests.
 - `uv run --frozen python3 plugins/denubis-git-commit/scripts/check_durable_records.py` — check durable-record citations.
 - `scripts/install_antigravity_plugins.sh` — validate and install the Antigravity-compatible plugins.

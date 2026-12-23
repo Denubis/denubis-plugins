@@ -409,7 +409,6 @@ None of these is assumed above, and none stops the four outcomes.
 
 | Question | What it holds up |
 |---|---|
-| Should TypeScript, shell and `.bats` failures block a commit? | Adding outcome 4's `scripts/lint.sh --other` (step 3) to the commit hook. Until then it is run by hand. |
 | May a TypeScript linter be added as a dependency? | Any TypeScript lint beyond the plugins' own tests. |
 | [ADR 0037](../../architecture/decisions/0037-claude-driver-is-a-sibling-script-over-shared-tooling-and-supervision-is-binding-based-for-any-harness-pair.md), decision 1, keeps `scripts/codex_supervisor.py` as one of two "thin sibling entry points" over the package ("existing name, kept"). Does that still hold now that the supervision service does the driving, or should the script be retired? | The findings in it and in `test_codex_supervisor_slash.py` and `_width.py`. |
 | May a script whose hash the approver pins import library code that its pin does not cover? (Ticket L5e) | Removing the copy of the screen classifier in `scripts/codex_supervisor.py`. [ADR 0040](../../architecture/decisions/0040-the-shared-supervision-library-is-an-installable-package-in-this-plugin-and-the-daemon-lives-in-the-private-repository.md), decision 4, already rules that the classifier has one owner, the package, "and no copies". |

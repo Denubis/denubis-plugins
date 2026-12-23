@@ -36,7 +36,7 @@ that plugin's docstrings, tests, and `README.md`.
 |---|---|---|
 | Workspace test collection | One root `pytest` run collects every configured testpath, across the root project and all workspace members. No plugin `tests/` directory directly holds an `__init__.py`, which would make pytest need extra `sys.path` setup. | The `pytest` hook in `.pre-commit-config.yaml`, and `testpaths` in `pyproject.toml`. |
 | Lint, type, and complexity gate | Findings in the files being committed block the commit; findings elsewhere warn unless `LINT_STRICT=1`. PEP 723 scripts and workspace members carry the root lint standards (ADR 0032). | `scripts/lint.sh` and the `lint-report` hook in `.pre-commit-config.yaml`. |
-| Checks for other languages | Each plugin's TypeScript tests, `shellcheck` on every tracked shell script, and every bats suite pass. No bats assertion is one that can never fail (`shellcheck` codes SC2314 and SC2315). A missing tool is a failure. | `scripts/lint.sh --other`, run by hand. No commit hook runs it. |
+| Checks for other languages | Each plugin's TypeScript tests, `shellcheck` on every tracked shell script, and every bats suite pass. No bats assertion is one that can never fail (`shellcheck` codes SC2314 and SC2315). A missing tool is a failure. A bats suite names each script it covers, or the script's folder, by repository path, because the commit hook finds a changed script's suites by those names. | The `lint-other` hook in `.pre-commit-config.yaml` runs the checks that the staged TypeScript, shell, and bats files need. `scripts/lint.sh --other`, run by hand, covers the whole tree. `tests/test_lint_report.py` fails for a suite that names nothing. |
 | Workflow evidence | Design precedes implementation planning. Features and fixes start from a failing test, and failing tests are never deleted to pass. Completion rests on acceptance-criterion coverage, tests, operational checks, and irreducible human UAT; model review produces leads, and the proposer never verifies its own work (ADR [2026-11-08-bbs-proposer-never-verifies](decisions/2026-11-08-bbs-proposer-never-verifies.md)). | The `denubis-plan-and-execute` skills carry these as procedure, which is not mechanical enforcement. Evidence comes from the repository, tests, tools, or the human at each boundary, and from `tests/skill-evals/plan-and-execute/`. |
 
 ## Crash-recovery liveness contract
@@ -48,7 +48,8 @@ a marker, `<wrapper-pid>.live`, in `~/.claude/run/` (override: `CRASH_RECOVERY_R
 
 The two plugins can drift apart. After changing the marker on either side, run
 `tests/test_claude_wrapper_liveness.bats`: its “seam” tests pass a marker the wrapper wrote
-through a real scan. No commit hook runs it.
+through a real scan. The commit hook runs it when the wrapper or the suite changes, not when the
+Python reader does.
 
 | Constraint | Requirement | Verification |
 |---|---|---|

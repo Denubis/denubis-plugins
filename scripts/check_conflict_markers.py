@@ -1,12 +1,14 @@
 """Refuse a commit whose added lines hold a leftover merge-conflict marker.
 
 ``git diff --check`` finds all four forms (``<<<<<<<``, ``|||||||``, ``=======`` and
-``>>>>>>>``) at the start of a staged line, whether or not a merge is in progress.
+``>>>>>>>``) at the start of a staged line of text, whether or not a merge is in
+progress.
 
 A document may quote them in a closed Markdown code fence. Another file that quotes
-them, or a document with a seven-character heading underlined by ``=======``, sets a
-longer ``conflict-marker-size`` in ``.gitattributes``: Git then writes its own markers
-there at that length, and this check looks for those.
+them sets a longer ``conflict-marker-size`` in ``.gitattributes``: Git then writes its
+own markers there at that length, and this check looks for those. A Markdown heading
+underlined by exactly seven ``=`` looks the same as a marker and is refused: write it
+with ``#``, or make the line longer.
 """
 
 import re

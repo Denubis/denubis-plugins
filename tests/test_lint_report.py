@@ -164,18 +164,21 @@ def test_a_crashed_tool_is_reported_as_failed_but_warns_only():
     assert _summarise(outputs, strict=True).exit_code == 1
 
 
-def test_staged_files_are_added_modified_and_renamed_paths(tmp_path):
+def _scratch_git(root: Path, *args: str) -> str:
     env = os.environ | {
         "GIT_AUTHOR_NAME": "t",
         "GIT_AUTHOR_EMAIL": "t@example.invalid",
         "GIT_COMMITTER_NAME": "t",
         "GIT_COMMITTER_EMAIL": "t@example.invalid",
     }
+    return subprocess.run(
+        ["git", *args], cwd=root, env=env, capture_output=True, text=True, check=True
+    ).stdout.strip()
 
+
+def test_staged_files_are_added_modified_and_renamed_paths(tmp_path):
     def git(*args: str) -> str:
-        return subprocess.run(
-            ["git", *args], cwd=tmp_path, env=env, capture_output=True, text=True
-        ).stdout.strip()
+        return _scratch_git(tmp_path, *args)
 
     git("init", "-q")
     (tmp_path / "kept.py").write_text("a = 1\n")
@@ -231,6 +234,7 @@ exit 1
 STAND_INS = {"claude": PLUGIN_TEST, "shellcheck": SHELLCHECK, "bats": BATS}
 PLUGIN = "denubis-hook-example"
 OTHER_FILES = {
+    f"plugins/{PLUGIN}/hooks/register.ts": "code\n",
     f"plugins/{PLUGIN}/tests/one.test.ts": "test\n",
     f"plugins/{PLUGIN}/tests/two.test.tsx": "test\n",
     "plugins/untested/hooks/register.ts": "code\n",
@@ -239,6 +243,12 @@ OTHER_FILES = {
     "bin/python-script": "#!/usr/bin/env python3\nprint()\n",
     "docs/evidence.sh.txt": "#!/usr/bin/env bash\necho\n",
     "tests/example.bats": "test\n",
+    # Suites that name what they cover: a file, and the folder that holds one.
+    "tests/by-path.bats": 'SCRIPT="$ROOT/bin/with-shebang"\n',
+    "tests/by-folder.bats": 'cd "$ROOT/lib/shell"; run ./"$name".sh\n',
+    "lib/shell/tool.sh": "echo\n",
+    "completions/tool.fish": "complete\n",
+    "tests/completion.bats": 'source "$ROOT/completions/tool.fish"\n',
 }
 
 
@@ -251,12 +261,22 @@ def other_repo(tmp_path: Path) -> Path:
         path.write_text(text)
     (root / "scripts").mkdir()
     shutil.copy(SCRIPT, root / "scripts")
-    subprocess.run(["git", "init", "-q", str(root)], check=True)
-    subprocess.run(["git", "-C", str(root), "add", "."], check=True)
+    _scratch_git(root, "init", "-q")
+    _scratch_git(root, "add", ".")
+    # A base commit built with plumbing, so no commit hooks run.
+    tree = _scratch_git(root, "write-tree")
+    _scratch_git(
+        root,
+        "update-ref",
+        "HEAD",
+        _scratch_git(root, "commit-tree", tree, "-m", "base"),
+    )
     return root
 
 
-def _run_other(root: Path, *args: str, missing: str = "") -> tuple[int, dict[str, str]]:
+def _run_other(
+    root: Path, *args: str, missing: str = "", env: dict[str, str] | None = None
+) -> tuple[int, dict[str, str]]:
     """Run `--other`; return its exit status and the summary line of each check."""
     tools = root.parent / "bin"
     tools.mkdir(exist_ok=True)
@@ -270,7 +290,7 @@ def _run_other(root: Path, *args: str, missing: str = "") -> tuple[int, dict[str
         (tools / name).symlink_to(found)
     done = subprocess.run(
         [sys.executable, str(root / "scripts" / SCRIPT.name), "--other", *args],
-        env=os.environ | {"PATH": str(tools)},
+        env=os.environ | {"PATH": str(tools)} | (env or {}),
         capture_output=True,
         text=True,
     )
@@ -332,5 +352,138 @@ def test_a_missing_tool_is_a_failure(other_repo, missing, check):
     assert "FAIL (not found)" in lines[check]
 
 
-def test_other_languages_refuse_the_commit_hooks_arguments(other_repo):
-    assert _run_other(other_repo, "--staged")[0] == 2
+def test_other_languages_take_no_file_arguments(other_repo):
+    assert _run_other(other_repo, "bin/with-suffix.sh")[0] == 2
+
+
+# `--other --staged`, which the commit hook runs: only what the staged files need.
+def _stage(root: Path, name: str, text: str) -> None:
+    path = root / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a") as file:
+        file.write(text)
+    _scratch_git(root, "add", name)
+
+
+def _command_of(root: Path, check: str) -> str:
+    """Return the command the report records for a check."""
+    report = (root / ".git" / lint_report.OTHER_REPORT).read_text()
+    return report.split(f"== {check} ")[1].splitlines()[1]
+
+
+@pytest.mark.parametrize(
+    ("staged", "needed"),
+    [
+        (f"plugins/{PLUGIN}/hooks/register.ts", {PLUGIN: f"plugins/{PLUGIN}"}),
+        (f"plugins/{PLUGIN}/tests/two.test.tsx", {PLUGIN: f"plugins/{PLUGIN}"}),
+        ("bin/with-suffix.sh", {"shellcheck": "bin/with-suffix.sh"}),
+        (
+            "bin/with-shebang",
+            {"shellcheck": "bin/with-shebang", "bats": "tests/by-path.bats"},
+        ),
+        (
+            "lib/shell/tool.sh",
+            {"shellcheck": "lib/shell/tool.sh", "bats": "tests/by-folder.bats"},
+        ),
+        ("completions/tool.fish", {"bats": "tests/completion.bats"}),
+        (
+            "tests/example.bats",
+            {"bats-negations": "tests/example.bats", "bats": "tests/example.bats"},
+        ),
+    ],
+)
+def test_a_staged_file_runs_only_the_checks_it_needs(other_repo, staged, needed):
+    _stage(other_repo, staged, "more\n")
+
+    code, lines = _run_other(other_repo, "--staged")
+
+    assert code == 0
+    assert {name for name, line in lines.items() if " ok " in line} == set(needed)
+    for check, target in needed.items():
+        files = [word for word in _command_of(other_repo, check).split() if "/" in word]
+        assert files == [target]
+
+
+@pytest.mark.parametrize(
+    ("staged", "fault", "check"),
+    [
+        (f"plugins/{PLUGIN}/tests/one.test.ts", "FAULT", PLUGIN),
+        ("bin/with-suffix.sh", "FAULT", "shellcheck"),
+        ("tests/example.bats", "NEGATED", "bats-negations"),
+        ("tests/example.bats", "FAULT", "bats"),
+    ],
+)
+def test_a_staged_fault_in_another_language_blocks(other_repo, staged, fault, check):
+    _stage(other_repo, staged, f"{fault}\n")
+
+    code, lines = _run_other(other_repo, "--staged")
+
+    assert code == 1
+    assert {name for name, line in lines.items() if "FAIL" in line} == {check}
+
+
+def test_a_fault_in_a_file_that_is_not_staged_does_not_block(other_repo):
+    with (other_repo / "bin/with-shebang").open("a") as file:
+        file.write("FAULT\n")
+    _stage(other_repo, "bin/with-suffix.sh", "more\n")
+
+    assert _run_other(other_repo, "--staged")[0] == 0
+
+
+@pytest.mark.parametrize(
+    ("deleted", "check"),
+    [
+        (f"plugins/{PLUGIN}/hooks/register.ts", PLUGIN),
+        ("bin/with-shebang", "bats"),
+        ("lib/shell/tool.sh", "bats"),
+    ],
+)
+def test_deleting_a_file_runs_the_tests_that_cover_it(other_repo, deleted, check):
+    _scratch_git(other_repo, "rm", "-q", deleted)
+
+    code, lines = _run_other(other_repo, "--staged")
+
+    assert code == 0
+    assert {name for name, line in lines.items() if " ok " in line} == {check}
+
+
+@pytest.mark.parametrize("name", ["bin/python-script", "bin/new.py", "README.md"])
+def test_other_commits_run_none_of_these_checks(other_repo, name):
+    _stage(other_repo, name, "FAULT\n")
+
+    code, lines = _run_other(other_repo, "--staged")
+
+    assert code == 0
+    assert set(lines) == {"skipped:"}
+
+
+def test_checks_never_inherit_the_committing_repository(other_repo):
+    """Suites build scratch repositories; git's variables would redirect them."""
+    _stage(other_repo, "tests/example.bats", "more\n")
+    git_dir = str(other_repo / ".git")
+    leaky = BATS.replace("echo 1..1\n", '[ -z "$GIT_DIR$GIT_INDEX_FILE" ] || exit 9\n')
+    assert leaky != BATS
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setitem(STAND_INS, "bats", leaky)
+        code, _ = _run_other(
+            other_repo,
+            "--staged",
+            env={"GIT_DIR": git_dir, "GIT_INDEX_FILE": f"{git_dir}/index"},
+        )
+
+    assert code == 0
+
+
+def _bats_suites() -> list[str]:
+    names = _scratch_git(REPO_ROOT, "ls-files", "*.bats").splitlines()
+    assert names
+    return names
+
+
+@pytest.mark.parametrize("suite", _bats_suites())
+def test_every_bats_suite_names_a_file_or_folder_it_covers(suite):
+    """The commit hook finds a script's suites by the paths they name."""
+    text = (REPO_ROOT / suite).read_text(encoding="utf-8")
+    tracked = _scratch_git(REPO_ROOT, "ls-files").splitlines()
+
+    assert any(lint_report.names_path(text, name) for name in tracked)

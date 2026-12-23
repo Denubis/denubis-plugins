@@ -8,7 +8,8 @@ counted and warn only, unless ``LINT_STRICT=1`` makes any tool failure exit 1.
 
 ``--other`` runs the checks for the other languages instead: the TypeScript plugins'
 own tests, shellcheck and bats. In bats files shellcheck looks only for assertions
-that can never fail. Any failure exits 1, and so does a missing tool.
+that can never fail. Any failure exits 1, and so does a missing tool. With
+``--staged`` it runs only the checks that the staged files need.
 
 Run through ``scripts/lint.sh``, which is the documented entry point.
 """
@@ -107,16 +108,89 @@ def _is_shell_script(path: Path) -> bool:
         return _SHELL_SHEBANG.match(script.readline()) is not None
 
 
-def _other_tools(root: Path) -> list[Tool]:
-    """Return the checks for the tracked TypeScript, shell and bats files."""
+def names_path(text: str, name: str) -> bool:
+    """Report whether text names a repository file, or a folder that holds it.
+
+    A top-level folder does not count, because its name is also an ordinary word. Nor
+    does a path that is only the start of a longer one.
+    """
+    folders = [str(folder) for folder in Path(name).parents if len(folder.parts) > 1]
+    paths = "|".join(re.escape(path) for path in (name, *folders))
+    return re.search(rf"(?<![\w.-])(?:{paths})(?![\w-]|[./]+\w)", text) is not None
+
+
+def _plugin_folder(name: str) -> str:
+    return "/".join(name.split("/")[:2])
+
+
+@dataclass(frozen=True)
+class OtherFiles:
+    """The files that the checks for the other languages take."""
+
+    plugins: frozenset[str]
+    scripts: tuple[str, ...]
+    suites: tuple[str, ...]
+    # The suites to run. A changed script adds suites that shellcheck need not read.
+    run_suites: tuple[str, ...]
+
+
+def _other_files(root: Path) -> OtherFiles:
     tracked = [name for name in _git(root, "ls-files", "-z").split("\0") if name]
-    plugins = {
-        "/".join(name.split("/")[:2])
-        for name in tracked
-        if name.startswith("plugins/") and name.endswith((".test.ts", ".test.tsx"))
-    }
-    scripts = [name for name in tracked if _is_shell_script(root / name)]
-    suites = [name for name in tracked if name.endswith(".bats")]
+    suites = tuple(name for name in tracked if name.endswith(".bats"))
+    return OtherFiles(
+        plugins=frozenset(
+            _plugin_folder(name)
+            for name in tracked
+            if name.startswith("plugins/") and name.endswith((".test.ts", ".test.tsx"))
+        ),
+        scripts=tuple(name for name in tracked if _is_shell_script(root / name)),
+        suites=suites,
+        run_suites=suites,
+    )
+
+
+def _needed_by(staged: set[str], files: OtherFiles, root: Path) -> OtherFiles:
+    """Narrow the checks to those the staged files, deleted ones included, need.
+
+    A TypeScript file needs its plugin's tests. A shell script needs shellcheck and
+    every bats suite that names it or its folder; the suite's own text is the only
+    record of what it covers. A suite needs itself.
+    """
+
+    def is_shell(name: str) -> bool:
+        # shellcheck does not read fish. A deleted script has no first line to show
+        # its language, so any deleted file without a suffix counts.
+        path = root / name
+        deleted = not path.suffix and not path.exists()
+        return deleted or path.suffix == ".fish" or _is_shell_script(path)
+
+    shell = [name for name in staged if is_shell(name)]
+
+    def must_run(suite: str) -> bool:
+        text = (root / suite).read_text(encoding="utf-8")
+        return suite in staged or any(names_path(text, name) for name in shell)
+
+    return OtherFiles(
+        plugins=files.plugins
+        & {_plugin_folder(name) for name in staged if name.endswith((".ts", ".tsx"))},
+        scripts=tuple(name for name in files.scripts if name in staged),
+        suites=tuple(suite for suite in files.suites if suite in staged),
+        run_suites=tuple(suite for suite in files.suites if must_run(suite)),
+    )
+
+
+def _other_tools(files: OtherFiles) -> list[Tool]:
+    """Return the checks that have files to read."""
+    checks = (
+        ("shellcheck", ("shellcheck", "--format=gcc"), files.scripts, _LOCATED),
+        (
+            "bats-negations",
+            ("shellcheck", "--format=gcc", *_BATS_NEGATIONS),
+            files.suites,
+            _LOCATED,
+        ),
+        ("bats", ("bats",), files.run_suites, _BATS),
+    )
     return [
         *(
             Tool(
@@ -124,15 +198,13 @@ def _other_tools(root: Path) -> list[Tool]:
                 ("claude", "plugin", "test", plugin),
                 _PLUGIN_TEST,
             )
-            for plugin in sorted(plugins)
+            for plugin in sorted(files.plugins)
         ),
-        Tool("shellcheck", ("shellcheck", "--format=gcc", *scripts), _LOCATED),
-        Tool(
-            "bats-negations",
-            ("shellcheck", "--format=gcc", *_BATS_NEGATIONS, *suites),
-            _LOCATED,
+        *(
+            Tool(name, (*command, *paths), finding)
+            for name, command, paths, finding in checks
+            if paths
         ),
-        Tool("bats", ("bats", *suites), _BATS),
     ]
 
 
@@ -201,16 +273,29 @@ def _git(root: Path, *args: str) -> str:
     ).stdout
 
 
-def _staged_files(root: Path) -> set[str]:
-    names = _git(root, "diff", "--cached", "--name-only", "--diff-filter=ACMR", "-z")
+def _staged_files(root: Path, *, deleted: bool = False) -> set[str]:
+    """Return the staged paths, with deleted and renamed-away ones if asked."""
+    choice = "--no-renames" if deleted else "--diff-filter=ACMR"
+    names = _git(root, "diff", "--cached", "--name-only", choice, "-z")
     return {name for name in names.split("\0") if name}
 
 
-def _run(tool: Tool, root: Path) -> ToolRun:
+def _tool_environment(root: Path) -> dict[str, str]:
+    """Return the environment without the variables that name a Git repository.
+
+    A commit hook runs with them set, and the scratch repositories that bats suites
+    build would then write to the repository being committed to.
+    """
+    bound = _git(root, "rev-parse", "--local-env-vars").split()
+    return {name: value for name, value in os.environ.items() if name not in bound}
+
+
+def _run(tool: Tool, root: Path, env: dict[str, str]) -> ToolRun:
     try:
         done = subprocess.run(
             tool.command,
             cwd=root,
+            env=env,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
@@ -233,7 +318,9 @@ def _write_report(report: Path, runs: Sequence[ToolRun]) -> None:
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument(
-        "--staged", action="store_true", help="treat the staged files as committed"
+        "--staged",
+        action="store_true",
+        help="treat the staged files as committed; with --other, check only those",
     )
     parser.add_argument(
         "--other",
@@ -244,14 +331,23 @@ def main(argv: Sequence[str] | None = None) -> int:
         "files", nargs="*", help="files to treat as committed (repository-relative)"
     )
     args = parser.parse_args(argv)
-    if args.other and (args.staged or args.files):
-        parser.error("--other checks every tracked file; it takes no files")
+    if args.other and args.files:
+        parser.error("--other takes no files; add --staged to check the staged ones")
     root = Path(__file__).resolve().parent.parent
     committing = set(args.files)
     if args.staged:
-        committing |= _staged_files(root)
-    tools = _other_tools(root) if args.other else TOOLS
-    runs = [_run(tool, root) for tool in tools]
+        committing |= _staged_files(root, deleted=args.other)
+    tools: Sequence[Tool] = TOOLS
+    if args.other:
+        files = _other_files(root)
+        tools = _other_tools(
+            _needed_by(committing, files, root) if args.staged else files
+        )
+    if not tools:
+        print("skipped: the staged files need no TypeScript, shell or bats check")
+        return 0
+    env = _tool_environment(root)
+    runs = [_run(tool, root, env) for tool in tools]
     name = OTHER_REPORT if args.other else REPORT
     git_path = _git(root, "rev-parse", "--path-format=absolute", "--git-path", name)
     report = Path(git_path.strip())
