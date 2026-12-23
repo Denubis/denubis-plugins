@@ -135,7 +135,7 @@ a full 40-character commit `rev`, and the library's `subdirectory`. uv fetches i
 the network on first run and serves later runs from its cache. A short hash does not
 cache: uv re-fetches on every run and fails offline (observed with uv 0.13.5).
 
-Rules that follow (ADR 0046):
+Rules that follow ([ADR 0046](https://github.com/Denubis/denubis-plugins/blob/main/docs/architecture/decisions/0046-installed-plugins-take-shared-libraries-as-commit-pinned-git-dependencies-and-the-release-skill-owns-the-pin-step.md)):
 
 - **Two stages.** A commit cannot contain its own hash, so the library change lands and
   is pushed on the default branch first. The release commit that moves consumers' `rev`

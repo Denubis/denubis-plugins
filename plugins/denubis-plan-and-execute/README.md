@@ -178,7 +178,7 @@ Override the underlying binary path with `AGY_REAL_BINARY` (default `~/.local/bi
 
 For the third wrapper, `codexw` (attaching hand-opened Codex supervisors to a private
 `codex app-server` socket for idle supervision wakes), see
-[denubis-external-agents/README.md](../denubis-external-agents/README.md).
+[denubis-external-agents/README.md](https://github.com/Denubis/denubis-plugins/blob/main/plugins/denubis-external-agents/README.md).
 
 ### Workflow statusline and Byobu quota cells
 

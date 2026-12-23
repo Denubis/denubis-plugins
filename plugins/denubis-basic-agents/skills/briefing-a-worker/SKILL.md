@@ -54,6 +54,10 @@ yours and ask for the evidence that would refute it, since a bare hypothesis ten
 back confirmed. For a **review**, give the claims and criteria to test and let the reviewer
 find the flaws (ruled 2026-11-08).
 
+In Claude Code, give a worker that judges or reviews a `name` on the dispatch call. Claude
+Code can copy the human's latest message into an unnamed worker's context, so an opinion you
+kept out of the brief reaches it anyway.
+
 ## Give it one workspace
 
 - **One writer per checkout, counting yourself.** Writers in one checkout share its index,
@@ -66,10 +70,12 @@ find the flaws (ruled 2026-11-08).
   agent type whose definition sets it. It puts the worktree in `.claude/worktrees/`, by
   default from the remote's default branch, where the human does not expect work to be.
   Where loaded, the `denubis-hook-agent-worktrees` plugin refuses it for every agent
-  ([decided 2026-12-22](../../../../docs/architecture/decisions/2026-12-22-bbs-no-claude-made-agent-worktrees.md)).
+  ([decided 2026-12-22](https://github.com/Denubis/denubis-plugins/blob/main/docs/architecture/decisions/2026-12-22-bbs-no-claude-made-agent-worktrees.md)).
 - **Scratch and output.** Name one directory, `/tmp/<project>-<task>/`. Commands with long
   output write there and the worker reads back the lines it needs. Otherwise the harness
-  saves the overflow in its own session storage.
+  saves the overflow in its own session storage. Tell the worker to leave the directory in
+  place and name it in the report, because deleting it can raise a permission prompt that
+  nobody sees, and the worker waits there.
 - **Commit authority.** State it every time. A worker in its own worktree may make local,
   unpushed commits on that worktree's branch (ruled 2026-12-22). In a checkout it shares,
   it leaves changes uncommitted unless the human or an approved plan granted commits.
@@ -85,7 +91,7 @@ find the flaws (ruled 2026-11-08).
    fail if the claim were false. Tell the human what held up and which parts you checked.
 2. Look for an existing ruling that answers each question the worker raised, before the
    question reaches the human
-   ([decided 2026-10-24](../../../../docs/architecture/decisions/0041-the-prompt-exchange-is-the-record-not-a-directory-telemetry-comes-from-hooks-and-askuserquestion-is-denied-with-questions-living-in-open-questions.md)).
+   ([decided 2026-10-24](https://github.com/Denubis/denubis-plugins/blob/main/docs/architecture/decisions/0041-the-prompt-exchange-is-the-record-not-a-directory-telemetry-comes-from-hooks-and-askuserquestion-is-denied-with-questions-living-in-open-questions.md)).
 3. Return corrections to the same worker while it is open. Before non-trivial work reaches
    the human, have a fresh worker check it.
 4. Once the result is verified and any corrections are in, close the worker, and say what

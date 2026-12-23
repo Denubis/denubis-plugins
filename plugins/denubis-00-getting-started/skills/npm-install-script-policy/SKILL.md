@@ -175,10 +175,10 @@ had been blocked first.
 
 ## Where this skill lives, and how to fix it
 
-**Source of truth, edit here:**
+**Source of truth, edit here:** a checkout of <https://github.com/Denubis/denubis-plugins>, at
 
 ```
-~/people/Brian/brian-ed3d-plugins/plugins/denubis-00-getting-started/skills/npm-install-script-policy/SKILL.md
+plugins/denubis-00-getting-started/skills/npm-install-script-policy/SKILL.md
 ```
 
 **What Claude actually reads at runtime** is a version-pinned copy:
@@ -191,14 +191,9 @@ had been blocked first.
 version bump. The two are byte-identical when in sync, which is what makes the
 mistake easy. Always edit the source.
 
-To ship a change ("Version sync" in this repo's `AGENTS.md` requires all three):
-
-1. Edit `SKILL.md` in the source path above.
-2. Bump `version` in `plugins/denubis-00-getting-started/.claude-plugin/plugin.json`.
-3. Update the matching version in `.claude-plugin/marketplace.json` at the repo
-   root, and add a `CHANGELOG.md` entry at the top.
-
-Then reinstall or update the plugin so the cache picks it up.
+To ship a change, edit that file and release the plugin as "Version sync" in the
+repository's [AGENTS.md](https://github.com/Denubis/denubis-plugins/blob/main/AGENTS.md)
+says. Then update the plugin so the cache picks it up.
 
 **If something here is wrong**, the failure is usually one of: npm renamed a
 command between majors, a default flipped, or a claim was tested with

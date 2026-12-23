@@ -39,7 +39,7 @@ planning):
 1. Reuse the active plan's (`docs/implementation-plans/.../{todo,worklog}.md`) or
    project's designated files when they exist, or create task-scoped `<task>-todo.md`
    and `<task>-worklog.md` in `.notes/` without waiting for a note-maintenance proposal
-   (ADR 2026-12-10-bbs-live-worklog-needs-no-approval). Ephemeral harness checklist
+   ([ADR 2026-12-10-bbs-live-worklog-needs-no-approval](https://github.com/Denubis/denubis-plugins/blob/main/docs/architecture/decisions/2026-12-10-bbs-live-worklog-needs-no-approval.md)). Ephemeral harness checklist
    widgets (`TodoWrite`, `TaskCreate`, `update_plan`, `update_steps`) never substitute
    for the on-disk files.
 2. Before switching to any tangent or side-question, record it in the active `todo`

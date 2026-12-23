@@ -153,7 +153,7 @@ task checkout and nothing more.
   task branch's recorded baseline for that same tree rather than rerunning the expensive
   suite. `denubis-basic-agents:briefing-a-worker` owns the brief and the rule against a
   runtime's own agent worktrees, which a plan cannot waive
-  ([decided 2026-12-22](../../../../docs/architecture/decisions/2026-12-22-bbs-no-claude-made-agent-worktrees.md)).
+  ([decided 2026-12-22](https://github.com/Denubis/denubis-plugins/blob/main/docs/architecture/decisions/2026-12-22-bbs-no-claude-made-agent-worktrees.md)).
 - **Checking.** Each implemented piece has a named checker that did not write it and does
   not share its context. The checker reads the piece's diff and the implementer's recorded
   check results, runs only the narrowest check that could falsify a claim it doubts, and

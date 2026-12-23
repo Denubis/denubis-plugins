@@ -14,36 +14,30 @@ Context files (CLAUDE.md or AGENTS.md) document contracts and architectural inte
 
 **Trigger:** End of development phase, branch completion, or any work that changed contracts, APIs, or domain structure.
 
-## Format Detection (MANDATORY FIRST STEP)
+## Find the Instruction File First
 
-Before any updates, detect what format this repository uses:
+A directory has one instruction file. Before any update, list the ones already there:
 
 ```bash
-# Check for AGENTS.md at root
-ls -la AGENTS.md 2>/dev/null
-
-# Check for CLAUDE.md at root
-ls -la CLAUDE.md 2>/dev/null
+git ls-files -co --exclude-standard | grep -E '(^|/)(AGENTS|CLAUDE)\.md$'
+git ls-files -oi --exclude-standard | grep -E '(^|/)CLAUDE\.local\.md$'
 ```
 
-| Root AGENTS.md? | Format | Action |
-|-----------------|--------|--------|
-| Yes | AGENTS.md-canonical | Update AGENTS.md files, create companion CLAUDE.md |
-| No | CLAUDE.md-canonical | Update CLAUDE.md files directly |
+| Found at the root | Write to |
+|---|---|
+| `AGENTS.md` | `AGENTS.md`, there and in every domain directory |
+| `CLAUDE.md` only | `CLAUDE.md`, there and in every domain directory |
+| Neither | `AGENTS.md`, which Claude Code, Codex and Antigravity all read |
 
-**Key principle:** We use OUR format structure (Purpose, Contracts, Dependencies, Invariants, etc.) regardless of filename. AGENTS.md is just for cross-platform AI agent compatibility.
+Never add a `CLAUDE.md` beside an `AGENTS.md` to point at it. Claude Code 2.1.277 and later
+reads `AGENTS.md` by itself, but by default only when no `CLAUDE.md`, `.claude/CLAUDE.md` or
+`CLAUDE.local.md` sits in the working directory or above it, other than the user's own
+([documentation](https://code.claude.com/docs/en/memory#agents-md), read 2026-12-24). A
+`CLAUDE.md` with instructions of its own therefore hides the `AGENTS.md` files from Claude
+Code. If you find both names, leave them as they are and report which one Claude Code reads.
 
-### AGENTS.md-Canonical Repos
-
-When the repo uses AGENTS.md:
-
-1. **Read AGENTS.md first** before making any updates
-2. **Write content to AGENTS.md** using our standard structure
-3. **Create companion CLAUDE.md** next to each AGENTS.md with exactly this content:
-
-```markdown
-Read @./AGENTS.md and treat its contents as if they were in CLAUDE.md
-```
+The structure is the same whichever name the file has: purpose, contracts, dependencies,
+invariants.
 
 ## When to Update Context Files
 
@@ -91,8 +85,6 @@ For each significant change, determine which context file should document it:
 
 **Hierarchy rule:** Information belongs at the lowest level where it applies. Domain-specific contracts go in domain files, not root.
 
-**For AGENTS.md-canonical repos:** When creating new domain context files, create both `AGENTS.md` (with content) and `CLAUDE.md` (companion pointer).
-
 ### Step 3: Verify Contracts Still Hold
 
 For each affected context file, verify:
@@ -113,30 +105,21 @@ grep -r "from '\.\." <domain>/
 ### Step 4: Update or Create Context Files
 
 **For updates:**
-1. Read existing file first (especially for AGENTS.md)
+1. Read the existing file first
 2. Update freshness date via `date +%Y-%m-%d`
 3. Update affected sections
 4. Remove stale content
 5. Verify under token budget (<100 lines for domain files)
 
-**For new domains (CLAUDE.md-canonical repos):**
-1. Create `<domain>/CLAUDE.md` using template from writing-claude-md-files
+**For new domains:**
+1. Create the file in `<domain>/`, with the name the repository uses, from the template in writing-claude-md-files
 2. Document purpose, contracts, dependencies, invariants
 3. Set freshness date
-
-**For new domains (AGENTS.md-canonical repos):**
-1. Create `<domain>/AGENTS.md` using template from writing-claude-md-files
-2. Document purpose, contracts, dependencies, invariants
-3. Set freshness date
-4. Create companion `<domain>/CLAUDE.md`:
-   ```markdown
-   Read @./AGENTS.md and treat its contents as if they were in CLAUDE.md
-   ```
 
 ### Step 5: Commit Documentation Updates
 
 ```bash
-git add <affected CLAUDE.md files>
+git add <affected instruction files>
 git commit -m "docs: update project context for <branch-name>"
 ```
 
@@ -145,15 +128,14 @@ git commit -m "docs: update project context for <branch-name>"
 ```
 Has code changed?
 ├─ No → Skip (nothing to update)
-└─ Yes → Detect format first (AGENTS.md at root?)
+└─ Yes → Find the instruction file first
     │
     └─ What changed?
         ├─ Only tests/internal details → Skip
         └─ Contracts/APIs/structure → Continue
             │
             ├─ New domain created?
-            │   ├─ AGENTS.md repo → Create AGENTS.md + companion CLAUDE.md
-            │   └─ CLAUDE.md repo → Create CLAUDE.md
+            │   └─ Create its one context file
             │
             ├─ Existing domain changed?
             │   └─ Update domain context file (read first!)
@@ -186,11 +168,11 @@ Has code changed?
 | Documenting implementation | Document contracts and intent |
 | Putting domain info in root | Use domain context files for domain contracts |
 | Skipping verification | Read the code, confirm contracts hold |
-| Skipping format detection | Always check for AGENTS.md first |
-| Writing AGENTS.md without reading | Always read existing content before updating |
-| Forgetting companion CLAUDE.md | AGENTS.md repos need both files |
+| Assuming the file is CLAUDE.md | List the instruction files first |
+| Writing without reading | Always read existing content before updating |
+| Adding a CLAUDE.md that points at AGENTS.md | Keep one file per directory |
 
-## Test Pseudocode Maintenance
+## Test Coverage
 
 After implementation, verify that test files exist for changed code and that test descriptions match current behaviour.
 
@@ -231,7 +213,6 @@ Dependency rationale maintenance is **not** handled by this skill. It requires s
 
 **Called by:**
 - **project-claude-librarian agent** - Uses this skill to coordinate updates
-- **executing-an-implementation-plan** (Stage 1, step 4a "Librarian updates") - After all tasks complete
 
 **Uses:**
 - **writing-claude-md-files** - For actual context file creation/updates (works for both CLAUDE.md and AGENTS.md)

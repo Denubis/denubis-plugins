@@ -91,22 +91,22 @@ The mod does not change Claude Code's own compaction threshold
 
 ## Rulings
 
-- [ADR 2026-11-10-bbs-pre-compaction-worklog-needs-no-approval](../../docs/architecture/decisions/2026-11-10-bbs-pre-compaction-worklog-needs-no-approval.md):
+- [ADR 2026-11-10-bbs-pre-compaction-worklog-needs-no-approval](https://github.com/Denubis/denubis-plugins/blob/main/docs/architecture/decisions/2026-11-10-bbs-pre-compaction-worklog-needs-no-approval.md):
   a session may write its own worklog before it compacts, without asking first.
-- [ADR 2026-11-10-bbs-compact-nag-leaves-engine-threshold](../../docs/architecture/decisions/2026-11-10-bbs-compact-nag-leaves-engine-threshold.md):
+- [ADR 2026-11-10-bbs-compact-nag-leaves-engine-threshold](https://github.com/Denubis/denubis-plugins/blob/main/docs/architecture/decisions/2026-11-10-bbs-compact-nag-leaves-engine-threshold.md):
   no change to Claude Code's threshold, compaction only when the session is ready, and an
   urgent note at each stop once compaction is close.
-- [ADR 2026-12-22-bbs-compact-nag-follows-the-real-compaction-point](../../docs/architecture/decisions/2026-12-22-bbs-compact-nag-follows-the-real-compaction-point.md):
+- [ADR 2026-12-22-bbs-compact-nag-follows-the-real-compaction-point](https://github.com/Denubis/denubis-plugins/blob/main/docs/architecture/decisions/2026-12-22-bbs-compact-nag-follows-the-real-compaction-point.md):
   the notes follow Claude Code's own compaction point, with the evidence for the lead, and
   what the handover covers.
-- [ADR 0005](../../docs/architecture/decisions/0005-questions-are-durable-tickets-in-notes.md)
-  and [ADR 0041](../../docs/architecture/decisions/0041-the-prompt-exchange-is-the-record-not-a-directory-telemetry-comes-from-hooks-and-askuserquestion-is-denied-with-questions-living-in-open-questions.md):
+- [ADR 0005](https://github.com/Denubis/denubis-plugins/blob/main/docs/architecture/decisions/0005-questions-are-durable-tickets-in-notes.md)
+  and [ADR 0041](https://github.com/Denubis/denubis-plugins/blob/main/docs/architecture/decisions/0041-the-prompt-exchange-is-the-record-not-a-directory-telemetry-comes-from-hooks-and-askuserquestion-is-denied-with-questions-living-in-open-questions.md):
   a subagent files its own questions, and whoever dispatched it checks each for an existing
   answer.
-- [ADR 2026-11-16-bbs-compact-nag-resumes-after-its-compaction](../../docs/architecture/decisions/2026-11-16-bbs-compact-nag-resumes-after-its-compaction.md):
+- [ADR 2026-11-16-bbs-compact-nag-resumes-after-its-compaction](https://github.com/Denubis/denubis-plugins/blob/main/docs/architecture/decisions/2026-11-16-bbs-compact-nag-resumes-after-its-compaction.md):
   after its own compaction the mod starts the next turn, quoting the session's brief and
   its handover reply.
-- [ADR 2026-11-24-bbs-compact-nag-compaction-is-not-a-pause](../../docs/architecture/decisions/2026-11-24-bbs-compact-nag-compaction-is-not-a-pause.md):
+- [ADR 2026-11-24-bbs-compact-nag-compaction-is-not-a-pause](https://github.com/Denubis/denubis-plugins/blob/main/docs/architecture/decisions/2026-11-24-bbs-compact-nag-compaction-is-not-a-pause.md):
   a worker's handover reply says it will carry on by itself, and no resume prompt is sent
   once another turn has begun.
 

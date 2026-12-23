@@ -12,7 +12,7 @@ Work under an approved plan is cleaned up once, when all its outcomes are assemb
 before the final checks, independent review and the human's acceptance. Agents' branches join
 without a clean-up of their own. Work an agent committed in its own worktree outside a plan
 is cleaned up before its squash
-([ruled 2026-12-22](../../../../docs/architecture/decisions/2026-12-22-bbs-agents-commit-in-own-worktrees.md)).
+([ruled 2026-12-22](https://github.com/Denubis/denubis-plugins/blob/main/docs/architecture/decisions/2026-12-22-bbs-agents-commit-in-own-worktrees.md)).
 Take these steps in order over the whole diff from its base:
 
 1. **Run the project's checks** on the changed code: lint and format, types, tests,

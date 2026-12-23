@@ -120,7 +120,7 @@ Run `git config --global core.autocrlf` via Bash.
 
 Run `uv --version` via Bash. If not found, warn:
 
-> **uv is not installed.** Several hook scripts (shortcut detection, CLAUDE.md reminder, code quality guard) require `uv` to run Python. Install from https://docs.astral.sh/uv/
+> **uv is not installed.** The hooks written in Python need `uv` to run. Install from https://docs.astral.sh/uv/
 
 On Windows, if uv is not found in Git Bash but might be installed for PowerShell, suggest:
 
@@ -167,7 +167,7 @@ uv sync --script "<script>" --offline
 Exit 0 means the environment builds from the local uv cache. For each script that fails offline:
 1. Run the same command without `--offline`. This fetches what is missing.
 2. If that online run fails, keep uv's complete stderr for the report, unshortened. The script is still failing.
-3. If it succeeds, run the offline command once more. Passing now means the environment was repaired. Failing again means the environment resolves only with network access; ADR 0046 records a git dependency pinned by a short hash as one cause.
+3. If it succeeds, run the offline command once more. Passing now means the environment was repaired. Failing again means the environment resolves only with network access; [ADR 0046](https://github.com/Denubis/denubis-plugins/blob/main/docs/architecture/decisions/0046-installed-plugins-take-shared-libraries-as-commit-pinned-git-dependencies-and-the-release-skill-owns-the-pin-step.md) records a git dependency pinned by a short hash as one cause.
 
 **8d. List skill scripts, then resolve them only with consent.**
 
@@ -203,7 +203,7 @@ Run this sub-step only when `<marketplace>/pyproject.toml`, where `<marketplace>
 
 5. Classify the entry:
    - **current**: `rev` has 40 characters and equals the printed hash.
-   - **short hash**: `rev` has fewer than 40 characters. ADR 0046 records that uv 0.13.5 fetches such a pin on every run, so it fails offline.
+   - **short hash**: `rev` has fewer than 40 characters. [ADR 0046](https://github.com/Denubis/denubis-plugins/blob/main/docs/architecture/decisions/0046-installed-plugins-take-shared-libraries-as-commit-pinned-git-dependencies-and-the-release-skill-owns-the-pin-step.md) records that uv 0.13.5 fetches such a pin on every run, so it fails offline.
    - **stale pin**: the printed hash does not start with `rev`.
    - **missing rev**: the entry has no `rev` key.
    - **no library history**: the git command printed nothing.

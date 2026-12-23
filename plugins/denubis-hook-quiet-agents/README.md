@@ -52,7 +52,7 @@ that is dropped before it enters leaves the names for the one after. An agent th
 end-of-turn reminder names, beside a prompt or on a delivery from an agent, is not named
 on this line as well, beside that prompt or a later one, and the line is left out when no
 name is left
-([ruled 2026-11-15](../../docs/architecture/decisions/2026-11-15-bbs-reminder-rides-next-message.md)).
+([ruled 2026-11-15](https://github.com/Denubis/denubis-plugins/blob/main/docs/architecture/decisions/2026-11-15-bbs-reminder-rides-next-message.md)).
 An idle notice of that agent taken out later is named as usual. A message that does not
 go in leaves both for the one after.
 
@@ -77,7 +77,7 @@ such notice under the same key (its kind and first line), ignoring whitespace.
 **A background task's notice gets no framing.** A monitor's event or a shell command's
 end that arrives as a prompt passes as it came: the plugin adds no framing context beside
 it and never drops it
-([ruled 2026-12-07](../../docs/architecture/decisions/2026-12-07-bbs-task-notices-left-alone.md)).
+([ruled 2026-12-07](https://github.com/Denubis/denubis-plugins/blob/main/docs/architecture/decisions/2026-12-07-bbs-task-notices-left-alone.md)).
 A background agent's completion notice arrives with the same origin, and nothing
 documented tells it apart, so the plugin treats it the same way. That part is the
 assistant's decision, not the ruling, and the person has not approved it. 0.1.0 to 0.1.5
@@ -102,7 +102,7 @@ teammate's render of the lead's prompt does not get it.
 it took out, less any listed as `waiting`, and every idle agent a turn end has named for
 the reminder, and counts the finished and failed agents, for example `agents idle: helper, scout; 1 done, 1 failed`, or
 `agents: 1 done` when none is idle. So an agent the model keeps stays in view
-([ruled 2026-11-15](../../docs/architecture/decisions/2026-11-15-bbs-quiet-agents-names-agents-once.md)).
+([ruled 2026-11-15](https://github.com/Denubis/denubis-plugins/blob/main/docs/architecture/decisions/2026-11-15-bbs-quiet-agents-names-agents-once.md)).
 It updates when an idle notice is taken out, when a message from the main conversation
 takes an agent off the list, and at the end of each turn of the main conversation. An agent that is no longer listed,
 because it was stopped, drops off at the next turn end.
@@ -110,12 +110,12 @@ because it was stopped, drops off at the next turn end.
 **The end-of-turn reminder.** At the end of a main-conversation turn, the plugin
 gathers the idle teammates and every listed agent that is idle. It leaves out any agent
 listed as completed, failed or killed, which has already ended and which TaskStop cannot
-act on ([ruled 2026-12-07](../../docs/architecture/decisions/2026-12-07-bbs-no-stop-prompt-for-ended-agents.md)),
+act on ([ruled 2026-12-07](https://github.com/Denubis/denubis-plugins/blob/main/docs/architecture/decisions/2026-12-07-bbs-no-stop-prompt-for-ended-agents.md)),
 any agent a plugin started (such as question-zone's checkers), which is the
 plugin's to manage, any agent listed as `waiting`, and any muted agent. The agents in that
 set that no turn end has named yet wait for the next message to the main conversation; the
 plugin starts no turn of its own
-([ruled 2026-11-15](../../docs/architecture/decisions/2026-11-15-bbs-reminder-rides-next-message.md)).
+([ruled 2026-11-15](https://github.com/Denubis/denubis-plugins/blob/main/docs/architecture/decisions/2026-11-15-bbs-reminder-rides-next-message.md)).
 The reminder rides on that message, as context beside the next prompt that enters, or as a
 leading line on the next delivery from an agent that is queued, such as a teammate's
 report. Any other delivery, such as your own message from a Remote Control client or
@@ -153,7 +153,7 @@ its next stop is not named. The record holds
 agent ids, not names, so a new agent that takes a named agent's name is named. A kept
 agent stays on the status line, named while idle and counted once done or failed, and
 `/tidy` still stops it
-([ruled 2026-11-15](../../docs/architecture/decisions/2026-11-15-bbs-quiet-agents-names-agents-once.md)).
+([ruled 2026-11-15](https://github.com/Denubis/denubis-plugins/blob/main/docs/architecture/decisions/2026-11-15-bbs-quiet-agents-names-agents-once.md)).
 The text assumes `denubis-hook-question-zone` is installed, which registers that tool.
 
 **The answer-only guard.** Only a turn that ended with an answer names agents for the
@@ -178,7 +178,7 @@ alone lists the muted agents. The mute goes by
 the agent's id, so a new agent under the same name is not muted, and neither is a stopped
 agent later resumed under its id. Only you can mute: the
 model has no tool for it
-([ruled 2026-11-15](../../docs/architecture/decisions/2026-11-15-bbs-person-mutes-kept-agents.md)).
+([ruled 2026-11-15](https://github.com/Denubis/denubis-plugins/blob/main/docs/architecture/decisions/2026-11-15-bbs-person-mutes-kept-agents.md)).
 The command runs at once, even while a turn is in flight.
 
 **`/tidy`.** Typing `/tidy` calls TaskStop on every idle, completed or failed agent, one

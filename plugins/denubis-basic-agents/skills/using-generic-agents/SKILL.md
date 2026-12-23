@@ -25,7 +25,7 @@ Use these when you need a general-purpose executor without domain-specific defau
 
 The model default is **latest Astra at `medium`, or latest Opus at `high`**, according
 to the current provider. Name the family, never a fixed version, in anything that chooses a
-worker's model ([decided 2026-12-22](../../../../docs/architecture/decisions/2026-12-22-bbs-no-pinned-agent-models.md)).
+worker's model ([decided 2026-12-22](https://github.com/Denubis/denubis-plugins/blob/main/docs/architecture/decisions/2026-12-22-bbs-no-pinned-agent-models.md)).
 Before dispatch, find the family's latest release in the runtime model roster or current
 official provider documentation. Confirm the selected model and effort; if either
 cannot be selected or confirmed, surface that limitation before launching.
@@ -78,7 +78,7 @@ Codex default authority (Brian, 2026-12-22):
 
 Exact source: `/home/brian/.claude/projects/-home-brian-people-Brian-brian-ed3d-plugins/360d1dac-28fc-42b8-9d48-db649f5eaecf.jsonl:4048`.
 Resolver: `sed -n '4048p' /home/brian/.claude/projects/-home-brian-people-Brian-brian-ed3d-plugins/360d1dac-28fc-42b8-9d48-db649f5eaecf.jsonl`.
-Evidence and readings: [ADR 2026-12-22-bbs-codex-defaults-to-astra-medium](../../../../docs/architecture/decisions/2026-12-22-bbs-codex-defaults-to-astra-medium.md).
+Evidence and readings: [ADR 2026-12-22-bbs-codex-defaults-to-astra-medium](https://github.com/Denubis/denubis-plugins/blob/main/docs/architecture/decisions/2026-12-22-bbs-codex-defaults-to-astra-medium.md).
 
 Opus authority (Brian, 2026-10-19). The ruling above replaces its Sol default:
 
@@ -94,16 +94,16 @@ workers run at high effort by default instead of xhigh?"):
 
 Exact source: `/home/brian/.claude/projects/-home-brian-people-Brian-brian-ed3d-plugins/360d1dac-28fc-42b8-9d48-db649f5eaecf.jsonl:3989`.
 Resolver: `sed -n '3989p' /home/brian/.claude/projects/-home-brian-people-Brian-brian-ed3d-plugins/360d1dac-28fc-42b8-9d48-db649f5eaecf.jsonl`.
-Evidence and readings: [ADR 2026-12-22-bbs-opus-workers-default-to-high-effort](../../../../docs/architecture/decisions/2026-12-22-bbs-opus-workers-default-to-high-effort.md).
+Evidence and readings: [ADR 2026-12-22-bbs-opus-workers-default-to-high-effort](https://github.com/Denubis/denubis-plugins/blob/main/docs/architecture/decisions/2026-12-22-bbs-opus-workers-default-to-high-effort.md).
 
 Earlier dispatch authority:
 
 - `/home/brian/.claude/projects/-home-brian-people-Brian-brian-ed3d-plugins--worktrees-skill-skills-upstream-sync/f7df1451-ba25-41cb-a76b-6deb33e53dad.jsonl:329`
-  (`cc-search-chats context 0f4e9cd4-8cbd-4e40-866e-d7a69a35731c --json`)
+  (`cc-search-chats context ccchat:v1:claude:f7df1451-ba25-41cb-a76b-6deb33e53dad:uuid:0f4e9cd4-8cbd-4e40-866e-d7a69a35731c --json`)
 - `/home/brian/.claude/projects/-home-brian-people-Brian-brian-ed3d-plugins--worktrees-skill-skills-upstream-sync/28ff5c79-c20e-4039-bd82-c4ed1478bce3.jsonl:916`
-  (`cc-search-chats context ece0feb2-ffbd-4f4e-a466-1a5120d1ce46 --json`)
+  (`cc-search-chats context ccchat:v1:claude:28ff5c79-c20e-4039-bd82-c4ed1478bce3:uuid:ece0feb2-ffbd-4f4e-a466-1a5120d1ce46 --json`)
 - `/home/brian/.claude/projects/-home-brian-people-Brian-brian-ed3d-plugins--worktrees-skill-skills-upstream-sync/28ff5c79-c20e-4039-bd82-c4ed1478bce3.jsonl:1116`
-  (`cc-search-chats context 4766cd4c-359f-4644-a9b9-6baae0e43796 --json`)
+  (`cc-search-chats context ccchat:v1:claude:28ff5c79-c20e-4039-bd82-c4ed1478bce3:uuid:4766cd4c-359f-4644-a9b9-6baae0e43796 --json`)
 
 ### Domain roles
 

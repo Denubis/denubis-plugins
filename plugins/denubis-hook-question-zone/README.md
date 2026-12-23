@@ -77,7 +77,7 @@ person. That holds even if the person clears the box and the entry goes back to 
 queue. It is a limit: a search that fails, or covers its sources only in part, after the
 entry was taken leaves no warning anywhere, because the text already in the box is not
 rewritten. The warning the
-[2026-11-10 ruling](../../docs/architecture/decisions/2026-11-10-bbs-history-failure-warns.md)
+[2026-11-10 ruling](https://github.com/Denubis/denubis-plugins/blob/main/docs/architecture/decisions/2026-11-10-bbs-history-failure-warns.md)
 asks for is given only for an entry still waiting in the queue.
 
 Taking an entry claims it in the queue before its text goes into the box. A search that
@@ -241,7 +241,7 @@ the clarity read could not run, it tells the person once, in plain words, what s
 that check and what they can do. The question stays held until clarity can be checked.
 A failed or incomplete search instead appears as a warning on the queued question,
 following the
-[2026-11-10 ruling](../../docs/architecture/decisions/2026-11-10-bbs-history-failure-warns.md).
+[2026-11-10 ruling](https://github.com/Denubis/denubis-plugins/blob/main/docs/architecture/decisions/2026-11-10-bbs-history-failure-warns.md).
 The section also says that questions in the project's
 open-questions file (`.notes/project_open-questions.md` in the main checkout) are put to
 the person through `ask` in plain words, never in their ticket wording; the plugin never
@@ -414,7 +414,7 @@ cannot block or rewrite the call that started it, and the adapter only ever retu
 `additionalContext` or `systemMessage`. The check before asking was removed at the
 person's request on 2026-11-24, after it sent back questions it could not follow without
 their conversation; the search that runs afterwards is the one approved earlier that day
-([decision record](../../docs/architecture/decisions/2026-11-24-bbs-codex-question-search-runs-after-showing.md)).
+([decision record](https://github.com/Denubis/denubis-plugins/blob/main/docs/architecture/decisions/2026-11-24-bbs-codex-question-search-runs-after-showing.md)).
 The synchronous `request_user_input` gets no search, on the untested inference, from
 reading Codex's source for the asynchronous tool, that its `PostToolUse` runs only once
 the person has answered. A call with several questions is searched as one. Codex

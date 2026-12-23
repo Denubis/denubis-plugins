@@ -36,9 +36,9 @@ worktree for the session itself, `isolation: "remote"`, and every other tool.
 
 ## Rulings
 
-- [ADR 2026-12-22-bbs-no-claude-made-agent-worktrees](../../docs/architecture/decisions/2026-12-22-bbs-no-claude-made-agent-worktrees.md):
+- [ADR 2026-12-22-bbs-no-claude-made-agent-worktrees](https://github.com/Denubis/denubis-plugins/blob/main/docs/architecture/decisions/2026-12-22-bbs-no-claude-made-agent-worktrees.md):
   Claude Code's own agent worktrees are switched off in software.
-- [ADR 2026-11-15-bbs-plans-run-agents-in-worktrees](../../docs/architecture/decisions/2026-11-15-bbs-plans-run-agents-in-worktrees.md):
+- [ADR 2026-11-15-bbs-plans-run-agents-in-worktrees](https://github.com/Denubis/denubis-plugins/blob/main/docs/architecture/decisions/2026-11-15-bbs-plans-run-agents-in-worktrees.md):
   agents work in worktrees made with the worktree skill.
 
 ## Limits

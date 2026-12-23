@@ -12,7 +12,7 @@ An explicit commit request authorises local commits for the named work. Executin
 approved implementation plan authorises private checkpoint commits on its isolated task branch
 without routine prompts when that plan's lifecycle says so. An agent given its own
 worktree and branch may make local, unpushed commits on that branch without either
-([ruled 2026-12-22](../../../../docs/architecture/decisions/2026-12-22-bbs-agents-commit-in-own-worktrees.md)).
+([ruled 2026-12-22](https://github.com/Denubis/denubis-plugins/blob/main/docs/architecture/decisions/2026-12-22-bbs-agents-commit-in-own-worktrees.md)).
 Outside a plan, the agent cleans up and squashes that work before the branch merges, as
 `denubis-plan-and-execute:finishing-a-development-branch` sets out. Under a plan,
 `denubis-plan-and-execute:executing-an-implementation-plan` owns both steps. An agent sharing
@@ -79,7 +79,7 @@ wave one through. Rerun after staging or changing a checked record. Confirm that
 made during the work are in the decision register
 with original-record resolvers, answered tickets have left the open-questions file, and
 decision records carry no unexplained transitional state
-([ADR 0042](../../../../docs/architecture/decisions/0042-citation-and-memory-checks-belong-to-the-commit-skill-and-run-in-every-repository.md)).
+([ADR 0042](https://github.com/Denubis/denubis-plugins/blob/main/docs/architecture/decisions/0042-citation-and-memory-checks-belong-to-the-commit-skill-and-run-in-every-repository.md)).
 
 Update current architecture, directives, runbooks, or user documentation only when the
 implemented contract changed and those files own it. Historical plans do not need

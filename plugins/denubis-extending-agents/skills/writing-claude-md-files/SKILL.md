@@ -21,6 +21,8 @@ CLAUDE.md files bridge Claude's statelessness. They preserve context so humans d
 
 ## File Hierarchy
 
+The same guidance covers `AGENTS.md`. `denubis-extending-agents:maintaining-project-context` says which of the two names a repository uses; a directory never needs both.
+
 Claude automatically reads CLAUDE.md files from current directory up to root:
 
 ```

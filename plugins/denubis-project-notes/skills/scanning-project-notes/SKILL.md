@@ -14,7 +14,7 @@ bodies. Prior-chat recovery is a separate, conditional action.
 Ordinary repository instructions, current code, and an accepted plan remain the first
 owners of implementation facts. Notes carry situational memory: feedback, local
 preferences, and working context. Durable facts, references, and evidence that another
-machine or session may need to cite live under tracked `docs/` (ADR 0043).
+machine or session may need to cite live under tracked `docs/` ([ADR 0043](https://github.com/Denubis/denubis-plugins/blob/main/docs/architecture/decisions/0043-notes-hold-nothing-durable-that-other-machines-rely-on-durable-content-lives-in-docs.md)).
 
 Notes do not create authority or decisions: resolve any human instruction they rely on to
 the original human record. Do not dispatch an advisor and do not wait for a SessionStart
@@ -71,13 +71,14 @@ task, not the boundary of the current task's subject.
 Search prior chats only when the user requested prior-work recovery or the current task
 depends on a historical decision that notes and repository artifacts do not resolve. Run
 one narrowly scoped search first. Reframe or widen it only when a concrete unresolved
-question remains; do not search the whole task in several ways by default. Use `--all` or
-`--everything` only when the required source is known to cross those boundaries. Treat an
-empty result as bounded by the command's reported coverage.
+question remains; do not search the whole task in several ways by default. Use `--all`,
+which searches every project, only when the required source is known to be in another one.
+Treat an empty result as bounded by the command's reported coverage.
 
-Resolve a relevant message with `cc-search-chats context <full-message-id> --json` before
-using it. Prefer provider-qualified exact locators when the installed resolver supports
-them. A ranked search hit is a lead, not the authority record itself.
+Resolve a relevant message with `cc-search-chats context <locator> --json` before using
+it. The locator is the search result's `identity.canonical_locator`, which starts
+`ccchat:v1:`; a message ID on its own is refused. A ranked search hit is a lead, not the
+authority record itself.
 
 ## 4. Check reference integrity
 
@@ -130,8 +131,8 @@ this gate, finish without proposing or writing project memory.
 Three writes bypass the proposal gate, because they keep live working state, open
 questions, and human rulings current rather than stalling on a separate approval turn:
 creating or updating the session's active task `<task>-todo.md` and `<task>-worklog.md`
-in `.notes/` (or updating an already-designated task `todo`/`worklog` per ADR
-2026-12-10-bbs-live-worklog-needs-no-approval), appending a ticket to
+in `.notes/` (or updating an already-designated task `todo`/`worklog` per
+[ADR 2026-12-10-bbs-live-worklog-needs-no-approval](https://github.com/Denubis/denubis-plugins/blob/main/docs/architecture/decisions/2026-12-10-bbs-live-worklog-needs-no-approval.md)), appending a ticket to
 `.notes/project_open-questions.md` when the work is unclear, and recording a ruling the
 human has already made in the tracked decision register (`docs/decisions/` by default, or
 the project's existing register under `docs/`). `recording-project-notes` owns ticket and ADR formats. Only

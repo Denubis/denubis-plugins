@@ -40,7 +40,7 @@ Tempering means the language tracks the evidence:
 
 Two things stay as they are: a state that a tool or register records, such as `unverified` for a quotation, and the uncertainty that academic writing has to report.
 
-This section holds the reporting rule in full ([decided 2026-12-22](../../../../docs/architecture/decisions/2026-12-22-bbs-check-before-reporting.md)). Other instructions state only the part they need.
+This section holds the reporting rule in full ([decided 2026-12-22](https://github.com/Denubis/denubis-plugins/blob/main/docs/architecture/decisions/2026-12-22-bbs-check-before-reporting.md)). Other instructions state only the part they need.
 
 The Failure-pattern screen below doubles as the report checklist: date-stamp what decays (temporality), scope the claims to what was actually examined (scope/confabulation), show which sources are load-bearing (stamp-collecting), and tie every verdict to a named observable (vibes).
 

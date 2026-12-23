@@ -7,21 +7,21 @@
 # ///
 
 """
-PreToolUse hook that blocks gh CLI commands targeting repos other than the user's fork.
+PreToolUse hook that blocks a gh command naming a repository other than the allowed one.
 
-Prevents Claude from accidentally creating issues, PRs, or other actions on
-upstream repositories when working in a forked codebase.
+The allowed repository is ALLOWED_GH_REPO if set, otherwise the `origin` remote. With
+neither, the hook does nothing.
 
-Policy: DENY any gh command that explicitly or implicitly targets a repo
-other than the allowed one. The allowed repo is determined by:
-1. ALLOWED_GH_REPO environment variable (if set), otherwise
-2. git remote get-url origin (parsed to owner/repo form)
-If neither is available, the hook does nothing.
+A command is denied when it names another repository in one of three places:
+- a --repo or -R flag;
+- a repos/OWNER/REPO path directly after `gh api`;
+- the first argument of `gh repo <verb>`.
 
-Detection covers:
-- --repo / -R flags with a non-fork owner/repo
-- gh api paths containing repos/OWNER/REPO where OWNER/REPO is not the fork
-- gh repo clone/fork/view with explicit non-fork targets
+Every other command runs. A repository named anywhere else, such as in a pull request's
+URL or after an option of `gh api`, is not seen. For `gh pr`, `gh issue` and the rest of
+REPO_SUBCOMMANDS the hook adds advice to check `gh repo set-default`.
+
+Only a `gh` that starts the command or follows `&&`, `||`, `;` or `|` is read.
 """
 
 import json
@@ -144,7 +144,7 @@ def repo_is_allowed(repo: str) -> bool:
     repo = re.sub(r"^git@github\.com:", "", repo)
 
     # Compare case-insensitively
-    return repo.lower() == ALLOWED_REPO.lower()
+    return ALLOWED_REPO is not None and repo.lower() == ALLOWED_REPO.lower()
 
 
 def deny(reason: str) -> dict:

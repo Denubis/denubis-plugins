@@ -19,7 +19,7 @@ vendor pages when a model alias or product surface changes.
 | Fastest tier; unsanctioned here | Haiku | `haiku` |
 
 Give an agent the family name, never a fixed version
-([decided 2026-12-22](../../../../docs/architecture/decisions/2026-12-22-bbs-no-pinned-agent-models.md)).
+([decided 2026-12-22](https://github.com/Denubis/denubis-plugins/blob/main/docs/architecture/decisions/2026-12-22-bbs-no-pinned-agent-models.md)).
 Claude Code points each name at a current release, except that a subagent of the same
 family as its parent conversation runs on the parent's version. Sources:
 <https://code.claude.com/docs/en/model-config#model-aliases> and
@@ -38,16 +38,16 @@ ruling before use.
 Authority records:
 
 - `/home/brian/.claude/projects/-home-brian-people-Brian-brian-ed3d-plugins--worktrees-skill-skills-upstream-sync/f7df1451-ba25-41cb-a76b-6deb33e53dad.jsonl:329`
-  (`cc-search-chats context 0f4e9cd4-8cbd-4e40-866e-d7a69a35731c --json`)
+  (`cc-search-chats context ccchat:v1:claude:f7df1451-ba25-41cb-a76b-6deb33e53dad:uuid:0f4e9cd4-8cbd-4e40-866e-d7a69a35731c --json`)
 - `/home/brian/.claude/projects/-home-brian-people-Brian-brian-ed3d-plugins--worktrees-skill-skills-upstream-sync/28ff5c79-c20e-4039-bd82-c4ed1478bce3.jsonl:916`
-  (`cc-search-chats context ece0feb2-ffbd-4f4e-a466-1a5120d1ce46 --json`)
+  (`cc-search-chats context ccchat:v1:claude:28ff5c79-c20e-4039-bd82-c4ed1478bce3:uuid:ece0feb2-ffbd-4f4e-a466-1a5120d1ce46 --json`)
 - `/home/brian/.claude/projects/-home-brian-people-Brian-brian-ed3d-plugins--worktrees-skill-skills-upstream-sync/28ff5c79-c20e-4039-bd82-c4ed1478bce3.jsonl:1116`
-  (`cc-search-chats context 4766cd4c-359f-4644-a9b9-6baae0e43796 --json`)
+  (`cc-search-chats context ccchat:v1:claude:28ff5c79-c20e-4039-bd82-c4ed1478bce3:uuid:4766cd4c-359f-4644-a9b9-6baae0e43796 --json`)
 
 ### Astra and Fable invocation gate
 
 Latest Astra at `medium` is Codex's default and needs no instruction
-([ruled 2026-12-22](../../../../docs/architecture/decisions/2026-12-22-bbs-codex-defaults-to-astra-medium.md)).
+([ruled 2026-12-22](https://github.com/Denubis/denubis-plugins/blob/main/docs/architecture/decisions/2026-12-22-bbs-codex-defaults-to-astra-medium.md)).
 Fable, and Astra at another effort, require a human instruction explicitly selecting both
 model and effort for the particular task. No skill, agent, hook, command, or unattended run may infer
 either selection from difficulty, review needs, a parent model, or configured defaults.
@@ -59,7 +59,7 @@ subagents of a session already running either model.
 Authority record:
 
 - `/home/brian/.claude/projects/-home-brian-people-Brian-brian-ed3d-plugins--worktrees-skill-skills-upstream-sync/e4421bb3-2615-4b37-944c-86e5dd65eccc.jsonl:12`
-  (`cc-search-chats context 0a1beea2-2d45-455f-9ced-9ec278afb8e8 --json`)
+  (`cc-search-chats context ccchat:v1:claude:e4421bb3-2615-4b37-944c-86e5dd65eccc:uuid:0a1beea2-2d45-455f-9ced-9ec278afb8e8 --json`)
 
 ### Advisor selection
 
@@ -69,7 +69,7 @@ Fable remains subject to the human-triggered cost gate.
 Authority record:
 
 - `/home/brian/.claude/projects/-home-brian-people-Brian-brian-ed3d-plugins--worktrees-skill-skills-upstream-sync/3c2ab09a-2af3-4252-9dc6-5d7d7b449b8d.jsonl:225`
-  (`cc-search-chats context c23e1e60-9f9b-4169-8399-eda3d29c073f --json`)
+  (`cc-search-chats context ccchat:v1:claude:3c2ab09a-2af3-4252-9dc6-5d7d7b449b8d:uuid:c23e1e60-9f9b-4169-8399-eda3d29c073f --json`)
 
 The Claude Code advisor is experimental. It currently does not offer Fable as an advisor,
 and subagents inherit the configured advisor subject to their own model-pairing check.
