@@ -1,5 +1,13 @@
 # Changelog
 
+## [denubis-external-agents] 0.30.2
+
+**Fixed:** a supervisor can answer a Claude session's permission request while other calls run. Until
+now the end of any call in that session, a subagent's included, ended the wait: the supervisor's
+answer was refused and the prompt was left for the person.
+
+**Fixed:** the end of the main agent's turn no longer ends a subagent's waiting request.
+
 ## [denubis-external-agents] 0.30.1
 
 **Fixed:** a `claude -p`, `codex exec` or Codex subagent run no longer takes over its parent's pane

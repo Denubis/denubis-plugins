@@ -13,7 +13,8 @@ artefacts. Repoints ADRs
 [0041](0041-the-prompt-exchange-is-the-record-not-a-directory-telemetry-comes-from-hooks-and-askuserquestion-is-denied-with-questions-living-in-open-questions.md),
 and
 [2026-11-08-bbs-critiques-need-demonstrated-flaws](2026-11-08-bbs-critiques-need-demonstrated-flaws.md)
-to this decision record.
+to this decision record. Amended 2026-12-24: a held Claude permission request ends only
+for its own call.
 
 ## Authority evidence
 
@@ -62,6 +63,20 @@ line 1776):
 
 ```sh
 sed -n '1776p' /home/brian/.claude/projects/-home-brian-people-Brian-brian-ed3d-plugins/f31135e5-0253-441f-8140-bdd86e8940bc.jsonl
+```
+
+Amendment of 24 December 2026, to the `claude` entry of decision 3. The end of any other
+call of the session dropped a held permission request, so the supervisor's answer was refused.
+Brian's words in Claude Code session `360d1dac-28fc-42b8-9d48-db649f5eaecf`:
+
+- Line 26307 (2026-12-23T23:33:57Z, record `2239cbf5-3397-4793-9e52-fbaf52f32f68`): “right,
+  go add supervision fixes because your agent approval commands are not showing up in the
+  superbvision infra”
+- Line 26819 (2026-12-23T23:39:04Z, record `ecc75551-ed2c-4529-8862-9442264236f2`), below a
+  pasted report of the fault: “:( please fucking fix this as a priority.”
+
+```sh
+sed -n '26307p;26819p' /home/brian/.claude/projects/-home-brian-people-Brian-brian-ed3d-plugins/360d1dac-28fc-42b8-9d48-db649f5eaecf.jsonl
 ```
 
 Implemented in `plugins/denubis-external-agents/src/denubis_supervision/`.
@@ -139,7 +154,9 @@ Scrubbed empirical summary preserved from the 2026-11-02 and 2026-11-03 live pro
    - `claude`: `send`/`wake` via `$CLAUDE_CODE_MESSAGING_SOCKET` (`"priority": "later"`
      with unique `[dispatch=<id>]` prefix), `steer` (default priority), `interrupt`
      (`Escape`), `--disallowed-tools AskUserQuestion`, single-action `allow`/`deny` via
-     held `PermissionRequest` hook retired immediately when `claude_state != "blocked"`,
+     held `PermissionRequest` hook. An unanswered request ends when its own call finishes,
+     when Claude stops the hook, or when the hold runs out. The end of another call or of
+     the turn, and a prompt closing in the pane, do not end it. Also
      `compact-nag` handover suppression on `Stop`, and explicit refusal of direct
      `compact` (`context = "unknown"`, directing a handover prompt).
    - `agy`: `send`, `wake`, `steer`, `interrupt`, `compact` and server-only

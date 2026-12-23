@@ -357,7 +357,8 @@ decline or pass it to the human.
   that lie outside the grant root and temporary directories.
 - **Claude Code (`claude`):** `send`/`wake` (`priority: "later"`), `steer` (default
   priority), `interrupt` (`Escape`), single-action `approve` via held `PermissionRequest`
-  hook with immediate retirement on native `Yes` and `No`/Escape. Refuses `compact`.
+  hook. After a `No` in the pane the request ends at once, after a `Yes` when its call
+  finishes. Refuses `compact`.
 - **Antigravity (`agy`):** multi-LS `agentapi` with RAM-only CSRF + `ANTIGRAVITY_PROJECT_ID`,
   scrubbed `ANTIGRAVITY_*` env (`tmux split-window -h -c <cwd>` + `--add-dir <cwd>`).
   Existing `agy_approver.py` runs first; if it already returned `auto_approve` yet a native

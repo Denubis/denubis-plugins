@@ -11,7 +11,7 @@ Detailed transport, quota, context-hygiene, and approval notes backing the
 | `steer` | Yes (`turn/steer`) | Yes (default priority, no `"priority": "later"`) | Yes (`agentapi send-message`) |
 | `interrupt` | Yes (`turn/interrupt`) | Yes (non-scraping `Escape`) | Yes (non-scraping `Escape`) |
 | `compact` | Yes (`thread/compact/start`, confirmed on `contextCompaction` + `turn/completed`) | **Refused** (`unsupported_capability`; `context = "unknown"` — send handover prompt) | Yes (`agy conversations compact <id> --yes`) |
-| `approve` | Yes (single-action `accept`/`decline` over JSON-RPC, cross-family mandate) | Yes (single-action `allow`/`deny` via held `PermissionRequest` hook, retired on `claude_state != "blocked"`) | Yes (server-side 6-field `input_guard` bridge over `PreToolUse`/`PostToolUse` intake; single-action `1`/`Escape` under cross-family mandate or `agy_approver.py` `auto_approve`; out-of-scope escalates to human) |
+| `approve` | Yes (single-action `accept`/`decline` over JSON-RPC, cross-family mandate) | Yes (single-action `allow`/`deny` via held `PermissionRequest` hook, retired when its own call finishes or Claude stops the hook) | Yes (server-side 6-field `input_guard` bridge over `PreToolUse`/`PostToolUse` intake; single-action `1`/`Escape` under cross-family mandate or `agy_approver.py` `auto_approve`; out-of-scope escalates to human) |
 | `quota` / `context` | Yes (session metadata / RPC) | No (`context = "unknown"`, ADR 0041) | No |
 
 ## Approval boundaries
