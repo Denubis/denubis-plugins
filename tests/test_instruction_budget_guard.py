@@ -217,6 +217,82 @@ def test_claude_import_reference_rules(
     ]
 
 
+def _claude_project_files(
+    hook_module: ModuleType, home: Path, project_root: Path, cwd: Path
+) -> list[str]:
+    report = hook_module.inspect_instruction_budget(
+        provider="claude", cwd=cwd, home=home, project_root=project_root
+    )
+    return [
+        source.path.relative_to(project_root).as_posix()
+        for source in report.sources
+        if source.scope == "project"
+    ]
+
+
+def test_claude_reads_every_agents_file_when_no_claude_file_exists(
+    hook_module: ModuleType, tmp_path: Path
+) -> None:
+    home = tmp_path / "home"
+    package = tmp_path / "project" / "package"
+    _write_lines(home / ".claude" / "CLAUDE.md", 1)
+    _write_lines(home / ".claude" / "AGENTS.md", 1)
+    _write_lines(tmp_path / "project" / "AGENTS.md", 1)
+    _write_lines(tmp_path / "project" / ".claude" / "AGENTS.md", 1)
+    _write_lines(package / "AGENTS.md", 1)
+    _write_lines(package / "AGENTS.override.md", 1)
+    _write_lines(package / "AGENTS.local.md", 1)
+
+    assert _claude_project_files(hook_module, home, tmp_path / "project", package) == [
+        "AGENTS.md",
+        ".claude/AGENTS.md",
+        "package/AGENTS.md",
+    ]
+
+
+@pytest.mark.parametrize(
+    "claude_file", ["CLAUDE.md", ".claude/CLAUDE.md", "CLAUDE.local.md"]
+)
+def test_a_claude_file_above_hides_every_agents_file_from_claude(
+    hook_module: ModuleType, tmp_path: Path, claude_file: str
+) -> None:
+    project = tmp_path / "project"
+    _write_lines(project / claude_file, 1)
+    _write_lines(project / "AGENTS.md", 1)
+    _write_lines(project / "package" / "AGENTS.md", 1)
+
+    assert _claude_project_files(
+        hook_module, tmp_path / "home", project, project / "package"
+    ) == [claude_file]
+
+
+def test_the_users_own_claude_file_does_not_hide_a_projects_agents_file(
+    hook_module: ModuleType, tmp_path: Path
+) -> None:
+    """The home directory is above the project, so its CLAUDE.md is on the path."""
+    project = tmp_path / "project"
+    _write_lines(tmp_path / ".claude" / "CLAUDE.md", 1)
+    _write_lines(project / "AGENTS.md", 1)
+
+    assert _claude_project_files(hook_module, tmp_path, tmp_path, project) == [
+        "project/AGENTS.md"
+    ]
+
+
+def test_claude_expands_imports_in_an_agents_file(
+    hook_module: ModuleType, tmp_path: Path
+) -> None:
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / "AGENTS.md").write_text("@rules.md\n", encoding="utf-8")
+    _write_lines(project / "rules.md", 3)
+
+    assert _claude_project_files(hook_module, tmp_path / "home", project, project) == [
+        "AGENTS.md",
+        "rules.md",
+    ]
+
+
 def test_codex_global_load_does_not_consume_project_truncation_budget(
     hook_module: ModuleType,
     tmp_path: Path,

@@ -23,6 +23,8 @@ from typing import Any
 LINE_LIMIT = 200
 BYTE_LIMIT = 32_768
 DEFAULT_CODEX_PROJECT_LIMIT = 32_768
+CLAUDE_FILES = ("CLAUDE.md", ".claude/CLAUDE.md", "CLAUDE.local.md")
+CLAUDE_FALLBACK_FILES = ("AGENTS.md", ".claude/AGENTS.md")
 CLAUDE_IMPORT_DEPTH = 4
 CLAUDE_IMPORT_PATTERN = re.compile(r"(?<![\w`])@([~/\.\w-][^\s`]*)")
 
@@ -192,6 +194,23 @@ def _expand_claude_imports(
     return tuple(expanded)
 
 
+def _claude_project_names(
+    directories: tuple[Path, ...], user_file: Path
+) -> tuple[str, ...]:
+    """The names Claude Code reads: AGENTS.md only where no CLAUDE.md is on the path.
+
+    `user_file`, the user's own CLAUDE.md, does not count, though a project below the
+    home directory has it on its path.
+    """
+    own = user_file.resolve()
+    for directory in directories:
+        for name in CLAUDE_FILES:
+            path = directory / name
+            if path.is_file() and path.resolve() != own:
+                return CLAUDE_FILES
+    return CLAUDE_FALLBACK_FILES
+
+
 def _claude_sources(
     cwd: Path,
     home: Path,
@@ -199,16 +218,13 @@ def _claude_sources(
     config_root: Path | None,
 ) -> tuple[InstructionSource, ...]:
     config_root = config_root or home / ".claude"
-    candidates: list[tuple[Path, str]] = [(config_root / "CLAUDE.md", "global")]
+    user_file = config_root / "CLAUDE.md"
+    candidates: list[tuple[Path, str]] = [(user_file, "global")]
     candidates.extend(_rule_candidates(config_root, "global"))
-    for directory in _directories(project_root, cwd):
-        candidates.extend(
-            (
-                (directory / "CLAUDE.md", "project"),
-                (directory / ".claude" / "CLAUDE.md", "project"),
-                (directory / "CLAUDE.local.md", "project"),
-            )
-        )
+    directories = _directories(project_root, cwd)
+    names = _claude_project_names(directories, user_file)
+    for directory in directories:
+        candidates.extend((directory / name, "project") for name in names)
         candidates.extend(_rule_candidates(directory / ".claude", "project"))
 
     sources: list[InstructionSource] = []
