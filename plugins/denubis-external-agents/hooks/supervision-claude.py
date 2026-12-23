@@ -169,35 +169,13 @@ def _format_permission_output(result: dict[str, Any]) -> dict[str, Any] | None:
     }
 
 
-def _session_params(
-    payload: dict[str, Any],
-    *,
-    event_name: str,
-    kind: str,
-    session_id: str,
-) -> dict[str, Any]:
+def _session_params(*, event_name: str, kind: str, session_id: str) -> dict[str, Any]:
     """Say which session an event came from, and nothing about its content."""
-    turn_id = payload.get("turn_id")
-    vendor_turn_id = turn_id if isinstance(turn_id, str) and turn_id else None
-    req_token = (
-        str(payload.get("request_id"))
-        if payload.get("request_id") is not None
-        else (vendor_turn_id or str(uuid.uuid7()))
-    )
-    params: dict[str, Any] = {
-        "producer_key": f"claude:{session_id}:{event_name}:{req_token}",
+    return {
+        "producer_key": f"claude:{session_id}:{event_name}:{uuid.uuid7()}",
         "vendor_session_id": session_id,
         "kind": kind,
     }
-    if vendor_turn_id is not None:
-        params["vendor_turn_id"] = vendor_turn_id
-    presence_id = payload.get("presence_id")
-    if isinstance(presence_id, str) and presence_id:
-        params["presence_id"] = presence_id
-    edge_id = payload.get("edge_id")
-    if isinstance(edge_id, str) and edge_id:
-        params["edge_id"] = edge_id
-    return params
 
 
 def _event_payload(
@@ -234,10 +212,6 @@ def _handle_permission_request(
         "tool_input": tool_input if isinstance(tool_input, dict) else {},
         "payload_json": params["payload_json"],
     }
-    if "presence_id" in params:
-        hold_params["presence_id"] = params["presence_id"]
-    if "edge_id" in params:
-        hold_params["edge_id"] = params["edge_id"]
     result = _send_ndjson_once(
         "hold_permission_request", hold_params, io_timeout=_PERMISSION_IO_TIMEOUT
     )
@@ -254,9 +228,7 @@ def _dispatch_event(payload: dict[str, Any], event_name: str, session_id: str) -
     kind = _EVENT_KIND_MAP.get(event_name)
     if kind is None:
         return
-    params = _session_params(
-        payload, event_name=event_name, kind=kind, session_id=session_id
-    )
+    params = _session_params(event_name=event_name, kind=kind, session_id=session_id)
     if event_name not in _TOOL_CALL_EVENTS:
         params["payload_json"] = _event_payload(
             payload, event_name=event_name, session_id=session_id

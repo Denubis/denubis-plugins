@@ -102,7 +102,7 @@ supervisor in `ended_presences` and its retired edges in `retired_edges`.
 | Steer in-flight | `supervision_steer` | `supervision-ctl steer` | Send an in-flight steering note (where supported) |
 | Interrupt | `supervision_interrupt` | `supervision-ctl interrupt` | Interrupt the active turn without scraping |
 | Compact context | `supervision_compact` | `supervision-ctl compact` | Compact `codex`/`agy` context (`claude` refuses cleanly). Waits up to 285 s; `running` means it has not finished yet |
-| Inspect / tail | `supervision_inspect`, `supervision_tail` | `supervision-ctl inspect`, `tail` | Read the worker's state and recent events. A Claude worker's tool calls are not listed |
+| Inspect / tail | `supervision_inspect`, `supervision_tail` | `supervision-ctl inspect`, `tail` | Both read recent events, without a Claude worker's tool calls. `inspect` adds the edge, its grants, the worker's live state and its pending requests. `tail` adds a Codex or Antigravity worker's pending requests and a Codex worker's latest conversation items |
 | Record return | `supervision_return` | `supervision-ctl return` | Record a worker's structured return (and review findings) |
 | Review return | `supervision_review` | `supervision-ctl review` | Record `accepted`, `changes_requested`, or `halted` disposition |
 | Cross-model review | `supervision_review_pass` | `supervision-ctl review-pass` | Start an async read-only cross-harness review pass |
