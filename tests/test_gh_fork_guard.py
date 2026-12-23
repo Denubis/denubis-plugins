@@ -22,14 +22,35 @@ _CODEX_MANIFEST_PATH = _PLUGIN_ROOT / ".codex-plugin" / "plugin.json"
 _CODEX_HOOKS_PATH = _PLUGIN_ROOT / "hooks" / "codex-hooks.json"
 _CODEX_MARKETPLACE_PATH = _PLUGIN_ROOT.parents[1] / ".agents/plugins/marketplace.json"
 _spec = importlib.util.spec_from_file_location("gh_fork_guard", _HOOK_PATH)
+assert _spec is not None
+assert _spec.loader is not None
 _mod = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(_mod)
 
-extract_gh_commands = _mod.extract_gh_commands
-check_repo_flag = _mod.check_repo_flag
-check_api_path = _mod.check_api_path
-check_explicit_repo_arg = _mod.check_explicit_repo_arg
 repo_is_allowed = _mod.repo_is_allowed
+
+
+def extract_gh_commands(command: str) -> list[str]:
+    """Return the gh commands that the guard reads in a command, as text."""
+    return [" ".join(["gh", *words]) for words in _mod.extract_gh_commands(command)]
+
+
+def check_repo_flag(command: str) -> str | None:
+    """Check the options of a single gh command."""
+    [words] = _mod.extract_gh_commands(command)
+    return _mod.check_repo_flag(words)
+
+
+def check_api_path(command: str) -> str | None:
+    """Check the API path of a single gh command."""
+    [words] = _mod.extract_gh_commands(command)
+    return _mod.check_api_path(words)
+
+
+def check_explicit_repo_arg(command: str) -> str | None:
+    """Check the repository argument of a single gh command."""
+    [words] = _mod.extract_gh_commands(command)
+    return _mod.check_explicit_repo_arg(words)
 
 
 # ---------------------------------------------------------------------------
@@ -37,11 +58,8 @@ repo_is_allowed = _mod.repo_is_allowed
 # ---------------------------------------------------------------------------
 class TestRepoIsAllowed:
     @pytest.fixture(autouse=True)
-    def _set_allowed(self):
-        original = _mod.ALLOWED_REPO
-        _mod.ALLOWED_REPO = "denubis/denubis-plugins"
-        yield
-        _mod.ALLOWED_REPO = original
+    def _set_allowed(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(_mod, "ALLOWED_REPO", "denubis/denubis-plugins")
 
     def test_exact_match(self):
         assert repo_is_allowed("denubis/denubis-plugins")
@@ -101,11 +119,8 @@ class TestExtractGhCommands:
 # ---------------------------------------------------------------------------
 class TestCheckRepoFlag:
     @pytest.fixture(autouse=True)
-    def _set_allowed(self):
-        original = _mod.ALLOWED_REPO
-        _mod.ALLOWED_REPO = "denubis/denubis-plugins"
-        yield
-        _mod.ALLOWED_REPO = original
+    def _set_allowed(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(_mod, "ALLOWED_REPO", "denubis/denubis-plugins")
 
     def test_repo_flag_with_equals(self):
         assert check_repo_flag("gh pr list --repo=upstream/other") == "upstream/other"
@@ -128,11 +143,8 @@ class TestCheckRepoFlag:
 # ---------------------------------------------------------------------------
 class TestCheckApiPath:
     @pytest.fixture(autouse=True)
-    def _set_allowed(self):
-        original = _mod.ALLOWED_REPO
-        _mod.ALLOWED_REPO = "denubis/denubis-plugins"
-        yield
-        _mod.ALLOWED_REPO = original
+    def _set_allowed(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(_mod, "ALLOWED_REPO", "denubis/denubis-plugins")
 
     def test_api_path_different_repo(self):
         assert check_api_path("gh api repos/upstream/other/pulls") == "upstream/other"
@@ -154,11 +166,8 @@ class TestCheckApiPath:
 # ---------------------------------------------------------------------------
 class TestCheckExplicitRepoArg:
     @pytest.fixture(autouse=True)
-    def _set_allowed(self):
-        original = _mod.ALLOWED_REPO
-        _mod.ALLOWED_REPO = "denubis/denubis-plugins"
-        yield
-        _mod.ALLOWED_REPO = original
+    def _set_allowed(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(_mod, "ALLOWED_REPO", "denubis/denubis-plugins")
 
     def test_repo_clone_different(self):
         assert (
@@ -303,6 +312,114 @@ class TestMainIntegration:
         )
         assert result.returncode == 0
         assert result.stdout.decode().strip() == ""
+
+
+def _refused(command: str) -> str | None:
+    """Return the hook's reason for refusing a command, or None if it may run."""
+    result = subprocess.run(
+        [sys.executable, str(_HOOK_PATH)],
+        input=json.dumps({"tool_name": "Bash", "tool_input": {"command": command}}),
+        capture_output=True,
+        text=True,
+        timeout=10,
+        env={"PATH": "/usr/bin:/bin", "ALLOWED_GH_REPO": "mine/plugins"},
+        check=True,
+    )
+    if not result.stdout:
+        return None
+    return json.loads(result.stdout)["hookSpecificOutput"].get(
+        "permissionDecisionReason"
+    )
+
+
+class TestRepositoryAmongOptions:
+    """The guard finds the repository wherever gh itself would read it."""
+
+    COMMANDS = (
+        # gh api: the path may follow any option, attached or separate.
+        "gh api -X POST repos/OWNER/NAME/issues",
+        "gh api -XPOST repos/OWNER/NAME/issues",
+        "gh api --method=POST repos/OWNER/NAME/issues",
+        "gh api -f body=hello -F draft=false repos/OWNER/NAME/issues",
+        "gh api -ffox=1 repos/OWNER/NAME/issues",
+        "gh api -ffoX repos/OWNER/NAME/issues",
+        "gh api --silent -iX DELETE repos/OWNER/NAME/issues/1/lock",
+        "gh api -H 'Accept: application/json' -X PATCH 'repos/OWNER/NAME/issues/1'",
+        "gh api --jq '.[] | .title' repos/OWNER/NAME/issues",
+        "gh api \\\n  -X POST \\\n  repos/OWNER/NAME/issues",
+        "gh api -X POST /repos/OWNER/NAME/issues",
+        "gh api -X POST https://api.github.com/repos/OWNER/NAME/issues",
+        "gh api repos/OWNER/NAME?per_page=1",
+        # GH_REPO, alone or among other variables.
+        "GH_REPO=OWNER/NAME gh pr list",
+        "GH_REPO='OWNER/NAME' GH_PAGER=cat gh issue create --title x",
+        "GH_REPO=github.com/OWNER/NAME gh pr merge 1",
+        "GH_PAGER=cat gh api -X POST repos/OWNER/NAME/issues",
+        # --repo, in each spelling gh accepts.
+        "gh pr merge 1 -ROWNER/NAME",
+        "gh pr merge 1 -R=OWNER/NAME",
+        "gh pr merge 1 --repo 'https://github.com/OWNER/NAME'",
+        # A pull request or issue URL chooses the repository, whatever --repo says.
+        "gh pr view https://github.com/OWNER/NAME/pull/1",
+        "gh pr merge --squash https://github.com/OWNER/NAME/pull/1",
+        "gh pr review --comment https://github.com/OWNER/NAME/pull/1 --body hi",
+        "gh issue comment https://github.com/OWNER/NAME/issues/1 --body hi",
+        # gh repo, with a hyphenated verb or with options first.
+        "gh repo set-default OWNER/NAME",
+        "gh repo delete --yes OWNER/NAME",
+        "gh repo edit --description 'one/two' OWNER/NAME",
+        # A gh on a later line, or in a substitution.
+        "cd /tmp\ngh api -X POST repos/OWNER/NAME/issues",
+        "url=$(gh pr create --repo OWNER/NAME)",
+        "true && gh pr list 2>&1 --repo OWNER/NAME",
+        # An option after a body that a here-document supplies.
+        'gh pr create --body "$(cat <<\'EOF\'\n"It\'s"; so\nEOF\n)" -R OWNER/NAME',
+        "gh api --input - repos/OWNER/NAME/issues <<EOF\n{}\nEOF",
+        # A redirection before the repository, below a comment with an apostrophe.
+        "true # it's a comment\ngh repo view 2>&1 OWNER/NAME",
+        # Joined short options, in a substitution inside quotes that holds more quotes.
+        'drafts="$(gh pr list -dR OWNER/NAME --json url -q \'.[] | .url + " open"\')"',
+        # An option before the subcommand.
+        "gh -R mine/plugins pr view https://github.com/OWNER/NAME/pull/1",
+        # A template's value, on the line before a quote that never closes.
+        "gh repo view --template '{{.name}}' OWNER/NAME\necho \"unclosed",
+    )
+
+    @pytest.mark.parametrize("command", COMMANDS)
+    def test_another_repository_is_refused(self, command: str) -> None:
+        reason = _refused(command.replace("OWNER/NAME", "other/x"))
+        assert reason is not None
+        assert "other/x" in reason
+
+    @pytest.mark.parametrize("command", COMMANDS)
+    def test_the_allowed_repository_is_not_refused(self, command: str) -> None:
+        assert _refused(command.replace("OWNER/NAME", "mine/plugins")) is None
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "gh issue create --title 'use --repo other/x'",
+            "gh pr comment 1 --body https://github.com/other/x/pull/1",
+            "gh pr comment 1 --body 'see https://github.com/other/x/pull/1'",
+            "gh api --input repos/other/x.json repos/mine/plugins/issues",
+            "gh api -f body='repos/other/x' repos/mine/plugins/issues",
+            "gh secret set NAME --repos other/x",
+            "gh repo clone plugins ../other/x",
+            "GH_REPO= gh pr list",
+            "cat > notes.md <<'EOF'\ngh pr list --repo other/x\nEOF\ngh pr list",
+            "git commit -m 'example; gh pr list --repo other/x'",
+            "bash -c 'true; gh pr create --repo other/x'",
+            # The shell runs nothing on a line whose quote never closes.
+            "gh pr create --title \"it's --repo other/x",
+        ],
+    )
+    def test_text_that_chooses_no_repository_is_not_refused(self, command: str) -> None:
+        assert _refused(command) is None
+
+    def test_a_long_hostile_command_is_read_quickly(self) -> None:
+        before = os.times()
+        assert _refused("echo '; A=" + ">&>" * 20_000 + "'") is None
+        assert os.times().children_user - before.children_user < 1
 
 
 class TestOutputContract:
