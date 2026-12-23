@@ -109,6 +109,25 @@ human turn at line 314 of the Codex rollout
 (resolve it with `cc-search-chats`; the retired candidate manifest that bound it as
 `IC04` is preserved at tag `instruction-control-candidate-foa4008439`).
 
+### Opus 5.6
+
+- The vendor's default effort is `medium`, and a level does not give the same amount of
+  thinking as on Opus 5.5. Workers here run at `high`, or `xhigh` for critical evaluations
+  and the hardest long-running work
+  ([decided 2026-12-22](https://github.com/Denubis/denubis-plugins/blob/main/docs/architecture/decisions/2026-12-22-bbs-opus-workers-default-to-high-effort.md)).
+- In agentic work it can be more cautious than needed: it may pause over a minor side
+  effect, or treat another agent's warning as a rule. Say which steps need approval, and
+  that a warning is something to check.
+- In agentic coding it can start calling tools before it tells the user its plan. Ask for
+  the plan first where the user needs it.
+- It writes more concisely than Opus 5.5. Where the work is the full record, ask for every
+  point; do not ask by default, because that made answers longer and dearer in the vendor's
+  tests.
+
+The vendor's sample prompts are for applications that call the API directly, not for Claude
+Code. Source: <https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-opus-5-6>
+(verified 2026-12-24).
+
 ### Sonnet 5
 
 - State scope explicitly: at lower effort it follows the literal request rather than
