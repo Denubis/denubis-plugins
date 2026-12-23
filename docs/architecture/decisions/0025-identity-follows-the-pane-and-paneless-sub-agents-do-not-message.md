@@ -26,7 +26,8 @@ awk 'NR==1434 || NR==1457' /home/brian/.claude/projects/-home-brian-people-Brian
 ADR 0019's clause (a), sub-agents send as their parent with a `via` stamp, rested on a
 bundled three-part ask (ticket M8, line 965) that Brian answered "yes" while commenting
 only on part (b). Asked on its own, Brian ruled differently. The dispatcher's bundling was
-the defect; ADR 0019's clauses (b) and (c) stand.
+the defect. ADR 0019's clause (c) stands; its clause (b) was later replaced by
+[ADR 2026-12-24](2026-12-24-bbs-cleared-session-gets-fresh-address.md).
 
 ## Decision
 

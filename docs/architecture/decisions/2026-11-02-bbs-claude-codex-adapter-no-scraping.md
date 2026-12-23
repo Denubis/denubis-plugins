@@ -2,7 +2,8 @@
 
 **Status:** Accepted direction (2026-11-02). The transport is not yet adopted: a live experiment
 tests it first. Answers the transport question ADR 0039 left to the service design; ADRs 0014 and
-0039 otherwise stand.
+0039 otherwise stand. Item 4's "A clear is a new session" now also governs mail addresses
+([ADR 2026-12-24](2026-12-24-bbs-cleared-session-gets-fresh-address.md)).
 
 ## Authority evidence
 

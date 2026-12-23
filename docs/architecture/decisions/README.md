@@ -29,6 +29,7 @@ and consequences section. One ADR per decision.
 - [0018 — Every session gets a ping that it has mail through its vendor's own channel, and pulls the body from the record; Claude-to-Claude mail goes through the record too](0018-every-session-gets-a-ping-through-its-own-channel-and-pulls-mail-from-the-record.md)
   (qualifies 0011)
 - [0019 — Identity defaults: sub-agents send as their parent, a Codex pane keeps its address across clear by a hook binding, and a model-run whoami acknowledges identity](0019-identity-defaults-subagents-send-as-parent-codex-pane-binds-by-hook-whoami-acknowledges.md)
+  (0025 withdrew clause (a); 2026-12-24-bbs-cleared-session-gets-fresh-address replaced clause (b))
 - [0020 — The human surface runs outside the main byobu session, is reachable from anywhere over SSH or Tailscale, is launched from a terminal on this machine, and is whatever is durable and simple](0020-the-human-surface-runs-outside-byobu-reachable-over-ssh-durable-simple-tailscale-only.md)
 - [0021 — The ladder runs whenever the supervisee is unblocked, busy or idle; an agent that keeps working past two nudges is interrupted; a blocked supervisor is Brian's item](0021-ladder-runs-while-unblocked-busy-or-idle-and-a-blocked-supervisor-is-brians-item.md)
   (amends 0016)
@@ -144,6 +145,8 @@ and consequences section. One ADR per decision.
   (extends 0027)
 - [2026-12-22-bbs-check-before-reporting — An agent checks what can be checked before it reports, and says why beside any claim it could not check](2026-12-22-bbs-check-before-reporting.md)
 - [2026-12-23-bbs-the-record-keeps-only-what-something-reads — The supervision record keeps only what something reads, and drops events a week after nothing can wait for them](2026-12-23-bbs-the-record-keeps-only-what-something-reads.md)
+- [2026-12-24-bbs-cleared-session-gets-fresh-address — A session that is cleared gets a fresh mail address, and mail to the old address does not follow it](2026-12-24-bbs-cleared-session-gets-fresh-address.md)
+  (replaces clause (b) of 0019)
 
 ## Status lifecycle
 
