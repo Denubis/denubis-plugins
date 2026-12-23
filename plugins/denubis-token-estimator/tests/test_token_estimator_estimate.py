@@ -498,6 +498,100 @@ def test_rollup_keeps_month_when_asked():
     assert aggm[("A", "P", "2026-05")] == [10, 1, 2, 5]
 
 
+PERSON_LEAVES = {
+    ("claude", "Jo", "Maps", "2026-05"): [1000, 200, 30, 4],
+    ("codex", "Jo", "Maps", "2026-05"): [500, 0, 10, 0],
+    ("claude", "Jo", "Maps", "2026-06"): [0, 300, 5, 1],
+    ("claude", "Jo", "Birds", "2026-06"): [0, 0, 7, 0],
+    ("claude", "Al", "Maps", "2026-06"): [9999, 9999, 9999, 9999],
+}
+PERSON_REPORT = [
+    "",
+    "=" * 72,
+    "Jo \u2014 all projects",
+    "=" * 72,
+    "project                                      main_tok    sub_tok  sub%"
+    "  own_words   pasted",
+    "",
+    "Birds                                               0          0    0%"
+    "          7        0",
+    "   2026-06                                          0          0    0%"
+    "          7        0",
+    "",
+    "Maps                                            1,500        500   25%"
+    "         45        5",
+    "   2026-05                                      1,500        200   12%"
+    "         40        4",
+    "   2026-06                                          0        300  100%"
+    "          5        1",
+    "",
+    "=" * 72,
+    "Jo TOTAL: 2,000 output tokens (25% subagent), 52 own human words + 5 pasted",
+]
+
+
+@pytest.mark.parametrize("by_month", [True, False])
+def test_print_person_totals_each_project_and_the_person(capsys, by_month):
+    E.print_person(PERSON_LEAVES, "Jo", by_month)
+    expected = [
+        line for line in PERSON_REPORT if by_month or not line.startswith("   2026")
+    ]
+    assert capsys.readouterr().out.splitlines() == expected
+
+
+def test_print_project_totals_its_months(capsys):
+    E.print_project(PERSON_LEAVES, "Jo", "Maps", by_month=True)
+    rows = capsys.readouterr().out.splitlines()
+    assert rows[6:8] == [
+        "2026-05              1,500         200   12%          40         4",
+        "2026-06                  0         300  100%           5         1",
+    ]
+    assert rows[9] == (
+        "TOTAL                1,500         500   25%          45         5"
+    )
+
+
+def test_codex_words_and_months_follow_the_window(monkeypatch):
+    """Only a root thread's typed words count; an undated turn is outside a window."""
+    start, end = (V.parse_timestamp(f"2026-06-0{day}T00:00:00Z") for day in (2, 3))
+    inside = V.parse_timestamp("2026-06-02T12:00:00Z")
+
+    def thread(file, kind, output):
+        return {
+            "file": file,
+            "cwd": "/r/Alice/ProjX",
+            "kind": kind,
+            "output_tokens": output,
+            "owned_events": [(inside, output)],
+            "user_texts": [
+                (inside, "two words"),
+                (start, "now"),
+                (end, "too late"),
+                (None, "no date at all"),
+                (inside, "<skill>injected text</skill>"),
+            ],
+        }
+
+    monkeypatch.setattr(
+        V,
+        "codex_threads",
+        lambda: [
+            thread("/s/rollout-2026-06-02T12-00-00-a.jsonl", "main", 70),
+            thread("/s/rollout-2026-06-02T12-00-00-b.jsonl", "sub", 5),
+            thread("/s/rollout-odd.jsonl", "main", 1),
+        ],
+    )
+    leaves = collections.defaultdict(E._blank)
+    E.collect_codex(leaves, _attr_r)
+    assert leaves == {
+        ("codex", "Alice", "ProjX", "2026-06"): [70, 5, 9, 0],
+        ("codex", "Alice", "ProjX", "(no-date)"): [1, 0, 9, 0],
+    }
+    leaves = collections.defaultdict(E._blank)
+    E.collect_codex(leaves, _attr_r, start=start, end=end)
+    assert leaves == {("codex", "Alice", "ProjX", "(window)"): [71, 5, 6, 0]}
+
+
 def test_share():
     assert E.share(3, 1) == 25.0
     assert E.share(0, 0) == 0.0

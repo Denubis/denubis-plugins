@@ -5,6 +5,10 @@
 #
 # [tool.uv.sources]
 # denubis-agent-logs = { path = "agent_logs", editable = true }
+#
+# [tool.ty.environment]
+# python-version = "3.14"
+# root = ["."]  # resolve the sibling modules, as uv run does
 # ///
 """Token/word estimator — per project, rolled up from the directory (via the
 .token-estimator mapper), optionally broken down by month.
@@ -63,6 +67,12 @@ def _blank():
     return [0] * SLOTS
 
 
+def _add(total, values):
+    """Add one row of the four counts to another in place."""
+    for i in range(SLOTS):
+        total[i] += values[i]
+
+
 def _remember_claude_user(human_by_uuid, record):
     uid = record.get("uuid")
     when = V.parse_timestamp(record.get("timestamp"))
@@ -78,25 +88,31 @@ def _remember_claude_user(human_by_uuid, record):
         )
 
 
+def _human_words(blocks):
+    """Return the (own, pasted) words in one human turn's text blocks."""
+    own = pasted_words = 0
+    for text in blocks:
+        if text and text.strip() and not V.claude_machine_marker(text):
+            original, pasted = V.split_pasted(text)
+            own += len(original.split())
+            pasted_words += len(pasted.split())
+    return own, pasted_words
+
+
 def _add_claude_human_words(leaves, attr, human_by_uuid, start, end):
     for when, cwd, timestamp, blocks in human_by_uuid.values():
-        if start is not None and not (when is not None and start <= when < end):
+        if not _within(when, start, end):
             continue
         person, project, _ = attr(cwd)
         month = (
             "(window)" if start is not None else (timestamp or "")[:7] or "(no-date)"
         )
-        words = pasted_words = 0
-        for text in blocks:
-            if not text or not text.strip() or V.claude_machine_marker(text):
-                continue
-            original, pasted = V.split_pasted(text)
-            words += len(original.split())
-            pasted_words += len(pasted.split())
+        words, pasted_words = _human_words(blocks)
         if words or pasted_words:
-            leaf = leaves[("claude", person, project, month)]
-            leaf[2] += words
-            leaf[3] += pasted_words
+            _add(
+                leaves[("claude", person, project, month)],
+                [0, 0, words, pasted_words],
+            )
 
 
 def _claude_usage(human_by_uuid, report):
@@ -133,7 +149,7 @@ def collect_claude(leaves, attr, *, start=None, end=None, report=None):
     messages = deduplicate(usage)
     _add_claude_human_words(leaves, attr, human_by_uuid, start, end)
     for message in messages:
-        if start is not None and not _within(message.origin, start, end):
+        if not _within(message.origin, start, end):
             continue
         peak = message.peak
         person, project, _ = attr(peak.cwd)
@@ -144,33 +160,36 @@ def collect_claude(leaves, attr, *, start=None, end=None, report=None):
 
 
 def _within(when, start, end):
-    """Return whether ``when`` falls in the window ``[start, end)``."""
-    return when is not None and start <= when < end
+    """Return whether ``when`` falls in ``[start, end)``; all time if start is None."""
+    return start is None or (when is not None and start <= when < end)
 
 
 def _month(when):
     return when.strftime("%Y-%m") if when is not None else "(no-date)"
 
 
+def _codex_month(file):
+    """Return the month in a rollout's file name."""
+    named = _CODEX_MONTH.search(Path(file).name)
+    return named.group(1) if named else "(no-date)"
+
+
 def collect_codex(leaves, attr, *, start=None, end=None):
     for thread in V.codex_threads():
-        fp = Path(thread["file"])
-        mm = _CODEX_MONTH.search(fp.name)
-        month = "(window)" if start is not None else mm.group(1) if mm else "(no-date)"
+        if start is None:
+            month = _codex_month(thread["file"])
+            output = thread["output_tokens"]
+        else:
+            month = "(window)"
+            output = V.windowed_output(thread, start, end)
         person, project, _ = attr(thread["cwd"])
         key = ("codex", person, project, month)
-        output = (
-            V.windowed_output(thread, start, end)
-            if start is not None
-            else thread["output_tokens"]
-        )
         leaves[key][1 if thread["kind"] == "sub" else 0] += output
         if thread["kind"] == "main":
             leaves[key][2] += sum(
                 len(text.split())
                 for when, text in thread["user_texts"]
-                if not V.codex_machine_marker(text)
-                and (start is None or (when is not None and start <= when < end))
+                if not V.codex_machine_marker(text) and _within(when, start, end)
             )
 
 
@@ -179,8 +198,7 @@ def rollup(leaves, keep_month=False):
     agg = collections.defaultdict(_blank)
     for (_src, person, project, month), v in leaves.items():
         k = (person, project) + ((month,) if keep_month else ())
-        for i in range(SLOTS):
-            agg[k][i] += v[i]
+        _add(agg[k], v)
     return agg
 
 
@@ -208,8 +226,7 @@ def print_project(leaves, person, project, by_month):
     print("-" * width)
     for m in months:
         v = rows[(person, project, m)]
-        for i in range(SLOTS):
-            tot[i] += v[i]
+        _add(tot, v)
         if by_month:
             print(
                 f"{m:<12}{fmt(v[0]):>14}{fmt(v[1]):>12}"
@@ -227,35 +244,34 @@ def print_project(leaves, person, project, by_month):
     )
 
 
+def _person_cells(v):
+    return (
+        f"{fmt(v[0]):>13}{fmt(v[1]):>11}"
+        f"{share(v[0], v[1]):>5.0f}%{fmt(v[2]):>11}{fmt(v[3]):>9}"
+    )
+
+
 def print_person(leaves, person, by_month):
-    rows = rollup(leaves, keep_month=True)
-    projects = sorted({pr for (pe, pr, m) in rows if pe == person})
+    projects = {pr: v for (pe, pr), v in rollup(leaves).items() if pe == person}
+    months = sorted(
+        (project, month, v)
+        for (pe, project, month), v in rollup(leaves, keep_month=True).items()
+        if pe == person
+    )
     gt = _blank()
     print(f"\n{'=' * 72}\n{person} — all projects\n{'=' * 72}")
     print(
         f"{'project':<40}{'main_tok':>13}{'sub_tok':>11}{'sub%':>6}"
         f"{'own_words':>11}{'pasted':>9}"
     )
-    for project in projects:
-        months = sorted(m for (pe, pr, m) in rows if pe == person and pr == project)
-        pt = _blank()
-        for m in months:
-            v = rows[(person, project, m)]
-            for i in range(SLOTS):
-                pt[i] += v[i]
-        print(
-            f"\n{project:<40}{fmt(pt[0]):>13}{fmt(pt[1]):>11}"
-            f"{share(pt[0], pt[1]):>5.0f}%{fmt(pt[2]):>11}{fmt(pt[3]):>9}"
-        )
-        if by_month:
-            for m in months:
-                v = rows[(person, project, m)]
-                print(
-                    f"   {m:<37}{fmt(v[0]):>13}{fmt(v[1]):>11}"
-                    f"{share(v[0], v[1]):>5.0f}%{fmt(v[2]):>11}{fmt(v[3]):>9}"
-                )
-        for i in range(SLOTS):
-            gt[i] += pt[i]
+    for project, total in sorted(projects.items()):
+        _add(gt, total)
+        print(f"\n{project:<40}{_person_cells(total)}")
+        if not by_month:
+            continue
+        for pr, month, v in months:
+            if pr == project:
+                print(f"   {month:<37}{_person_cells(v)}")
     print(f"\n{'=' * 72}")
     print(
         f"{person} TOTAL: {fmt(gt[0] + gt[1])} output tokens "

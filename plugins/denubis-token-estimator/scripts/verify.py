@@ -304,11 +304,10 @@ class _ClaudeAudit:
     """Running node 1, 3 and 5 state for one pass over the Claude transcripts."""
 
     def __init__(self):
-        # node1/5: per message.id -> max out, occurrences (main/sub), cwd@max-out line
+        # node1/5: per message.id -> max out, occurrences (main/sub), every cwd
         self.out_max = collections.defaultdict(int)
         self.in_main = collections.defaultdict(bool)
         self.in_sub = collections.defaultdict(bool)
-        self.cwd_atmax = {}  # id -> cwd of the line that set the running max
         self.cwds_all = collections.defaultdict(set)
         # node3
         self.blocks = 0
@@ -329,17 +328,6 @@ class _ClaudeAudit:
         else:
             self.in_sub[mid] = True
         self.cwds_all[mid].add(cwd)
-        # bind cwd to the MAX-token occurrence (node 5 rule). Kept as written: unlike
-        # estimate.py, a zero-output first occurrence binds no cwd here (ticket L9).
-        if (
-            out > self.out_max[mid]
-            or (
-                out == self.out_max[mid]
-                and self.cwd_atmax.get(mid)
-                and str(cwd) < str(self.cwd_atmax[mid])
-            )
-        ) and out >= self.out_max[mid]:
-            self.cwd_atmax[mid] = cwd
         self.out_max[mid] = max(self.out_max[mid], out)
 
     def add_user(self, record, path):

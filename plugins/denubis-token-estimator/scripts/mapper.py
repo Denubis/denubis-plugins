@@ -34,6 +34,23 @@ def discover(roots, extra_files=None):
     return files
 
 
+def _read(file):
+    """Return a mapper file's (person, project, paths).
+
+    ``None`` for the ``roots`` config in the home directory, which maps no project.
+    """
+    try:
+        data = tomllib.loads(Path(file).read_text(encoding="utf-8"))
+    except (OSError, tomllib.TOMLDecodeError) as e:
+        raise ValueError(f"unreadable mapper {file}: {e}") from e
+    person, project = data.get("person"), data.get("project")
+    if person and project:
+        return person, project, data.get("paths") or []
+    if "roots" in data:
+        return None
+    raise ValueError(f"{file}: both 'person' and 'project' are required")
+
+
 def load(roots, extra_files=None):
     """Return aliases [(path, person, project)] longest-prefix first.
 
@@ -42,25 +59,17 @@ def load(roots, extra_files=None):
     aliases = []
     claimed = {}
     for f in discover(roots, extra_files):
-        try:
-            data = tomllib.loads(Path(f).read_text(encoding="utf-8"))
-        except (OSError, tomllib.TOMLDecodeError) as e:
-            raise ValueError(f"unreadable mapper {f}: {e}") from e
-        person, project = data.get("person"), data.get("project")
-        if not person or not project:
-            if (
-                "roots" in data
-            ):  # a ~/.token-estimator global config, not a project mapper
-                continue
-            raise ValueError(f"{f}: both 'person' and 'project' are required")
-        for raw_p in data.get("paths") or []:
+        mapper = _read(f)
+        if mapper is None:
+            continue
+        person, project, paths = mapper
+        for raw_p in paths:
             p = raw_p.rstrip("/")
-            if p in claimed and claimed[p] != (person, project):
+            if claimed.setdefault(p, (person, project)) != (person, project):
                 raise ValueError(
                     f"mapper conflict: {p} claimed by {claimed[p]} "
                     f"and {(person, project)} (in {f})"
                 )
-            claimed[p] = (person, project)
             aliases.append((p, person, project))
     aliases.sort(key=lambda a: -len(a[0]))
     return aliases

@@ -82,3 +82,18 @@ def test_longest_prefix_wins(tmp_path):
     aliases = M.load([str(root)])
     assert M.attribute("/data/inner/x", aliases, _unmapped) == ("Alice", "Inner", "x")
     assert M.attribute("/data/other", aliases, _unmapped) == ("Alice", "Outer", "other")
+
+
+def test_an_unreadable_mapper_is_an_error_that_names_the_file(tmp_path):
+    broken = tmp_path / "people" / "Al" / ".token-estimator"
+    broken.parent.mkdir(parents=True)
+    broken.write_text("person = ")
+    with pytest.raises(ValueError, match=f"unreadable mapper {broken}"):
+        M.load([str(tmp_path / "people")])
+
+
+def test_a_path_listed_twice_for_one_project_is_no_conflict(tmp_path):
+    mapper = tmp_path / "Al" / ".token-estimator"
+    mapper.parent.mkdir(parents=True)
+    mapper.write_text('person = "Al"\nproject = "P"\npaths = ["/a/", "/a"]\n')
+    assert M.load([str(tmp_path)]) == [("/a", "Al", "P")] * 2
