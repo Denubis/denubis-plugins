@@ -908,6 +908,48 @@ def test_worktree_container_does_not_taint_local_tracked_citations(
     assert findings(result) == set()
 
 
+@pytest.mark.parametrize("checkout", ["main", "linked"])
+def test_parent_relative_citations_get_one_verdict_in_every_checkout(
+    repository: Path, checkout: str
+) -> None:
+    write(repository, "docs/architecture/overview.md", "# Overview\n")
+    write(
+        repository,
+        DECISION,
+        "[present](../overview.md)\n"
+        "[absent](../missing.md)\n"
+        "[ephemeral](../../../.worktrees/task/src/record.txt)\n",
+    )
+    git(repository, "commit", "-m", "fixture")
+    worktree = repository / ".worktrees/task"
+    git(repository, "worktree", "add", "-b", "task", str(worktree))
+    result = check(worktree if checkout == "linked" else repository)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert findings(result) == {
+        ("ABSENT", DECISION, 2, "../missing.md"),
+        ("WORKTREE", DECISION, 3, "../../../.worktrees/task/src/record.txt"),
+    }
+
+
+@pytest.mark.parametrize(
+    "reference",
+    ["../sibling/src/record.txt", "../../../../sibling/src/record.txt"],
+    ids=["from-the-root", "from-the-document"],
+)
+def test_a_parent_relative_path_into_another_worktree_blocks(
+    repository: Path, reference: str
+) -> None:
+    git(repository, "commit", "-m", "fixture")
+    for name in ("task", "sibling"):
+        worktree = repository / ".worktrees" / name
+        git(repository, "worktree", "add", "-b", name, str(worktree))
+    worktree = repository / ".worktrees/task"
+    write(worktree, DECISION, f"`{reference}`\n")
+    result = check(worktree)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert findings(result) == {("WORKTREE", DECISION, 1, reference)}
+
+
 def test_markdown_reference_definitions_and_balanced_destinations(
     repository: Path,
 ) -> None:

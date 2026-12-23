@@ -101,6 +101,7 @@ state of), so those advisory findings require human interpretation.
 
 import argparse
 import json
+import os
 import re
 import subprocess
 import sys
@@ -632,10 +633,15 @@ def prohibited_segment(path: Path) -> str | None:
 
 
 def registered_worktree(root: Path, candidate: Path) -> bool:
-    """Match path components against linked checkouts, lexically and via symlinks."""
+    """Match a path against linked checkouts, as written and through symlinks.
+
+    The path as written is collapsed first: is_relative_to compares components, so
+    worktree/../elsewhere would otherwise count as inside the worktree.
+    """
+    written = Path(os.path.normpath(candidate))
     resolved = candidate.resolve()
     return any(
-        candidate.is_relative_to(worktree) or resolved.is_relative_to(worktree)
+        written.is_relative_to(worktree) or resolved.is_relative_to(worktree)
         for worktree in worktree_roots(root)[1:]
     )
 
