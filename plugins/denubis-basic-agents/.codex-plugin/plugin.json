@@ -1,6 +1,6 @@
 {
   "name": "denubis-basic-agents",
-  "version": "3.3.1",
+  "version": "3.3.2",
   "description": "Choose functional roles for delegated work and brief the workers that do it.",
   "author": {
     "name": "Brian Ballsun-Stanton",

@@ -114,19 +114,6 @@ installed plugin caches. Therefore a source edit is not evidence of deployment u
 `instructions/build_instructions.py --diff` exits `0` against live `$HOME` (and plugins are
 refreshed where applicable).
 
-Observed live global-instruction artifacts after `build_instructions.py --install` on `2026-12-22`:
-
-| Artifact | Lines / Bytes | SHA-256 |
-|---|---|---|
-| `/home/brian/.claude/CLAUDE.md` | `46` lines / `11,967` B | `13feeb0f0de90ceec9ad55214e7589043f9851a2965d6ff7e221db12736b13c7` |
-| `/home/brian/.codex/config.toml` (`developer_instructions` + `project_doc_fallback_filenames`) | `32` lines / `9,943` B (`project_doc_fallback_filenames = ["CLAUDE.md"]`) | Verified via `build_instructions.py --diff` (exit `0`) and `codex -C /media/brian/storage/people/Lise debug prompt-input` (`role: "developer"` + `CLAUDE.md` fallback) |
-| `/home/brian/.codex/AGENTS.md` | `8` lines / `2,116` B | `290fa561d6110ff6b3c8ddd1d95651cce5b7aa02c618a07199c3132642265e76` |
-| `/home/brian/.gemini/GEMINI.md` | `34` lines / `10,211` B | `01014fb262819117d9e8ecb1b009168bae9ae0ccb53499ff3154009a1a2980f2` |
-
-These are observation stamps, not automatic synchronization. Run
-`uv run --frozen instructions/build_instructions.py --diff` to check live `$HOME` drift on
-any machine.
-
 ## Exclusions
 
 - Mechanical deny rules in `~/people/Brian/approver` and `~/.gemini/antigravity-cli/settings.json`

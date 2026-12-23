@@ -140,3 +140,19 @@ Plan: [plan.md](plan.md).
     says so.
   - Two tests with a stand-in failed before the repair and pass after it. The real tool's parser
     accepts the new arguments and refuses the old ones. No real session was archived.
+
+## 2026-12-24: outcome 4 reviewed
+
+- One Codex reviewer, the latest Astra at `medium`, had four findings. One was repaired: formatting
+  had changed the quotes in an excerpt from a shell command, in an old review under
+  `docs/implementation-plans/`. The excerpt matches its source again, and is no longer marked as
+  Python.
+- The other three change nothing:
+  - `claudew` no longer looks for `.ai-transcripts/`. The transcript tool writes only
+    `ai_transcripts/`. A search six folders deep under `~/people` and `~/zettelkasten` found 45 of
+    those and none of the other.
+  - Five modules that tests load now stay in `sys.modules`. Their names are unique, and nothing
+    reads them from there.
+  - Old plans show `except A, B:`, which needs Python 3.14.
+    [ADR 0031](../../architecture/decisions/0031-ruff-formats-markdown-code-blocks-except-vendored-files.md)
+    accepts that "as cosmetic".

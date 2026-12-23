@@ -1,5 +1,19 @@
 # Changelog
 
+## [denubis-plan-and-execute] 4.6.1
+
+**Fixed:** pressing Enter at `claudew`'s archive prompt works again with the current
+`claude-research-transcript`. It archives every new or changed Claude Code session of the
+repository, and the prompt says so. A failed archive prints a warning and no longer changes
+`claudew`'s exit code.
+
+**Changed:** `claudew` offers to archive only where `ai_transcripts/` exists, the one folder the
+transcript tool writes. The code example in `coding-fcis` is formatted.
+
+## [denubis-basic-agents] 3.3.2
+
+**Changed:** the code example in the `python-developer` agent is formatted.
+
 ## [denubis-external-agents] 0.30.0
 
 **Breaking:** the supervision database starts afresh. The service refuses a database built by an
