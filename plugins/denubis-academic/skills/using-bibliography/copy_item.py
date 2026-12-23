@@ -206,6 +206,16 @@ def find_library(
     return _library_by_name(libraries, spec, mode)
 
 
+def library_id(library: dict) -> int:
+    """The Zotero libraryID of one record from a /libraries response."""
+    value = library.get("libraryID")
+    if not isinstance(value, int):
+        raise ResolutionError(
+            f"Library {library.get('name')!r} has no usable libraryID: {value!r}"
+        )
+    return value
+
+
 def find_collection(lib: dict, collection: str | None) -> tuple[str | None, str | None]:
     """Resolve a collection name within one library to (name, key).
 
@@ -241,15 +251,11 @@ def resolve_copy_target(
     """Resolve a human target library + collection to the numeric libraryID and
     collectionKey that copy-item needs."""
     lib = find_library(libraries, to)
-    library_id = lib.get("libraryID")
-    if not isinstance(library_id, int):
-        raise ResolutionError(
-            f"Library {lib.get('name')!r} has no usable libraryID: {library_id!r}"
-        )
+    target_id = library_id(lib)
     cname, ckey = find_collection(lib, collection)
     return CopyTarget(
         library_name=lib.get("name", ""),
-        library_id=library_id,
+        library_id=target_id,
         collection_name=cname,
         collection_key=ckey,
     )
@@ -504,7 +510,7 @@ def _plan_copy(
     source_label = "any library (sweep)"
     if args.source is not None:
         source = find_library(libraries, args.source)
-        source_library_id = source.get("libraryID")
+        source_library_id = library_id(source)
         source_label = f"{source.get('name')} (libraryID {source_library_id})"
     payload = build_copy_payload(
         key=args.key, source_library_id=source_library_id, target=target

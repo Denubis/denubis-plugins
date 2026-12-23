@@ -13,6 +13,7 @@ documented command in the skill text runs them:
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import pytest
@@ -72,6 +73,39 @@ def test_paragraphs_are_split_on_blank_lines_and_sections_on_the_chosen_level():
         "Subsection paragraph.",
     ]
     assert len(ps.split_markdown(text, section_level=3)) == 3
+
+
+def test_each_kind_of_line_ends_a_paragraph_and_keeps_its_order():
+    text = (
+        "Before any heading.\n"
+        "## Alpha\n"
+        "One line\n"
+        "and its *second* line.\n"
+        "- a bullet\n"
+        "after the bullet\n"
+        "> a quotation\n"
+        "after the quotation\n"
+        "### Too deep to start a section\n"
+        "after the subheading\n"
+        "## Empty\n"
+        "# Beta\n"
+        "1. numbered"
+    )
+    assert ps.split_markdown(text) == [
+        ps.Section("(before first heading)", 0, ["Before any heading."]),
+        ps.Section(
+            "Alpha",
+            2,
+            [
+                "One line and its second line.",
+                "after the bullet",
+                "after the quotation",
+                "after the subheading",
+            ],
+            ["a bullet"],
+        ),
+        ps.Section("Beta", 1, [], ["numbered"]),
+    ]
 
 
 # --- Register targets (no parser) -----------------------------------------------
@@ -157,6 +191,123 @@ def test_report_with_targets_adds_threshold_column_and_section():
     assert "| <12 |" in text
     assert "## short-sentence (1)" in text
     assert "Eight words." in text
+
+
+def test_the_section_table_gives_each_measure_its_column():
+    report = _report_with(ps.Targets(short_words=12, long_words=29))
+    report.hits.append(ps.Hit("long-sentence", "S", "Thirty words."))
+    report.hits.append(ps.Hit("triad", "S", "Three things."))
+    report.sections[0].kinds.update({"long-sentence": 1, "triad": 1})
+    report.sections.append(ps.SectionShape(heading="Bullets only", bullets=2))
+    table = [
+        line
+        for line in ps.render(report, "doc").splitlines()
+        if line.startswith(("| Section", "| **Whole", "| S ", "| Bullets"))
+    ]
+    measures = "| 1 | 3 | 58 | 19.3 | 9.0 | 3.0 | 1.00 | 1 (33%) | 1 "
+    marks = "| 0 | 0 | 0 | 1 | 0 | 0 | 0 |"
+    assert table == [
+        "| Section | Paras | Sent. | Words | Mean | SD | Sent./para | Commas/s | "
+        "<12 | >29 | Em | Semi | Colon | Triads | Foils | Passives | Bullets |",
+        f"| **Whole document** {measures}{marks}",
+        f"| S {measures}{marks}",
+        "| Bullets only | 0 | 0 | 0 | - | - | - | - | 0 | 0 "
+        "| 0 | 0 | 0 | 0 | 0 | 0 | 2 |",
+    ]
+
+
+# --- Findings over a hand-made parse (no parser) --------------------------------
+
+
+@dataclass(eq=False)
+class Token:
+    """The parts of a spaCy token that the findings read."""
+
+    text: str
+    dep_: str = ""
+    tag_: str = ""
+    pos_: str = ""
+    children: list[Token] = field(default_factory=list)
+
+    @property
+    def lower_(self) -> str:
+        return self.text.lower()
+
+    @property
+    def head(self) -> Token:
+        return self
+
+
+class Sentence(list[Token]):
+    """A sentence whose tokens are plain words, except those given."""
+
+    def __init__(self, text: str, **parsed: Token) -> None:
+        super().__init__(parsed.get(word, Token(word)) for word in text.split())
+        self.text = text
+
+
+def _parse(*sentences: Sentence):
+    """A pipeline that gives every paragraph the same sentences."""
+
+    @dataclass
+    class Doc:
+        sents: tuple[Sentence, ...]
+
+    return lambda _paragraph: Doc(sentences)
+
+
+def _found(report):
+    return [(h.kind, h.section, h.sentence, h.detail) for h in report.hits]
+
+
+def test_one_sentence_reports_its_findings_in_a_fixed_order():
+    second = Token("cost", dep_="conj", children=[Token("care", dep_="conj")])
+    text = "Weighing speed, cost and care may perhaps matter; not X but Y — it's so."
+    sentence = Sentence(
+        text,
+        Weighing=Token("Weighing", dep_="csubj", tag_="VBG"),
+        cost=Token("speed", children=[second]),
+    )
+    sections = [ps.Section("S", 2, ["one paragraph"], ["a bullet"])]
+    report = ps.analyse_sections(
+        _parse(sentence), sections, ps.Targets(short_words=20, run_words=20)
+    )
+    assert _found(report) == [
+        ("straight-mark", "S", text, ""),
+        ("em-dash", "S", text, ""),
+        ("semicolon", "S", text, ""),
+        ("triad", "S", text, "series of three: speed, cost, care"),
+        ("foil", "S", text, "not X but Y"),
+        ("hedge-stack", "S", text, "may, perhaps"),
+        ("gerund-subject-opener", "S", text, "Weighing (csubj)"),
+        ("short-sentence", "S", text, "14 words"),
+    ]
+    [row] = report.sections
+    assert row.kinds == dict.fromkeys((h.kind for h in report.hits), 1)
+    assert (row.bullets, report.whole.bullets) == (1, 1)
+    assert row.paragraph_sentences == report.whole.paragraph_sentences == [1]
+
+
+def test_series_longer_than_three_and_curly_marks_and_runs():
+    chain = Token("d", dep_="conj")
+    for name in ("c", "b"):
+        chain = Token(name, dep_="conj", children=[chain])
+    series = Sentence("It is not a, b, c, d.", **{"a,": Token("a", children=[chain])})
+    curly = Sentence(f"This is one{chr(0x2019)}s own.")
+    blank = Sentence("  ")
+    report = ps.analyse_sections(
+        _parse(series, blank, curly),
+        [ps.Section("S", 2, ["one paragraph"])],
+        ps.Targets(run_words=9, run_length=2, paragraph_sentences_max=1),
+    )
+    pair = f"{series.text} {curly.text}"
+    assert _found(report) == [
+        ("series-4plus", "S", series.text, "series of 4: a, b, c, d"),
+        ("curly-mark", "S", curly.text, ""),
+        ("foil", "S", pair, "correction frame across two sentences"),
+        ("short-run", "S", pair, "2 consecutive sentences under 9 words"),
+        ("long-paragraph", "S", "one paragraph", "2 sentences"),
+    ]
 
 
 # --- Quote marks and acronyms (no parser) ---------------------------------------

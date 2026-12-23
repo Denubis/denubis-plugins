@@ -341,3 +341,20 @@ def test_add_of_an_already_present_collection_is_reported_as_no_change(
     assert code == 0
     assert "already" in out
     assert "--apply" not in out
+
+
+@pytest.mark.parametrize("apply", [[], ["--apply", "--expect-version", "7"]])
+def test_an_item_without_a_version_is_an_error_that_names_the_field(
+    monkeypatch, capsys, apply
+):
+    seam = _live(monkeypatch)
+    item = _envelope(7, [])
+    del item["version"], item["data"]["version"]
+    seam.answer("GET", _Reply(200, body=item))
+    argv = ["--key", "ABCD1234", "--add", "Archive", *apply]
+    assert _run(monkeypatch, argv) == 1
+    assert seam.methods() == ["GET"]
+    assert capsys.readouterr() == (
+        "",
+        "Error: Zotero's reply for ABCD1234 has no usable version: None\n",
+    )

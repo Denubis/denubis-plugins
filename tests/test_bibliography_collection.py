@@ -766,3 +766,188 @@ def test_restore_preview_reads_each_listed_descendant(monkeypatch, capsys):
     assert (
         "--restore SAGE0001 --descendants READ0001 --apply --expect-version 11" in out
     )
+
+
+def test_a_partly_failed_restore_names_every_problem(monkeypatch, capsys):
+    seam = _write_live(monkeypatch)
+    parent = f"{BASE}/collections/SAGE0001"
+    child = f"{BASE}/collections/READ0001"
+    trashed = _coll("SAGE0001", "Sage SRM Guide", version=11, deleted=True, items=3)
+    trashed_child = _coll(
+        "READ0001", "Readings", parent="SAGE0001", version=11, deleted=True
+    )
+    seam.answer("GET", parent, _Reply(200, body=trashed))
+    seam.answer("GET", child, _Reply(200, body=trashed_child))
+    seam.answer("PATCH", parent, _accepted(12))
+    seam.answer("PATCH", child, _Reply(500, text="broken"))
+    seam.answer(
+        "GET", parent, _Reply(200, body=_coll("SAGE0001", "Sage SRM Guide", items=2))
+    )
+    seam.answer("GET", child, _Reply(200, body=trashed_child))
+    argv = ["--restore", "SAGE0001", "--descendants", "READ0001"]
+    code = _run(monkeypatch, [*argv, "--apply", "--expect-version", "11"])
+    out = capsys.readouterr().out
+    assert code == 1
+    assert out.splitlines()[-2:] == [
+        "  items:   2 (was 3)",
+        "accepted; not verified: READ0001: failed: HTTP 500: broken; "
+        "item membership changed: 3 -> 2; READ0001 still in the trash",
+    ]
+
+
+def test_a_refused_restore_writes_no_descendant(monkeypatch, capsys):
+    seam = _write_live(monkeypatch)
+    parent = f"{BASE}/collections/SAGE0001"
+    child = f"{BASE}/collections/READ0001"
+    trashed = _coll("SAGE0001", "Sage SRM Guide", version=11, deleted=True)
+    seam.answer("GET", parent, _Reply(200, body=trashed))
+    seam.answer(
+        "GET", child, _Reply(200, body=_coll("READ0001", "Readings", deleted=True))
+    )
+    seam.answer("PATCH", parent, _Reply(412, text="changed"))
+    seam.answer(
+        "GET", parent, _Reply(200, body=_coll("SAGE0001", "Renamed", version=12))
+    )
+    argv = ["--restore", "SAGE0001", "--descendants", "READ0001"]
+    code = _run(monkeypatch, [*argv, "--apply", "--expect-version", "11"])
+    assert code == 1
+    assert capsys.readouterr().out.splitlines()[-1] == (
+        "not accepted: conflict (412): Zotero now holds version 12, "
+        "deleted=False, name='Renamed'"
+    )
+    assert seam.methods().count("PATCH") == 1
+
+
+def test_restore_of_a_live_collection_is_no_change(monkeypatch, capsys):
+    seam = _write_live(monkeypatch)
+    seam.answer(
+        "GET",
+        f"{BASE}/collections/SAGE0001",
+        _Reply(200, body=_coll("SAGE0001", "Sage SRM Guide", items=3)),
+    )
+    assert _run(monkeypatch, ["--restore", "SAGE0001"]) == 0
+    assert capsys.readouterr().out == (
+        "=== restore collection ===\n"
+        "  key:     SAGE0001\n"
+        "  name:    Sage SRM Guide\n"
+        "  library: My Library\n"
+        "  items:   3\n"
+        "  deleted: false\n"
+        "  version: 10\n"
+        f"  {collection.DESCENDANTS_UNKNOWN}\n"
+        "\n"
+        "  No change: the collection is not in the trash.\n"
+    )
+
+
+def test_trash_preview_describes_the_collection_before_the_apply_command(
+    monkeypatch, capsys
+):
+    seam = _write_live(monkeypatch)
+    _tree(seam)
+    assert _run(monkeypatch, ["--trash", "SAGE0001"]) == 0
+    assert capsys.readouterr().out == (
+        "=== trash collection ===\n"
+        "  key:     SAGE0001\n"
+        "  name:    Sage SRM Guide\n"
+        "  library: My Library\n"
+        "  items:   3\n"
+        "  descendants: 2 (they are trashed with it)\n"
+        "    READ0001  Readings  (parent SAGE0001)\n"
+        "    DEEP0001  Deep  (parent READ0001)\n"
+        "  deleted: false\n"
+        "  version: 10\n"
+        "\n"
+        "Preview only (no write). To apply exactly this change:\n"
+        "  uv run collection.py --trash SAGE0001 --apply --expect-version 10\n"
+    )
+
+
+def test_create_reports_what_the_read_back_does_not_show(monkeypatch, capsys):
+    seam = _write_live(monkeypatch)
+    created = _coll("NEWC0001", "Top")
+    seam.answer(
+        "POST", f"{BASE}/collections", _Reply(200, body={"successful": {"0": created}})
+    )
+    seam.answer(
+        "GET",
+        f"{BASE}/collections/NEWC0001",
+        _Reply(200, body=_coll("NEWC0001", "Other", parent="SAGE0001")),
+    )
+    argv = ["--create", "Top", "--apply", "--expect-library", "1"]
+    assert _run(monkeypatch, argv) == 1
+    assert capsys.readouterr().out.splitlines()[-1] == (
+        "accepted; not verified: name is 'Other'; parentCollection is 'SAGE0001'"
+    )
+
+
+def test_a_create_that_zotero_reports_as_failed_is_not_accepted(monkeypatch, capsys):
+    seam = _write_live(monkeypatch)
+    seam.answer(
+        "POST",
+        f"{BASE}/collections",
+        _Reply(200, body={"successful": {}, "failed": {"0": "no"}}),
+    )
+    argv = ["--create", "Top", "--apply", "--expect-library", "1"]
+    assert _run(monkeypatch, argv) == 1
+    assert capsys.readouterr().out.splitlines()[-1] == (
+        "not accepted: Zotero reported {'successful': {}, 'failed': {'0': 'no'}}"
+    )
+
+
+# --- a reply without the field that identifies the object -----------------------
+
+
+def _without_version(envelope):
+    envelope = {**envelope, "data": dict(envelope["data"])}
+    del envelope["version"], envelope["data"]["version"]
+    return envelope
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [["--rename", "SAGE0001", "New"], ["--trash", "SAGE0001"]],
+)
+@pytest.mark.parametrize("apply", [[], ["--apply", "--expect-version", "10"]])
+def test_a_collection_without_a_version_is_an_error_that_names_the_field(
+    monkeypatch, capsys, argv, apply
+):
+    seam = _write_live(monkeypatch)
+    seam.answer(
+        "GET",
+        f"{BASE}/collections/SAGE0001",
+        _Reply(200, body=_without_version(_coll("SAGE0001", "Sage SRM Guide"))),
+    )
+    seam.answer("GET", f"{BASE}/collections/SAGE0001/collections", _Reply(200, body=[]))
+    assert _run(monkeypatch, [*argv, *apply]) == 1
+    assert "PATCH" not in seam.methods()
+    out, err = capsys.readouterr()
+    assert "--expect-version" not in out
+    assert err == "Error: Zotero's reply for SAGE0001 has no usable version: None\n"
+
+
+def test_a_descendant_without_a_version_stops_the_restore_before_any_write(
+    monkeypatch, capsys
+):
+    seam = _write_live(monkeypatch)
+    trashed = _coll("SAGE0001", "Sage SRM Guide", version=11, deleted=True)
+    child = _without_version(_coll("READ0001", "Readings", deleted=True))
+    seam.answer("GET", f"{BASE}/collections/SAGE0001", _Reply(200, body=trashed))
+    seam.answer("GET", f"{BASE}/collections/READ0001", _Reply(200, body=child))
+    argv = ["--restore", "SAGE0001", "--descendants", "READ0001"]
+    assert _run(monkeypatch, [*argv, "--apply", "--expect-version", "11"]) == 1
+    assert "PATCH" not in seam.methods()
+    assert capsys.readouterr().err == (
+        "Error: Zotero's reply for READ0001 has no usable version: None\n"
+    )
+
+
+def test_a_library_without_an_id_is_an_error_that_names_the_field(monkeypatch, capsys):
+    nameless = {k: v for k, v in LIBRARY.items() if k != "libraryID"}
+    seam = _write_live(monkeypatch, library=nameless)
+    assert _run(monkeypatch, ["--create", "Top"]) == 2
+    assert seam.calls == []
+    assert capsys.readouterr() == (
+        "",
+        "Error: Library 'My Library' has no usable libraryID: None\n",
+    )

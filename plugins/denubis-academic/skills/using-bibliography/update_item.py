@@ -50,6 +50,9 @@ utils/update-item.ts, not transcribed from documentation.
 # /// script
 # requires-python = ">=3.11"
 # dependencies = ["httpx"]
+# [tool.ty.environment]
+# python-version = "3.11"
+# root = ["."]  # resolve the sibling modules, as uv run does
 # ///
 
 from __future__ import annotations
@@ -57,6 +60,8 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+
+import httpx
 
 # Zotero 10 authenticates every local-API write in the base class each endpoint
 # inherits, and the dry run is a POST too (the endpoint computes the diff on a
@@ -66,7 +71,15 @@ import zotero_auth
 
 # Library resolution is shared with copy_item.py rather than reimplemented: the
 # name -> libraryID mapping is the step that used to be hand-rolled and broke.
-from copy_item import ResolutionError, find_items, find_library, get_libraries
+# An ambiguous collection name is likewise an error here, as it is there.
+from copy_item import (
+    ResolutionError,
+    find_collection,
+    find_items,
+    find_library,
+    get_libraries,
+    library_id,
+)
 
 # The collection listing is shared with collection.py (0.19): one paginated,
 # trash-aware walk of the stock API rather than two.
@@ -136,6 +149,7 @@ def parse_creator_spec(spec: str) -> dict[str, str]:
 
 
 def build_update_payload(
+    *,
     key: str,
     library_id: int | None,
     item_type: str | None,
@@ -335,8 +349,6 @@ def cleared_fields(response: dict) -> list[str]:
 
 
 def update_item(payload: dict) -> dict:
-    import httpx
-
     try:
         reply = zotero_auth.post(UPDATE_ITEM_ENDPOINT, json=payload, timeout=30.0)
     except httpx.HTTPError as exc:
@@ -412,8 +424,7 @@ def collect_changes(
     for spec in args.set:
         name, value = parse_field_assignment(spec)
         fields[name] = value
-    for name in args.clear:
-        name = name.strip()
+    for name in map(str.strip, args.clear):
         if not name:
             raise ValueError("--clear expects a field name")
         fields[name] = ""
@@ -428,92 +439,22 @@ def collect_changes(
     return fields, creators
 
 
-def main() -> int:
-    args = build_arg_parser().parse_args()
-
-    if args.find:
-        for hit in find_items(args.find):
-            print(
-                f"{hit.get('key')}  {hit.get('library')}  {hit.get('title', '')}",
-                flush=True,
-            )
-        return 0
-
-    if args.list_collection:
-        # find_collection is copy_item.py's, so an ambiguous name fails the same
-        # way here as it does there rather than silently picking one.
-        from copy_item import find_collection
-
-        try:
-            library = find_library(get_libraries(), args.library)
-            _, collection_key = find_collection(library, args.list_collection)
-        except ResolutionError as exc:
-            print(f"Error: {exc}", file=sys.stderr)
-            return 2
-        if collection_key is None:
-            print("Error: --list needs a collection name.", file=sys.stderr)
-            return 2
-
-        try:
-            items = get_collection_items(library, collection_key, include_trashed=True)
-        except LibraryQueryError as exc:
-            print(f"Error: cannot list collection items: {exc}", file=sys.stderr)
-            return 1
-        rows = summarise_items(select_parent_items(items))
-
-        print(
-            f"{args.list_collection} in {library.get('name')} "
-            f"(libraryID {library.get('libraryID')}): {len(rows)} top-level items\n",
-            flush=True,
-        )
-        print(render_item_table(rows), flush=True)
-        return 0
-
+def requested_changes(
+    args: argparse.Namespace,
+) -> tuple[dict[str, str], list[dict] | None]:
+    """The change the flags ask for; ValueError when they do not name one."""
     if not args.key:
-        print("Error: --key is required (or use --find).", file=sys.stderr)
-        return 2
-
-    try:
-        fields, creators = collect_changes(args)
-    except ValueError as exc:
-        print(f"Error: {exc}", file=sys.stderr)
-        return 2
-
+        raise ValueError("--key is required (or use --find).")
+    fields, creators = collect_changes(args)
     if args.item_type is None and not fields and creators is None:
-        print(
-            "Error: nothing to change. Pass --type, --set, --clear, --author "
-            "or --creator.",
-            file=sys.stderr,
+        raise ValueError(
+            "nothing to change. Pass --type, --set, --clear, --author or --creator."
         )
-        return 2
+    return fields, creators
 
-    library_id = None
-    if args.library:
-        try:
-            library_id = find_library(get_libraries(), args.library)["libraryID"]
-        except ResolutionError as exc:
-            print(f"Error: {exc}", file=sys.stderr)
-            return 2
 
-    payload = build_update_payload(
-        key=args.key,
-        library_id=library_id,
-        item_type=args.item_type,
-        fields=fields,
-        creators=creators,
-        apply=args.apply,
-    )
-
-    try:
-        response = update_item(payload)
-    except UpdateError as exc:
-        print(f"Error: {exc}", file=sys.stderr)
-        return 1
-
-    if args.json:
-        print(json.dumps(response, indent=2), flush=True)
-        return 0
-
+def report_update(response: dict) -> None:
+    """Print the diff, what it clears, and whether it was written."""
     print(render_diff(response), flush=True)
 
     lost = cleared_fields(response)
@@ -531,7 +472,87 @@ def main() -> int:
             "  Nothing has been written. Re-run with --apply to write it.",
             flush=True,
         )
+
+
+def find_command(query: str) -> int:
+    for hit in find_items(query):
+        print(
+            f"{hit.get('key')}  {hit.get('library')}  {hit.get('title', '')}",
+            flush=True,
+        )
     return 0
+
+
+def list_command(collection: str, library_spec: str | None) -> int:
+    try:
+        library = find_library(get_libraries(), library_spec)
+        _, collection_key = find_collection(library, collection)
+    except ResolutionError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 2
+    if collection_key is None:
+        print("Error: --list needs a collection name.", file=sys.stderr)
+        return 2
+
+    try:
+        items = get_collection_items(library, collection_key, include_trashed=True)
+    except LibraryQueryError as exc:
+        print(f"Error: cannot list collection items: {exc}", file=sys.stderr)
+        return 1
+    rows = summarise_items(select_parent_items(items))
+
+    print(
+        f"{collection} in {library.get('name')} "
+        f"(libraryID {library.get('libraryID')}): {len(rows)} top-level items\n",
+        flush=True,
+    )
+    print(render_item_table(rows), flush=True)
+    return 0
+
+
+def update_command(args: argparse.Namespace) -> int:
+    try:
+        fields, creators = requested_changes(args)
+    except ValueError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 2
+
+    target_id = None
+    if args.library:
+        try:
+            target_id = library_id(find_library(get_libraries(), args.library))
+        except ResolutionError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 2
+
+    payload = build_update_payload(
+        key=args.key,
+        library_id=target_id,
+        item_type=args.item_type,
+        fields=fields,
+        creators=creators,
+        apply=args.apply,
+    )
+    try:
+        response = update_item(payload)
+    except UpdateError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+
+    if args.json:
+        print(json.dumps(response, indent=2), flush=True)
+    else:
+        report_update(response)
+    return 0
+
+
+def main() -> int:
+    args = build_arg_parser().parse_args()
+    if args.find:
+        return find_command(args.find)
+    if args.list_collection:
+        return list_command(args.list_collection, args.library)
+    return update_command(args)
 
 
 if __name__ == "__main__":

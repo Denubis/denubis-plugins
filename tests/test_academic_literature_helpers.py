@@ -1,29 +1,36 @@
 """Executable checks for portable discovery and annotation evidence helpers."""
 
-import importlib.util
 import io
 import json
 import shutil
 import subprocess
 import sys
+from email.message import Message
 from itertools import pairwise
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlparse
 
 import pytest
+from script_loader import load_script
 
 SKILLS = Path(__file__).resolve().parents[1] / "plugins/denubis-academic/skills"
 
 
-def load(name, path):
-    spec = importlib.util.spec_from_file_location(name, path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+search = load_script("literature_search", SKILLS / "literature-scout/search.py")
 
 
-search = load("literature_search", SKILLS / "literature-scout/search.py")
+class _Response(io.BytesIO):
+    """What urlopen returns: a readable body with a status."""
+
+    status = 200
+
+
+def _http_error(url: str, code: int, **headers: str) -> HTTPError:
+    message = Message()
+    for name, value in headers.items():
+        message[name.replace("_", "-")] = value
+    return HTTPError(url, code, "test", message, None)
 
 
 def test_scout_private_settings(tmp_path, monkeypatch):
@@ -78,7 +85,7 @@ def test_search_requests_and_failures(monkeypatch):
     for code, expected in [(404, "not-found-here"), (429, "unavailable")]:
 
         def fail(*args, code=code, **kwargs):
-            raise HTTPError(request.full_url, code, "test", {"Retry-After": "60"}, None)
+            raise _http_error(request.full_url, code, Retry_After="60")
 
         monkeypatch.setattr(search, "urlopen", fail)
         result = search.query(request)
@@ -87,12 +94,57 @@ def test_search_requests_and_failures(monkeypatch):
     for payload, expected in [(b'{"data": []}', "ok"), (b"broken", "unavailable")]:
 
         def response(*args, payload=payload, **kwargs):
-            stream = io.BytesIO(payload)
-            stream.status = 200
-            return stream
+            return _Response(payload)
 
         monkeypatch.setattr(search, "urlopen", response)
         assert search.query(request)["status"] == expected
+
+
+_S2 = "https://api.semanticscholar.org/graph/v1/paper/"
+_S2_FIELDS = "fields=title%2Cauthors%2Cyear%2Cvenue%2CexternalIds%2Curl%2CcitationCount"
+
+
+@pytest.mark.parametrize(
+    ("query", "url"),
+    [
+        (
+            ("crossref", "search", "soft maps"),
+            "https://api.crossref.org/works?query=soft+maps&rows=5&offset=10&mailto=a%40b.org",
+        ),
+        (
+            ("crossref", "metadata", "http://doi.org/10.1/a"),
+            "https://api.crossref.org/works/10.1%2Fa?mailto=a%40b.org",
+        ),
+        (
+            ("datacite", "search", "soft maps"),
+            "https://api.datacite.org/dois?query=soft+maps&page%5Bsize%5D=5&page%5Bnumber%5D=3&mailto=a%40b.org",
+        ),
+        (
+            ("semantic-scholar", "search", "soft maps"),
+            f"{_S2}search?query=soft+maps&limit=5&offset=10&{_S2_FIELDS}",
+        ),
+        (("semantic-scholar", "metadata", "DOI:1"), f"{_S2}DOI%3A1?{_S2_FIELDS}"),
+        (
+            ("semantic-scholar", "citations", "DOI:1"),
+            f"{_S2}DOI%3A1/citations?limit=5&offset=10&{_S2_FIELDS}",
+        ),
+    ],
+)
+def test_each_query_goes_to_its_own_service(monkeypatch, tmp_path, query, url):
+    monkeypatch.setattr(search, "CONFIG_PATH", tmp_path / "absent.json")
+    monkeypatch.setenv("LIT_SCOUT_MAILTO", "a@b.org")
+    request = search.build_request(*query, limit=5, offset=10, page=3)
+    assert request.full_url == url
+
+
+def test_an_unknown_service_or_query_is_refused(monkeypatch, tmp_path):
+    monkeypatch.setattr(search, "CONFIG_PATH", tmp_path / "absent.json")
+    with pytest.raises(ValueError, match=r"^Unknown provider: elsewhere$"):
+        search.build_request("elsewhere", "search", "x")
+    with pytest.raises(
+        ValueError, match=r"^datacite supports search and metadata only$"
+    ):
+        search.build_request("datacite", "references", "10.1/a")
 
 
 def test_retry_backoff_is_bounded_and_honours_provider(monkeypatch):
@@ -105,7 +157,7 @@ def test_retry_backoff_is_bounded_and_honours_provider(monkeypatch):
 
     def fail(*args, **kwargs):
         calls.append(1)
-        raise HTTPError(request.full_url, 429, "busy", {"Retry-After": "3"}, None)
+        raise _http_error(request.full_url, 429, Retry_After="3")
 
     monkeypatch.setattr(search, "urlopen", fail)
     result = search.query(request)
@@ -118,10 +170,8 @@ def test_retry_backoff_is_bounded_and_honours_provider(monkeypatch):
     def recover(*args, **kwargs):
         calls.append(1)
         if len(calls) == 1:
-            raise HTTPError(request.full_url, 503, "busy", {}, None)
-        response = io.BytesIO(b'{"data": []}')
-        response.status = 200
-        return response
+            raise _http_error(request.full_url, 503)
+        return _Response(b'{"data": []}')
 
     monkeypatch.setattr(search, "urlopen", recover)
     assert search.query(request)["status"] == "ok"
@@ -132,7 +182,7 @@ def test_retry_backoff_is_bounded_and_honours_provider(monkeypatch):
     waits.clear()
 
     def denied(*args, **kwargs):
-        raise HTTPError(request.full_url, 403, "forbidden", {}, None)
+        raise _http_error(request.full_url, 403)
 
     monkeypatch.setattr(search, "urlopen", denied)
     assert search.query(request)["attempts"] == 1

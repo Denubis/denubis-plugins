@@ -15,7 +15,6 @@ start leaves behind.
 
 from __future__ import annotations
 
-import importlib.util
 import os
 import shutil
 import signal
@@ -27,6 +26,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from script_loader import load_script
 
 _SKILL = (
     Path(__file__).resolve().parent.parent
@@ -37,18 +37,7 @@ _SKILL = (
 )
 
 
-def _load_renderer():
-    spec = importlib.util.spec_from_file_location(
-        "renderer_mocr_under_test", _SKILL / "renderer.py"
-    )
-    assert spec and spec.loader
-    mod = importlib.util.module_from_spec(spec)
-    sys.modules["renderer_mocr_under_test"] = mod
-    spec.loader.exec_module(mod)
-    return mod
-
-
-renderer = _load_renderer()
+renderer = load_script("renderer_mocr_under_test", _SKILL / "renderer.py")
 
 needs_fish_and_curl = pytest.mark.skipif(
     shutil.which("fish") is None or shutil.which("curl") is None,
@@ -322,5 +311,7 @@ def test_config_readers_pin_a_port_only_when_one_is_set(
     monkeypatch.setattr(render, "CONFIG_PATH", config)
     monkeypatch.setattr(ingest, "CONFIG_PATH", config)
 
-    assert render.load_mocr_cfg()["port"] == expected_port
+    mocr = render.load_mocr_cfg()
+    assert mocr is not None
+    assert mocr["port"] == expected_port
     assert ingest.load_config()["mocr"]["port"] == expected_port

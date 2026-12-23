@@ -16,6 +16,7 @@ poll is instant.
 
 from __future__ import annotations
 
+import collections
 import hashlib
 import os
 import re
@@ -323,6 +324,35 @@ def test_apply_sends_the_numeric_path_and_verifies_when_both_observations_hold(
     )
 
 
+def test_one_registration_asks_for_the_library_and_checks_its_id_once(
+    monkeypatch, tmp_path
+):
+    live = _live(monkeypatch, tmp_path)
+    live["bib"].write_text(GOOD_BIB)
+    monkeypatch.setattr(helper, "post_run_autoexport", _triggered(live))
+    calls = collections.Counter()
+
+    def count(name):
+        real = getattr(helper, name)
+
+        def counted(*args, **kwargs):
+            calls[name] += 1
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr(helper, name, counted)
+
+    for name in ("get_libraries", "library_id", "rpc", "get_collection_items"):
+        count(name)
+
+    assert _run(monkeypatch, _apply_args(live)) == 0
+    assert calls == {
+        "get_libraries": 1,
+        "library_id": 1,
+        "rpc": 1,
+        "get_collection_items": 1,
+    }
+
+
 def test_replace_and_translator_reach_the_rpc(monkeypatch, tmp_path, capsys):
     live = _live(monkeypatch, tmp_path)
     live["bib"].write_text(GOOD_BIB)
@@ -451,3 +481,17 @@ def test_content_not_satisfied_when_no_file_exists(monkeypatch, tmp_path, capsys
     out = capsys.readouterr().out
     assert code == 1
     assert "content not satisfied: no file" in out
+
+
+def test_a_library_without_an_id_is_an_error_that_names_the_field(
+    monkeypatch, tmp_path, capsys
+):
+    nameless = {k: v for k, v in LIBRARY.items() if k != "libraryID"}
+    live = _live(monkeypatch, tmp_path, library=nameless)
+    argv = ["--collection", "My Library/Other", "--path", str(live["bib"])]
+    assert _run(monkeypatch, argv) == 2
+    assert live["rpc"] == []
+    assert capsys.readouterr() == (
+        "",
+        "Error: Library 'My Library' has no usable libraryID: None\n",
+    )

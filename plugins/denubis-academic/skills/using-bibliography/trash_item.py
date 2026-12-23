@@ -49,6 +49,7 @@ from zotero_local_api import (
     StockWriteUnavailable,
     get_item_children,
     item_in_trash,
+    object_version,
     read_object,
     require_stock_writes,
     write_object,
@@ -131,7 +132,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
 
 
 def print_preview(
-    library: dict, item: dict, parent: dict | None, *, restore: bool
+    library: dict, item: dict, parent: dict | None, version: int, *, restore: bool
 ) -> None:
     data = item.get("data") or {}
     kind = data.get("itemType", "?")
@@ -160,7 +161,7 @@ def print_preview(
         note = " (they follow it into the trash)" if children and not restore else ""
         print(f"  children: {len(children)}{note}", flush=True)
     print(f"  deleted:  {deleted_label(item, parent)}", flush=True)
-    print(f"  version:  {item.get('version', data.get('version'))}", flush=True)
+    print(f"  version:  {version}", flush=True)
 
 
 def refuse_restore_under_trashed_parent(
@@ -210,6 +211,7 @@ def main() -> int:  # noqa: PLR0911 - one return per outcome the user must tell 
 
     try:
         item = read_object(library, "items", args.key)
+        version = object_version(args.key, item)
         parent = read_parent(library, item)
     except LibraryQueryError as error:
         print(f"Error: {error}", file=sys.stderr)
@@ -217,15 +219,14 @@ def main() -> int:  # noqa: PLR0911 - one return per outcome the user must tell 
     via_parent = in_trash_via_parent(parent)
 
     if not args.apply or (args.restore and via_parent):
-        print_preview(library, item, parent, restore=args.restore)
+        print_preview(library, item, parent, version, restore=args.restore)
     if args.restore and via_parent and parent is not None:
         line, code = refuse_restore_under_trashed_parent(item, parent, args.library)
         print(line, flush=True)
         return code
     if not args.apply:
-        return preview_outcome(item, parent, restore=args.restore)
+        return preview_outcome(item, parent, version, restore=args.restore)
 
-    version = item.get("version", (item.get("data") or {}).get("version"))
     refusal = write_gate.state_refusal(
         {"version": args.expect_version}, {"version": version}
     )
@@ -240,7 +241,9 @@ def main() -> int:  # noqa: PLR0911 - one return per outcome the user must tell 
     return code
 
 
-def preview_outcome(item: dict, parent: dict | None, *, restore: bool) -> int:
+def preview_outcome(
+    item: dict, parent: dict | None, version: int, *, restore: bool
+) -> int:
     """Print the no-change notice or the exact apply command; never writes."""
     want_deleted = not restore
     via_parent = in_trash_via_parent(parent)
@@ -253,7 +256,6 @@ def preview_outcome(item: dict, parent: dict | None, *, restore: bool) -> int:
             state = "already in the trash"
         print(f"\n  No change: the object is {state}. Nothing to apply.", flush=True)
         return 0
-    version = item.get("version", (item.get("data") or {}).get("version"))
     print(
         "\nPreview only (no write). To apply exactly this change:\n  "
         + write_gate.format_apply_command(sys.argv, {"version": version}),

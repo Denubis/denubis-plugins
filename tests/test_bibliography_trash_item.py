@@ -409,3 +409,19 @@ def test_trashing_an_item_already_in_the_trash_is_reported_as_no_change(
     assert code == 0
     assert "already in the trash" in out
     assert "--apply" not in out
+
+
+@pytest.mark.parametrize("apply", [[], ["--apply", "--expect-version", "7"]])
+def test_an_item_without_a_version_is_an_error_that_names_the_field(
+    monkeypatch, tmp_path, capsys, apply
+):
+    seam = _live(monkeypatch, tmp_path)
+    item = _parent(7)
+    del item["version"], item["data"]["version"]
+    seam.answer("GET", f"{BASE}/items/PARENT01", _Reply(200, body=item))
+    assert _run(monkeypatch, ["--key", "PARENT01", *apply]) == 1
+    assert seam.methods() == ["GET"]
+    assert capsys.readouterr() == (
+        "",
+        "Error: Zotero's reply for PARENT01 has no usable version: None\n",
+    )

@@ -24,6 +24,9 @@ a failure. The field grammar is `update_item.py`'s. Zotero 10 only.
 # /// script
 # requires-python = ">=3.11"
 # dependencies = ["httpx"]
+# [tool.ty.environment]
+# python-version = "3.11"
+# root = ["."]  # resolve the sibling modules, as uv run does
 # ///
 
 from __future__ import annotations
@@ -41,6 +44,7 @@ from copy_item import (
     ResolutionError,
     find_library,
     get_libraries,
+    library_id,
     probe_api_plus,
 )
 from update_item import parse_creator_name, parse_creator_spec, parse_field_assignment
@@ -70,29 +74,30 @@ def build_item_body(
     return body
 
 
+def _names_and_types(creators: list[dict]) -> list[dict]:
+    """The creators without the fields that Zotero adds to them."""
+    asked = {"creatorType", "firstName", "lastName", "name"}
+    return [{k: v for k, v in c.items() if k in asked} for c in creators]
+
+
 def verification_problems(back: dict, body: dict) -> list[str]:
     """What the read-back does not show of what was asked for."""
     data = back.get("data") or {}
-    problems = []
-    for name, value in body.items():
-        if name in {"creators", "collections"}:
-            continue
-        if data.get(name) != value:
-            problems.append(f"{name} is {data.get(name)!r}, asked {value!r}")
-    wanted = body.get("creators") or []
-    got = [
-        {
-            k: v
-            for k, v in c.items()
-            if k in {"creatorType", "firstName", "lastName", "name"}
-        }
-        for c in data.get("creators") or []
+    problems = [
+        f"{name} is {data.get(name)!r}, asked {value!r}"
+        for name, value in body.items()
+        if name not in {"creators", "collections"} and data.get(name) != value
     ]
+    wanted = body.get("creators") or []
+    got = _names_and_types(data.get("creators") or [])
     if wanted and got != wanted:
         problems.append(f"creators are {got}, asked {wanted}")
-    for key in body.get("collections") or []:
-        if key not in (data.get("collections") or []):
-            problems.append(f"collection {key} not in {data.get('collections')}")
+    filed = data.get("collections")
+    problems.extend(
+        f"collection {key} not in {filed}"
+        for key in body.get("collections") or []
+        if key not in (filed or [])
+    )
     return problems
 
 
@@ -176,6 +181,7 @@ def main() -> int:
     probe_api_plus()
     try:
         library = find_library(get_libraries(), args.library)
+        target_id = library_id(library)
         collection_key = (
             resolve_collection(library, args.collection) if args.collection else None
         )
@@ -187,12 +193,12 @@ def main() -> int:
     expected: dict = {}
     if collection_key:
         expected["collection"] = collection_key
-    expected["library"] = library.get("libraryID")
+    expected["library"] = target_id
 
     print("=== create item ===", flush=True)
     print(f"  payload: {json.dumps(body, indent=2)}", flush=True)
     print(
-        f"  library: {library.get('name')} (libraryID {library.get('libraryID')})",
+        f"  library: {library.get('name')} (libraryID {target_id})",
         flush=True,
     )
     if collection_key:

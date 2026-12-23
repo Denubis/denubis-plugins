@@ -6,6 +6,10 @@
 #   "en-core-web-trf @ https://github.com/explosion/spacy-models/releases/download/en_core_web_trf-3.8.0/en_core_web_trf-3.8.0-py3-none-any.whl",
 #   "en-core-web-sm @ https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl",
 # ]
+# [tool.ty.environment]
+# python-version = "3.14"
+# [tool.ty.analysis]
+# allowed-unresolved-imports = ["spacy.**"]  # large, and imported when used
 # ///
 """Describe the shape of a Markdown manuscript's prose.
 
@@ -35,8 +39,13 @@ import re
 import statistics
 import sys
 import tomllib
+from collections import Counter
 from dataclasses import dataclass, field, fields
 from pathlib import Path
+from typing import TYPE_CHECKING, Literal
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 DEFAULT_MODEL = "en_core_web_trf"
 
@@ -161,48 +170,54 @@ def _clean_inline(text: str) -> str:
     return re.sub(r"\s+([.,;:?!])", r"\1", text)
 
 
+@dataclass(frozen=True)
+class _Block:
+    kind: Literal["heading", "bullet", "paragraph"]
+    text: str
+    level: int = 0  # a heading's
+
+
+def _blocks(text: str) -> Iterator[_Block]:
+    """The headings, bullets and paragraphs of ``text``, in order.
+
+    Any other line that is not running prose (a blank line, a blockquote) only
+    ends the paragraph before it.
+    """
+    paragraph: list[str] = []
+    for raw in [*text.splitlines(), ""]:  # the last line ends the last paragraph
+        line = raw.rstrip()
+        heading = _HEADING.match(line)
+        bullet = _BULLET.match(line)
+        quotation = line.lstrip().startswith(">")
+        if line and not (heading or bullet or quotation):
+            paragraph.append(line.strip())
+            continue
+        if paragraph:
+            yield _Block("paragraph", _clean_inline(" ".join(paragraph)))
+            paragraph = []
+        if heading:
+            yield _Block("heading", heading.group(2), len(heading.group(1)))
+        elif bullet:
+            yield _Block("bullet", _clean_inline(bullet.group(1)))
+
+
 def split_markdown(text: str, section_level: int = 2) -> list[Section]:
     """Split Markdown into sections at ``section_level`` headings.
 
     Comments, fenced code, headings and blockquotes are not the author's
     running prose and are dropped. Bullets are kept apart from paragraphs.
+    A section with neither is left out.
     """
-    text = _COMMENT.sub("", text)
-    text = _FENCE.sub("", text)
-    sections: list[Section] = []
-    current = Section(heading="(before first heading)", level=0)
-    para: list[str] = []
-
-    def flush() -> None:
-        if para:
-            current.paragraphs.append(_clean_inline(" ".join(para)))
-            para.clear()
-
-    for raw in text.splitlines():
-        line = raw.rstrip()
-        if not line.strip():
-            flush()
-            continue
-        if m := _HEADING.match(line):
-            flush()
-            level = len(m.group(1))
-            if level <= section_level:
-                if current.paragraphs or current.bullets:
-                    sections.append(current)
-                current = Section(heading=m.group(2), level=level)
-            continue
-        if line.lstrip().startswith(">"):
-            flush()
-            continue
-        if m := _BULLET.match(line):
-            flush()
-            current.bullets.append(_clean_inline(m.group(1)))
-            continue
-        para.append(line.strip())
-    flush()
-    if current.paragraphs or current.bullets:
-        sections.append(current)
-    return sections
+    text = _FENCE.sub("", _COMMENT.sub("", text))
+    sections = [Section(heading="(before first heading)", level=0)]
+    for block in _blocks(text):
+        if block.kind == "paragraph":
+            sections[-1].paragraphs.append(block.text)
+        elif block.kind == "bullet":
+            sections[-1].bullets.append(block.text)
+        elif block.level <= section_level:
+            sections.append(Section(heading=block.text, level=block.level))
+    return [s for s in sections if s.paragraphs or s.bullets]
 
 
 # --- Observations ---------------------------------------------------------------
@@ -337,6 +352,18 @@ def _opener_kind(first) -> str:
     return "ing-opener"
 
 
+def _series_hits(sent, text: str) -> list[tuple]:
+    """A hit for each coordinated series of three or more items."""
+    found: list[tuple] = []
+    for chain in _conj_chains(sent):
+        items = ", ".join(t.text for t in chain)
+        if len(chain) == 3:
+            found.append(("triad", text, f"series of three: {items}"))
+        elif len(chain) >= 4:
+            found.append(("series-4plus", text, f"series of {len(chain)}: {items}"))
+    return found
+
+
 def _structural_hits(sent, text: str, previous_text: str) -> list[tuple]:
     """Register-independent shapes in one sentence, as (kind, sentence, detail)."""
     found: list[tuple] = []
@@ -344,12 +371,7 @@ def _structural_hits(sent, text: str, previous_text: str) -> list[tuple]:
         found.append(("em-dash", text, ""))
     if ";" in text:
         found.append(("semicolon", text, ""))
-    for chain in _conj_chains(sent):
-        items = ", ".join(t.text for t in chain)
-        if len(chain) == 3:
-            found.append(("triad", text, f"series of three: {items}"))
-        elif len(chain) >= 4:
-            found.append(("series-4plus", text, f"series of {len(chain)}: {items}"))
+    found.extend(_series_hits(sent, text))
     if NOT_BUT.search(text):
         found.append(("foil", text, "not X but Y"))
     found.extend(("foil", text, m.group(0).lower()) for m in RATHER_THAN.finditer(text))
@@ -459,6 +481,20 @@ def _tally(acc: Shape, text: str, words: int) -> None:
     acc.colons += text.count(":")
 
 
+def _sentence_hits(
+    sent, text: str, previous_text: str, words: int, targets: Targets
+) -> list[tuple]:
+    """Everything one sentence shows by itself or against the one before it."""
+    found: list[tuple] = []
+    if STRAIGHT_MARKS.search(text):
+        found.append(("straight-mark", text, ""))
+    if CURLY_MARKS.search(text):
+        found.append(("curly-mark", text, ""))
+    found.extend(_structural_hits(sent, text, previous_text))
+    found.extend(_threshold_hits(text, words, targets))
+    return found
+
+
 def _analyse_section(
     nlp, section: Section, whole: Shape, targets: Targets
 ) -> tuple[SectionShape, list[Hit]]:
@@ -486,13 +522,7 @@ def _analyse_section(
             _tally(whole, text, words)
             _tally(row, text, words)
             whole.sentences_text.append(text)
-            if STRAIGHT_MARKS.search(text):
-                record(("straight-mark", text, ""))
-            if CURLY_MARKS.search(text):
-                record(("curly-mark", text, ""))
-            for found in _structural_hits(sent, text, previous_text):
-                record(found)
-            for found in _threshold_hits(text, words, targets):
+            for found in _sentence_hits(sent, text, previous_text, words, targets):
                 record(found)
             record(run.feed(text, words))
             previous_text = text
@@ -597,6 +627,35 @@ def _histogram_table(title: str, values: list[int], bins, unit: str) -> list[str
     return out
 
 
+def _table_row(name: str, s: Shape, kinds: dict[str, int], t: Targets) -> str:
+    n = s.sentences
+    cells = [
+        name,
+        str(s.paragraphs),
+        str(n),
+        str(s.words),
+        f"{statistics.fmean(s.lengths):.1f}" if n else "-",
+        f"{statistics.pstdev(s.lengths):.1f}" if n > 1 else "-",
+        f"{statistics.fmean(s.paragraph_sentences):.1f}" if s.paragraphs else "-",
+        f"{statistics.fmean(s.commas):.2f}" if n else "-",
+    ]
+    if t.short_words is not None:
+        short = kinds.get("short-sentence", 0)
+        cells.append(f"{short} ({100 * short / n:.0f}%)" if n else "0")
+    if t.long_words is not None:
+        cells.append(str(kinds.get("long-sentence", 0)))
+    cells += [
+        str(s.em_dashes),
+        str(s.semicolons),
+        str(s.colons),
+        str(kinds.get("triad", 0)),
+        str(kinds.get("foil", 0)),
+        str(kinds.get("passive", 0)),
+        str(s.bullets),
+    ]
+    return "| " + " | ".join(cells) + " |"
+
+
 def _section_table(report: Report) -> list[str]:
     t = report.targets
     cols = [
@@ -614,43 +673,14 @@ def _section_table(report: Report) -> list[str]:
     if t.long_words is not None:
         cols.append(f">{t.long_words}")
     cols += ["Em", "Semi", "Colon", "Triads", "Foils", "Passives", "Bullets"]
-    out = ["| " + " | ".join(cols) + " |", "|" + "---|" * len(cols)]
-
-    def line(name: str, s: Shape, kinds: dict[str, int]) -> str:
-        n = s.sentences
-        cells = [
-            name,
-            str(s.paragraphs),
-            str(n),
-            str(s.words),
-            f"{statistics.fmean(s.lengths):.1f}" if n else "-",
-            f"{statistics.pstdev(s.lengths):.1f}" if n > 1 else "-",
-            f"{statistics.fmean(s.paragraph_sentences):.1f}" if s.paragraphs else "-",
-            f"{statistics.fmean(s.commas):.2f}" if n else "-",
-        ]
-        if t.short_words is not None:
-            short = kinds.get("short-sentence", 0)
-            cells.append(f"{short} ({100 * short / n:.0f}%)" if n else "0")
-        if t.long_words is not None:
-            cells.append(str(kinds.get("long-sentence", 0)))
-        cells += [
-            str(s.em_dashes),
-            str(s.semicolons),
-            str(s.colons),
-            str(kinds.get("triad", 0)),
-            str(kinds.get("foil", 0)),
-            str(kinds.get("passive", 0)),
-            str(s.bullets),
-        ]
-        return "| " + " | ".join(cells) + " |"
-
-    all_kinds: dict[str, int] = {}
-    for h in report.hits:
-        all_kinds[h.kind] = all_kinds.get(h.kind, 0) + 1
-    out.append(line("**Whole document**", report.whole, all_kinds))
-    out.extend(line(r.heading, r, r.kinds) for r in report.sections)
-    out.append("")
-    return out
+    all_kinds = Counter(h.kind for h in report.hits)
+    return [
+        "| " + " | ".join(cols) + " |",
+        "|" + "---|" * len(cols),
+        _table_row("**Whole document**", report.whole, all_kinds, t),
+        *(_table_row(r.heading, r, r.kinds, t) for r in report.sections),
+        "",
+    ]
 
 
 def _targets_lines(t: Targets) -> list[str]:

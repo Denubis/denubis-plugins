@@ -34,6 +34,9 @@ only and says the descendants are unknown.
 # /// script
 # requires-python = ">=3.11"
 # dependencies = ["httpx"]
+# [tool.ty.environment]
+# python-version = "3.11"
+# root = ["."]  # resolve the sibling modules, as uv run does
 # ///
 
 from __future__ import annotations
@@ -53,6 +56,7 @@ from copy_item import (
     find_collection,
     find_library,
     get_libraries,
+    library_id,
     probe_api_plus,
 )
 from zotero_local_api import (
@@ -61,6 +65,7 @@ from zotero_local_api import (
     create_objects,
     get_collection_items,
     get_subcollections,
+    object_version,
     read_object,
     require_stock_writes,
     summarise_collection,
@@ -128,10 +133,6 @@ def render_rows(rows: list[dict]) -> str:
 
 def collection_deleted(envelope: dict) -> bool:
     return bool((envelope.get("data") or {}).get("deleted"))
-
-
-def collection_version(envelope: dict) -> int | None:
-    return envelope.get("version", (envelope.get("data") or {}).get("version"))
 
 
 def order_by_depth(descendants: dict[str, dict], root: str) -> list[str]:
@@ -213,13 +214,35 @@ def list_collection(spec: str, library_spec: str | None) -> int:
     return 0
 
 
-def _finish(line_and_code: tuple[str, int]) -> int:
-    line, code = line_and_code
+def _finish(*, accepted: bool, verified: bool | None, reason: str | None = None) -> int:
+    """Print the report line and return its exit code."""
+    line, code = write_gate.report(accepted=accepted, verified=verified, reason=reason)
     print(line, flush=True)
     return code
 
 
-def _read_collection(library: dict, key: str) -> dict | None:
+def _stop_before_write(
+    args: argparse.Namespace, cls: write_gate.OperationClass, current: dict
+) -> int | None:
+    """The exit code of a preview or a refused apply; None when the write may go."""
+    if not args.apply:
+        print(
+            "\nPreview only (no write). To apply exactly this change:\n  "
+            + write_gate.format_apply_command(sys.argv, current),
+            flush=True,
+        )
+        return 0
+    refusal = write_gate.state_refusal(
+        write_gate.expected_from_args(args, cls), current
+    )
+    if refusal:
+        print(f"  {refusal}\n  Re-run the preview and copy its apply command.")
+        return _finish(accepted=False, verified=None, reason=refusal)
+    return None
+
+
+def _read_back(library: dict, key: str) -> dict | None:
+    """The object after a write; None, with the error printed, when unreadable."""
     try:
         return read_object(library, "collections", key)
     except LibraryQueryError as error:
@@ -227,71 +250,40 @@ def _read_collection(library: dict, key: str) -> dict | None:
         return None
 
 
-def create_collection(args: argparse.Namespace, library: dict) -> int:  # noqa: PLR0911 - one return per outcome the user must tell apart
-    parent_key = None
-    if args.parent:
-        try:
-            parent_key = resolve_collection(library, args.parent)
-        except ResolutionError as error:
-            print(f"Error: {error}", file=sys.stderr)
-            return 2
+def _deleted_label(envelope: dict) -> str:
+    return "true" if collection_deleted(envelope) else "false"
+
+
+def create_collection(args: argparse.Namespace, library: dict) -> int:
+    parent_key = resolve_collection(library, args.parent) if args.parent else None
     body = {"name": args.create, "parentCollection": parent_key or False}
-    library_id = library.get("libraryID")
-    expected = {}
-    if parent_key:
-        expected["parent"] = parent_key
-    expected["library"] = library_id
+    target_id = library_id(library)
+    current: dict = {"parent": parent_key} if parent_key else {}
+    current["library"] = target_id
 
     print("=== create collection ===", flush=True)
     print(f"  payload: {json.dumps(body)}", flush=True)
-    print(f"  library: {library.get('name')} (libraryID {library_id})", flush=True)
+    print(f"  library: {library.get('name')} (libraryID {target_id})", flush=True)
     if parent_key:
         names = {c.get("key"): c.get("name") for c in library.get("collections", [])}
         print(f"  parent:  {names.get(parent_key, '?')} ({parent_key})", flush=True)
-    if not args.apply:
-        print(
-            "\nPreview only (no write). To apply exactly this change:\n  "
-            + write_gate.format_apply_command(sys.argv, expected),
-            flush=True,
-        )
-        return 0
-
-    refusal = write_gate.state_refusal(
-        write_gate.expected_from_args(args, "create"), expected
-    )
-    if refusal:
-        print(f"  {refusal}\n  Re-run the preview and copy its apply command.")
-        return _finish(write_gate.report(accepted=False, verified=None, reason=refusal))
+    stopped = _stop_before_write(args, "create", current)
+    if stopped is not None:
+        return stopped
 
     try:
         outcome = create_objects(library, "collections", [body])
     except LibraryQueryError as error:
-        return _finish(
-            write_gate.report(accepted=False, verified=None, reason=str(error))
-        )
+        return _finish(accepted=False, verified=None, reason=str(error))
     key = _created_key(outcome)
     if key is None:
         return _finish(
-            write_gate.report(
-                accepted=False, verified=None, reason=f"Zotero reported {outcome}"
-            )
+            accepted=False, verified=None, reason=f"Zotero reported {outcome}"
         )
     print(f"  key: {key}", flush=True)
-    back = _read_collection(library, key)
-    if back is None:
-        return _finish(
-            write_gate.report(accepted=True, verified=False, reason="read-back failed")
-        )
-    data = back.get("data") or {}
-    problems = []
-    if data.get("name") != args.create:
-        problems.append(f"name is {data.get('name')!r}")
-    if (data.get("parentCollection") or False) != (parent_key or False):
-        problems.append(f"parentCollection is {data.get('parentCollection')!r}")
+    problems = _created_problems(_read_back(library, key), body)
     return _finish(
-        write_gate.report(
-            accepted=True, verified=not problems, reason="; ".join(problems) or None
-        )
+        accepted=True, verified=not problems, reason="; ".join(problems) or None
     )
 
 
@@ -305,44 +297,41 @@ def _created_key(outcome: dict) -> str | None:
     return None
 
 
+def _created_problems(back: dict | None, body: dict) -> list[str]:
+    """Where the collection read back differs from the one that was sent."""
+    if back is None:
+        return ["read-back failed"]
+    data = back.get("data") or {}
+    problems = []
+    if data.get("name") != body["name"]:
+        problems.append(f"name is {data.get('name')!r}")
+    if (data.get("parentCollection") or False) != body["parentCollection"]:
+        problems.append(f"parentCollection is {data.get('parentCollection')!r}")
+    return problems
+
+
 def rename_collection(args: argparse.Namespace, library: dict) -> int:
     key, name = args.rename
-    envelope = _read_collection(library, key)
-    if envelope is None:
-        return 1
+    envelope = read_object(library, "collections", key)
     data = envelope.get("data") or {}
-    version = collection_version(envelope)
+    version = object_version(key, envelope)
     print("=== rename collection ===", flush=True)
     print(f"  key:     {key}", flush=True)
     print(f"  library: {library.get('name')}", flush=True)
     print(f"  name:    {data.get('name')!r}  ->  {name!r}", flush=True)
     print(f"  version: {version}", flush=True)
-    if not args.apply:
-        print(
-            "\nPreview only (no write). To apply exactly this change:\n  "
-            + write_gate.format_apply_command(sys.argv, {"version": version}),
-            flush=True,
-        )
-        return 0
-    refusal = write_gate.state_refusal(
-        {"version": args.expect_version}, {"version": version}
-    )
-    if refusal:
-        print(f"  {refusal}\n  Re-run the preview and copy its apply command.")
-        return _finish(write_gate.report(accepted=False, verified=None, reason=refusal))
+    stopped = _stop_before_write(args, "modify", {"version": version})
+    if stopped is not None:
+        return stopped
     result = write_object(library, "collections", key, {"name": name}, version)
     if result.status != "accepted":
-        return _finish(
-            write_gate.report(accepted=False, verified=None, reason=_describe(result))
-        )
-    back = _read_collection(library, key)
-    now = (back or {}).get("data", {}).get("name") if back else None
+        return _finish(accepted=False, verified=None, reason=_describe(result))
+    back = _read_back(library, key)
+    now = back.get("data", {}).get("name") if back else None
     return _finish(
-        write_gate.report(
-            accepted=True,
-            verified=now == name,
-            reason=None if now == name else f"read-back name is {now!r}",
-        )
+        accepted=True,
+        verified=now == name,
+        reason=None if now == name else f"read-back name is {now!r}",
     )
 
 
@@ -366,18 +355,35 @@ def descendant_collections(library: dict, key: str) -> list[dict]:
     return out
 
 
-def trash_collection(args: argparse.Namespace, library: dict) -> int:  # noqa: PLR0911 - one return per outcome the user must tell apart
+def _still_live(library: dict, keys: list[str]) -> list[str]:
+    """The keys that a read-back does not show in the trash."""
+    live = []
+    for key in keys:
+        back = _read_back(library, key)
+        if back is None or not collection_deleted(back):
+            live.append(key)
+    return live
+
+
+def _restore_command(key: str, descendants: list[str], library: str | None) -> str:
+    """The command that brings a trashed collection and its descendants back."""
+    command = [sys.argv[0], "--restore", key]
+    if descendants:
+        command += ["--descendants", ",".join(descendants)]
+    if library:
+        command += ["--library", library]
+    return "uv run " + shlex.join(command)
+
+
+def trash_collection(args: argparse.Namespace, library: dict) -> int:
     key = args.trash
-    envelope = _read_collection(library, key)
-    if envelope is None:
-        return 1
+    envelope = read_object(library, "collections", key)
     data = envelope.get("data") or {}
-    version = collection_version(envelope)
+    version = object_version(key, envelope)
     try:
         descendants = descendant_collections(library, key)
     except LibraryQueryError as error:
-        print(f"Error: cannot list descendants: {error}", file=sys.stderr)
-        return 1
+        raise LibraryQueryError(f"cannot list descendants: {error}") from error
     print("=== trash collection ===", flush=True)
     print(f"  key:     {key}", flush=True)
     print(f"  name:    {data.get('name')}", flush=True)
@@ -391,130 +397,50 @@ def trash_collection(args: argparse.Namespace, library: dict) -> int:  # noqa: P
             f"(parent {cdata.get('parentCollection')})",
             flush=True,
         )
-    print(
-        f"  deleted: {'true' if collection_deleted(envelope) else 'false'}", flush=True
-    )
+    print(f"  deleted: {_deleted_label(envelope)}", flush=True)
     print(f"  version: {version}", flush=True)
     if collection_deleted(envelope):
         print("\n  No change: the collection is already in the trash.", flush=True)
         return 0
-    if not args.apply:
-        print(
-            "\nPreview only (no write). To apply exactly this change:\n  "
-            + write_gate.format_apply_command(sys.argv, {"version": version}),
-            flush=True,
-        )
-        return 0
-    refusal = write_gate.state_refusal(
-        {"version": args.expect_version}, {"version": version}
-    )
-    if refusal:
-        print(f"  {refusal}\n  Re-run the preview and copy its apply command.")
-        return _finish(write_gate.report(accepted=False, verified=None, reason=refusal))
+    stopped = _stop_before_write(args, "modify", {"version": version})
+    if stopped is not None:
+        return stopped
+
     result = write_object(library, "collections", key, {"deleted": True}, version)
     if result.status != "accepted":
-        return _finish(
-            write_gate.report(accepted=False, verified=None, reason=_describe(result))
-        )
-    still_live = []
-    for check_key in [key, *(c.get("key", "") for c in descendants)]:
-        back = _read_collection(library, check_key)
-        if back is None or not collection_deleted(back):
-            still_live.append(check_key)
+        return _finish(accepted=False, verified=None, reason=_describe(result))
     descendant_keys = [c.get("key", "") for c in descendants]
-    restore = [sys.argv[0], "--restore", key]
-    if descendant_keys:
-        restore += ["--descendants", ",".join(descendant_keys)]
-    if args.library:
-        restore += ["--library", args.library]
+    live = _still_live(library, [key, *descendant_keys])
     print(
         "  To bring it back (Zotero restores non-recursively; the helper "
-        "restores the listed descendants):\n    uv run " + shlex.join(restore),
+        "restores the listed descendants):\n    "
+        + _restore_command(key, descendant_keys, args.library),
         flush=True,
     )
     return _finish(
-        write_gate.report(
-            accepted=True,
-            verified=not still_live,
-            reason=(
-                f"read-back shows not in the trash: {', '.join(still_live)}"
-                if still_live
-                else None
-            ),
-        )
+        accepted=True,
+        verified=not live,
+        reason=f"read-back shows not in the trash: {', '.join(live)}" if live else None,
     )
 
 
-def restore_collection(args: argparse.Namespace, library: dict) -> int:  # noqa: PLR0911, PLR0912 - one return per outcome; parent, descendants and membership are each checked
-    key = args.restore
-    envelope = _read_collection(library, key)
-    if envelope is None:
-        return 1
-    data = envelope.get("data") or {}
-    version = collection_version(envelope)
-    listed = [k.strip() for k in (args.descendants or "").split(",") if k.strip()]
-    descendants: dict[str, dict] = {}
-    for dkey in listed:
-        child = _read_collection(library, dkey)
-        if child is None:
-            return 1
-        descendants[dkey] = child
-    ordered = order_by_depth(descendants, key)
-    print("=== restore collection ===", flush=True)
-    print(f"  key:     {key}", flush=True)
-    print(f"  name:    {data.get('name')}", flush=True)
-    print(f"  library: {library.get('name')}", flush=True)
-    print(f"  items:   {(envelope.get('meta') or {}).get('numItems', '?')}", flush=True)
-    print(
-        f"  deleted: {'true' if collection_deleted(envelope) else 'false'}", flush=True
-    )
-    print(f"  version: {version}", flush=True)
-    if ordered:
-        print("  descendants to restore after it, shallowest first:", flush=True)
-        for dkey in ordered:
-            cdata = descendants[dkey].get("data") or {}
-            print(
-                f"    {dkey}  {cdata.get('name')}  deleted="
-                f"{'true' if collection_deleted(descendants[dkey]) else 'false'}  "
-                f"version {collection_version(descendants[dkey])}",
-                flush=True,
-            )
-    else:
-        print(f"  {DESCENDANTS_UNKNOWN}", flush=True)
-    if not collection_deleted(envelope) and not ordered:
-        print("\n  No change: the collection is not in the trash.", flush=True)
-        return 0
-    if not args.apply:
-        print(
-            "\nPreview only (no write). To apply exactly this change:\n  "
-            + write_gate.format_apply_command(sys.argv, {"version": version}),
-            flush=True,
-        )
-        return 0
-    refusal = write_gate.state_refusal(
-        {"version": args.expect_version}, {"version": version}
-    )
-    if refusal:
-        print(f"  {refusal}\n  Re-run the preview and copy its apply command.")
-        return _finish(write_gate.report(accepted=False, verified=None, reason=refusal))
+def _restore_descendants(library: dict, versions: dict[str, int]) -> list[str]:
+    """Clear `deleted` on each descendant; the writes Zotero did not accept."""
+    problems = []
+    for key, version in versions.items():
+        result = write_object(library, "collections", key, {"deleted": False}, version)
+        if result.status != "accepted":
+            problems.append(f"{key}: {_describe(result)}")
+    return problems
 
-    items_before = (envelope.get("meta") or {}).get("numItems")
-    result = write_object(library, "collections", key, {"deleted": False}, version)
-    if result.status != "accepted":
-        return _finish(
-            write_gate.report(accepted=False, verified=None, reason=_describe(result))
-        )
-    not_accepted = []
-    for dkey in ordered:
-        child_version = collection_version(descendants[dkey])
-        child_result = write_object(
-            library, "collections", dkey, {"deleted": False}, child_version
-        )
-        if child_result.status != "accepted":
-            not_accepted.append(f"{dkey}: {_describe(child_result)}")
-    problems = list(not_accepted)
-    for check_key in [key, *ordered]:
-        back = _read_collection(library, check_key)
+
+def _restored_problems(
+    library: dict, key: str, descendants: list[str], items_before: int | None
+) -> list[str]:
+    """Read every restored collection back: still trashed, or membership changed."""
+    problems = []
+    for check_key in [key, *descendants]:
+        back = _read_back(library, check_key)
         if back is None or collection_deleted(back):
             problems.append(f"{check_key} still in the trash")
         elif check_key == key:
@@ -524,12 +450,54 @@ def restore_collection(args: argparse.Namespace, library: dict) -> int:  # noqa:
                 problems.append(
                     f"item membership changed: {items_before} -> {items_after}"
                 )
-    if not ordered:
+    return problems
+
+
+def restore_collection(args: argparse.Namespace, library: dict) -> int:
+    key = args.restore
+    envelope = read_object(library, "collections", key)
+    version = object_version(key, envelope)
+    listed = [k.strip() for k in (args.descendants or "").split(",") if k.strip()]
+    descendants = {dkey: read_object(library, "collections", dkey) for dkey in listed}
+    # Every version is known before the first write, shallowest descendant first.
+    versions = {
+        dkey: object_version(dkey, descendants[dkey])
+        for dkey in order_by_depth(descendants, key)
+    }
+    items_before = (envelope.get("meta") or {}).get("numItems")
+    print("=== restore collection ===", flush=True)
+    print(f"  key:     {key}", flush=True)
+    print(f"  name:    {(envelope.get('data') or {}).get('name')}", flush=True)
+    print(f"  library: {library.get('name')}", flush=True)
+    print(f"  items:   {(envelope.get('meta') or {}).get('numItems', '?')}", flush=True)
+    print(f"  deleted: {_deleted_label(envelope)}", flush=True)
+    print(f"  version: {version}", flush=True)
+    if versions:
+        print("  descendants to restore after it, shallowest first:", flush=True)
+    else:
+        print(f"  {DESCENDANTS_UNKNOWN}", flush=True)
+    for dkey, dversion in versions.items():
+        print(
+            f"    {dkey}  {(descendants[dkey].get('data') or {}).get('name')}  "
+            f"deleted={_deleted_label(descendants[dkey])}  version {dversion}",
+            flush=True,
+        )
+    if not collection_deleted(envelope) and not versions:
+        print("\n  No change: the collection is not in the trash.", flush=True)
+        return 0
+    stopped = _stop_before_write(args, "modify", {"version": version})
+    if stopped is not None:
+        return stopped
+
+    result = write_object(library, "collections", key, {"deleted": False}, version)
+    if result.status != "accepted":
+        return _finish(accepted=False, verified=None, reason=_describe(result))
+    problems = _restore_descendants(library, versions)
+    problems += _restored_problems(library, key, list(versions), items_before)
+    if not versions:
         print(f"  {DESCENDANTS_UNKNOWN}", flush=True)
     return _finish(
-        write_gate.report(
-            accepted=True, verified=not problems, reason="; ".join(problems) or None
-        )
+        accepted=True, verified=not problems, reason="; ".join(problems) or None
     )
 
 
@@ -572,7 +540,14 @@ def main() -> int:
         )
         if flag
     )
-    return verb(args, library)
+    try:
+        return verb(args, library)
+    except ResolutionError as error:
+        print(f"Error: {error}", file=sys.stderr)
+        return 2
+    except LibraryQueryError as error:
+        print(f"Error: {error}", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":

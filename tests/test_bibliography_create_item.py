@@ -127,6 +127,45 @@ def _run(monkeypatch, argv):
     return helper.main()
 
 
+# --- what the read-back must show ----------------------------------------------
+
+
+def test_every_difference_from_what_was_asked_is_a_problem():
+    body = {
+        "itemType": "book",
+        "title": "Asked",
+        "creators": [{"creatorType": "author", "name": "Group"}],
+        "collections": ["SCRA0001", "SCRA0002"],
+    }
+    stored = {
+        "itemType": "book",
+        "title": "Stored",
+        "creators": [{"creatorType": "editor", "name": "Group", "fieldMode": 1}],
+        "collections": ["SCRA0002"],
+    }
+    assert helper.verification_problems({"data": stored}, body) == [
+        "title is 'Stored', asked 'Asked'",
+        "creators are [{'creatorType': 'editor', 'name': 'Group'}], "
+        "asked [{'creatorType': 'author', 'name': 'Group'}]",
+        "collection SCRA0001 not in ['SCRA0002']",
+    ]
+    # Zotero adds fields of its own to each creator; those are not a difference.
+    stored |= {
+        "title": "Asked",
+        "creators": [{"creatorType": "author", "name": "Group", "fieldMode": 1}],
+        "collections": ["SCRA0002", "SCRA0001"],
+    }
+    assert helper.verification_problems({"data": stored}, body) == []
+
+
+def test_an_empty_read_back_shows_nothing_that_was_asked():
+    body = {"itemType": "book", "collections": ["SCRA0001"]}
+    assert helper.verification_problems({}, body) == [
+        "itemType is None, asked 'book'",
+        "collection SCRA0001 not in None",
+    ]
+
+
 # --- W2: preview, flags, no invented version ------------------------------------
 
 
@@ -343,3 +382,14 @@ def test_no_delete_is_ever_sent(monkeypatch):
 def test_type_and_a_field_are_required():
     with pytest.raises(SystemExit):
         helper.build_arg_parser().parse_args(["--set", "title=x"])
+
+
+def test_a_library_without_an_id_is_an_error_that_names_the_field(monkeypatch, capsys):
+    nameless = {k: v for k, v in LIBRARY.items() if k != "libraryID"}
+    seam = _live(monkeypatch, libraries=[[nameless]])
+    assert _run(monkeypatch, ARGS) == 2
+    assert seam.calls == []
+    assert capsys.readouterr() == (
+        "",
+        "Error: Library 'My Library' has no usable libraryID: None\n",
+    )

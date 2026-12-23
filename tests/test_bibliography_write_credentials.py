@@ -11,9 +11,7 @@ is called with `zotero_auth.post` stubbed, and a stub `httpx` module whose
 `post` raises stands in the module cache. A helper that still posts directly
 fails on that stub instead of silently reaching a live Zotero.
 
-The stub `httpx` also supplies the exception classes the shells catch, because
-the uv test environment does not install httpx (it is a PEP 723 dependency of
-the scripts themselves).
+The stub `httpx` also supplies the exception classes the shells catch.
 
 Read paths are deliberately not covered here: `GET` is ungated on every Zotero
 generation, so adding headers to reads would be unverified ceremony.
@@ -21,13 +19,13 @@ generation, so adding headers to reads would be unverified ceremony.
 
 from __future__ import annotations
 
-import importlib.util
 import json
 import sys
-import types
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
+from script_loader import load_script
 
 _SKILL_DIR = (
     Path(__file__).resolve().parent.parent
@@ -57,7 +55,6 @@ def _install_stub_httpx(monkeypatch):
     `get` is left working: reads are ungated on every Zotero generation, so a
     capability probe's GET is not what these tests are about.
     """
-    stub = types.ModuleType("httpx")
 
     class HTTPError(Exception):
         pass
@@ -74,27 +71,23 @@ def _install_stub_httpx(monkeypatch):
     def benign_get(*a, **k):
         return _StubResponse(200, "Zotero Local API Plus is running.")
 
-    stub.HTTPError = HTTPError
-    stub.TransportError = TransportError
-    stub.HTTPStatusError = HTTPError
-    stub.post = forbidden
-    stub.put = forbidden
-    stub.patch = forbidden
-    stub.delete = forbidden
-    stub.get = benign_get
+    stub = SimpleNamespace(
+        HTTPError=HTTPError,
+        TransportError=TransportError,
+        HTTPStatusError=HTTPError,
+        post=forbidden,
+        put=forbidden,
+        patch=forbidden,
+        delete=forbidden,
+        get=benign_get,
+    )
     monkeypatch.setitem(sys.modules, "httpx", stub)
-    return stub
 
 
 def _load(name: str, filename: str):
     if str(_SKILL_DIR) not in sys.path:
         sys.path.insert(0, str(_SKILL_DIR))
-    spec = importlib.util.spec_from_file_location(name, _SKILL_DIR / filename)
-    assert spec and spec.loader
-    mod = importlib.util.module_from_spec(spec)
-    sys.modules[name] = mod
-    spec.loader.exec_module(mod)
-    return mod
+    return load_script(name, _SKILL_DIR / filename)
 
 
 @pytest.fixture

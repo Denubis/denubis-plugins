@@ -62,45 +62,60 @@ def settings():
     return config
 
 
+def registry_query(provider, action, value, *, limit, offset, page, contact):
+    """The URL and parameters for Crossref or DataCite."""
+    if action not in {"search", "metadata"}:
+        raise ValueError(f"{provider} supports search and metadata only")
+    if provider == "crossref":
+        url = "https://api.crossref.org/works"
+        paging = {"rows": limit, "offset": offset}
+    else:
+        url = "https://api.datacite.org/dois"
+        paging = {"page[size]": limit, "page[number]": page}
+    if action == "search":
+        params = {"query": value, **paging}
+    else:
+        doi = value.removeprefix("https://doi.org/").removeprefix("http://doi.org/")
+        url += "/" + quote(doi, safe="")
+        params = {}
+    if contact:
+        params["mailto"] = contact
+    return url, params
+
+
+def semantic_scholar_query(action, value, *, limit, offset):
+    """The URL and parameters for Semantic Scholar."""
+    url = "https://api.semanticscholar.org/graph/v1/paper/"
+    paging = {"limit": limit, "offset": offset}
+    if action == "search":
+        url += "search"
+        params = {"query": value, **paging}
+    elif action in {"references", "citations"}:
+        url += f"{quote(value, safe='')}/{action}"
+        params = paging
+    else:
+        url += quote(value, safe="")
+        params = {}
+    params["fields"] = "title,authors,year,venue,externalIds,url,citationCount"
+    return url, params
+
+
 def build_request(provider, action, value, *, limit=20, offset=0, page=1):
     """Restrict requests and credentials to the selected scholarly service."""
     headers = {"Accept": "application/json", "User-Agent": "denubis-literature-scout/1"}
-    params = {}
     config = settings()
-    contact = config.get("mailto")
     if provider in {"crossref", "datacite"}:
-        if action not in {"search", "metadata"}:
-            raise ValueError(f"{provider} supports search and metadata only")
-        host, resource = (
-            ("api.crossref.org", "works")
-            if provider == "crossref"
-            else ("api.datacite.org", "dois")
+        url, params = registry_query(
+            provider,
+            action,
+            value,
+            limit=limit,
+            offset=offset,
+            page=page,
+            contact=config.get("mailto"),
         )
-        url = f"https://{host}/{resource}"
-        if action == "search":
-            params = {"query": value}
-            params.update(
-                {"rows": limit, "offset": offset}
-                if provider == "crossref"
-                else {"page[size]": limit, "page[number]": page}
-            )
-        else:
-            doi = value.removeprefix("https://doi.org/").removeprefix("http://doi.org/")
-            url += "/" + quote(doi, safe="")
-        if contact:
-            params["mailto"] = contact
     elif provider == "semantic-scholar":
-        url = "https://api.semanticscholar.org/graph/v1/paper/"
-        fields = "title,authors,year,venue,externalIds,url,citationCount"
-        if action == "search":
-            url += "search"
-            params = {"query": value, "limit": limit, "offset": offset}
-        else:
-            url += quote(value, safe="")
-            if action in {"references", "citations"}:
-                url += "/" + action
-                params = {"limit": limit, "offset": offset}
-        params["fields"] = fields
+        url, params = semantic_scholar_query(action, value, limit=limit, offset=offset)
         if config.get("s2_api_key"):
             headers["x-api-key"] = config["s2_api_key"]
     else:

@@ -51,6 +51,7 @@ from zotero_local_api import (
     LibraryQueryError,
     StockWriteUnavailable,
     item_in_trash,
+    object_version,
     read_object,
     require_stock_writes,
     write_object,
@@ -117,16 +118,23 @@ def main() -> int:  # noqa: PLR0911 - one return per outcome the user must tell 
 
     try:
         item = read_object(library, "items", args.key)
+        version = object_version(args.key, item)
     except LibraryQueryError as error:
         print(f"Error: {error}", file=sys.stderr)
         return 1
     data = item.get("data") or {}
-    version = item.get("version", data.get("version"))
     before = list(data.get("collections") or [])
     after = merged_collections(before, target, add=add)
 
     print_preview(
-        args.key, library, item, target=target, before=before, after=after, add=add
+        args.key,
+        library,
+        item,
+        version=version,
+        target=target,
+        before=before,
+        after=after,
+        add=add,
     )
 
     if after == before:
@@ -164,6 +172,7 @@ def print_preview(
     library: dict,
     item: dict,
     *,
+    version: int,
     target: str,
     before: list[str],
     after: list[str],
@@ -177,7 +186,7 @@ def print_preview(
     print(f"  library:     {library.get('name')}", flush=True)
     if item_in_trash(item):
         print("  note:        this item is in the trash", flush=True)
-    print(f"  version:     {item.get('version', data.get('version'))}", flush=True)
+    print(f"  version:     {version}", flush=True)
     print(f"  collections: {collection_labels(before, library)}", flush=True)
     print(f"  after:       {collection_labels(after, library)}", flush=True)
 

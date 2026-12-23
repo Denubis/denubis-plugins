@@ -28,14 +28,22 @@ docling's startup tax.
 
 from __future__ import annotations
 
+import gc
 import hashlib
 import json
+import os
 import re
+import signal
+import socket
 import subprocess
+import tempfile
+import time
 from collections.abc import Callable
 from contextlib import contextmanager
+from dataclasses import dataclass
 from html.parser import HTMLParser
 from pathlib import Path
+from typing import ClassVar
 
 EMPTY_PAGE_CHAR_THRESHOLD = 50
 # Tunable. 0.30 catches large-scale page loss (Polanyi docling+OCR at 39%) while
@@ -127,25 +135,30 @@ def _describe_pdf_safely(pdf: Path) -> dict:
         return {"error": str(error) or type(error).__name__}
 
 
+def _source_limitations(description: dict) -> list[str]:
+    """What describe_pdf's output says against trusting the source's text."""
+    if "error" in description:
+        return [f"source could not be described: {description['error']}"]
+    out: list[str] = []
+    total = description.get("page_count") or 0
+    imaged = description.get("full_page_image_pages") or 0
+    if total and imaged:
+        sentence = f"{imaged} of {total} pages carry a page-sized image"
+        if imaged / total > _SCAN_MAJORITY:
+            producer = description.get("producer") or "unknown"
+            sentence += f"; {_THIRD_PARTY_OCR} (producer: {producer})"
+        out.append(sentence)
+    textless = description.get("no_text_pages") or 0
+    if textless:
+        noun = "page has" if textless == 1 else "pages have"
+        out.append(f"{textless} {noun} no extractable text")
+    return out
+
+
 def limitations_for(description: dict | None, pages: list[str]) -> list[str]:
     """Advisory sentences for meta.json's `limitations`, from describe_pdf's
     output and the rendered pages. Pure; order is stable."""
-    out: list[str] = []
-    if description and "error" in description:
-        out.append(f"source could not be described: {description['error']}")
-    elif description:
-        total = description.get("page_count") or 0
-        imaged = description.get("full_page_image_pages") or 0
-        if total and imaged:
-            sentence = f"{imaged} of {total} pages carry a page-sized image"
-            if imaged / total > _SCAN_MAJORITY:
-                producer = description.get("producer") or "unknown"
-                sentence += f"; {_THIRD_PARTY_OCR} (producer: {producer})"
-            out.append(sentence)
-        textless = description.get("no_text_pages") or 0
-        if textless:
-            noun = "page has" if textless == 1 else "pages have"
-            out.append(f"{textless} {noun} no extractable text")
+    out = _source_limitations(description) if description else []
     fffd_pages = sum(1 for page in pages if "�" in page)
     if fffd_pages:
         noun = "page" if fffd_pages == 1 else "pages"
@@ -173,7 +186,7 @@ def suggests_forced_ocr(meta: dict) -> bool:
 class _SnapshotText(HTMLParser):
     """Small HTML-to-text reader for Zotero snapshots; scripts stay out."""
 
-    BLOCKS = {
+    BLOCKS: ClassVar = {
         "article",
         "blockquote",
         "br",
@@ -197,6 +210,7 @@ class _SnapshotText(HTMLParser):
         self.hidden = 0
 
     def handle_starttag(self, tag: str, attrs) -> None:
+        del attrs  # the parser always passes them; only the tag matters here
         if tag in {"script", "style", "svg", "template"}:
             self.hidden += 1
         elif not self.hidden and tag in self.BLOCKS:
@@ -230,9 +244,9 @@ def render_snapshot(snapshot: Path, out_dir: Path) -> dict:
         [text],
         snapshot,
         out_dir,
-        "html.parser",
-        False,
-        [],
+        renderer="html.parser",
+        ocr=False,
+        attempts=[],
         extraction="converted",
         forced=False,
         limitations=[],
@@ -264,9 +278,9 @@ def render_attachment(source: Path, out_dir: Path, **pdf_options) -> dict:
         [result.stdout.strip()],
         source,
         out_dir,
-        "pandoc",
-        False,
-        [],
+        renderer="pandoc",
+        ocr=False,
+        attempts=[],
         extraction="converted",
         forced=False,
         limitations=[],
@@ -426,10 +440,10 @@ def _write_outputs(
     pages: list[str],
     source: Path,
     out_dir: Path,
+    *,
     renderer: str,
     ocr: bool,
     attempts: list[dict],
-    *,
     extraction: str,
     forced: bool,
     limitations: list[str],
@@ -522,8 +536,6 @@ _KILL_GRACE_S = 10.0
 
 def _free_local_port() -> int:
     """A TCP port nothing is listening on at 127.0.0.1, chosen by the OS."""
-    import socket
-
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
         s.bind(("127.0.0.1", 0))
         return s.getsockname()[1]
@@ -531,8 +543,6 @@ def _free_local_port() -> int:
 
 def _free_gpu(_progress: Progress) -> None:
     """Release VRAM held by easyocr/docling before vLLM claims the GPU."""
-    import gc
-
     gc.collect()
     try:
         import torch
@@ -561,11 +571,10 @@ class _MocrSession:
         self.port = port
         self.startup_timeout = startup_timeout
         self.progress = progress
-        self._proc = None  # the wrapper this session started, if any
+        # the wrapper this session started, if any
+        self._proc: subprocess.Popen[bytes] | None = None
 
     def _server_up(self) -> bool:
-        import subprocess
-
         return (
             subprocess.run(
                 ["curl", "-sf", f"http://localhost:{self.port}/v1/models"],
@@ -577,9 +586,6 @@ class _MocrSession:
         )
 
     def _ensure_server(self) -> None:
-        import subprocess
-        import time
-
         if self.port is None:
             self.port = _free_local_port()
         elif self._server_up():
@@ -624,9 +630,6 @@ class _MocrSession:
         self.progress(f"  vLLM ready on :{self.port}")
 
     def render(self, pdf: Path) -> tuple[list[str], str | None]:
-        import subprocess
-        import tempfile
-
         self._ensure_server()
         outdir = Path(tempfile.mkdtemp(prefix="mocr-"))
         self.progress(f"  OCR via dots.mocr: {pdf.name}")
@@ -662,15 +665,13 @@ class _MocrSession:
         text = combined[0].read_text(encoding="utf-8", errors="replace")
         return fold_mocr_markdown(text), str(combined[0])
 
-    def _group_gone(self, group: int, within_s: float) -> bool:
-        import os
-        import time
-
+    @staticmethod
+    def _group_gone(wrapper: subprocess.Popen[bytes], within_s: float) -> bool:
         end = time.monotonic() + within_s
         while True:
-            self._proc.poll()  # reap the wrapper: a zombie still counts as a member
+            wrapper.poll()  # reap it: a zombie still counts as a member
             try:
-                os.killpg(group, 0)
+                os.killpg(wrapper.pid, 0)
             except ProcessLookupError:
                 return True
             if time.monotonic() >= end:
@@ -680,13 +681,11 @@ class _MocrSession:
     def stop(self) -> None:
         """Stop the server this session started, and nothing else: signal its
         process group and return once the group is empty."""
-        import os
-        import signal
-
         if self._proc is None:
             return
         self.progress("  stopping vLLM (freeing VRAM)...")
-        group = self._proc.pid  # start_new_session made the wrapper its leader
+        wrapper = self._proc
+        group = wrapper.pid  # start_new_session made the wrapper its leader
         for sig, within_s in (
             (signal.SIGTERM, _STOP_GRACE_S),
             (signal.SIGKILL, _KILL_GRACE_S),
@@ -696,7 +695,7 @@ class _MocrSession:
             except ProcessLookupError:
                 gone = True  # the group had already gone: nothing is left to stop
             else:
-                gone = self._group_gone(group, within_s)
+                gone = self._group_gone(wrapper, within_s)
             if gone:
                 self._proc = None
                 return
@@ -720,6 +719,65 @@ def mocr_server(
         yield session
     finally:
         session.stop()
+
+
+@dataclass(frozen=True)
+class _Tier:
+    renderer: str
+    ocr: bool
+    run: Callable[[], list[str]]
+
+    @property
+    def label(self) -> str:
+        return f"{self.renderer}{' +OCR' if self.ocr else ''}"
+
+
+def _cascade(pdf: Path, *, force_ocr: bool) -> list[_Tier]:
+    """The renderers to try, cheapest first."""
+    if force_ocr:
+        return [
+            _Tier(
+                "docling",
+                True,
+                lambda: _render_with_docling(pdf, ocr=True, full_page_ocr=True),
+            )
+        ]
+    return [
+        _Tier("pymupdf4llm", False, lambda: _render_with_pymupdf4llm(pdf)),
+        _Tier("docling", False, lambda: _render_with_docling(pdf, ocr=False)),
+        _Tier("docling", True, lambda: _render_with_docling(pdf, ocr=True)),
+    ]
+
+
+def _usable_pages(
+    tier: _Tier, attempts: list[dict], progress: Progress
+) -> list[str] | None:
+    """The tier's pages, or None if it failed; what happened joins `attempts`."""
+    attempt: dict = {"renderer": tier.renderer, "ocr": tier.ocr}
+    attempts.append(attempt)
+    progress(f"  trying {tier.label}...")
+    try:
+        pages = tier.run()
+    except ImportError as e:
+        progress(f"    {tier.label} not installed: {e}")
+        attempt.update(verdict="import-error", error=str(e))
+        return None
+    except Exception as e:
+        progress(f"    {tier.label} crashed: {e}")
+        attempt.update(verdict="crashed", error=str(e))
+        return None
+
+    qa = quality_assessment(pages)
+    attempt.update(qa)
+    if qa["verdict"] != "pass":
+        reasons = "; ".join(qa["reasons"])
+        progress(f"    {tier.label} quality failed: {reasons}; escalating")
+        return None
+    progress(
+        f"    {tier.label} OK: {qa['total_pages']} pages, "
+        f"{qa['empty_pages']} near-empty, {qa['fffd_count']} U+FFFD"
+    )
+    return pages
 
 
 def render_pdf_with_fallback(
@@ -746,101 +804,52 @@ def render_pdf_with_fallback(
     raise NeedsMocr. Raises RuntimeError if mocr is attempted and also fails.
     """
     description = _describe_pdf_safely(pdf)
-    cascade: list[tuple[str, bool, Callable[[], list[str]]]] = [
-        ("pymupdf4llm", False, lambda: _render_with_pymupdf4llm(pdf)),
-        ("docling", False, lambda: _render_with_docling(pdf, ocr=False)),
-        ("docling", True, lambda: _render_with_docling(pdf, ocr=True)),
-    ]
+    mocr_ready = allow_mocr and mocr_session is not None
+    cascade = _cascade(pdf, force_ocr=force_ocr)
     if force_ocr:
         progress("  forced OCR: skipping the text-layer tiers")
-        cascade = [
-            (
-                "docling",
-                True,
-                lambda: _render_with_docling(pdf, ocr=True, full_page_ocr=True),
-            )
-        ]
-        if allow_mocr and mocr_session is not None:
+        if mocr_ready:
             cascade = []
 
     attempts: list[dict] = []
-    for renderer, ocr, run in cascade:
-        label = f"{renderer}{' +OCR' if ocr else ''}"
-        progress(f"  trying {label}...")
-        try:
-            pages = run()
-        except ImportError as e:
-            progress(f"    {label} not installed: {e}")
-            attempts.append(
-                {
-                    "renderer": renderer,
-                    "ocr": ocr,
-                    "verdict": "import-error",
-                    "error": str(e),
-                }
-            )
-            continue
-        except Exception as e:
-            progress(f"    {label} crashed: {e}")
-            attempts.append(
-                {
-                    "renderer": renderer,
-                    "ocr": ocr,
-                    "verdict": "crashed",
-                    "error": str(e),
-                }
-            )
-            continue
-
-        qa = quality_assessment(pages)
-        attempts.append(
-            {"renderer": renderer, "ocr": ocr, "verdict": qa["verdict"], **qa}
-        )
-        if qa["verdict"] == "pass":
-            progress(
-                f"    {label} OK: {qa['total_pages']} pages, "
-                f"{qa['empty_pages']} near-empty, {qa['fffd_count']} U+FFFD"
-            )
+    for tier in cascade:
+        pages = _usable_pages(tier, attempts, progress)
+        if pages is not None:
             return _write_outputs(
                 pages,
                 pdf,
                 out_dir,
-                renderer,
-                ocr,
-                attempts,
-                extraction="ocr" if ocr else "text-layer",
+                renderer=tier.renderer,
+                ocr=tier.ocr,
+                attempts=attempts,
+                extraction="ocr" if tier.ocr else "text-layer",
                 forced=force_ocr,
                 limitations=limitations_for(description, pages),
             )
-        progress(f"    {label} quality failed: {'; '.join(qa['reasons'])}; escalating")
 
-    if allow_mocr and mocr_session is not None:
+    if mocr_ready:
         progress("  escalating to mocr (dots.mocr GPU OCR)...")
         pages, source_md = mocr_session.render(pdf)
         qa = quality_assessment(pages)
-        attempts.append(
-            {"renderer": "mocr", "ocr": True, "verdict": qa["verdict"], **qa}
+        attempts.append({"renderer": "mocr", "ocr": True, **qa})
+        if qa["verdict"] != "pass":
+            raise RuntimeError(
+                f"mocr also failed for {pdf.name}: {'; '.join(qa['reasons'])}"
+            )
+        progress(
+            f"    mocr OK: {qa['total_pages']} pages, {qa['empty_pages']} near-empty"
         )
-        if qa["verdict"] == "pass":
-            progress(
-                f"    mocr OK: {qa['total_pages']} pages,"
-                f" {qa['empty_pages']} near-empty"
-            )
-            extra = {"source_md": source_md} if source_md else None
-            return _write_outputs(
-                pages,
-                pdf,
-                out_dir,
-                "mocr",
-                True,
-                attempts,
-                extraction="ocr",
-                forced=force_ocr,
-                limitations=limitations_for(description, pages),
-                extra_meta=extra,
-            )
-        raise RuntimeError(
-            f"mocr also failed for {pdf.name}: {'; '.join(qa['reasons'])}"
+        return _write_outputs(
+            pages,
+            pdf,
+            out_dir,
+            renderer="mocr",
+            ocr=True,
+            attempts=attempts,
+            extraction="ocr",
+            forced=force_ocr,
+            limitations=limitations_for(description, pages),
+            extra_meta={"source_md": source_md} if source_md else None,
         )
 
     raise NeedsMocr(pdf, attempts)

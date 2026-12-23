@@ -215,9 +215,9 @@ def test_write_outputs_records_extraction_forced_and_limitations(tmp_path):
         ["Page one text. " * 10],
         _fake_pdf(tmp_path),
         out,
-        "pymupdf4llm",
-        False,
-        [],
+        renderer="pymupdf4llm",
+        ocr=False,
+        attempts=[],
         extraction="text-layer",
         forced=False,
         limitations=["7 pages have no extractable text"],
@@ -317,6 +317,83 @@ def test_forced_ocr_without_allow_mocr_still_raises_needs_mocr(tmp_path, monkeyp
             progress=lambda *_: None,
             force_ocr=True,
         )
+
+
+def _fails(error):
+    def run(*_args, **_kwargs):
+        raise error
+
+    return run
+
+
+def test_every_failed_tier_is_reported_and_recorded(tmp_path, monkeypatch):
+    _stub_describe(monkeypatch, None)
+    monkeypatch.setattr(
+        renderer, "_render_with_pymupdf4llm", _fails(ImportError("no pymupdf4llm"))
+    )
+    monkeypatch.setattr(
+        renderer,
+        "_render_with_docling",
+        lambda pdf, ocr: [""] if ocr else _fails(ValueError("bad page"))(),
+    )
+    said: list[str] = []
+    with pytest.raises(renderer.NeedsMocr) as stop:
+        renderer.render_pdf_with_fallback(
+            _fake_pdf(tmp_path), tmp_path / "out", progress=said.append
+        )
+    assert said == [
+        "  trying pymupdf4llm...",
+        "    pymupdf4llm not installed: no pymupdf4llm",
+        "  trying docling...",
+        "    docling crashed: bad page",
+        "  trying docling +OCR...",
+        "    docling +OCR quality failed: 1/1 pages have <50 chars; escalating",
+    ]
+    tried = [
+        (a["renderer"], a["ocr"], a["verdict"], a.get("error"))
+        for a in stop.value.attempts
+    ]
+    assert tried == [
+        ("pymupdf4llm", False, "import-error", "no pymupdf4llm"),
+        ("docling", False, "crashed", "bad page"),
+        ("docling", True, "fail", None),
+    ]
+    assert "100% of pages near-empty on the best attempt" in str(stop.value)
+
+
+@pytest.mark.parametrize("mocr_pages", [["Page text. " * 10], [""]])
+def test_mocr_runs_last_and_its_output_is_checked_too(
+    tmp_path, monkeypatch, mocr_pages
+):
+    _stub_describe(monkeypatch, None)
+    monkeypatch.setattr(renderer, "_render_with_pymupdf4llm", lambda pdf: [""])
+    monkeypatch.setattr(renderer, "_render_with_docling", lambda pdf, ocr: [""])
+    session = SimpleNamespace(render=lambda pdf: (mocr_pages, "/work/x_nohf.md"))
+    said: list[str] = []
+
+    def render():
+        return renderer.render_pdf_with_fallback(
+            _fake_pdf(tmp_path),
+            tmp_path / "out",
+            progress=said.append,
+            allow_mocr=True,
+            mocr_session=session,
+        )
+
+    if mocr_pages == [""]:
+        with pytest.raises(RuntimeError, match=r"^mocr also failed for .*: 1/1 pages"):
+            render()
+        return
+    meta = render()
+    assert said[-2:] == [
+        "  escalating to mocr (dots.mocr GPU OCR)...",
+        "    mocr OK: 1 pages, 0 near-empty",
+    ]
+    assert meta["source_md"] == "/work/x_nohf.md"
+    assert meta["renderer_note"] == (
+        "escalated: pymupdf4llm(fail) -> docling(fail) -> docling+ocr(fail) "
+        "-> mocr+ocr(pass)"
+    )
 
 
 def test_limitations_for_the_paper_capture_scan():

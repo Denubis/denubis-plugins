@@ -49,6 +49,9 @@ for uniformity with the other write helpers.
 # /// script
 # requires-python = ">=3.14"  # imports resolve.py, which uses PEP 758 except clauses
 # dependencies = ["httpx", "bibtexparser>=2.0.0b9"]
+# [tool.ty.environment]
+# python-version = "3.14"
+# root = ["."]  # resolve the sibling modules, as uv run does
 # ///
 
 from __future__ import annotations
@@ -63,7 +66,13 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import write_gate
 import zotero_auth
-from copy_item import ResolutionError, find_library, get_libraries, probe_api_plus
+from copy_item import (
+    ResolutionError,
+    find_library,
+    get_libraries,
+    library_id,
+    probe_api_plus,
+)
 from resolve import check_bib, classify_autoexport_response, post_run_autoexport, rpc
 from zotero_local_api import (
     LibraryQueryError,
@@ -233,6 +242,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
 def _print_preview(
     args: argparse.Namespace,
     library: dict,
+    target_id: int,
     path_segments: list[tuple[str, str]],
     out: Path,
 ) -> dict | None:
@@ -241,7 +251,7 @@ def _print_preview(
     print("=== register auto-export ===", flush=True)
     print(
         f"  collection: {' / '.join(n for n, _k in path_segments)} ({key}) "
-        f"in {library.get('name')} (libraryID {library.get('libraryID')})",
+        f"in {library.get('name')} (libraryID {target_id})",
         flush=True,
     )
     print(f"  translator: {args.translator}", flush=True)
@@ -292,12 +302,13 @@ def main() -> int:
     probe_api_plus()
     try:
         library = find_library(get_libraries(), library_spec)
+        target_id = library_id(library)
         segments = resolve_collection_path(library, names)
     except ResolutionError as error:
         print(f"Error: {error}", file=sys.stderr)
         return 2
     key = segments[-1][1]
-    previewed = _print_preview(args, library, segments, out)
+    previewed = _print_preview(args, library, target_id, segments, out)
 
     if not args.apply:
         print(
@@ -316,19 +327,23 @@ def main() -> int:
         print(line, flush=True)
         return code
 
-    return apply_registration(args, library, segments, out, previewed)
+    return apply_registration(
+        args, library, target_id, segments, out, previewed=previewed
+    )
 
 
 def apply_registration(
     args: argparse.Namespace,
     library: dict,
+    target_id: int,
     segments: list[tuple[str, str]],
     out: Path,
+    *,
     previewed: dict | None,
 ) -> int:
     """Register through BBT, then report acceptance, completion and content."""
     key = segments[-1][1]
-    bbt_path = bbt_collection_path(library.get("libraryID"), [n for n, _k in segments])
+    bbt_path = bbt_collection_path(target_id, [n for n, _k in segments])
     trigger_time = now()
     try:
         result = rpc(

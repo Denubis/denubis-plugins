@@ -341,6 +341,22 @@ class TestMainCopy:
             "Resolution failed: No user library ('My Library') in /libraries.\n"
         )
 
+    def test_a_source_library_without_an_id_is_an_error_not_a_sweep(
+        self, zotero, monkeypatch, capsys
+    ):
+        nameless = {"type": "group", "groupID": 7, "name": "Nameless"}
+        zotero.answer(
+            "GET",
+            "/api/plus/libraries",
+            {"libraries": [*LOOKUP_LIBRARIES, nameless]},
+        )
+        argv = ["--key", "K", "--from", "Nameless", "--to", "My Library"]
+        assert run_main(monkeypatch, copy_mod, *argv) == 1
+        assert capsys.readouterr() == (
+            "",
+            "Resolution failed: Library 'Nameless' has no usable libraryID: None\n",
+        )
+
     def test_preview_sends_no_copy(self, zotero, monkeypatch, capsys):
         code = run_main(
             monkeypatch,

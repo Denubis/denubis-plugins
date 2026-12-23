@@ -204,6 +204,21 @@ root = [
 [tool.ty.src]
 exclude = [".worktrees"]
 
+# renderer.py imports each PDF renderer inside the function that uses it, and the
+# project does not install them. A module with no PEP 723 header takes its settings
+# from here; a script names its own optional imports in its header.
+[[tool.ty.overrides]]
+include = ["plugins/denubis-academic/skills/using-bibliography/renderer.py"]
+
+[tool.ty.overrides.analysis]
+allowed-unresolved-imports = [
+    "docling.**",
+    "docling_core.**",
+    "pymupdf",
+    "pymupdf4llm",
+    "torch",
+]
+
 [tool.complexipy]
 paths = ["."]
 max_complexity_allowed = 15

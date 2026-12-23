@@ -493,6 +493,20 @@ def read_object(
     return reply.json()
 
 
+def object_version(key: str, envelope: dict) -> int:
+    """The version of the object read by `key`, which protects its next write.
+
+    Raises LibraryQueryError when the reply has none: a write without it could
+    not be refused if the object had changed.
+    """
+    version = envelope.get("version", (envelope.get("data") or {}).get("version"))
+    if not isinstance(version, int):
+        raise LibraryQueryError(
+            f"Zotero's reply for {key} has no usable version: {version!r}"
+        )
+    return version
+
+
 def get_item_children(library: dict, key: str, *, timeout: float = 30.0) -> list[dict]:
     """`/items/<key>/children` with the trash included; [] when it has none."""
     url = f"{_object_url(library, 'items', key)}/children"

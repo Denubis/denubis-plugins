@@ -8,8 +8,7 @@ Every expected value below is written literally. Nothing is imported from
 update_item.py to compare against, so a change to its constants or formatting
 makes these fail rather than silently agreeing with itself.
 
-`--find` runs against a stand-in Zotero. The rest of the HTTP shell is not
-exercised here.
+The TestMain classes run the whole script against a stand-in Zotero.
 """
 
 from __future__ import annotations
@@ -452,3 +451,171 @@ class TestMainFind:
             "No library could be searched ('Personal', 'SARDI Lecture'), so this "
             "result is inconclusive, not a confirmed absence.\n",
         )
+
+
+class TestMainList:
+    """`--list` failures, which the triage must not mistake for an empty collection."""
+
+    @pytest.fixture
+    def zotero(self, monkeypatch):
+        zotero = StandInZotero.install(monkeypatch)
+        zotero.answer("GET", "/api/plus/libraries", {"libraries": LOOKUP_LIBRARIES[:2]})
+        return zotero
+
+    def test_an_unknown_collection_is_a_usage_error(self, zotero, monkeypatch, capsys):
+        assert run_main(monkeypatch, update_mod, "--list", "Nowhere") == 2
+        assert capsys.readouterr() == (
+            "",
+            "Error: No collection named 'Nowhere' in 'Personal'. "
+            "Available: ['Reading']\n",
+        )
+
+    def test_a_failed_listing_is_an_error(self, zotero, monkeypatch, capsys):
+        zotero.answer(
+            "GET", "/api/users/0/collections/AAA/items", "Internal error", status=500
+        )
+        assert run_main(monkeypatch, update_mod, "--list", "Reading") == 1
+        out, err = capsys.readouterr()
+        assert out == ""
+        assert err.startswith("Error: cannot list collection items: ")
+
+
+CHANGED = {
+    "key": "ABCD1234",
+    "libraryID": 33,
+    "hasChanges": True,
+    "requested": [{"kind": "field", "field": "shortTitle", "from": "EVW", "to": ""}],
+}
+
+
+class TestMainUpdate:
+    """The preview and the write, from the command line to the exit code."""
+
+    UPDATE = "/api/plus/update-item"
+
+    @pytest.fixture
+    def zotero(self, monkeypatch):
+        zotero = StandInZotero.install(monkeypatch)
+        zotero.answer("GET", "/api/plus/libraries", {"libraries": LOOKUP_LIBRARIES[:2]})
+        zotero.answer("POST", self.UPDATE, CHANGED)
+        return zotero
+
+    @pytest.mark.parametrize(
+        ("argv", "message"),
+        [
+            ([], "--key is required (or use --find)."),
+            (
+                ["--key", "ABCD1234"],
+                "nothing to change. Pass --type, --set, --clear, --author or "
+                "--creator.",
+            ),
+            (
+                ["--key", "ABCD1234", "--set", "pages"],
+                "--set expects FIELD=VALUE, got 'pages'",
+            ),
+            (
+                ["--key", "ABCD1234", "--clear", " "],
+                "--clear expects a field name",
+            ),
+            (
+                ["--key", "ABCD1234", "--set", "a=b", "--library", "Nowhere"],
+                "No library named 'Nowhere'. Available: 'Personal' (libraryID 1), "
+                "'SARDI Lecture' (libraryID 33, groupID 6627731)",
+            ),
+        ],
+    )
+    def test_a_bad_request_writes_nothing(
+        self, zotero, monkeypatch, capsys, argv, message
+    ):
+        assert run_main(monkeypatch, update_mod, *argv) == 2
+        assert capsys.readouterr() == ("", f"Error: {message}\n")
+        assert zotero.bodies(self.UPDATE) == []
+
+    def test_a_library_without_an_id_is_an_error_that_names_the_field(
+        self, zotero, monkeypatch, capsys
+    ):
+        zotero.answer(
+            "GET", "/api/plus/libraries", {"libraries": [{"type": "user", "name": "P"}]}
+        )
+        argv = ["--key", "ABCD1234", "--set", "a=b", "--library", "P"]
+        assert run_main(monkeypatch, update_mod, *argv) == 2
+        assert zotero.bodies(self.UPDATE) == []
+        assert capsys.readouterr() == (
+            "",
+            "Error: Library 'P' has no usable libraryID: None\n",
+        )
+
+    def test_the_preview_shows_the_diff_and_what_it_clears(
+        self, zotero, monkeypatch, capsys
+    ):
+        argv = ["--key", "ABCD1234", "--library", "SARDI Lecture"]
+        assert run_main(monkeypatch, update_mod, *argv, "--clear", " shortTitle ") == 0
+        assert zotero.bodies(self.UPDATE) == [
+            {
+                "key": "ABCD1234",
+                "libraryID": 33,
+                "fields": {"shortTitle": ""},
+                "apply": False,
+            }
+        ]
+        assert capsys.readouterr() == (
+            "Item ABCD1234 (libraryID 33)\n"
+            "\n"
+            "  Requested:\n"
+            "  shortTitle  EVW  ->  (empty)\n"
+            "\n"
+            "  Cleared by this change: shortTitle\n"
+            "\n"
+            "  Nothing has been written. Re-run with --apply to write it.\n",
+            "",
+        )
+
+    def test_apply_reports_the_write(self, zotero, monkeypatch, capsys):
+        zotero.answer("POST", self.UPDATE, {**CHANGED, "applied": True})
+        argv = ["--key", "ABCD1234", "--type", "book", "--author", "Nardi, Bonnie"]
+        assert run_main(monkeypatch, update_mod, *argv, "--apply") == 0
+        assert zotero.bodies(self.UPDATE) == [
+            {
+                "key": "ABCD1234",
+                "itemType": "book",
+                "creators": [
+                    {
+                        "creatorType": "author",
+                        "firstName": "Bonnie",
+                        "lastName": "Nardi",
+                    }
+                ],
+                "apply": True,
+            }
+        ]
+        assert capsys.readouterr().out.endswith(
+            "\n  APPLIED. The item has been written.\n"
+        )
+
+    def test_no_change_says_so_and_nothing_more(self, zotero, monkeypatch, capsys):
+        zotero.answer(
+            "POST",
+            self.UPDATE,
+            {"key": "ABCD1234", "libraryID": 1, "hasChanges": False},
+        )
+        argv = ["--key", "ABCD1234", "--set", "pages=1"]
+        assert run_main(monkeypatch, update_mod, *argv) == 0
+        assert capsys.readouterr().out == (
+            "Item ABCD1234 (libraryID 1)\n"
+            "\n"
+            "  No change: the item already holds these values.\n"
+            "\n"
+        )
+
+    def test_json_prints_the_response_alone(self, zotero, monkeypatch, capsys):
+        argv = ["--key", "ABCD1234", "--set", "pages=1", "--json"]
+        assert run_main(monkeypatch, update_mod, *argv) == 0
+        assert json.loads(capsys.readouterr().out) == CHANGED
+
+    def test_a_refusal_from_zotero_is_an_error(self, zotero, monkeypatch, capsys):
+        zotero.answer(
+            "POST", self.UPDATE, {"code": "bad-field", "message": "no"}, status=400
+        )
+        argv = ["--key", "ABCD1234", "--set", "nope=1"]
+        assert run_main(monkeypatch, update_mod, *argv) == 1
+        assert capsys.readouterr() == ("", "Error: HTTP 400 [bad-field]: no\n")
