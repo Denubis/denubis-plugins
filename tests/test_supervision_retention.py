@@ -111,14 +111,18 @@ def test_review_results_and_the_approval_log_stay(
     )
 
 
+@pytest.mark.parametrize(
+    ("every", "repeats"),
+    [(timedelta(hours=1), False), (timedelta(milliseconds=20), True)],
+)
 def test_the_daemon_prunes_at_start_and_while_it_runs(
-    store: SupervisionStore, tmp_path: Path
+    store: SupervisionStore, tmp_path: Path, every: timedelta, repeats: bool
 ) -> None:
     service = SupervisionService(store, tmux=FakeTmux(100, {"%1": ("@1", 201)}))
     presence = _presence(service, 1)["presence_id"]
     store.end_review_presence(presence, _days_ago(8))
     daemon = SupervisionDaemon(tmp_path / "hub.sock", service)
-    daemon.pruner.every = timedelta(milliseconds=20)
+    daemon.pruner.every = every
 
     def gone(event: str) -> bool:
         deadline = time.monotonic() + 5
@@ -132,7 +136,8 @@ def test_the_daemon_prunes_at_start_and_while_it_runs(
     try:
         assert daemon.wait_until_ready(timeout=5)
         assert gone(before)
-        assert gone(_event(store, presence))
+        if repeats:
+            assert gone(_event(store, presence))
     finally:
         daemon.shutdown()
         thread.join(timeout=5)

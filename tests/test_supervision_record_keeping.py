@@ -7,6 +7,7 @@ import os
 import subprocess
 import sys
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
@@ -22,6 +23,7 @@ from test_supervision_store_contract import store
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
+    from denubis_supervision.protocol import Request, Response
     from denubis_supervision.service import SupervisionStore
 
 __all__ = ["store"]
@@ -121,9 +123,21 @@ def hub(store: SupervisionStore, tmp_path: Path) -> Iterator[Hub]:
 
 
 @pytest.mark.parametrize("supervised", [True, False])
-def test_a_hundred_large_tool_calls_add_no_row(hub: Hub, supervised: bool) -> None:
+def test_a_hundred_large_tool_calls_add_no_row(
+    hub: Hub, monkeypatch: pytest.MonkeyPatch, supervised: bool
+) -> None:
     if supervised:
         hub.bind()
+    handle = hub.service.handle_request_with_context
+    accepted: list[str] = []
+
+    def count(request: Request) -> tuple[Response, str | None]:
+        response, caller = handle(request)
+        if response.ok:
+            accepted.append(request.method)
+        return response, caller
+
+    monkeypatch.setattr(hub.service, "handle_request_with_context", count)
 
     def call(number: int) -> None:
         event, _ = TOOL_CALLS[number % 2]
@@ -134,8 +148,14 @@ def test_a_hundred_large_tool_calls_add_no_row(hub: Hub, supervised: bool) -> No
             tool_response="x" * 100_000,
         )
 
-    with ThreadPoolExecutor(8) as pool:
+    # The service's socket holds a few waiting calls, and the hook drops any more.
+    with ThreadPoolExecutor(4) as pool:
         list(pool.map(call, range(100)))
+    # The hook reports no failure, and may leave before the service has answered.
+    deadline = time.monotonic() + 5
+    while len(accepted) < 100 and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert accepted == ["record_event"] * 100
     assert hub.rows() == []
 
 
