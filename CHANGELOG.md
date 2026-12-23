@@ -1,5 +1,28 @@
 # Changelog
 
+## [denubis-plan-and-execute] 4.6.0
+
+**Fixed:** `starting-a-design-plan` reads a project's `.ed3d/design-plan-guidance.md` when it
+exists. No skill had named that file since 4.0.0, so a design could ignore it.
+
+**Removed:** `/flesh-it-out`, which only called the `design-clarify` skill, and
+`/how-to-customize`. The plugin's README describes the three `.ed3d/` files.
+
+## [denubis-research-agents] 1.3.8
+
+**Changed:** the four agent descriptions say in one or two sentences when to choose each agent.
+Claude reads them in every session, and the worked examples took most of the space.
+
+## [denubis-token-estimator] 0.4.2
+
+**Changed:** `/estimate` and the `using-token-estimator` skill run only when a person types them.
+Claude is no longer told about either, and Codex is no longer told about the skill.
+
+## [denubis-00-getting-started] 1.6.2
+
+**Changed:** `/setup` and `/getting-started` run only when a person types them. Claude is no
+longer told about them.
+
 ## [denubis-academic] 0.22.0
 
 **Fixed:** `copy_item.py --find` and `update_item.py --find` name on stderr each library they
