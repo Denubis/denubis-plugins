@@ -1,8 +1,7 @@
 # Outcome 5: every review takes one durable, quote-verified path with declared attribution
 
-Part of [the plan](index.md). Release 3. Worktree:
-`/home/brian/people/Brian/brian-ed3d-plugins/.worktrees/external-peer-review`, branch
-`external-peer-review`, cut from `main` after release 2 is merged and verified live.
+Part of [the plan](index.md). Release 3. Built in a worktree of its own, on
+branch `external-peer-review`, cut from `main` after release 2 is merged and verified live.
 
 **Goal:** The bound, durable, quote-verified review path is the only review path, and it
 does all of the following:
@@ -30,7 +29,7 @@ remaining path.
   `_review_results` map, and the `review_pass_runner` constructor seam.
 - `--wait` waits on the durable result.
 - The bound path today marks a whole review failed with `unverified_findings`
-  (`service.py:3664` before the restructure). It instead stores unverified findings as
+  (in `service.py`, before the restructure). It instead stores unverified findings as
   unverified, presents only verified ones, and returns the excluded count.
 - The request the daemon writes for the reviewer (`service.py:3712-3717` before the
   restructure) asks for each finding's path, line and quote; it also asks for a claim.
@@ -67,17 +66,17 @@ remaining path.
     before staging.
 
 **Each adapter declares its review default:**
-- Codex: the full catalogue rule, `resolve_model` (`adapters/codex.py:267-277` before the
-  restructure), at `xhigh`. It returns the lowest-priority listed `-sol` model, or
-  `gpt-6-sol` (`FALLBACK_MODEL`, `:39`) with a stated reason when the catalogue is
+- Codex: the latest Astra at `medium` ([decision](../../architecture/decisions/2026-12-22-bbs-codex-defaults-to-astra-medium.md)).
+  `codex_defaults.py` states the rule. It returns the lowest-priority listed `-astra`
+  model, or `gpt-6.3-astra` (`FALLBACK_MODEL`) with a stated reason when the catalogue is
   empty or unreadable, so a Codex review always has a model.
 - Claude: `opus` at `xhigh`, recorded as the resolved model identifier Claude reports
   (step 5).
 - `agy`: none, so an `agy` reviewer needs the request to name both model and effort.
 
-The restricted-model gate reuses the `("astra", "fable")` set from `resolve_effort`
-(`adapters/codex.py:228`). A restricted model is refused unless the request carries
-both a model and an effort.
+The restricted-model gate reuses the `("astra", "fable")` set that `resolve_effort`
+applies (`_EFFORT_REQUIRED` in `codex_defaults.py`). A request that names a restricted
+model is refused unless it carries both a model and an effort.
 
 *What the gate can and cannot prove.* Following ADR 0006, it checks that both values were
 passed explicitly. It cannot prove that the human supplied them; that rests on the
@@ -156,12 +155,12 @@ Failing tests come first. Each one is recorded red, then made green.
      contract is.
    - Today the bound path fails the whole review on any unverified finding, and no test
      covers that (`rg unverified_findings tests/` finds nothing; the same search over
-     `plugins/denubis-external-agents/src` finds `service.py:3664`, its positive control).
+     `plugins/denubis-external-agents/src` finds one line in `service.py`, its positive control).
 3. **Defaults and gates.**
-   - With no model given, the stored result shows Codex's catalogue model at `xhigh`, and
+   - With no model given, the stored result shows Codex's catalogue model at `medium`, and
      Claude's resolved Opus model at `xhigh`.
    - With an empty catalogue, and again with an unreadable one, a Codex review's argv
-     carries `-m gpt-6-sol`, and the stored result records that model with the fallback
+     carries `-m gpt-6.3-astra`, and the stored result records that model with the fallback
      reason.
    - These are refused before staging: the injected staging root stays empty, and the
      injected spawner is never called:

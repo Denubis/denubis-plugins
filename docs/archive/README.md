@@ -34,8 +34,18 @@ These handovers were written for a later session to pick up. None records finish
 | `37bc034c:docs/handover-statusline-mod.md` | Proposed Claude Code mod for the status line and the Fable quota, 2026-10-09 | Not built. ISSUE-15 and ISSUE-17 |
 | `37bc034c:docs/handover-usage-forecast-model.md` | First measurements and a proposed model for weekly quota, 2026-10-09 | `scripts/usage_profile.py` holds the measurements; the model is ISSUE-16 |
 
+## Retired on 2026-12-24
+
+| Document | What it was | Where the subject lives now |
+|---|---|---|
+| `8c34a501:docs/implementation-plans/2026-12-11-supervision-lifecycle-restructure-and-peer-review/worklog.md` | The supervision plan's worklog as it stood, with the planning evidence of 2026-12-11 and the entries up to 2026-12-12 | [`worklog.md`](../implementation-plans/2026-12-11-supervision-lifecycle-restructure-and-peer-review/worklog.md) holds the entries from 2026-12-17 |
+
+The retired entries cite prompt and return files that were never tracked. They exist only on
+Brian's machine.
+
 ## Retired earlier
 
 | Document | What it was | Where the subject lives now |
 |---|---|---|
+| `4aa5c1b6:docs/design-plans/2026-10-24-claude-supervision-spec.md`, `4aa5c1b6:docs/design-plans/2026-10-24-supervision-infrastructure.md` with its plan folder `4aa5c1b6:docs/implementation-plans/2026-10-24-supervision-infrastructure`, and the folder `4aa5c1b6:docs/design-plans/2026-10-09-cross-provider-messaging`, retired 2026-12-10 | The October 2026 specification and designs for supervision and for mail between agents | [ADR 2026-12-06](../architecture/decisions/2026-12-06-bbs-any-to-any-supervision-core.md) and the [design of 4 December 2026](../design-plans/2026-12-04-any-to-any-supervision-loop.md) |
 | `7f7d3d04:deployment/instruction-control/foa4008439`, retired 2026-10-21 (local tag `instruction-control-candidate-foa4008439`) | A candidate set of global instructions for one machine that was never adopted, with its manifest and tests | [`docs/architecture/instruction-control/0-context.md`](../architecture/instruction-control/0-context.md) |

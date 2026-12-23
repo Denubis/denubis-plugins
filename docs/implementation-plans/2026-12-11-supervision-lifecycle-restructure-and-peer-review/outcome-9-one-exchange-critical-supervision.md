@@ -1,7 +1,7 @@
 # Outcome 9: a supervisor decides a request from its wake, and judges the work before accepting it
 
-Part of [the plan](index.md). Release 0.27.0. Worktree:
-`.worktrees/supervision-helper-approvals` on `supervision-critical-engagement`.
+Part of [the plan](index.md). Release 0.27.0. Built in a worktree
+of its own, on branch `supervision-critical-engagement`.
 
 **Goal:** A permission wake carries everything needed to decide and to make the one
 `approve` call. The supervising skill requires a supervisor to judge the work against the

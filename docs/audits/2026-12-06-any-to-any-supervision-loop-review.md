@@ -36,15 +36,15 @@ AC-08 also promises a mechanically read-only reviewer. The specified Claude comm
 
 **A shared daemon still has independently authorised supervisors.** The recovery table and AC-11 invalidate every edge when either the daemon or a supervisor restarts. ADR 0039 assigns each binding to its own supervisor instance. With A and B active, restarting A should retire A’s edges and preserve B’s. Restarting the daemon should expire both sets. Both outcomes belong in AC-11. [Draft, lines 254 and 294][draft] · [ADR 0039, decision 1][instance]
 
-**Preserve the experiment evidence before retiring the October checkout.** Draft line 277 says the full history remains in Git. The old checkout’s November report and JSON-RPC captures sit in an ignored directory. From that checkout, `git ls-files -- codex-prompts` returned no paths and `git status --short --ignored -- codex-prompts` reported `!! codex-prompts/`. The retained transcript identifies the experiment and its report. Preserve a scrubbed, citable experiment record before removal, including the private server version, observed outcomes and failed cases. The November run did not exercise the proposed shared hub. [Retirement decision and AC-12][draft] · [November experiment and provenance][codex-run]
+**Preserve the experiment evidence before retiring the October checkout.** Draft line 277 says the full history remains in Git. The old checkout’s November report and JSON-RPC captures sit in an ignored directory. From that checkout, `git ls-files -- codex-prompts` returned no paths and `git status --short --ignored -- codex-prompts` reported the directory as ignored. The retained transcript identifies the experiment and its report. Preserve a scrubbed, citable experiment record before removal, including the private server version, observed outcomes and failed cases. The November run did not exercise the proposed shared hub. [Retirement decision and AC-12][draft] · [November experiment and provenance][codex-run]
 
 ## Evidence and limits
 
 Repository links identify the inspected sources. Transcript citations below identify the provider, session and original record in Brian’s local archive; the named JSONL records can be read directly. Private experiment records and chat archives require local access. Vendor documentation was checked on 6 December 2026. This is a design review based on existing records. No new live harness experiment was run.
 
 [draft]: ../design-plans/2026-12-04-any-to-any-supervision-loop.md
-[october]: ../design-plans/2026-10-24-claude-supervision-spec.md
-[old-schema]: ../design-plans/2026-10-24-supervision-infrastructure.md
+[october]: https://github.com/Denubis/denubis-plugins/blob/4aa5c1b6/docs/design-plans/2026-10-24-claude-supervision-spec.md
+[old-schema]: https://github.com/Denubis/denubis-plugins/blob/4aa5c1b6/docs/design-plans/2026-10-24-supervision-infrastructure.md
 [exchange]: ../architecture/decisions/0041-the-prompt-exchange-is-the-record-not-a-directory-telemetry-comes-from-hooks-and-askuserquestion-is-denied-with-questions-living-in-open-questions.md
 [visibility]: ../architecture/decisions/0012-approvals-answerable-from-the-surface-and-the-pane.md
 [instance]: ../architecture/decisions/0039-supervision-is-per-instance-on-brians-command-over-named-panes-in-the-supervisors-window-and-nothing-re-arms.md

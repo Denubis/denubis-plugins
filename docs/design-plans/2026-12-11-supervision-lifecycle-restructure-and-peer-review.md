@@ -36,7 +36,7 @@ All human rulings are in Claude session `10f60807-9896-4d84-b1e6-119edc6f4925`, 
 | Supervision core, review-pass as shared transport | [ADR 2026-12-06](../architecture/decisions/2026-12-06-bbs-any-to-any-supervision-core.md) | `sed -n '115,162p'` on that file | Accepted decision items 1–5 |
 | Per-instance supervision, no re-arming monitor, one local service, live detection of pane exit | [ADR 0039](../architecture/decisions/0039-supervision-is-per-instance-on-brians-command-over-named-panes-in-the-supervisors-window-and-nothing-re-arms.md) | `sed -n '60,90p'` on that file | Decision items 1–4 and the final consequence |
 | The private repository owns the daemon wrapper and the user unit; the dependency runs from it to this plugin | ADR 0040 in the same directory | `ls docs/architecture/decisions/ \| grep '^0040-'` | One accepted record |
-| Automated dispatch uses restricted models only when the human names model and effort | ADR 0006 and ADR 0027 in the same directory | `ls docs/architecture/decisions/ \| grep -E '^(0006\|0027)-'` | Two accepted records |
+| Automated dispatch uses restricted models only when the human names model and effort, except Codex's default, the latest Astra at `medium` | ADR 0006, ADR 0027 and [ADR 2026-12-22](../architecture/decisions/2026-12-22-bbs-codex-defaults-to-astra-medium.md) | `ls docs/architecture/decisions/ \| grep -E '^(0006\|0027)-\|codex-defaults-to-astra'` | Three accepted records |
 | Default pytest is offline and host-independent; live PostgreSQL tests are explicitly gated | [accepted design 2026-12-04](2026-12-04-any-to-any-supervision-loop.md) | `sed -n '351,358p'` on that file | The automated-checks list |
 | Critiques need demonstrated flaws; proposer never verifies | [critiques](../architecture/decisions/2026-11-08-bbs-critiques-need-demonstrated-flaws.md), [proposer](../architecture/decisions/2026-11-08-bbs-proposer-never-verifies.md) | `sed -n '1,40p'` on each | Accepted records |
 | The phone section builds only the state-it-in-chat-once repair, with no pane | line 1611 (`2026-12-11T10:13:11Z`) of `~/.claude/projects/-home-brian-people-Brian-brian-ed3d-plugins/19e62921-7dd3-47df-9510-833b0c04d1ad.jsonl` | `sed -n '1611p'` on that file | One `user` record quoting the amendment question and ending "yes" |
@@ -170,8 +170,10 @@ counts are as at 03:50Z.
 - Read: the script additionally filters binaries, treats a non-git target as that file
   alone, and shows the file list before sending. The transport additionally refuses
   same-harness review, enforces read-only reviewers, tears down, times out and wakes.
-- Recorded rulings settle a Claude caller's default reviewer (Codex, the latest Sol
-  model at `xhigh`) and Claude workers' default (the latest Opus at `xhigh`). Nothing
+- Recorded rulings settle a Claude caller's default reviewer (Codex, the
+  [latest Astra at `medium`](../architecture/decisions/2026-12-22-bbs-codex-defaults-to-astra-medium.md)) and
+  a Claude reviewer's default (the
+  [latest Opus at `xhigh`](../architecture/decisions/2026-12-22-bbs-opus-workers-default-to-high-effort.md)). Nothing
   records a default reviewer for Codex or `agy` callers, or a default model for an
   `agy` reviewer.
 
@@ -353,10 +355,11 @@ green and the wire contract unchanged.
   The in-memory asynchronous and synchronous paths are removed; `--wait` waits on the
   durable result.
 - **Model and effort.** Each adapter declares its default review model and effort.
-  Codex's is its existing catalogue rule (the latest Sol model at `xhigh`); Claude's is
+  Codex's is its existing catalogue rule, the
+  [latest Astra at `medium`](../architecture/decisions/2026-12-22-bbs-codex-defaults-to-astra-medium.md); Claude's is
   the latest Opus at `xhigh`; `agy` declares none, so an `agy` reviewer requires the
-  request to name both. A restricted model is refused unless the request carries the
-  human's explicit model and effort. Codex reviewers run with the isolation flags the
+  request to name both. A request that names Astra or Fable is refused unless it also names the
+  effort, and an effort other than Codex's default is refused without a model. Codex reviewers run with the isolation flags the
   script uses, so user configuration cannot change the model. The harness, model and
   effort actually used are stored with the result and returned.
 - **Findings.** A finding carries a claim alongside its path, line and quote. A
@@ -528,8 +531,8 @@ findings from the report before fixing the phase's scope.
   installed unit is edited.
 - **AC-11 (G7)** A review requested with no model runs the reviewer harness's declared
   default model and effort, with isolation flags for Codex, and the stored result
-  records harness, model and effort. *Failure check:* a restricted model without
-  explicit model and effort, an `agy` reviewer with no model named, and a request with
+  records harness, model and effort. *Failure check:* a request that names Astra or
+  Fable without an effort, an effort other than `medium` for Codex without a model, an `agy` reviewer with no model named, and a request with
   a prompt but no target and focus are each refused before staging.
 - **AC-12 (G7)** A reviewer output containing one real and one fabricated quote yields
   one presented finding carrying a claim and an excluded count of one, and the result

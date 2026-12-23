@@ -42,20 +42,20 @@ Claude records that already have exact search locators also retain those invocat
 their point of use. The project uv records are:
 
 - `/home/brian/.claude/projects/-home-brian-people-Brian-brian-ed3d-plugins/64611e50-8793-451a-82ca-0b4fc5264e02.jsonl:58`; resolve with
-  `cc-search-chats context e3d35d8d-bfe1-4677-adc1-e92ef3ad6e9d --json`.
+  `cc-search-chats context ccchat:v1:claude:64611e50-8793-451a-82ca-0b4fc5264e02:uuid:e3d35d8d-bfe1-4677-adc1-e92ef3ad6e9d --json`.
 - `/home/brian/.claude/projects/-home-brian-people-Brian-brian-ed3d-plugins/64611e50-8793-451a-82ca-0b4fc5264e02.jsonl:69`; resolve with
-  `cc-search-chats context 8fc827c0-b9d3-4e7d-8f92-268a7743e930 --json`.
+  `cc-search-chats context ccchat:v1:claude:64611e50-8793-451a-82ca-0b4fc5264e02:uuid:8fc827c0-b9d3-4e7d-8f92-268a7743e930 --json`.
 
 The implementation-planning decisions resolve at:
 
 - `/home/brian/.claude/projects/-home-brian-people-Brian-brian-ed3d-plugins--worktrees-impl-plan-decision-discipline/1bbd42e5-3ec5-4deb-8002-334332edffaa.jsonl:508`; resolve with
-  `cc-search-chats context 5e877b26-6972-4f16-b8f7-7c83fb55e10a --json`;
+  `cc-search-chats context ccchat:v1:claude:1bbd42e5-3ec5-4deb-8002-334332edffaa:uuid:5e877b26-6972-4f16-b8f7-7c83fb55e10a --json`;
 - the same source at line `514`; resolve with
-  `cc-search-chats context a403f0a6-be0f-4d06-998a-5b2e2cc57345 --json`;
+  `cc-search-chats context ccchat:v1:claude:1bbd42e5-3ec5-4deb-8002-334332edffaa:uuid:a403f0a6-be0f-4d06-998a-5b2e2cc57345 --json`;
 - the same source at line `542`; resolve with
-  `cc-search-chats context bc2f9ded-c5a8-4ef3-a0f9-d7e13865ddfe --json`; and
+  `cc-search-chats context ccchat:v1:claude:1bbd42e5-3ec5-4deb-8002-334332edffaa:uuid:bc2f9ded-c5a8-4ef3-a0f9-d7e13865ddfe --json`; and
 - the same source at line `556`; resolve with
-  `cc-search-chats context 3420ba58-fdbc-46c9-9523-b9b18fbee208 --json`.
+  `cc-search-chats context ccchat:v1:claude:1bbd42e5-3ec5-4deb-8002-334332edffaa:uuid:3420ba58-fdbc-46c9-9523-b9b18fbee208 --json`.
 
 The conditional DFD applicability and boundary-documentation decision is bound as
 `DFD01` at line `14052` of the Codex source named in the manifest. Until
@@ -65,9 +65,9 @@ Codex resolver.
 The UAT coverage decisions resolve at:
 
 - `/home/brian/.claude/projects/-home-brian-people-Brian-brian-ed3d-plugins/ffb5f905-06db-4e41-8c36-e5ca981120e2.jsonl:294`; resolve with
-  `cc-search-chats context 55f67edb-72e8-4d2f-a8c4-63c6e08a0338 --json`; and
+  `cc-search-chats context ccchat:v1:claude:ffb5f905-06db-4e41-8c36-e5ca981120e2:uuid:55f67edb-72e8-4d2f-a8c4-63c6e08a0338 --json`; and
 - the same source at line `313`; resolve with
-  `cc-search-chats context 581a12b2-60ad-4ddc-b10e-143e8554dd6a --json`.
+  `cc-search-chats context ccchat:v1:claude:ffb5f905-06db-4e41-8c36-e5ca981120e2:uuid:581a12b2-60ad-4ddc-b10e-143e8554dd6a --json`.
 
 ## Current system map
 

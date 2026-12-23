@@ -182,7 +182,7 @@ hook subprocesses with the reviewed source pair and fake adapters on both stores
 ## Execution
 
 The index’s execution, evidence, fix-round and Git rules apply. Workers are supervised
-Codex sessions on `gpt-6.3-astra` at `low` (Brian’s ruling, `worklog.md:556–558`)
+Codex sessions on the latest Astra at `medium` ([decision](../../architecture/decisions/2026-12-22-bbs-codex-defaults-to-astra-medium.md))
 through `denubis-external-agents:supervising-codex`, one at a time, closed when their
 work is verified. Each checker is a fresh read-only
 `denubis-plan-and-execute:code-reviewer`, latest Opus at `xhigh`, reading the diff and
@@ -190,8 +190,8 @@ recorded results with narrow falsifiers only.
 
 | Work | Implementer and worktree | Starts after | Checker |
 |---|---|---|---|
-| Report and tests | Worker 1 in A/`.worktrees/codex-approver-report`, new `codex-approver-report` from A’s `main` | Release 1 live, this plan approved for execution | Independent checker, then Brian reviews the branch |
-| Plugin and matrix | Worker 2 in plugins `.worktrees/supervision-permission-ask` on `supervision-permission-ask` from plugins `main` | Report contract checked | Independent checker across both ends |
+| Report and tests | Worker 1 in a worktree of A, on new branch `codex-approver-report` from A’s `main` | Release 1 live, this plan approved for execution | Independent checker, then Brian reviews the branch |
+| Plugin and matrix | Worker 2 in a worktree of plugins, on branch `supervision-permission-ask` from plugins `main` | Report contract checked | Independent checker across both ends |
 | Release | Coordinator in plugin worktree | Joint checks passed | Fresh checker on metadata diff |
 
 - Brief Worker 1 under A/`AGENTS.md:12–39,114–147,203–231`. Read the register index,

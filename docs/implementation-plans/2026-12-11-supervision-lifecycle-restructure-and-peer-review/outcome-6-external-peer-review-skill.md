@@ -78,8 +78,8 @@ descriptions name the new skill.
   - `report_default_model` `:1465`;
   - the `_report_verb` entry `:2987`;
   - the help text.
-- `default_model` `:1304` and `resolve_default_model` `:1333` stay, because `--spawn`
-  uses them at `:1511`.
+- `resolve_default_model`, which it imports from `denubis_supervision/codex_defaults.py`, stays,
+  because `--spawn` uses it.
 - The script itself stays. Other files name it for its other verbs:
   `skills/supervising-codex/hooks/install-codex-hooks.py:43-49` builds a relay command
   from it, and `skills/supervising-codex/references/codex-operational-notes.md:46-49`

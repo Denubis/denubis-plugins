@@ -48,7 +48,7 @@ This section governs wherever the older text below differs from it.
   Brian asked for, workers in other tmux windows (outcome 4, piece 5b). Brian, 2026-12-22:
   "yes, no, we're going to be doing proper refactoring before we do any proper code, we have
   horrible lint, we have horrible code smells."
-  (`ccchat:v1:claude:360d1dac-28fc-42b8-9d48-db649f5eaecf:uuid:130b1556-acf8-43c3-aaf1-f0070e7046a1`)
+  (raw record `/home/brian/.claude/projects/-home-brian-people-Brian-brian-ed3d-plugins/360d1dac-28fc-42b8-9d48-db649f5eaecf.jsonl:380`)
   Refactoring outside this package has [its own plan](../2026-12-22-refactor-outside-supervision/plan.md).
 - **Rules every outcome below keeps:**
   - One permission request is one wake and one `approve`, with no other supervision
@@ -82,7 +82,8 @@ This section governs wherever the older text below differs from it.
     "honestly, right now, codex should default 6.3 astra medium."
     (`ccchat:v1:claude:360d1dac-28fc-42b8-9d48-db649f5eaecf:uuid:14415e8a-a53c-4649-aafa-b0b1a3f02083`;
     [decision](../../architecture/decisions/2026-12-22-bbs-codex-defaults-to-astra-medium.md)).
-    This is later than his ruling of 2026-12-12 for `low`, which the worklog records.
+    This is later than the ruling of 2026-12-12 for `low`, in lines 556 to 558 of
+    `8c34a501:docs/implementation-plans/2026-12-11-supervision-lifecycle-restructure-and-peer-review/worklog.md`.
   - *Supervisor:* the coordinating Claude session, which also owns this plan.
   - *Checker:* a fresh Opus, the latest, at `xhigh`.
   - A worker commits in its own worktree
@@ -306,7 +307,8 @@ Any change to the live schema or its rows stays behind the go-ahead above.
 ## Current repository evidence
 
 Every item below was checked on 2026-12-11 by source line or command. Commands and
-results are in [worklog.md](worklog.md).
+results are under "Evidence established while planning" in
+`8c34a501:docs/implementation-plans/2026-12-11-supervision-lifecycle-restructure-and-peer-review/worklog.md`.
 
 **The package.** `denubis_supervision` lives at
 `plugins/denubis-external-agents/src/denubis_supervision/`.

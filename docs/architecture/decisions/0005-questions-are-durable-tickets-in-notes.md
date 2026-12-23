@@ -8,13 +8,13 @@ directory (ADR 0044).
 
 - Queueing ruling (2026-08-09):
   `/home/brian/.claude/projects/-home-brian-people-Brian-brian-ed3d-plugins/8817410d-fd26-45b2-9cda-e70122d94955.jsonl:310`
-  Exact resolver: `cc-search-chats context 679e51c6-3460-4d1c-bc25-1ccaffff87be --json`
+  Exact resolver: `cc-search-chats context ccchat:v1:claude:8817410d-fd26-45b2-9cda-e70122d94955:uuid:679e51c6-3460-4d1c-bc25-1ccaffff87be --json`
 - Durable-file and pause ruling (2026-09-14):
   `/home/brian/.claude/projects/-home-brian-llm-approxup/f04f08aa-e5d9-4f16-9e68-2d86db190d47.jsonl:94`
-  Exact resolver: `cc-search-chats context 08b7e82f-7ee7-452f-a45b-5c38ead74e6b --json`
+  Exact resolver: `cc-search-chats context ccchat:v1:claude:f04f08aa-e5d9-4f16-9e68-2d86db190d47:uuid:08b7e82f-7ee7-452f-a45b-5c38ead74e6b --json`
 - Create-without-approval and ADR-in-`.notes` ruling (2026-09-14):
   `/home/brian/.claude/projects/-home-brian-llm-approxup/f04f08aa-e5d9-4f16-9e68-2d86db190d47.jsonl:179`
-  Exact resolver: `cc-search-chats context 9d3ff63c-4059-469b-a23d-3d8c69836a49 --json`
+  Exact resolver: `cc-search-chats context ccchat:v1:claude:f04f08aa-e5d9-4f16-9e68-2d86db190d47:uuid:9d3ff63c-4059-469b-a23d-3d8c69836a49 --json`
 
 The human messages supply the rulings; this ADR does not reproduce them.
 

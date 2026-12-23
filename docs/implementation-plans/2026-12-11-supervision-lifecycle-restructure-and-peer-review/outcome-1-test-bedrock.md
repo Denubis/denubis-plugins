@@ -1,8 +1,7 @@
 # Outcome 1: the package's behaviour is pinned by tests that survive code movement
 
-Part of [the plan](index.md). Release 1. Worktree:
-`/home/brian/people/Brian/brian-ed3d-plugins/.worktrees/supervision-lifecycle-repair`,
-branch `supervision-lifecycle-repair`.
+Part of [the plan](index.md). Release 1. Built in a worktree
+of its own, on branch `supervision-lifecycle-repair`.
 
 **Goal:** Tests pin the following, and package behaviour is unchanged:
 - one store contract runs against both stores, with each divergence between them marked as

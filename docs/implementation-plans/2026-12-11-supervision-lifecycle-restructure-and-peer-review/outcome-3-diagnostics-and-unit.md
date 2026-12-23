@@ -193,8 +193,8 @@ complexipy). Checked with `--no-cache` from a scratch directory.
 - **Installed unit, at release 1's deployment** (index, steps 5–8, each on Brian's
   go-ahead).
   - Run, from the permission-queue main checkout:
-    - `.venv/bin/permission-queue-install-unit`, then
-      `.venv/bin/permission-queue-install-unit --check`;
+    - `/home/brian/people/Brian/permission-queue/.venv/bin/permission-queue-install-unit`,
+      then the same command with `--check`;
     - after the start,
       `systemctl --user show permission-queue-supervision-daemon.service -p ActiveState,UnitFileState,TimeoutStopUSec,StandardOutput,StandardError`;
     - `journalctl --user -u permission-queue-supervision-daemon.service -b --since <start time>`;
@@ -295,7 +295,8 @@ carries nothing new for other reasons; this work removes the duplicate `stop` wa
 
 Brian added this; the index's Scope section cites his ruling. It follows the one-wake
 work, by the same implementer, and is checked with the rest of the outcome. The evidence
-behind it is `codex-prompts/out/21-stale-approvals-multi-pane.md` in the main checkout.
+behind it is the stale-approvals report, summarised in lines 663 to 672 of
+`8c34a501:docs/implementation-plans/2026-12-11-supervision-lifecycle-restructure-and-peer-review/worklog.md`.
 
 **Observed today.**
 
@@ -481,8 +482,10 @@ sending and recording may repeat a pointer.
 - **Unchanged.** Claude's held request, agy's reports, stop wakes, `wait` as a
   repeatable read, own-edge decisions, the sibling marker's meaning.
 
-**Verification.** Every row of the sequence table in
-`codex-prompts/out/41-advice-one-wake.md` (release worktree), on both stores with the
+**Verification.** Every row of the sequence table in the advice on one wake, summarised in
+lines 1317 to 1329 of
+`8c34a501:docs/implementation-plans/2026-12-11-supervision-lifecycle-restructure-and-peer-review/worklog.md`,
+on both stores with the
 fake app-server and the real watcher, asserting the pointer's event and edge, the
 push count, the pull after a failed push, a second empty pull, a discarded `wait`,
 the listing, the sibling count and refusal of a wrong-edge answer. Mutants that must

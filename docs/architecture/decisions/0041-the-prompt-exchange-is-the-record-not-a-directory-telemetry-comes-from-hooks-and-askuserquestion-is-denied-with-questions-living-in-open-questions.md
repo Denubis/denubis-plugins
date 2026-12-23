@@ -37,8 +37,8 @@ of Brian's messages (`cc-search-chats search --semantic --role user`):
   have notes on this bullshit. Do better."
 
 ```sh
-cc-search-chats context 649007d2-718c-47c0-b937-e181e487ab43 --json
-cc-search-chats context 0690bfb9-59a8-4362-b7ff-4626a90c7a9d --json
+cc-search-chats context ccchat:v1:claude:5f52f866-35c4-4790-9374-d3fa12101194:uuid:649007d2-718c-47c0-b937-e181e487ab43 --json
+cc-search-chats context ccchat:v1:claude:2d1da565-33eb-4f4e-aa15-bc8728dd5f72:uuid:0690bfb9-59a8-4362-b7ff-4626a90c7a9d --json
 ```
 
 The questions answered, as asked by the supervising session: D2 asked whether the new

@@ -6,7 +6,7 @@ Source SHA range: `deaf92a..6f9ada0` (crash-recovery branch, post-Phase-8 plus p
 ## Prerequisites
 
 - Linux machine (scan requires `/proc/sys/kernel/random/boot_id`).
-- `denubis-crash-recovery` plugin installed: `claude plugin install denubis-crash-recovery@brian-ed3d-plugins`.
+- `denubis-crash-recovery` plugin installed: `claude plugin install denubis-crash-recovery@denubis-plugins`.
 - `denubis-plan-and-execute` >= 2.32.2 installed (wrapper patch required for liveness).
 - Automated test suite passing: `uv run pytest -q` from worktree root (expect 800 tests, 0 failures, under 5s).
 - `bats tests/test_claude_wrapper_liveness.bats` passing (13/13 — requires `bats` on PATH).

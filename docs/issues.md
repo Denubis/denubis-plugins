@@ -33,7 +33,7 @@ The skill-skills upstream sync is Part 1 of a planned multi-part upstream alignm
 
 - **Part 2 — Other upstream innovations beyond skill-skills.** Includes the four skill-skills deferred from Part 1 (`writing-claude-md-files`, `maintaining-project-context`, `creating-a-plugin`, `creating-an-agent`) plus any other innovations obra has produced. Part 2's design also owns the "obra upstream drift" question (one-time sync vs ongoing automation).
 - **Part 3 — Critique skills / agents.** Named but undefined.
-- **Part 4 — PromptGrimoireTool / MELICA tuning.** Named but undefined; "MELICA" has no explanation in any accessible session.
+- **Part 4 — PromptGrimoireTool / MELICA tuning.** Named but undefined. Both are other projects of Brian's ([ADR 0008](architecture/decisions/0008-open-questions-hold-open-questions-only.md) cites a MELICA session); what to tune for them is not recorded.
 
 **Proposed approach:**
 
@@ -85,7 +85,7 @@ The `/maintaining-project-context` skill (in `denubis-extending-agents`) exists 
 
 Two sub-concerns:
 
-1. **Workflow gap:** no skill or command explicitly calls `/maintaining-project-context` at plan close (checked again 2026-12-22: no other plugin names it). The skill relies on the user (or an orchestrator) remembering to run it.
+1. **Workflow gap:** no skill or command explicitly calls `/maintaining-project-context` at plan close (checked again 2026-12-24: no other plugin names it). The plugin's own `project-claude-librarian` agent uses the skill, but nothing dispatches that agent either. The skill relies on the user (or an orchestrator) remembering to run it.
 2. **Retroactive drift:** even if the workflow is fixed, the five shipped plans' contexts may not be reflected in `AGENTS.md`.
 
 **Proposed approach:**
@@ -95,6 +95,7 @@ Discussion before retroactive work. The pointed question: is this a discovery pr
 **Related:**
 
 - `plugins/denubis-extending-agents/skills/maintaining-project-context/SKILL.md`
+- `plugins/denubis-extending-agents/agents/project-claude-librarian.md`
 - All five shipped plans in `docs/implementation-plans/` (potential retroactive audit scope)
 
 ---
@@ -133,7 +134,7 @@ the commit skill.
 
 **Description:**
 
-The `transcript-archive:transcript` skill (lives in a plugin outside this repo) was designed with a scope carve-out: resume-aware archiving — handling sessions that resume from a prior session ID rather than starting fresh — was explicitly deferred as a TODO while the simple fresh-interactive case was built. A search of the installed plugin's skills (version 1.0.3, 2026-12-22) found no mention of resuming, so the TODO still appears to stand.
+The `transcript-archive:transcript` skill (lives in a plugin outside this repo) was designed with a scope carve-out: resume-aware archiving — handling sessions that resume from a prior session ID rather than starting fresh — was explicitly deferred as a TODO while the simple fresh-interactive case was built. A search of the installed plugin's skills, commands and source (version 1.0.4, 2026-12-24) found no mention of resuming, so the TODO still appears to stand.
 
 **Proposed approach:**
 
@@ -193,6 +194,8 @@ Interaction with existing auto-memory: complementary, not redundant. Auto-memory
 
 Before authoring a skill, check whether the base model can already do the task by default. Skills that re-encode default capability are overload — they spend context and discovery budget for no behavioural gain. The captured heuristic is **"can it do it by default?"**: if yes, don't write the skill, or write only the thin part the default misses. The MS post is cited as the source of the framing but has not been read or verified in-session; confirm its actual argument before leaning on it.
 
+Checked 2026-12-24: `writing-skills` sends a proposed skill to the `epistemic-humility` rubric, which screens its scope, and neither asks what the model does without the skill. The vendored `anthropic-best-practices.md` does, under "Identify gaps".
+
 This is a candidate pre-flight gate for the skill-authoring skills (`writing-skills`, `writing-claude-directives`), sitting alongside the existing obra form-taxonomy guidance.
 
 **Proposed approach:**
@@ -220,7 +223,7 @@ Small. Likely a short addition to `writing-skills` (cross-referenced from `writi
 
 **Description:**
 
-Rerun on 2026-12-22 against
+Rerun on 2026-12-24 against
 `plugins/denubis-external-agents/scripts/codex_supervisor.py`:
 
 1. **Still fails.** A fresh splash screen with the title "Ready" and no assistant turn
@@ -233,8 +236,10 @@ Rerun on 2026-12-22 against
 3. **Changed.** `weekly_quota()` still returns no reading when the pane lacks the
    `/status` echo. The supervisor now says that no panel was found.
 
-This script is the older Codex-only supervisor. Check whether it is still used before
-repairing it; new supervision work goes through `denubis_supervision`.
+This script is the older Codex-only supervisor, and new supervision work goes through
+`denubis_supervision`. It still has two users in the plugin: `codex-peer-review.sh` takes its
+default model from it, and `install-codex-hooks.py` registers it as a hook. Neither shows that
+anyone still runs its watch loop, where the first two faults are, or `--quota`, where the third is.
 
 **Proposed approach:**
 
@@ -317,7 +322,8 @@ every horizon. Converting to percentages needs readings from ISSUE-15.
 `exec-session-naming` names the window after the task. The status line renames it to
 `Cl:<location>` when the location changes, or when its last rename is more than 24 hours
 old, unless a lock file exists. Nothing writes that lock file: the skill says "Do not create
-a cache".
+a cache". It also stands aside when `TMUX_AGENT_ATTENTION_OWNS_WINDOW_TITLE` is `1` and
+`TMUX_AGENT_ATTENTION_RUN_ID` is set.
 
 **Proposed approach:**
 
@@ -348,7 +354,8 @@ Choose one owner, then update
 **Description:**
 
 `denubis-hook-question-zone` and `denubis-hook-quiet-agents` help inside one session.
-Nothing in this repository lists the state of every open session.
+`supervision-ctl workers` lists supervised workers and their waiting approvals. Nothing in
+this repository lists the state of every open session.
 
 **Proposed approach:**
 

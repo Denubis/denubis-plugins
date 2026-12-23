@@ -51,7 +51,7 @@ Plan: [plan.md](plan.md).
 ## 2026-12-23: outcome 3 merged
 
 - Merged to local `main` as `e9a1c1b8` to `e1d7e337`. Brian: "yes"
-  (`ccchat:v1:claude:360d1dac-28fc-42b8-9d48-db649f5eaecf:uuid:308bfbe0-b7fb-4b03-86e1-cfb2b755fe1b`).
+  (raw record `/home/brian/.claude/projects/-home-brian-people-Brian-brian-ed3d-plugins/360d1dac-28fc-42b8-9d48-db649f5eaecf.jsonl:15137`).
 
 ## 2026-12-23: outcome 2 implemented and reviewed
 
@@ -76,7 +76,7 @@ Plan: [plan.md](plan.md).
 ## 2026-12-23: outcome 2 merged
 
 - Merged to local `main` as `6004d74f` to `f2ba1fc6`. Brian: "yes"
-  (`ccchat:v1:claude:360d1dac-28fc-42b8-9d48-db649f5eaecf:uuid:9c431a40-c77c-4e21-a871-8540f0e19cbe`).
+  (raw record `/home/brian/.claude/projects/-home-brian-people-Brian-brian-ed3d-plugins/360d1dac-28fc-42b8-9d48-db649f5eaecf.jsonl:15921`).
   `cc-search-chats` does not resolve this message or outcome 3's, because each was sent while
   the session was busy and is stored as a queued message. The raw record is line 15921 of
   `/home/brian/.claude/projects/-home-brian-people-Brian-brian-ed3d-plugins/360d1dac-28fc-42b8-9d48-db649f5eaecf.jsonl`.

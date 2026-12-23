@@ -22,7 +22,7 @@
 - **Tombstone:** Never save project-specific commands into global memories.
 
 ### 2026-06-25 / 2026-06-26 — Cache Hard Rule, Fish Shell & First Codex Alignment
-- **Session / Locators:** `ccchat:v1:codex:019eec8d-5099-7590-8736-1be6ef787ea9:ordinal:4226..4260` (raw: `/home/brian/.codex/sessions/2026/06/22/rollout-2026-06-22T09-39-04-019eec8d-5099-7590-8736-1be6ef787ea9.jsonl`).
+- **Session / Locators:** `ccchat:v1:codex:019eec8d-5099-7590-8736-1be6ef787ea9:ordinal:4226:sha256:900ebec705e012ef6eacc70fefaea742489a1e2091183ebfa79afa01b9ad2a68` to `ccchat:v1:codex:019eec8d-5099-7590-8736-1be6ef787ea9:ordinal:4260:sha256:1c7c6cec5032cd9000cb5fc0e3e81273a158d078ddf9c1d0603c1e013644fd6d` (raw: `/home/brian/.codex/sessions/2026/06/22/rollout-2026-06-22T09-39-04-019eec8d-5099-7590-8736-1be6ef787ea9.jsonl`).
 - **Request / Ruling:** After Codex copied `/tmp/uv-cache` and broke symlinks, Brian ordered a durable global hard rule: use configured package-manager and model-store caches *exact* — if inaccessible, stop before installs/downloads; never redirect or invent a cache location. Then asked Codex: *"and while we're editing that, go read the global CLAUDE.md and let's figure out what we want to pull in from it."* Also added the fish-shell convention (`bash` for tools, `fish` for user commands) and banned Codex's experimental memory.
 - **Outcome:** Entered `AGENTS.md` and `CLAUDE.md` hard rules + Shell section.
 
@@ -39,7 +39,7 @@
 - **Tombstone:** Prose reminders and per-prompt nagging hooks fail passively. Only mechanical action-gating hooks (`approver`, `question-zone`, `quiet-agents`) hold.
 
 ### 2026-08-17 — Tool-Use Dodging & Codex 32 KiB Silent Truncation
-- **Session / Locators:** `ccchat:v1:codex:019ffe8c-de11-7a73-94b3-107e8bbc1904:ordinal:17893`, `ordinal:17956`. Commit: `8134621e`.
+- **Session / Locators:** `ccchat:v1:codex:019ffe8c-de11-7a73-94b3-107e8bbc1904:ordinal:17893:sha256:9d35d947c2b2ff04bbad740dd12966dfaaa1e2da99c126ca57231c1346df37b0`, `ccchat:v1:codex:019ffe8c-de11-7a73-94b3-107e8bbc1904:ordinal:17956:sha256:94d9c5e7d533cda4e21e102dcb0d7b54c4d4309550505521ddf52f950f9b7c9f`. Commit: `8134621e`.
 - **Request / Ruling:** Brian reported *"seeing a lot of tool use dodging."* Audit traced it to cautious global phrasing (*"propose approach, await confirmation"*) suppressing autonomous read/inspection, plus size overflow (`CLAUDE.md` 587L / 47,671B; Codex 16,904B global + 26,302B local = 43,206B > 32 KiB limit, silently truncating project DB rules).
 - **Outcome:** Created `denubis-hook-instruction-budget` (warning on >200 lines or >32,768B combined).
 - **Tombstone:** Confirmation-first phrasing must never suppress read/research inspection, and combined global+local must stay well below 200 lines / 32 KiB.
@@ -118,7 +118,7 @@
 - **Tombstone:** `~/.codex/AGENTS.md:173-175` was **never updated** and still contradicts this ruling today.
 
 ### 2026-11-27 — `GEMINI.md` `/swarm` Hydrogen XHigh Pin
-- **Session / Locators:** `ccchat:v1:antigravity:183a2542-7c62-46e3-bdce-8efe682edf4a:ordinal:501, 513, 525`.
+- **Session / Locators:** `ccchat:v1:antigravity:183a2542-7c62-46e3-bdce-8efe682edf4a:ordinal:501:sha256:7a340120b03596f4d1817d344903f2da138ffdb49dc725f07b232cbf8bf190fd`, `ccchat:v1:antigravity:183a2542-7c62-46e3-bdce-8efe682edf4a:ordinal:513:sha256:87ef1cf4900b9deb399639a46f8f6274e540762126da6f3d6cc45fe3a3e4d911`, `ccchat:v1:antigravity:183a2542-7c62-46e3-bdce-8efe682edf4a:ordinal:525:sha256:4deaac36b93296ff4b47b73ee883ec399c71b41a7d9b4cf01dcead33e32ec06f`.
 - **Request / Ruling:** Because `~/.gemini/antigravity-cli/settings.json` has only one top-level `model`, Brian instructed (`ordinal:513`): *"go make that edit, xhigh hydrogen for workers please."*
 - **Outcome:** Added line 4 to `~/.gemini/GEMINI.md`.
 

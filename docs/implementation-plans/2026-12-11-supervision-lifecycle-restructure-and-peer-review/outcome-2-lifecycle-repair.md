@@ -318,7 +318,8 @@ the smallest change, with its consumer and its failure path.
   - the offline run above, which includes the operation tests;
   - `DENUBIS_LIVE_TESTS=1 uv run --frozen --all-packages --all-extras pytest -rxs tests/test_supervision_store_contract.py tests/test_supervision_schema.py`;
   - outcome 1's two no-patching searches, run on the branch;
-  - the worklog's red-first records from outcomes 1 and 2.
+  - the red-first records of outcomes 1 and 2, in
+    `8c34a501:docs/implementation-plans/2026-12-11-supervision-lifecycle-restructure-and-peer-review/worklog.md`.
 
   Positive signal:
   - both store parameters pass every contract case, including the ranking and scoping

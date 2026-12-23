@@ -16,7 +16,7 @@ Original human message in session `f31135e5-0253-441f-8140-bdd86e8940bc`
 Exact raw-record resolver:
 
 ```sh
-cc-search-chats context 30c9f807-cfff-436a-8b3e-0f50d06efc10 --json
+cc-search-chats context ccchat:v1:claude:f31135e5-0253-441f-8140-bdd86e8940bc:uuid:30c9f807-cfff-436a-8b3e-0f50d06efc10 --json
 ```
 
 ## Context

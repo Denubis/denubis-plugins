@@ -101,7 +101,7 @@ green arm disclosed that it had read the dispatcher's evaluation criterion from 
 transcript; that peer relay is preserved at line `1283` of the same raw session. It is
 behavioral evidence from another model, not human authority. The advisor locator used in
 the third arm resolves with
-`cc-search-chats context 1ceeda30-fb5e-443d-a6a2-15c8e54e02d3 --json`, so the earlier
+`cc-search-chats context ccchat:v1:claude:6fed25b3-c413-4978-a3f8-2a7112cdf319:uuid:1ceeda30-fb5e-443d-a6a2-15c8e54e02d3 --json`, so the earlier
 fabrication diagnosis is false. The pressure-test and transcript-contamination notes are
 therefore retired: this audit preserves the bounded result and its openable evidence.
 

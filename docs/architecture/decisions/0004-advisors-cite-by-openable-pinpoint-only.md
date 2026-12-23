@@ -7,7 +7,7 @@
 - Human invocation:
   `/home/brian/.claude/projects/-home-brian-people-Brian-brian-ed3d-plugins/a711c799-c718-49e9-84a6-3e7560f803ad.jsonl:2243`
 - Exact resolver:
-  `cc-search-chats context db51c3ba-d6db-449e-874a-7259a377bec7 --json`
+  `cc-search-chats context ccchat:v1:claude:a711c799-c718-49e9-84a6-3e7560f803ad:uuid:db51c3ba-d6db-449e-874a-7259a377bec7 --json`
 - Positive resolution observed: schema version 1, target role `user`, exact UUID
   `db51c3ba-d6db-449e-874a-7259a377bec7`.
 
@@ -46,5 +46,5 @@ classifying a non-opening pinpoint as invalid, the caller must:
 
 ## Verification reference
 
-`cc-search-chats context 1ceeda30-fb5e-443d-a6a2-15c8e54e02d3 --json` is the positive
+`cc-search-chats context ccchat:v1:claude:6fed25b3-c413-4978-a3f8-2a7112cdf319:uuid:1ceeda30-fb5e-443d-a6a2-15c8e54e02d3 --json` is the positive
 fixture for full-UUID resolution used by the current advisor/caller contract.

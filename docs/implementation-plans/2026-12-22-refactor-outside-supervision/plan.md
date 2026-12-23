@@ -7,11 +7,11 @@ scripts, the token estimator and the lint set-up. The supervision package has it
 - **Authority.** Brian, 2026-12-22, session `360d1dac-28fc-42b8-9d48-db649f5eaecf`:
   - "yes, no, we're going to be doing proper refactoring before we do any proper code, we
     have horrible lint, we have horrible code smells."
-    (`ccchat:v1:claude:360d1dac-28fc-42b8-9d48-db649f5eaecf:uuid:130b1556-acf8-43c3-aaf1-f0070e7046a1`)
+    (raw record `/home/brian/.claude/projects/-home-brian-people-Brian-brian-ed3d-plugins/360d1dac-28fc-42b8-9d48-db649f5eaecf.jsonl:380`)
   - "Code quality and documentation quality is important, it is important we remove redundant
     code, and improve stale documentation, and run the language equivalent of ruff, ty, pytest,
     complexipy, and vulture -- which are necessary but not sufficient."
-    (`ccchat:v1:claude:360d1dac-28fc-42b8-9d48-db649f5eaecf:uuid:1442db49-1598-44f3-ad6b-271227d6ad32`)
+    (raw record `/home/brian/.claude/projects/-home-brian-people-Brian-brian-ed3d-plugins/360d1dac-28fc-42b8-9d48-db649f5eaecf.jsonl:3728`)
 - **Working root.** `/home/brian/people/Brian/brian-ed3d-plugins`. Work merges to `main`.
 - **Approved.** Brian, 2026-12-22, for this plan and the refreshed supervision outcome 4: "yes"
   (`ccchat:v1:claude:360d1dac-28fc-42b8-9d48-db649f5eaecf:uuid:6b1d996f-39a7-4daa-86fd-7ef3f678ad53`).
