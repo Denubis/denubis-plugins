@@ -30,6 +30,10 @@ carried with the repo".
 sed -n '1322p' /home/brian/.claude/projects/-home-brian-people-Brian-brian-ed3d-plugins/e159b867-7a1e-4e2a-a524-058f6b7e72b6.jsonl
 ```
 
+**Source lost:** neither transcript exists on this machine any longer, and no other session file
+holds the two records (checked by path, by record id and through `cc-search-chats` on 2026-12-24).
+The quotations here are what survives, and neither resolver opens anything.
+
 ## Context
 
 On 2026-10-25 the five decision records this repository kept in its notes directory moved

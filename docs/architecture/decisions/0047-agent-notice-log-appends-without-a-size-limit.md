@@ -13,6 +13,10 @@ Original human message in
   (2026-10-24T04:40:51.974Z): "oh, that's so frustrating, yes, we need proper ability
   to move reports. Specifically, can we not emit a file anyways?"
 
+**Source lost:** this transcript no longer exists on this machine, and no other session file holds
+its records (checked by path, by record id and through `cc-search-chats` on 2026-12-24). The
+quotations here are what survives, and the resolver below no longer opens anything.
+
 Exact raw-record resolver:
 
 ```sh

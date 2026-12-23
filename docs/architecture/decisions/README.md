@@ -54,7 +54,8 @@ and consequences section. One ADR per decision.
   (applies 0013 and 0022)
 - [0036 — The Claude supervision mode is project-neutral; charsheet is its first consuming project and charsheet's backlog is not plugin work](0036-the-claude-supervision-mode-is-project-neutral-and-charsheets-backlog-is-not-its-workload.md)
 - [0037 — The Claude driver is a sibling `claude_supervisor.py` over shared plugin tooling; supervision works for any harness pair and resolves supervisees by binding](0037-claude-driver-is-a-sibling-script-over-shared-tooling-and-supervision-is-binding-based-for-any-harness-pair.md)
-  (applies 0014; amends 0011 for pane drivers; resolves design decision D1)
+  (applies 0014; amends 0011 for pane drivers; resolves design decision D1;
+  2026-12-06-bbs-any-to-any-supervision-core replaced its second driver script)
 - [0038 — Hooks run under `uv run --script` at the repository Python floor; the 3.9 hook carve-out is retired](0038-hooks-run-under-uv-run-script-at-the-repository-python-floor.md)
 - [0039 — Supervision is per instance, on Brian's command, over named panes in the supervisor's own window; nothing persists a binding and no monitor re-arms](0039-supervision-is-per-instance-on-brians-command-over-named-panes-in-the-supervisors-window-and-nothing-re-arms.md)
   (withdraws design decision D3; applies 0009, 0014 and 0018)

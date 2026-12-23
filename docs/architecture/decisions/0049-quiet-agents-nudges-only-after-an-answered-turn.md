@@ -12,6 +12,10 @@ Original human message in
 - Line 562, human, record `e0043f1f-2cbd-48ad-a064-d1d490b7b61b`
   (2026-10-24T04:36:50.376Z): "fire only when the turn ended with an answer, yes"
 
+**Source lost:** this transcript no longer exists on this machine, and no other session file holds
+its records (checked by path, by record id and through `cc-search-chats` on 2026-12-24). The
+quotations here are what survives, and the resolver below no longer opens anything.
+
 Exact raw-record resolver:
 
 ```sh

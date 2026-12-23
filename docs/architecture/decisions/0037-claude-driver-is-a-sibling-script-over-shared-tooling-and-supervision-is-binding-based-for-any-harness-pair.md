@@ -5,6 +5,12 @@ Codex-supervises-Claude design; applies ADR 0014's binding-based resolution to b
 drivers. Amends ADR 0011 in one respect: the tmux pane drivers may now serve same-family
 pairs (Claude supervising Claude, Codex supervising Codex). ADR 0011's property 7, that
 no same-family supervisor holds an approval mandate, is not touched by this ruling.
+Repointed on 2026-12-06 by
+[ADR 2026-12-06](2026-12-06-bbs-any-to-any-supervision-core.md), whose "Single v1 supervision core
+(`denubis_supervision`)", an "any-to-any tmux hub", replaces clause 1's second driver script.
+`claude_supervisor.py` was never written. What clauses 2 and 3 ask of both drivers falls to that
+core, which keeps clause 3's binding as "synchronous, same-window, explicitly bound supervision
+edges". Clause 4 is unchanged.
 
 ## Authority evidence
 

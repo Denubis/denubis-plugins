@@ -57,6 +57,10 @@ string, the framing on a turn an agent notification started:
   sentences, 14 seconds before line 1322 and with the same parent. It got no reply; the
   session continued from line 1322.
 
+**Source lost:** this transcript no longer exists on this machine, and no other session file holds
+its records (checked by path, by record id and through `cc-search-chats` on 2026-12-24). The
+quotations here are what survives, and the resolver below no longer opens anything.
+
 Exact raw-record resolver:
 
 ```sh

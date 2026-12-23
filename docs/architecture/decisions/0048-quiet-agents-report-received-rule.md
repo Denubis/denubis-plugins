@@ -22,6 +22,10 @@ record, which states the rule and rules nothing itself.
 - Line 397, human, record `a28de245-80bc-486a-ab64-1ed0afd37bd0`
   (2026-10-24T03:59:43.369Z), answering line 394: "yes"
 
+**Source lost:** this transcript no longer exists on this machine, and no other session file holds
+its records (checked by path, by record id and through `cc-search-chats` on 2026-12-24). The
+quotations here are what survives, and the resolver below no longer opens anything.
+
 Exact raw-record resolver:
 
 ```sh

@@ -39,6 +39,11 @@ name.
   (2026-10-24T22:59:30.069Z): the installed plugin running under the name
   `denubis-hook-quiet-agents`.
 
+**Source lost:** this transcript no longer exists on this machine, and no other session file holds
+its records (checked by path, by record id and through `cc-search-chats` on 2026-12-24). The
+quotations here are what survives, and the resolver below no longer opens anything. The decision
+rests on the repository evidence above, which still resolves.
+
 Exact raw-record resolver:
 
 ```sh
