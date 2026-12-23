@@ -1,13 +1,11 @@
-"""A PostgreSQL schema for one live test, dropped however the test process ends."""
+"""A PostgreSQL schema for one live test."""
 
 from __future__ import annotations
 
 import contextlib
 import importlib
-import subprocess
-import sys
 import uuid
-from typing import TYPE_CHECKING, LiteralString
+from typing import TYPE_CHECKING
 
 from denubis_supervision.schema import ROLE_OWNER
 
@@ -15,39 +13,32 @@ if TYPE_CHECKING:
     from collections.abc import Iterator
 
 OWNER_DSN = f"dbname=agent_record options='-c role={ROLE_OWNER}'"
+PREFIX = "sup_scratch_"
 
 
 @contextlib.contextmanager
-def scratch_schema(prefix: str, dsn: str = OWNER_DSN) -> Iterator[str]:
-    """Create an empty schema that a separate process removes.
+def scratch_schema(dsn: str = OWNER_DSN) -> Iterator[str]:
+    """Create an empty schema, after dropping those that killed tests left.
 
-    A killed test runs none of its own cleanup. The remover waits for its input to
-    close, which the kernel does for a dead process too.
+    A test locks its schema's name before creating it. PostgreSQL frees the lock when
+    the test's connection closes, so a name that can be locked belongs to no test.
     """
-    name = f"{prefix}_{uuid.uuid4().hex[:12]}"
-    remover = subprocess.Popen(
-        [sys.executable, __file__, dsn, name],
-        stdin=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        start_new_session=True,
-        text=True,
-    )
-    try:
-        _execute(dsn, "CREATE SCHEMA {}", name)
-        yield name
-    finally:
-        _, errors = remover.communicate(timeout=60)
-        assert remover.returncode == 0, errors
-
-
-def _execute(dsn: str, statement: LiteralString, name: str) -> None:
     psycopg = importlib.import_module("psycopg")
     sql = importlib.import_module("psycopg.sql")
-    with psycopg.connect(dsn) as connection:
-        connection.execute("SET LOCAL lock_timeout = '30s'")
-        connection.execute(sql.SQL(statement).format(sql.Identifier(name)))
-
-
-if __name__ == "__main__":
-    sys.stdin.read()
-    _execute(sys.argv[1], "DROP SCHEMA IF EXISTS {} CASCADE", sys.argv[2])
+    drop = sql.SQL("DROP SCHEMA IF EXISTS {} CASCADE")
+    name = f"{PREFIX}{uuid.uuid4().hex[:12]}"
+    with psycopg.connect(dsn, autocommit=True) as connection:
+        connection.execute("SET lock_timeout = '30s'")
+        found = connection.execute(
+            "SELECT nspname, pg_try_advisory_lock(hashtext(nspname)) FROM pg_namespace "
+            "WHERE starts_with(nspname, %s) AND pg_has_role(nspowner, 'USAGE')",
+            (PREFIX,),
+        ).fetchall()
+        for left_behind in (schema for schema, unused in found if unused):
+            connection.execute(drop.format(sql.Identifier(left_behind)))
+        connection.execute("SELECT pg_advisory_lock(hashtext(%s))", (name,))
+        connection.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(name)))
+        try:
+            yield name
+        finally:
+            connection.execute(drop.format(sql.Identifier(name)))

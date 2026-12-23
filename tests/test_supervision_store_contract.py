@@ -48,7 +48,7 @@ def store(request: pytest.FixtureRequest) -> Iterator[SupervisionStore]:
     if os.environ.get("DENUBIS_LIVE_TESTS") != "1":
         pytest.skip("Set DENUBIS_LIVE_TESTS=1 to run the PostgreSQL store contract")
 
-    with scratch_schema("sup_contract") as name:
+    with scratch_schema() as name:
         schema.apply_migrations(OWNER_DSN, schema=name)
         yield PostgresStore(OWNER_DSN, schema_name=name)
 

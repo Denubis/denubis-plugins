@@ -681,7 +681,7 @@ def _private_hub() -> Iterator[LiveHub]:
             cleanup.enter_context(tempfile.TemporaryDirectory(prefix="sup-live-"))
         )
         live = LiveHub(scratch, runtime, short_runtime, sockets, pg)
-        live.schema = cleanup.enter_context(scratch_schema("sup_live_matrix"))
+        live.schema = cleanup.enter_context(scratch_schema())
         live.screens = screens
         live.install_tools()
         assert apply_migrations(

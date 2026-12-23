@@ -502,7 +502,7 @@ def postgres_schema():
     if connected is None:
         pytest.fail("DENUBIS_LIVE_TESTS=1 set, but psycopg or Postgres is unreachable")
     psycopg, conn, dsn = connected
-    with scratch_schema("sup_test") as test_schema, conn:
+    with scratch_schema() as test_schema, conn:
         with conn.cursor() as cur:
             cur.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", (schema.ROLE_APP,))
             has_app_role = cur.fetchone() is not None
@@ -526,7 +526,7 @@ def migration_schema():
         pytest.skip("Set DENUBIS_LIVE_TESTS=1 to run migration tests")
     psycopg = importlib.import_module("psycopg")
     with (
-        scratch_schema("sup_migration") as name,
+        scratch_schema() as name,
         psycopg.connect(OWNER_DSN) as conn,
     ):
         yield conn, name, psycopg
@@ -874,7 +874,7 @@ def test_fresh_caller_owned_schema():
         pytest.skip("Set DENUBIS_LIVE_TESTS=1 for scratch schema tests")
     psycopg = importlib.import_module("psycopg")
     dsn = "dbname=agent_record"
-    with scratch_schema("sup_fresh", dsn) as name, psycopg.connect(dsn) as conn:
+    with scratch_schema(dsn) as name, psycopg.connect(dsn) as conn:
         assert conn.execute(
             "SELECT has_schema_privilege(%s, %s, 'CREATE')", (schema.ROLE_OWNER, name)
         ).fetchone() == (False,)
