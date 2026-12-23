@@ -262,12 +262,8 @@ def _make_tail(
 ) -> TailSummary:
     """Construct a :class:`TailSummary` for a late-phase dispatch-walk result.
 
-    Consolidates the five structurally-identical ``TailSummary`` construction
-    sites in :func:`parse_tail` and :func:`_classify_dispatch` that share the
-    shape ``TailSummary(kind=K, last_ts=last_ts, total_entries=total_entries,
-    state_summary=_summarise(K, last_ts_str, detail))``. The ``kind`` is
-    passed explicitly at each call site (TailKind discrimination is *not*
-    abstracted here — only the construction boilerplate is).
+    The one construction for every tail that has a last real entry: ``last_ts``
+    and ``last_ts_str`` are that entry's timestamp.
 
     Not used by the early-return branches (MISSING_FILE, EMPTY, bookkeeping-
     only UNKNOWN) which carry ``last_ts=None`` and ``total_entries=0`` and
@@ -281,68 +277,52 @@ def _make_tail(
     )
 
 
+def _is_answered(
+    entries: list[dict[str, Any]], idx: int, tool_use: dict[str, Any]
+) -> bool:
+    """Whether a later entry answers the ``tool_use`` dispatched at ``idx``.
+
+    AskUserQuestion is also answered by ``toolUseResult.answers``.
+    """
+    tool_id = tool_use.get("id")
+    if isinstance(tool_id, str) and _has_matching_tool_result(entries, idx, tool_id):
+        return True
+    return tool_use.get("name") == "AskUserQuestion" and _has_ask_question_answer(
+        entries, idx
+    )
+
+
+def _unanswered_kind(tool_name: Any) -> tuple[TailKind, str]:
+    """The tail kind, and the detail to print, for an unanswered dispatch."""
+    if tool_name == "AskUserQuestion":
+        return TailKind.ASK_QUESTION_NO_REPLY, ""
+    if tool_name == "Task":
+        return TailKind.AGENT_DISPATCH_NO_RESULT, ""
+    return (
+        TailKind.TOOL_USE_NO_RESULT,
+        f"{tool_name} dispatched" if tool_name else "tool dispatched",
+    )
+
+
 def _classify_dispatch(
     filtered: list[dict[str, Any]],
     last_ts: int | None,
     last_ts_str: str | None,
     total_entries: int,
 ) -> TailSummary | None:
-    """Walk ``filtered`` backward to find the most recent unmatched tool dispatch.
+    """Walk ``filtered`` backward to find the most recent unanswered tool dispatch.
 
-    Returns the appropriate :class:`TailSummary` for the unmatched dispatch
-    (one of ASK_QUESTION_NO_REPLY, AGENT_DISPATCH_NO_RESULT, or
-    TOOL_USE_NO_RESULT), or ``None`` if every assistant ``tool_use`` in the
-    window is satisfied by a downstream ``tool_result`` (or
-    ``toolUseResult.answers`` for AskUserQuestion). The caller decides what
-    "no dangling dispatch" means in context — :func:`parse_tail` treats it
-    as ``TailKind.UNKNOWN``.
-
-    Extracted from :func:`parse_tail` to reduce its cognitive complexity; see
-    Phase 2 refactoring assessment (2026-05-16).
+    Returns the :class:`TailSummary` for that dispatch, or ``None`` if every
+    assistant ``tool_use`` in the window has its answer. The caller decides what
+    "no dangling dispatch" means in context — :func:`parse_tail` treats it as
+    ``TailKind.UNKNOWN``.
     """
     for i in range(len(filtered) - 1, -1, -1):
-        entry = filtered[i]
-        tu = _last_assistant_tool_use(entry)
-        if tu is None:
+        tool_use = _last_assistant_tool_use(filtered[i])
+        if tool_use is None or _is_answered(filtered, i, tool_use):
             continue
-        tool_name = tu.get("name")
-        tool_id = tu.get("id")
-
-        if tool_name == "AskUserQuestion":
-            if isinstance(tool_id, str) and _has_matching_tool_result(
-                filtered, i, tool_id
-            ):
-                # tool_result satisfied — keep scanning earlier dispatches.
-                continue
-            if _has_ask_question_answer(filtered, i):
-                continue
-            return _make_tail(
-                TailKind.ASK_QUESTION_NO_REPLY,
-                last_ts,
-                last_ts_str,
-                total_entries,
-            )
-
-        if isinstance(tool_id, str) and _has_matching_tool_result(filtered, i, tool_id):
-            # This dispatch was resolved — look further back for an earlier
-            # unmatched dispatch.
-            continue
-
-        if tool_name == "Task":
-            return _make_tail(
-                TailKind.AGENT_DISPATCH_NO_RESULT,
-                last_ts,
-                last_ts_str,
-                total_entries,
-            )
-        return _make_tail(
-            TailKind.TOOL_USE_NO_RESULT,
-            last_ts,
-            last_ts_str,
-            total_entries,
-            f"{tool_name} dispatched" if tool_name else "tool dispatched",
-        )
-
+        kind, detail = _unanswered_kind(tool_use.get("name"))
+        return _make_tail(kind, last_ts, last_ts_str, total_entries, detail)
     return None
 
 
@@ -392,65 +372,65 @@ def first_record_field(
     return None
 
 
-def parse_tail(path: Path, n: int = 20) -> TailSummary:
-    """Read up to the last ``n`` lines of ``path`` and classify the tail.
+@dataclass(frozen=True)
+class _TailWindow:
+    """The last lines of a JSONL, decoded.
 
-    Memory-bounded via ``collections.deque(maxlen=n)``: even on a 1 GB
-    JSONL only the last ``n`` lines are retained in memory.
-
-    Never raises on malformed JSON or missing files. The :class:`TailSummary`
-    return value's ``kind`` distinguishes the failure modes.
+    ``entries`` holds the lines that are JSON objects. ``malformed`` is true when
+    a line was not JSON; a blank line is noise, not malformed.
     """
-    # --- Missing-file branch ---------------------------------------------
-    if not path.exists():
-        return TailSummary(
-            kind=TailKind.MISSING_FILE,
-            last_ts=None,
-            total_entries=0,
-            state_summary=_summarise(TailKind.MISSING_FILE, None),
-        )
 
-    # --- Read the last n lines into a bounded deque ----------------------
+    line_count: int
+    entries: list[dict[str, Any]]
+    malformed: bool
+
+
+def _read_window(path: Path, n: int) -> _TailWindow | None:
+    """Read the last ``n`` lines of ``path``; ``None`` when missing or unreadable.
+
+    Memory-bounded via ``collections.deque(maxlen=n)``: even on a 1 GB JSONL only
+    the last ``n`` lines are retained in memory.
+    """
     try:
         with path.open("r", encoding="utf-8", errors="replace") as f:
             tail: deque[str] = deque(f, maxlen=n)
     except OSError:
-        # Treat unreadable files the same as missing for classifier purposes;
-        # an audit-level error path could differentiate, but for Phase 2 the
-        # rule table only needs the binary present/absent signal.
-        return TailSummary(
-            kind=TailKind.MISSING_FILE,
-            last_ts=None,
-            total_entries=0,
-            state_summary=_summarise(TailKind.MISSING_FILE, None),
-        )
-
-    if not tail:
-        return TailSummary(
-            kind=TailKind.EMPTY,
-            last_ts=None,
-            total_entries=0,
-            state_summary=_summarise(TailKind.EMPTY, None),
-        )
-
-    # --- JSON-parse each line; a single decode failure flips kind --------
-    parsed: list[dict[str, Any]] = []
-    saw_malformed = False
+        return None
+    entries: list[dict[str, Any]] = []
+    malformed = False
     for line in tail:
         stripped = line.strip()
         if not stripped:
-            # Skip blank lines silently — they aren't malformed JSON, just
-            # noise (e.g., trailing newline at EOF).
             continue
         try:
             obj = json.loads(stripped)
         except json.JSONDecodeError:
-            saw_malformed = True
+            malformed = True
             continue
         if isinstance(obj, dict):
-            parsed.append(obj)
+            entries.append(obj)
+    return _TailWindow(len(tail), entries, malformed)
 
-    if saw_malformed:
+
+def parse_tail(path: Path, n: int = 20) -> TailSummary:
+    """Read up to the last ``n`` lines of ``path`` and classify the tail.
+
+    Never raises on malformed JSON or missing files. The :class:`TailSummary`
+    return value's ``kind`` distinguishes the failure modes; an unreadable file
+    counts as missing, because the rule table only needs present or absent.
+    """
+    window = _read_window(path, n)
+    if window is None or window.line_count == 0:
+        kind = TailKind.MISSING_FILE if window is None else TailKind.EMPTY
+        return TailSummary(
+            kind=kind,
+            last_ts=None,
+            total_entries=0,
+            state_summary=_summarise(kind, None),
+        )
+    parsed = window.entries
+
+    if window.malformed:
         # Best-effort last_ts from whatever parsed cleanly.
         last_ts, last_ts_str = _extract_best_ts(parsed)
         return TailSummary(
@@ -565,36 +545,19 @@ def _is_bookkeeping_text(text: str) -> bool:
 def last_substantive_text(path: Path, n: int = 20) -> str | None:
     """Return the most recent substantive assistant/user text in the last ``n`` lines.
 
-    Reads the last ``n`` lines via a bounded ``deque`` (same memory-bounded
-    approach as :func:`parse_tail`), keeps only ``_REAL_TYPES`` entries, then
-    walks them newest-first and returns the first whose extracted text is
-    non-empty and not content-level bookkeeping. The result is stripped and
-    truncated to :data:`_LAST_SUBSTANTIVE_CAP` characters.
+    Walks the ``_REAL_TYPES`` entries of the window newest-first and returns the
+    first whose extracted text is non-empty and not content-level bookkeeping. The
+    result is stripped and truncated to :data:`_LAST_SUBSTANTIVE_CAP` characters.
 
     Returns ``None`` when the file is missing/unreadable or every real turn in
     the window is empty or bookkeeping. Never raises.
     """
-    if not path.exists():
+    window = _read_window(path, n)
+    if window is None:
         return None
-    try:
-        with path.open("r", encoding="utf-8", errors="replace") as f:
-            tail: deque[str] = deque(f, maxlen=n)
-    except OSError:
-        return None
-
-    real: list[dict[str, Any]] = []
-    for line in tail:
-        stripped = line.strip()
-        if not stripped:
+    for entry in reversed(window.entries):
+        if entry.get("type") not in _REAL_TYPES:
             continue
-        try:
-            obj = json.loads(stripped)
-        except json.JSONDecodeError:
-            continue
-        if isinstance(obj, dict) and obj.get("type") in _REAL_TYPES:
-            real.append(obj)
-
-    for entry in reversed(real):
         text = _entry_text(entry)
         if _is_bookkeeping_text(text):
             continue

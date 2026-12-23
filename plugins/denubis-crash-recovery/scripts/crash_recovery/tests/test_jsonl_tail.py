@@ -18,6 +18,8 @@ import json
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
+import pytest
+
 if TYPE_CHECKING:
     from pathlib import Path
 
@@ -451,3 +453,100 @@ def test_first_record_field_cwd_on_line1_standard_format(tmp_path: Path) -> None
     p.write_text(json.dumps(entry) + "\n")
     result = first_record_field(p, "cwd")
     assert result == expected_cwd
+
+
+# ---------------------------------------------------------------------------
+# Which dispatch the tail reports, and what each reader makes of a bad line
+# ---------------------------------------------------------------------------
+
+
+def _dispatch(name: str | None, tool_id: str | None) -> dict:
+    tool = {"type": "tool_use", "name": name, "id": tool_id}
+    return {
+        "type": "assistant",
+        "timestamp": FIXED_TS,
+        "message": {"stop_reason": "tool_use", "content": [tool]},
+    }
+
+
+def _tool_result(tool_id: str) -> dict:
+    result = {"type": "tool_result", "tool_use_id": tool_id, "content": "ok"}
+    return {
+        "type": "user",
+        "timestamp": FIXED_TS,
+        "message": {"content": [result]},
+    }
+
+
+@pytest.mark.parametrize(
+    ("entries", "kind", "detail"),
+    [
+        (
+            [_dispatch("Bash", "a"), _dispatch("Read", "b"), _tool_result("b")],
+            TailKind.TOOL_USE_NO_RESULT,
+            "tool_use no result: Bash dispatched",
+        ),
+        (
+            [_dispatch("Bash", "a"), _dispatch("Task", "b")],
+            TailKind.AGENT_DISPATCH_NO_RESULT,
+            "agent dispatch no result",
+        ),
+        (
+            [_dispatch(None, "a")],
+            TailKind.TOOL_USE_NO_RESULT,
+            "tool_use no result: tool dispatched",
+        ),
+        (
+            [_dispatch("Bash", None), _tool_result("b")],
+            TailKind.TOOL_USE_NO_RESULT,
+            "tool_use no result: Bash dispatched",
+        ),
+        (
+            [_dispatch("AskUserQuestion", "a"), _tool_result("a")],
+            TailKind.UNKNOWN,
+            "unknown tail shape",
+        ),
+        (
+            [
+                _dispatch("Bash", "a"),
+                {**_tool_result("b"), "toolUseResult": {"answers": {"Q": "A"}}},
+            ],
+            TailKind.TOOL_USE_NO_RESULT,
+            "tool_use no result: Bash dispatched",
+        ),
+    ],
+)
+def test_parse_tail_reports_the_latest_unanswered_dispatch(
+    tmp_path: Path, entries: list[dict], kind: TailKind, detail: str
+) -> None:
+    path = tmp_path / "dispatch.jsonl"
+    path.write_text("".join(json.dumps(entry) + "\n" for entry in entries))
+    summary = parse_tail(path)
+    assert summary.kind is kind
+    assert summary.state_summary == f"{detail} at {FIXED_TS}"
+    assert summary.total_entries == len(entries)
+
+
+def test_a_file_of_blank_lines_is_unknown_and_not_empty(tmp_path: Path) -> None:
+    path = tmp_path / "blank.jsonl"
+    path.write_text("\n\n")
+    summary = parse_tail(path)
+    assert summary.kind is TailKind.UNKNOWN
+    assert summary.total_entries == 0
+    assert last_substantive_text(path) is None
+
+
+def test_an_unreadable_path_reads_as_missing(tmp_path: Path) -> None:
+    assert parse_tail(tmp_path).kind is TailKind.MISSING_FILE
+    assert last_substantive_text(tmp_path) is None
+
+
+def test_last_substantive_reads_past_a_line_that_is_not_json(tmp_path: Path) -> None:
+    path = tmp_path / "torn.jsonl"
+    make_concluded(path)
+    text = last_substantive_text(path)
+    assert text
+    with path.open("a") as log:
+        log.write('["a list"]\n{"type": "assist')
+    assert last_substantive_text(path) == text
+    assert parse_tail(path).kind is TailKind.MALFORMED_TAIL

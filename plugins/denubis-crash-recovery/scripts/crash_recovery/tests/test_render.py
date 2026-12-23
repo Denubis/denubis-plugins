@@ -262,7 +262,7 @@ def test_render_overwrites_user_edits(tmp_path: Path) -> None:
     sentinel = "USER HAND-EDITED THIS FILE — DO NOT REMOVE"
     output.write_text(sentinel, encoding="utf-8")
     before = hashlib.sha256(output.read_bytes()).digest()
-    _render_to_file(db_path, output)
+    _render_to_file(db_path, output, setting="--output")
     actual = output.read_text(encoding="utf-8")
     after = hashlib.sha256(output.read_bytes()).digest()
     headings, _short_uuids = _markdown_facts(actual)
@@ -304,7 +304,7 @@ def test_regenerate_preserves_concluded_rows(tmp_path: Path) -> None:
     ]
     db_path = make_db_with_sessions(tmp_path, sessions)
     output = tmp_path / "llm-resume.md"
-    _render_to_file(db_path, output)
+    _render_to_file(db_path, output, setting="--output")
     actual = output.read_text(encoding="utf-8")
     headings, short_uuids = _markdown_facts(actual)
 

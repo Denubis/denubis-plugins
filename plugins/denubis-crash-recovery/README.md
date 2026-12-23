@@ -122,10 +122,12 @@ wrapper was killed.
   cannot guarantee atomic `rename(2)`. Use a local filesystem such as ext4, btrfs,
   xfs, zfs, or tmpfs:
   - `scan`, `triage`, and `regenerate` check the liveness folder, which
-    `CRASH_RECOVERY_RUN_DIR` sets.
+    `--run-dir` or `CRASH_RECOVERY_RUN_DIR` sets.
   - `render` and `regenerate` check the folder of the resume file, which
-    `CRASH_RECOVERY_RESUME_PATH` sets. The message still names
-    `CRASH_RECOVERY_RUN_DIR`.
+    `--output` or `CRASH_RECOVERY_RESUME_PATH` sets.
+
+  The message names the setting to change: the option if you gave one, otherwise
+  the variable.
 
   Overlayfs and any type that cannot be detected are allowed.
 - **`scan` runs but reports zero sessions.** Check `CRASH_RECOVERY_RUN_DIR`

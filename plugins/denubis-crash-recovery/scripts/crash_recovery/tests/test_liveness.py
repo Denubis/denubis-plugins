@@ -328,7 +328,7 @@ def test_list_liveness_files_skips_malformed_with_warning(tmp_path: Path) -> Non
 
 def test_assert_local_filesystem_accepts_tmp_path(tmp_path: Path) -> None:
     """Happy path — tmp_path is on tmpfs/ext4/btrfs/xfs/zfs; no exception."""
-    assert_local_filesystem(tmp_path)  # must not raise
+    assert_local_filesystem(tmp_path, setting="X")  # must not raise
 
 
 _REFUSED_FSTYPE_SAMPLES = [
@@ -356,10 +356,12 @@ def test_assert_local_filesystem_refuses_simulated_nfs(
 
     monkeypatch.setattr(liveness_mod, "_detect_fstype", _fake_detect)
     with pytest.raises(RuntimeError) as excinfo:
-        assert_local_filesystem(tmp_path)
+        assert_local_filesystem(tmp_path, setting="CRASH_RECOVERY_RESUME_PATH")
     msg = str(excinfo.value)
-    assert "CRASH_RECOVERY_RUN_DIR" in msg
-    assert fstype in msg
+    assert f"filesystem type {fstype!r}" in msg
+    assert "(network or FUSE filesystem)" in msg
+    assert "Set CRASH_RECOVERY_RESUME_PATH to a path" in msg
+    assert "CRASH_RECOVERY_RUN_DIR" not in msg
 
 
 def test_assert_local_filesystem_silent_when_fstype_undetectable(
@@ -373,4 +375,15 @@ def test_assert_local_filesystem_silent_when_fstype_undetectable(
         return None
 
     monkeypatch.setattr(liveness_mod, "_detect_fstype", _fake_detect)
-    assert_local_filesystem(tmp_path)  # must not raise
+    assert_local_filesystem(tmp_path, setting="X")  # must not raise
+
+
+def test_assert_local_filesystem_accepts_overlayfs(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A container's root is overlayfs, whose rename(2) within a folder is atomic."""
+    import crash_recovery.liveness as liveness_mod
+
+    monkeypatch.setattr(liveness_mod, "_detect_fstype", lambda path: "overlay")
+    assert_local_filesystem(tmp_path, setting="X")  # must not raise

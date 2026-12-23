@@ -254,6 +254,7 @@ def make_only_bookkeeping_no_signal(path: Path) -> None:
 def make_liveness_file(
     run_dir: Path,
     pid: int,
+    *,
     cwd: str = "/tmp/test",
     started: int = 1715151234,
     argv: str | None = None,

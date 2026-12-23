@@ -217,9 +217,44 @@ def _jsonl_first_entry_ts_in_tight_window(jsonl: Path, started: int) -> bool:
     )
 
 
+def _direct_match(liveness: Liveness, project_dir: Path) -> str | None:
+    """The session UUID the marker itself names, when its JSONL is in ``project_dir``.
+
+    ``session_id`` comes first: the wrapper stamped the effective UUID into the
+    marker. The legacy ``--resume <uuid>`` in ``argv`` is next. A UUID with a bad
+    shape, or whose JSONL is gone, is passed over rather than reported as a match.
+    """
+    named = []
+    if liveness.session_id is not None and _UUID_RE.match(liveness.session_id):
+        named.append(liveness.session_id.lower())
+    resume_uuid = _extract_resume_uuid(liveness.argv)
+    if resume_uuid is not None:
+        named.append(resume_uuid)
+    for uuid in named:
+        if (project_dir / f"{uuid}.jsonl").exists():
+            return uuid
+    return None
+
+
+def _tight_window_candidates(project_dir: Path, started: int) -> dict[str, str | None]:
+    """Each session UUID in the tight window, with its own first-entry ``cwd``.
+
+    Corroboration filters by a candidate's *own* cwd and not ``liveness.cwd``; see
+    :func:`correlate`.
+    """
+    candidates: dict[str, str | None] = {}
+    for jsonl in sorted(project_dir.glob("*.jsonl")):
+        try:
+            mtime = jsonl.stat().st_mtime
+        except OSError:
+            continue
+        if mtime >= started and _jsonl_first_entry_ts_in_tight_window(jsonl, started):
+            candidates[jsonl.stem] = first_record_field(jsonl, "cwd")
+    return candidates
+
+
 def _apply_corroboration(
-    candidates: list[str],
-    candidate_cwd: dict[str, str | None],
+    candidates: dict[str, str | None],
     corroborated_cwds: frozenset[str] | None,
 ) -> CorrelationResult:
     """Resolve a >1-candidate set via resurrect corroboration.
@@ -236,10 +271,7 @@ def _apply_corroboration(
     """
     if corroborated_cwds is not None:
         survivors = [
-            stem
-            for stem in candidates
-            if candidate_cwd[stem] is not None
-            and candidate_cwd[stem] in corroborated_cwds
+            uuid for uuid, cwd in candidates.items() if cwd in corroborated_cwds
         ]
         if len(survivors) == 1:
             return CorrelationResult(
@@ -307,61 +339,21 @@ def correlate(
     ``test_correlate_argv_uuid_but_no_project_dir_is_no_match``.
     """
     project_dir = _project_dir_for_cwd(projects_root, liveness.cwd)
-
-    # 0. Exact session_id match (Phase 2). Highest confidence: the wrapper
-    #    stamped the effective session UUID directly into the marker.
-    if liveness.session_id is not None and project_dir is not None:
-        sid = liveness.session_id.lower()
-        if _UUID_RE.match(sid) and (project_dir / f"{sid}.jsonl").exists():
-            return CorrelationResult(
-                kind=CorrelationKind.DIRECT_MATCH,
-                uuid=sid,
-            )
-        # session_id present but unusable (bad shape or JSONL gone) — fall
-        # through to the --resume / mtime paths rather than fabricate a match.
-
-    # 1. Optional legacy argv direct match.
-    resume_uuid = _extract_resume_uuid(liveness.argv)
-    if resume_uuid is not None and project_dir is not None:
-        jsonl_path = project_dir / f"{resume_uuid}.jsonl"
-        if jsonl_path.exists():
-            return CorrelationResult(
-                kind=CorrelationKind.DIRECT_MATCH,
-                uuid=resume_uuid,
-            )
-        # argv claimed a UUID but the JSONL is gone — fall through to mtime
-        # so we still report something useful.
-
     if project_dir is None:
-        # See docstring: conservative drop of the wrapper hint when we
-        # cannot locate the project directory on disk (coherence review M4).
+        # Conservative drop of the wrapper hint; see the docstring.
         return CorrelationResult(kind=CorrelationKind.NO_MATCH)
 
-    # 2. tight-window scan over JSONLs in project_dir. Track each candidate's
-    #    own first-entry cwd alongside its UUID so corroboration can filter by
-    #    the candidate's *own* cwd (not liveness.cwd — see docstring).
-    candidates: list[str] = []
-    candidate_cwd: dict[str, str | None] = {}
-    for jsonl in sorted(project_dir.glob("*.jsonl")):
-        try:
-            stat = jsonl.stat()
-        except OSError:
-            continue
-        if stat.st_mtime < liveness.started:
-            continue
-        if not _jsonl_first_entry_ts_in_tight_window(jsonl, liveness.started):
-            continue
-        stem = jsonl.stem
-        candidates.append(stem)
-        candidate_cwd[stem] = first_record_field(jsonl, "cwd")
+    named = _direct_match(liveness, project_dir)
+    if named is not None:
+        return CorrelationResult(kind=CorrelationKind.DIRECT_MATCH, uuid=named)
 
+    candidates = _tight_window_candidates(project_dir, liveness.started)
     if not candidates:
         return CorrelationResult(kind=CorrelationKind.NO_MATCH)
     if len(candidates) == 1:
         return CorrelationResult(
-            kind=CorrelationKind.MTIME_MATCH,
-            uuid=candidates[0],
+            kind=CorrelationKind.MTIME_MATCH, uuid=next(iter(candidates))
         )
 
     # >1 candidate. Try resurrect corroboration to pick a single winner.
-    return _apply_corroboration(candidates, candidate_cwd, corroborated_cwds)
+    return _apply_corroboration(candidates, corroborated_cwds)

@@ -19,7 +19,7 @@ The module is split between four responsibilities:
   contract is load-bearing on Phase 2's ``classify()`` boundary check.
 * :func:`list_liveness_files` — directory enumeration with malformed-file
   tolerance (skip + warn). (AC5.4)
-* :func:`assert_local_filesystem` — refuse network or union filesystems
+* :func:`assert_local_filesystem` — refuse network or FUSE filesystems
   where ``rename(2)`` atomicity isn't guaranteed. Phase 4's scan calls this
   at entry so the diagnostic surfaces early rather than mid-walk.
 """
@@ -248,7 +248,7 @@ def list_liveness_files(run_dir: Path) -> Iterator[Liveness]:
 #
 # Curated 2026-05-16 against the Linux fstype namespace observed in
 # /proc/filesystems and the findmnt(8) man page. The set is exhaustive for
-# the common-distro shipping defaults at that date; new networked or union
+# the common-distro shipping defaults at that date; new network or FUSE
 # filesystems should be added here as they appear. Coherence review L4.
 _REFUSED_FSTYPES_EXACT: frozenset[str] = frozenset(
     {
@@ -328,12 +328,12 @@ def _detect_fstype(path: Path) -> str | None:
     return _match_fstype_from_mounts(str(path.resolve()), mounts)
 
 
-def assert_local_filesystem(path: Path) -> None:
-    """Raise ``RuntimeError`` if ``path`` is on a network or union filesystem.
+def assert_local_filesystem(path: Path, *, setting: str) -> None:
+    """Raise ``RuntimeError`` if ``path`` is on a network or FUSE filesystem.
 
-    The message names ``CRASH_RECOVERY_RUN_DIR`` (Phase 4's env-var override)
-    so the user has an immediate escape hatch. Undetectable fstype → allow;
-    spurious refusals are a worse UX than a rare false-allow on an exotic
+    ``setting`` is the option or environment variable that sets the folder. The message
+    names it so the user has an immediate escape hatch. Undetectable fstype →
+    allow; spurious refusals are a worse UX than a rare false-allow on an exotic
     setup.
     """
     fstype = _detect_fstype(path)
@@ -345,8 +345,8 @@ def assert_local_filesystem(path: Path) -> None:
         raise RuntimeError(
             f"crash-recovery refuses to operate on {path}: filesystem type "
             f"{fstype!r} does not provide reliable atomic-rename semantics "
-            f"(network or union filesystem). Liveness files require POSIX "
+            f"(network or FUSE filesystem). Liveness files require POSIX "
             f"rename(2) atomicity on a local filesystem. Set "
-            f"CRASH_RECOVERY_RUN_DIR to a path on a local filesystem "
+            f"{setting} to a path on a local filesystem "
             f"(ext4, btrfs, xfs, zfs, tmpfs)."
         )

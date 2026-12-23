@@ -875,7 +875,7 @@ def test_scan_cli_refuses_when_run_dir_is_on_network_fs(
     capsys: pytest.CaptureFixture[str],
     fstype: str,
 ) -> None:
-    """Refused fstype on ``run_dir`` → ``typer.Exit(2)`` mentioning env var + fstype."""
+    """Refused fstype on ``run_dir`` → ``typer.Exit(2)`` naming the option + fstype."""
 
     def _fake_detect(path: Path) -> str:
         return fstype
@@ -889,7 +889,7 @@ def test_scan_cli_refuses_when_run_dir_is_on_network_fs(
     assert excinfo.value.exit_code == 2
 
     captured = capsys.readouterr()
-    assert "CRASH_RECOVERY_RUN_DIR" in captured.err
+    assert "Set --run-dir to a path" in captured.err
     assert fstype in captured.err
 
 
@@ -2712,3 +2712,33 @@ def test_scan_does_not_record_uncorrelated_live_marker(tmp_path: Path) -> None:
     scan_mod.run_scan(_make_ctx(db_path, run_dir, projects_root, now=now_epoch))
 
     assert _rows(db_path, "SELECT pid FROM uncorrelated_markers") == []
+
+
+def test_scan_records_uncorrelated_marker_of_an_earlier_boot(tmp_path: Path) -> None:
+    """A marker from another boot is crash evidence even if its pid is in use now."""
+    from fixtures.jsonl_builder import _NEVER_MATCH_BOOT_ID, make_liveness_file
+
+    db_dir, run_dir, projects_root = make_full_fixture(tmp_path, [])
+    db_path = _init_db(db_dir)
+    now_epoch = int(time.time())
+    make_liveness_file(
+        run_dir=run_dir,
+        pid=os.getpid(),
+        cwd="/tmp/uncorrelated-earlier-boot",
+        started=now_epoch - 60,
+        boot_id=_NEVER_MATCH_BOOT_ID,
+    )
+
+    scan_mod.run_scan(_make_ctx(db_path, run_dir, projects_root, now=now_epoch))
+
+    assert _rows(
+        db_path, "SELECT boot_id, pid, cwd, started, reason FROM uncorrelated_markers"
+    ) == [
+        (
+            _NEVER_MATCH_BOOT_ID,
+            os.getpid(),
+            "/tmp/uncorrelated-earlier-boot",
+            now_epoch - 60,
+            "boot_mismatch",
+        )
+    ]

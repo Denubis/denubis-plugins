@@ -16,6 +16,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from typing import NamedTuple
 
 import typer
 
@@ -66,17 +67,45 @@ def init(
     typer.echo(f"Initialised crash-recovery DB at {resolved}")
 
 
-def _resolve(option_value: Path | None, env_var: str, default: str) -> Path:
+class _Setting(NamedTuple):
+    """The three places that a path can come from, in order of precedence."""
+
+    option: str
+    env_var: str
+    default: str
+
+
+class _Resolved(NamedTuple):
+    """A path, and the option or environment variable to change to move it."""
+
+    path: Path
+    source: str
+
+
+_DB = _Setting("--db", "CRASH_RECOVERY_DB", "~/.claude/crash-recovery.db")
+_RUN_DIR = _Setting("--run-dir", "CRASH_RECOVERY_RUN_DIR", "~/.claude/run")
+_PROJECTS_ROOT = _Setting(
+    "--projects-root", "CRASH_RECOVERY_PROJECTS_ROOT", "~/.claude/projects"
+)
+_RESURRECT_DIR = _Setting(
+    "--resurrect-dir", "CRASH_RECOVERY_RESURRECT_DIR", "~/.byobu-sessions"
+)
+_RESUME_PATH = _Setting("--output", "CRASH_RECOVERY_RESUME_PATH", "~/llm-resume.md")
+
+
+def _resolve(option_value: Path | None, setting: _Setting) -> _Resolved:
     """CLI option → env var → default precedence resolver.
 
-    Returns ``option_value`` when explicitly passed; otherwise reads
-    ``env_var`` from the environment, falling back to ``default``.
+    Returns ``option_value`` when explicitly passed; otherwise reads the
+    setting's variable from the environment, falling back to its default.
     ``Path.expanduser`` is applied so ``~``-prefixed values from env or
-    default expand against the caller's HOME.
+    default expand against the caller's HOME. The source of a default is the
+    variable, which overrides it.
     """
     if option_value is not None:
-        return option_value
-    return Path(os.environ.get(env_var, default)).expanduser()
+        return _Resolved(option_value, setting.option)
+    value = os.environ.get(setting.env_var, setting.default)
+    return _Resolved(Path(value).expanduser(), setting.env_var)
 
 
 @app.command()
@@ -123,19 +152,18 @@ def scan(
             err=True,
         )
         raise typer.Exit(code=2)
+    liveness_dir = _resolve(run_dir, _RUN_DIR)
     ctx = _scan.ScanContext(
-        db_path=_resolve(db_path, "CRASH_RECOVERY_DB", "~/.claude/crash-recovery.db"),
-        run_dir=_resolve(run_dir, "CRASH_RECOVERY_RUN_DIR", "~/.claude/run"),
-        projects_root=_resolve(
-            projects_root, "CRASH_RECOVERY_PROJECTS_ROOT", "~/.claude/projects"
-        ),
+        db_path=_resolve(db_path, _DB).path,
+        run_dir=liveness_dir.path,
+        projects_root=_resolve(projects_root, _PROJECTS_ROOT).path,
         now=int(time.time()),
-        resurrect_dir=_resolve(
-            resurrect_dir, "CRASH_RECOVERY_RESURRECT_DIR", "~/.byobu-sessions"
-        ),
+        resurrect_dir=_resolve(resurrect_dir, _RESURRECT_DIR).path,
     )
     try:
-        _liveness.assert_local_filesystem(ctx.run_dir)
+        _liveness.assert_local_filesystem(
+            liveness_dir.path, setting=liveness_dir.source
+        )
     except RuntimeError as exc:
         typer.echo(str(exc), err=True)
         raise typer.Exit(code=2) from exc
@@ -168,19 +196,18 @@ def _build_scan_ctx_and_run(
             err=True,
         )
         raise typer.Exit(code=2)
+    liveness_dir = _resolve(run_dir, _RUN_DIR)
     ctx = _scan.ScanContext(
-        db_path=_resolve(db_path, "CRASH_RECOVERY_DB", "~/.claude/crash-recovery.db"),
-        run_dir=_resolve(run_dir, "CRASH_RECOVERY_RUN_DIR", "~/.claude/run"),
-        projects_root=_resolve(
-            projects_root, "CRASH_RECOVERY_PROJECTS_ROOT", "~/.claude/projects"
-        ),
+        db_path=_resolve(db_path, _DB).path,
+        run_dir=liveness_dir.path,
+        projects_root=_resolve(projects_root, _PROJECTS_ROOT).path,
         now=int(time.time()),
-        resurrect_dir=_resolve(
-            resurrect_dir, "CRASH_RECOVERY_RESURRECT_DIR", "~/.byobu-sessions"
-        ),
+        resurrect_dir=_resolve(resurrect_dir, _RESURRECT_DIR).path,
     )
     try:
-        _liveness.assert_local_filesystem(ctx.run_dir)
+        _liveness.assert_local_filesystem(
+            liveness_dir.path, setting=liveness_dir.source
+        )
     except RuntimeError as exc:
         typer.echo(str(exc), err=True)
         raise typer.Exit(code=2) from exc
@@ -188,7 +215,7 @@ def _build_scan_ctx_and_run(
     return ctx
 
 
-def _render_to_file(db_path: Path, output: Path) -> int:
+def _render_to_file(db_path: Path, output: Path, *, setting: str) -> int:
     """Render ``db_path``'s markdown and write atomically to ``output``.
 
     Returns the count of rows in the ``sessions`` table for the user-visible
@@ -197,11 +224,11 @@ def _render_to_file(db_path: Path, output: Path) -> int:
     ``os.replace`` would silently degrade to a copy-and-unlink, defeating
     the atomicity guarantee).
 
-    Raises :exc:`RuntimeError` if ``output.parent`` is on a network or union
-    filesystem (same guard as Phase 4's ``run_dir`` check). Set
-    ``CRASH_RECOVERY_RESUME_PATH`` to a path on a local filesystem to resolve.
+    Raises :exc:`RuntimeError` if ``output.parent`` is on a network or FUSE
+    filesystem (the same guard as the ``run_dir`` check); the message names
+    ``setting``, where ``output`` came from.
     """
-    _liveness.assert_local_filesystem(output.parent)
+    _liveness.assert_local_filesystem(output.parent, setting=setting)
     content, n = _render.render(db_path)
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(
@@ -241,14 +268,16 @@ def render(
     ``tempfile + os.replace`` so an interrupted write cannot leave a
     partially-rendered file at the destination path.
     """
-    resolved_db = _resolve(db_path, "CRASH_RECOVERY_DB", "~/.claude/crash-recovery.db")
-    resolved_out = _resolve(output, "CRASH_RECOVERY_RESUME_PATH", "~/llm-resume.md")
+    resolved_db = _resolve(db_path, _DB).path
+    resolved_out = _resolve(output, _RESUME_PATH)
     try:
-        count = _render_to_file(resolved_db, resolved_out)
+        count = _render_to_file(
+            resolved_db, resolved_out.path, setting=resolved_out.source
+        )
     except RuntimeError as exc:
         typer.echo(str(exc), err=True)
         raise typer.Exit(code=2) from exc
-    typer.echo(f"Rendered {count} sessions to {resolved_out}")
+    typer.echo(f"Rendered {count} sessions to {resolved_out.path}")
 
 
 @app.command()
@@ -354,13 +383,15 @@ def regenerate(
     cannot leave a partial markdown file at the destination.
     """
     ctx = _build_scan_ctx_and_run(db_path, run_dir, projects_root, resurrect_dir)
-    resolved_out = _resolve(output, "CRASH_RECOVERY_RESUME_PATH", "~/llm-resume.md")
+    resolved_out = _resolve(output, _RESUME_PATH)
     try:
-        count = _render_to_file(ctx.db_path, resolved_out)
+        count = _render_to_file(
+            ctx.db_path, resolved_out.path, setting=resolved_out.source
+        )
     except RuntimeError as exc:
         typer.echo(str(exc), err=True)
         raise typer.Exit(code=2) from exc
-    typer.echo(f"Rendered {count} sessions to {resolved_out}")
+    typer.echo(f"Rendered {count} sessions to {resolved_out.path}")
 
 
 @app.command()
@@ -388,7 +419,7 @@ def note(
     exclusive — supplying both raises ``typer.BadParameter`` so a caller
     cannot ambiguously request "set this text" and "clear" in one call.
     """
-    resolved_db = _resolve(db_path, "CRASH_RECOVERY_DB", "~/.claude/crash-recovery.db")
+    resolved_db = _resolve(db_path, _DB).path
     try:
         if clear:
             if text is not None:
@@ -427,7 +458,7 @@ def history(
     A UUID with no history exits 1 with a stderr message; this distinguishes
     "no rows" from "table fetched and table was empty" for downstream tools.
     """
-    resolved_db = _resolve(db_path, "CRASH_RECOVERY_DB", "~/.claude/crash-recovery.db")
+    resolved_db = _resolve(db_path, _DB).path
     entries = _history.fetch_history(resolved_db, uuid)
     if not entries:
         typer.echo(f"No history for {uuid}", err=True)
@@ -470,7 +501,7 @@ def prune(
     Rows excluded only by the AC7.7 ``classifier_version`` guard surface as
     a stderr warning so the user knows running ``scan`` would unlock them.
     """
-    resolved_db = _resolve(db_path, "CRASH_RECOVERY_DB", "~/.claude/crash-recovery.db")
+    resolved_db = _resolve(db_path, _DB).path
     # Fail-fast on caller error before running survey(). Plan prescribed
     # survey()-first then mutex check; reversed here so callers get the
     # parameter error without an unnecessary DB read. Trade-off: when both
@@ -540,7 +571,7 @@ def list_live(
     indicates a recycled PID whose original wrapper is gone. Empty
     ``run_dir`` prints ``No live sessions.`` (or ``[]`` under ``--json``).
     """
-    resolved_run_dir = _resolve(run_dir, "CRASH_RECOVERY_RUN_DIR", "~/.claude/run")
+    resolved_run_dir = _resolve(run_dir, _RUN_DIR).path
     # survey_live deliberately does NOT filter on boot_id_current; it reports
     # boot_id_current as the `boot_ok` column instead. Rationale: a row with
     # boot_ok=NO means the PID exists but came up under a different boot id —

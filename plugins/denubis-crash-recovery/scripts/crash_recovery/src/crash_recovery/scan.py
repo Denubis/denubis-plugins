@@ -293,6 +293,23 @@ def _build_ambiguous_facts(
     return facts
 
 
+def _facts_of_marker(
+    liveness: Liveness,
+    correlation,
+    ctx: ScanContext,
+    current_bid: str | None,
+    snapshot: resurrect.Snapshot | None,
+) -> list[SessionFact]:
+    """The facts a correlated marker gives: one, or one per ambiguous candidate."""
+    if correlation.kind is CorrelationKind.AMBIGUOUS:
+        return _build_ambiguous_facts(liveness, correlation, ctx, current_bid, snapshot)
+    return [
+        _build_liveness_fact_direct_or_mtime(
+            liveness, correlation, ctx, current_bid, snapshot
+        )
+    ]
+
+
 def _walk_jsonl_only(ctx: ScanContext, seen_uuids: set[str]) -> list[SessionFact]:
     """Enumerate JSONL files under ``ctx.projects_root`` not yet ``seen_uuids``.
 
@@ -349,6 +366,51 @@ def _is_live_fact(fact: SessionFact) -> bool:
     return fact.pid_alive_value is True and fact.boot_id_current
 
 
+def _abnormal_exit_marker(
+    liveness: Liveness, current_bid: str | None
+) -> UncorrelatedMarker | None:
+    """The crash evidence in a marker that no session matches, if it is any.
+
+    A boot_id mismatch means the pid belongs to a previous boot, so the process is
+    gone; a dead pid on the current boot is an abnormal exit this boot. A live pid
+    on the current boot is a running session whose transcript is not located yet,
+    so it gives ``None`` and is left for a later scan.
+    """
+    if liveness.boot_id != current_bid:
+        reason = db.MARKER_REASON_BOOT_MISMATCH
+    elif pid_alive_checked(liveness.pid, liveness.start_time) is False:
+        reason = db.MARKER_REASON_DEAD_PID
+    else:
+        return None
+    return UncorrelatedMarker(
+        boot_id=liveness.boot_id,
+        pid=liveness.pid,
+        cwd=liveness.cwd,
+        started=liveness.started,
+        reason=reason,
+    )
+
+
+# Precedence of a fact by how its marker was correlated (lower wins).
+_RANK = {
+    CorrelationKind.DIRECT_MATCH: 0,
+    CorrelationKind.MTIME_MATCH: 1,
+    CorrelationKind.AMBIGUOUS: 2,
+}
+
+
+def _precedence(
+    kind: CorrelationKind, fact: SessionFact, liveness: Liveness
+) -> tuple[int, int, str]:
+    """The key that picks one fact when markers share a UUID (lower wins).
+
+    Correlation rank, then a live fact before a dead one, so a running session is
+    never displaced by a crashed sibling, then the smaller liveness path, for full
+    order-independence.
+    """
+    return _RANK[kind], 0 if _is_live_fact(fact) else 1, str(liveness.path)
+
+
 def _walk_sessions(
     ctx: ScanContext,
 ) -> tuple[list[SessionFact], list[UncorrelatedMarker]]:
@@ -401,31 +463,10 @@ def _walk_sessions(
     # ``snapshot_near`` is None → empty frozenset → corroboration is a no-op.
     snapshots = resurrect.load_snapshots(ctx.resurrect_dir)
 
-    # Precedence rank per correlation kind (lower wins).
-    _RANK = {
-        CorrelationKind.DIRECT_MATCH: 0,
-        CorrelationKind.MTIME_MATCH: 1,
-        CorrelationKind.AMBIGUOUS: 2,
-    }
-
-    # keyed by UUID → (rank, live_rank, liveness_path_str, fact)
-    deduped: dict[str, tuple[int, int, str, SessionFact]] = {}
+    # Each UUID's best fact so far, with the precedence that won it.
+    winners: dict[str, tuple[tuple[int, int, str], SessionFact]] = {}
     # Abnormal-exit markers that correlate could not map to any session (Gap A).
     uncorrelated: list[UncorrelatedMarker] = []
-
-    def _consider(rank: int, liveness_path_str: str, fact: SessionFact) -> None:
-        """Insert or replace the entry for ``fact.uuid`` if this one wins.
-
-        Tie-break key (lower wins): correlation ``rank``, then ``live_rank`` — a
-        live fact (0) beats a dead one (1) so a running session is never displaced
-        by a crashed sibling — then the lexicographically smaller liveness path
-        for full order-independence.
-        """
-        live_rank = 0 if _is_live_fact(fact) else 1
-        key = (rank, live_rank, liveness_path_str)
-        existing = deduped.get(fact.uuid)
-        if existing is None or key < existing[:3]:
-            deduped[fact.uuid] = (rank, live_rank, liveness_path_str, fact)
 
     for liveness in list_liveness_files(ctx.run_dir):
         # Pane cwds from the snapshot nearest this marker's ``started`` (empty
@@ -443,52 +484,18 @@ def _walk_sessions(
             liveness, ctx.projects_root, corroborated_cwds=corroborated
         )
         if correlation.kind is CorrelationKind.NO_MATCH:
-            # Surface abnormal-exit evidence rather than dropping it (Gap A). A
-            # boot_id mismatch means the pid belongs to a previous boot (the
-            # process is gone); a dead pid on the current boot is an abnormal
-            # exit this boot. A live pid on the current boot is a running session
-            # whose transcript we have not located yet — not a crash — so it is
-            # left for a later scan.
-            if liveness.boot_id != current_bid:
-                uncorrelated.append(
-                    UncorrelatedMarker(
-                        boot_id=liveness.boot_id,
-                        pid=liveness.pid,
-                        cwd=liveness.cwd,
-                        started=liveness.started,
-                        reason=db.MARKER_REASON_BOOT_MISMATCH,
-                    )
-                )
-            elif pid_alive_checked(liveness.pid, liveness.start_time) is False:
-                uncorrelated.append(
-                    UncorrelatedMarker(
-                        boot_id=liveness.boot_id,
-                        pid=liveness.pid,
-                        cwd=liveness.cwd,
-                        started=liveness.started,
-                        reason=db.MARKER_REASON_DEAD_PID,
-                    )
-                )
+            marker = _abnormal_exit_marker(liveness, current_bid)
+            if marker is not None:
+                uncorrelated.append(marker)
             continue
-        liveness_path_str = str(liveness.path)
-        if correlation.kind in (
-            CorrelationKind.DIRECT_MATCH,
-            CorrelationKind.MTIME_MATCH,
-        ):
-            fact = _build_liveness_fact_direct_or_mtime(
-                liveness, correlation, ctx, current_bid, near
-            )
-            _consider(_RANK[correlation.kind], liveness_path_str, fact)
-            continue
-        # AMBIGUOUS — one fact per candidate UUID.
-        ambiguous_facts = _build_ambiguous_facts(
-            liveness, correlation, ctx, current_bid, near
-        )
-        for fact in ambiguous_facts:
-            _consider(_RANK[CorrelationKind.AMBIGUOUS], liveness_path_str, fact)
+        for fact in _facts_of_marker(liveness, correlation, ctx, current_bid, near):
+            precedence = _precedence(correlation.kind, fact, liveness)
+            held = winners.get(fact.uuid)
+            if held is None or precedence < held[0]:
+                winners[fact.uuid] = (precedence, fact)
 
-    facts: list[SessionFact] = [entry[3] for entry in deduped.values()]
-    seen: set[str] = set(deduped)
+    facts = [fact for _, fact in winners.values()]
+    seen = set(winners)
 
     facts.extend(_walk_jsonl_only(ctx, seen))
     return facts, uncorrelated
