@@ -17,6 +17,15 @@ repos:
         pass_filenames: false
         verbose: true
 
+      # Every commit. check-merge-conflict below runs only during a merge, and
+      # then looks inside Markdown code fences too, which this one allows.
+      - id: conflict-markers
+        name: leftover conflict markers in added lines
+        entry: uv run --frozen scripts/check_conflict_markers.py
+        language: system
+        always_run: true
+        pass_filenames: false
+
       - id: claude-plugin-validate
         name: claude plugin validate --strict
         entry: claude plugin validate . --strict

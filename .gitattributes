@@ -8,3 +8,8 @@
 # Keep markdown and JSON as auto
 *.md text
 *.json text
+
+# These files quote conflict markers. At this length Git's own markers in them differ
+# from the quoted ones, which scripts/check_conflict_markers.py then allows.
+tests/test_hook_launcher_cwd_independence.py conflict-marker-size=32
+tests/test_hook_launcher_failure_report.py conflict-marker-size=32
