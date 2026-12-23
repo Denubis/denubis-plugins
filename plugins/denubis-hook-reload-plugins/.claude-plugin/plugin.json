@@ -1,0 +1,18 @@
+{
+  "name": "denubis-hook-reload-plugins",
+  "version": "1.0.0",
+  "description": "Runs /reload-plugins in every open interactive session when a refresh script asks for it, and records for the script which sessions reloaded, are waiting for their turn to end, or were refused",
+  "author": {
+    "name": "Brian Ballsun-Stanton",
+    "github": "denubis"
+  },
+  "homepage": "https://github.com/denubis/denubis-plugins",
+  "repository": "https://github.com/denubis/denubis-plugins",
+  "license": "CC-BY-SA-4.0",
+  "keywords": [
+    "mods",
+    "plugins",
+    "reload",
+    "claude-code"
+  ]
+}

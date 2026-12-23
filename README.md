@@ -55,6 +55,7 @@ behaviour are described by each plugin's own README, where it has one.
 | `denubis-hook-quiet-agents` | Yes | — | Quietens repeated notices from idle agents ([README](plugins/denubis-hook-quiet-agents/README.md)) |
 | `denubis-hook-compact-nag` | Yes | — | Prompts a handover shortly before Claude Code would compact the session, and resumes after the compaction it asks for ([README](plugins/denubis-hook-compact-nag/README.md)) |
 | `denubis-hook-agent-worktrees` | Yes | — | Stops Claude Code from making its own worktrees for agents ([README](plugins/denubis-hook-agent-worktrees/README.md)) |
+| `denubis-hook-reload-plugins` | Yes | — | Has each open interactive session reload its plugins when your refresh script asks, and records the ones that could not ([README](plugins/denubis-hook-reload-plugins/README.md)) |
 | `denubis-hook-agent-notice-log` | Yes | — | Logs prompts and agent notices ([README](plugins/denubis-hook-agent-notice-log/README.md)) |
 | `denubis-hook-carry-on` | — | Yes | Resumes a session that stopped with authorised work left ([README](plugins/denubis-hook-carry-on/README.md)) |
 
