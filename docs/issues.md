@@ -344,33 +344,52 @@ Choose one owner, then update
 
 ### ISSUE-18: See which session is waiting for Brian
 
-- **Status:** open (needs a decision from Brian)
+- **Status:** open (the screen exists; the gaps below are left)
 - **Opened:** 2026-12-22 (thread origin: 2026-05-18)
 - **Origin:** Brian, 2026-05-18: *"Right now, I've got a bunch of sessions via tmux of claude, and there's no useful way to see when they're waiting for my feedback. We must continue to run via ssh/byobu."*
   (`ccchat:v1:claude:1db0be1f-f2bb-49aa-83fa-919e30a0c872:uuid:9743687c-9aff-4af1-b081-5b0931c87ea8`).
-  Section 2 of `git show 37bc034c:docs/handover-codex-watch-mod.md` gives his later
-  statements of the same need, with their sources.
+  Section 2 of `git show 37bc034c:docs/handover-codex-watch-mod.md` gives later statements of
+  the same need, with their sources.
 
 **Description:**
 
-`denubis-hook-question-zone` and `denubis-hook-quiet-agents` help inside one session.
-`supervision-ctl workers` lists supervised workers and their waiting approvals. Nothing in
-this repository lists the state of every open session.
+The `permission-queue` command, in its own private repository
+([ADR 0034](architecture/decisions/0034-permission-queue-leaves-the-plugins-repository-for-its-own-private-repository.md)), is the
+screen for this. Read from its source on 2026-12-24 (commit `ba7b560`):
+
+- **It shows** one row for each pane, in every window and session of the tmux server, where it
+  recognises Claude Code, Codex or Antigravity. Rows run blocked, idle, running, then state
+  unknown, each with its age. Claude Code counts as blocked for a permission prompt, an open
+  dialog or a request for input. Where the screen has a direct connection to a Codex or
+  Antigravity request it offers an answer; otherwise keys typed there go to the selected pane.
+- **Supervised workers** are hidden while they run or sit idle, in whichever window they are.
+  One appears, marked `[subpane]`, only when it is blocked or paused.
+
+It does not show:
+
+1. **A question waiting in the question zone.** The screen reads each session's own state and
+   nothing from `denubis-hook-question-zone`, so a session with a question queued looks like any
+   other idle one.
+2. **Background helper agents.** An agent without its own pane has no row, and Codex helper
+   threads are left out.
+3. **Whether an idle session needs anything.** One that has finished and one that has stopped
+   to ask in chat both read `idle`.
+4. **Whether Antigravity is idle.** It reads `running` unless an approval dialog is open.
 
 **Proposed approach:**
 
-Decide whether this should be a view over notification channels that already exist or a new
-shared record of session state. The handover quotes Brian on 2026-08-08 preferring shipped
-inboxes ("it's better than inventing our own"); read that message at its source first.
+Build the first gap: the question zone tells the screen how many questions a session has
+waiting, and the row says so. The other three wait until Brian, using the screen, misses one.
+The work is in `permission-queue`, apart from whatever the question zone has to publish.
 
-The same handover proposed replacing the Codex watch loop with a mod and left two decisions
-open: whether an idle pane stays unwatched once watching costs no model turns (ADR
-0009), and which supervisor events may prompt the session. Both matter only if that mod is
-built; `denubis_supervision` now does the watching (ADR 2026-12-06).
+The voice bridge plan's box for an approvals queue
+([todo](implementation-plans/2026-12-18-park-voice-bridge-mvp/todo.md)) belongs with this issue.
 
 **Related:**
 
-- `docs/architecture/decisions/2026-12-06-bbs-any-to-any-supervision-core.md`
+- [ADR 0012](architecture/decisions/0012-approvals-answerable-from-the-surface-and-the-pane.md),
+  which says an approval may be answered from the screen or the pane
+- `plugins/denubis-hook-question-zone/README.md`
 
 ---
 
