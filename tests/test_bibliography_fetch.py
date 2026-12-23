@@ -9,28 +9,18 @@ last section runs main() against a stand-in Zotero: output, exit code, what is s
 
 from __future__ import annotations
 
-import importlib.util
 import json
 import subprocess
-import sys
 
 import httpx
 import pytest
+from script_loader import load_script
 from zotero_stand_in import LOOKUP_LIBRARIES, SKILL_DIR, StandInZotero, run_main
 
 _FETCH = SKILL_DIR / "fetch.py"
 
 
-def _load_fetch():
-    spec = importlib.util.spec_from_file_location("fetch_under_test", _FETCH)
-    assert spec and spec.loader
-    mod = importlib.util.module_from_spec(spec)
-    sys.modules["fetch_under_test"] = mod
-    spec.loader.exec_module(mod)
-    return mod
-
-
-fetch = _load_fetch()
+fetch = load_script("fetch_under_test", _FETCH)
 
 
 # Shape mirrors GET /api/plus/libraries (addon.ts GetLibrariesEndpoint):

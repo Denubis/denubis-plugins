@@ -14,12 +14,11 @@ what reached stdout, because stdout is the contract the host's Monitor tool cons
 
 from __future__ import annotations
 
-import importlib.util
-import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
+from script_loader import load_script
 
 if TYPE_CHECKING:
     from types import ModuleType
@@ -37,13 +36,7 @@ _HOUR = 3600.0
 
 @pytest.fixture(scope="module")
 def watch() -> ModuleType:
-    spec = importlib.util.spec_from_file_location("codex_supervisor", _MODULE_PATH)
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    # Registered before exec so dataclasses resolve __module__ during class creation.
-    sys.modules["codex_supervisor"] = module
-    spec.loader.exec_module(module)
-    return module
+    return load_script("codex_supervisor", _MODULE_PATH)
 
 
 def _approval(watch: ModuleType) -> object:

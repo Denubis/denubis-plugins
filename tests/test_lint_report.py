@@ -5,24 +5,17 @@ Sample outputs are lines the locked tool versions printed on this tree
 with ``--failed --plain``, vulture 2.16).
 """
 
-import importlib.util
 import os
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
+from script_loader import load_script
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = REPO_ROOT / "scripts" / "lint_report.py"
 
-_spec = importlib.util.spec_from_file_location("lint_report", SCRIPT)
-assert _spec is not None
-assert _spec.loader is not None
-lint_report = importlib.util.module_from_spec(_spec)
-# dataclasses resolves deferred annotations through sys.modules[__module__].
-sys.modules[_spec.name] = lint_report
-_spec.loader.exec_module(lint_report)
+lint_report = load_script("lint_report", SCRIPT)
 
 REPORT = Path("/repo/.git/lint-report.txt")
 

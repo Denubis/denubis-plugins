@@ -1,18 +1,14 @@
-import importlib.util
 import json
 import subprocess
-import sys
 from pathlib import Path
+
+from script_loader import load_script
 
 _PATH = (
     Path(__file__).resolve().parent.parent
     / "plugins/denubis-academic/skills/using-bibliography/renderer.py"
 )
-spec = importlib.util.spec_from_file_location("snapshot_renderer", _PATH)
-assert spec and spec.loader
-renderer = importlib.util.module_from_spec(spec)
-sys.modules[spec.name] = renderer
-spec.loader.exec_module(renderer)
+renderer = load_script("snapshot_renderer", _PATH)
 
 
 def _rendered_output(out):

@@ -17,7 +17,6 @@ poll is instant.
 from __future__ import annotations
 
 import hashlib
-import importlib.util
 import os
 import re
 import sys
@@ -25,6 +24,7 @@ import time
 from pathlib import Path
 
 import pytest
+from script_loader import load_script
 
 _SKILL_DIR = (
     Path(__file__).resolve().parent.parent
@@ -38,19 +38,7 @@ if str(_SKILL_DIR) not in sys.path:
 
 import zotero_auth  # noqa: E402
 
-
-def _load():
-    spec = importlib.util.spec_from_file_location(
-        "register_export_under_test", _SKILL_DIR / "register_export.py"
-    )
-    assert spec and spec.loader
-    mod = importlib.util.module_from_spec(spec)
-    sys.modules["register_export_under_test"] = mod
-    spec.loader.exec_module(mod)
-    return mod
-
-
-helper = _load()
+helper = load_script("register_export_under_test", _SKILL_DIR / "register_export.py")
 
 LIBRARY = {
     "type": "user",

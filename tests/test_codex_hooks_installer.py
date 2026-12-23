@@ -18,13 +18,12 @@ every hook on the machine invoking a script that has moved.
 
 from __future__ import annotations
 
-import importlib.util
 import json
-import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
+from script_loader import load_script
 
 if TYPE_CHECKING:
     from types import ModuleType
@@ -45,12 +44,7 @@ _FOREIGN = "/opt/somebody-elses/notify.sh Codex"
 @pytest.fixture(scope="module")
 def installer() -> ModuleType:
     assert _INSTALLER.is_file(), f"{_INSTALLER} has not been implemented"
-    spec = importlib.util.spec_from_file_location("install_codex_hooks", _INSTALLER)
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    sys.modules["install_codex_hooks"] = module
-    spec.loader.exec_module(module)
-    return module
+    return load_script("install_codex_hooks", _INSTALLER)
 
 
 @pytest.fixture

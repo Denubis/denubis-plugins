@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import importlib.util
 import json
 import os
 import subprocess
@@ -10,6 +9,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from script_loader import load_script
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 HOOK_PATH = (
@@ -255,10 +255,7 @@ def test_dispatcher_discovers_other_hooks_but_not_quality_guard(
         / "plugins/denubis-hook-pretooluse-dispatcher/hooks"
         / "pretooluse-bash-dispatcher.py"
     )
-    spec = importlib.util.spec_from_file_location("quality_dispatch_fixture", path)
-    assert spec is not None and spec.loader is not None
-    dispatcher = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(dispatcher)
+    dispatcher = load_script("quality_dispatch_fixture", path)
     (tmp_path / "fixture").symlink_to(REPO_ROOT, target_is_directory=True)
     settings = tmp_path / "settings.json"
     settings.write_text(

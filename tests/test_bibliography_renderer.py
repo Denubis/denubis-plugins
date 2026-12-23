@@ -8,7 +8,6 @@ case), marker + content pages (Vanlissa 2024 case), U+FFFD ratio
 from __future__ import annotations
 
 import hashlib
-import importlib.util
 import json
 import sys
 from contextlib import nullcontext
@@ -16,6 +15,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from script_loader import load_script
 
 _RENDERER = (
     Path(__file__).resolve().parent.parent
@@ -27,16 +27,7 @@ _RENDERER = (
 )
 
 
-def _load_renderer():
-    spec = importlib.util.spec_from_file_location("renderer_under_test", _RENDERER)
-    assert spec and spec.loader
-    mod = importlib.util.module_from_spec(spec)
-    sys.modules["renderer_under_test"] = mod
-    spec.loader.exec_module(mod)
-    return mod
-
-
-renderer = _load_renderer()
+renderer = load_script("renderer_under_test", _RENDERER)
 qa = renderer.quality_assessment
 
 

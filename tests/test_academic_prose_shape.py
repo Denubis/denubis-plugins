@@ -13,11 +13,10 @@ documented command in the skill text runs them:
 
 from __future__ import annotations
 
-import importlib.util
-import sys
 from pathlib import Path
 
 import pytest
+from script_loader import load_script
 
 _HELPER = (
     Path(__file__).resolve().parent.parent
@@ -29,16 +28,7 @@ _HELPER = (
 )
 
 
-def _load():
-    spec = importlib.util.spec_from_file_location("prose_shape", _HELPER)
-    module = importlib.util.module_from_spec(spec)
-    # dataclasses resolves the deferred annotations through sys.modules.
-    sys.modules[spec.name] = module
-    spec.loader.exec_module(module)
-    return module
-
-
-ps = _load()
+ps = load_script("prose_shape", _HELPER)
 
 
 # --- Markdown handling (no parser) ----------------------------------------------

@@ -9,13 +9,13 @@ shell is stubbed; the live listing is UAT.
 
 from __future__ import annotations
 
-import importlib.util
 import re
 import shlex
 import sys
 from pathlib import Path
 
 import pytest
+from script_loader import load_script
 
 _SKILL_DIR = (
     Path(__file__).resolve().parent.parent
@@ -24,22 +24,10 @@ _SKILL_DIR = (
     / "skills"
     / "using-bibliography"
 )
+if str(_SKILL_DIR) not in sys.path:
+    sys.path.insert(0, str(_SKILL_DIR))
 
-
-def _load():
-    if str(_SKILL_DIR) not in sys.path:
-        sys.path.insert(0, str(_SKILL_DIR))
-    spec = importlib.util.spec_from_file_location(
-        "collection_under_test", _SKILL_DIR / "collection.py"
-    )
-    assert spec and spec.loader
-    mod = importlib.util.module_from_spec(spec)
-    sys.modules["collection_under_test"] = mod
-    spec.loader.exec_module(mod)
-    return mod
-
-
-collection = _load()
+collection = load_script("collection_under_test", _SKILL_DIR / "collection.py")
 
 LIBRARY = {
     "type": "user",

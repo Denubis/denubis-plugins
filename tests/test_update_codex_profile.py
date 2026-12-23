@@ -1,4 +1,3 @@
-import importlib.util
 import tomllib
 from pathlib import Path
 
@@ -6,6 +5,7 @@ import pytest
 import tomlkit
 from hypothesis import given, settings
 from hypothesis import strategies as st
+from script_loader import load_script
 from tomlkit.exceptions import ParseError
 
 _EDITOR = (
@@ -15,10 +15,7 @@ _EDITOR = (
     / "scripts"
     / "update_codex_profile.py"
 )
-_SPEC = importlib.util.spec_from_file_location("update_codex_profile", _EDITOR)
-assert _SPEC is not None and _SPEC.loader is not None
-profile_editor = importlib.util.module_from_spec(_SPEC)
-_SPEC.loader.exec_module(profile_editor)
+profile_editor = load_script("update_codex_profile", _EDITOR)
 
 
 def test_rewrite_replaces_only_launcher_owned_skill_policy() -> None:

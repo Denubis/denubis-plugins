@@ -23,12 +23,10 @@ the contract is not lost by omission.
 
 from __future__ import annotations
 
-import importlib.util
 import io
 import itertools
 import json
 import shlex
-import sys
 import tomllib
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -36,6 +34,7 @@ from typing import TYPE_CHECKING
 import pytest
 from hypothesis import given
 from hypothesis import strategies as st
+from script_loader import load_script
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
@@ -153,13 +152,7 @@ def _spawn_runner(
 def watch() -> ModuleType:
     """Load the monitor only after proving its implementation exists."""
     assert MODULE_PATH.is_file(), f"{MODULE_PATH} has not been implemented"
-    spec = importlib.util.spec_from_file_location("codex_supervisor", MODULE_PATH)
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    # Registered before exec so dataclasses resolve __module__ during class creation.
-    sys.modules["codex_supervisor"] = module
-    spec.loader.exec_module(module)
-    return module
+    return load_script("codex_supervisor", MODULE_PATH)
 
 
 def test_oversized_hook_payload_is_drained_before_return(

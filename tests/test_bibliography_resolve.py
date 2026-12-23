@@ -10,7 +10,6 @@ is sent.
 
 from __future__ import annotations
 
-import importlib.util
 import json
 import re
 import subprocess
@@ -21,22 +20,14 @@ from typing import Any
 
 import httpx
 import pytest
+from script_loader import load_script
 from zotero_stand_in import BBT_PATH, SKILL_DIR, StandInZotero, run_main
 
 _REPO = Path(__file__).resolve().parent.parent
 _RESOLVE = SKILL_DIR / "resolve.py"
 
 
-def _load_resolve():
-    spec = importlib.util.spec_from_file_location("resolve_under_test", _RESOLVE)
-    assert spec and spec.loader
-    mod = importlib.util.module_from_spec(spec)
-    sys.modules["resolve_under_test"] = mod
-    spec.loader.exec_module(mod)
-    return mod
-
-
-resolve = _load_resolve()
+resolve = load_script("resolve_under_test", _RESOLVE)
 
 
 def _paper(citekey, library="My Library", *, doi="", title=""):

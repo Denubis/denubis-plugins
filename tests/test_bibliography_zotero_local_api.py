@@ -20,11 +20,11 @@ against Zotero 9.0.6 on 2026-08-03:
 
 from __future__ import annotations
 
-import importlib.util
 import sys
 from pathlib import Path
 
 import pytest
+from script_loader import load_script
 
 _MODULE = (
     Path(__file__).resolve().parent.parent
@@ -36,18 +36,7 @@ _MODULE = (
 )
 
 
-def _load():
-    spec = importlib.util.spec_from_file_location(
-        "zotero_local_api_under_test", _MODULE
-    )
-    assert spec and spec.loader
-    mod = importlib.util.module_from_spec(spec)
-    sys.modules["zotero_local_api_under_test"] = mod
-    spec.loader.exec_module(mod)
-    return mod
-
-
-zla = _load()
+zla = load_script("zotero_local_api_under_test", _MODULE)
 
 
 def _stock_hit(key, *, doi=None, item_type="journalArticle", citekey=None, parent=None):

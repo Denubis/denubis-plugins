@@ -27,13 +27,12 @@ environment override.
 
 from __future__ import annotations
 
-import importlib.util
 import json
 import stat
-import sys
 from pathlib import Path
 
 import pytest
+from script_loader import load_script
 
 _MODULE = (
     Path(__file__).resolve().parent.parent
@@ -44,11 +43,7 @@ _MODULE = (
     / "zotero_auth.py"
 )
 
-_SPEC = importlib.util.spec_from_file_location("zotero_auth_under_test", _MODULE)
-assert _SPEC and _SPEC.loader
-auth = importlib.util.module_from_spec(_SPEC)
-sys.modules["zotero_auth_under_test"] = auth
-_SPEC.loader.exec_module(auth)
+auth = load_script("zotero_auth_under_test", _MODULE)
 
 AUTHORIZE = "http://localhost:23119/api/local/authorize"
 JSON_CT = {"content-type": "application/json"}

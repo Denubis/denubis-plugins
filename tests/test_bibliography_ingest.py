@@ -16,7 +16,6 @@ renderer replaced: output, exit code, what is sent.
 
 from __future__ import annotations
 
-import importlib.util
 import io
 import sys
 from contextlib import nullcontext
@@ -24,21 +23,13 @@ from pathlib import Path
 
 import httpx
 import pytest
+from script_loader import load_script
 from zotero_stand_in import BBT_PATH, SKILL_DIR, StandInZotero, run_main
 
 _INGEST = SKILL_DIR / "ingest.py"
 
 
-def _load_ingest():
-    spec = importlib.util.spec_from_file_location("ingest_under_test", _INGEST)
-    assert spec and spec.loader
-    mod = importlib.util.module_from_spec(spec)
-    sys.modules["ingest_under_test"] = mod
-    spec.loader.exec_module(mod)
-    return mod
-
-
-ingest = _load_ingest()
+ingest = load_script("ingest_under_test", _INGEST)
 
 _DOI = "10.1002/9780470567333.ch7"
 _CITEKEY = "collinsLanza2010Ch07RMLCAandLTA"

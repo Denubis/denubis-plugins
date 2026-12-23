@@ -10,13 +10,13 @@ and prints version N with what the trash will take with it; apply requires
 
 from __future__ import annotations
 
-import importlib.util
 import re
 import shlex
 import sys
 from pathlib import Path
 
 import pytest
+from script_loader import load_script
 
 _SKILL_DIR = (
     Path(__file__).resolve().parent.parent
@@ -31,19 +31,7 @@ if str(_SKILL_DIR) not in sys.path:
 import zotero_auth  # noqa: E402
 import zotero_local_api as zla  # noqa: E402
 
-
-def _load():
-    spec = importlib.util.spec_from_file_location(
-        "trash_item_under_test", _SKILL_DIR / "trash_item.py"
-    )
-    assert spec and spec.loader
-    mod = importlib.util.module_from_spec(spec)
-    sys.modules["trash_item_under_test"] = mod
-    spec.loader.exec_module(mod)
-    return mod
-
-
-helper = _load()
+helper = load_script("trash_item_under_test", _SKILL_DIR / "trash_item.py")
 
 LIBRARY = {"type": "user", "libraryID": 1, "name": "My Library", "collections": []}
 BASE = "http://localhost:23119/api/users/0"

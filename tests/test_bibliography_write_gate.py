@@ -11,11 +11,10 @@ approved. The expected-state flags differ by operation class (design
 from __future__ import annotations
 
 import argparse
-import importlib.util
-import sys
 from pathlib import Path
 
 import pytest
+from script_loader import load_script
 
 _MODULE = (
     Path(__file__).resolve().parent.parent
@@ -27,16 +26,7 @@ _MODULE = (
 )
 
 
-def _load():
-    spec = importlib.util.spec_from_file_location("write_gate_under_test", _MODULE)
-    assert spec and spec.loader
-    mod = importlib.util.module_from_spec(spec)
-    sys.modules["write_gate_under_test"] = mod
-    spec.loader.exec_module(mod)
-    return mod
-
-
-gate = _load()
+gate = load_script("write_gate_under_test", _MODULE)
 
 
 def _parser(cls):

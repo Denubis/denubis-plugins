@@ -20,7 +20,6 @@ utils/highlight.ts,utils/annotations.ts}, not transcribed from documentation.
 
 from __future__ import annotations
 
-import importlib.util
 import json
 import sys
 from contextlib import nullcontext
@@ -29,21 +28,13 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
+from script_loader import load_script
 from zotero_stand_in import BBT_PATH, SKILL_DIR, StandInZotero, run_main
 
 _ANNOTATE = SKILL_DIR / "annotate.py"
 
 
-def _load_annotate():
-    spec = importlib.util.spec_from_file_location("annotate_under_test", _ANNOTATE)
-    assert spec and spec.loader
-    mod = importlib.util.module_from_spec(spec)
-    sys.modules["annotate_under_test"] = mod
-    spec.loader.exec_module(mod)
-    return mod
-
-
-annotate = _load_annotate()
+annotate = load_script("annotate_under_test", _ANNOTATE)
 
 
 # --- quote_fingerprint ------------------------------------------------------

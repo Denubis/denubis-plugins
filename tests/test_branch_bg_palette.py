@@ -13,7 +13,6 @@ their sources on 2026-10-27:
   takes the text colour first. CSS shorthand hex is written out in full here.
 """
 
-import importlib.util
 import json
 import shlex
 import subprocess
@@ -22,6 +21,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
+from script_loader import load_script
 
 if TYPE_CHECKING:
     from types import ModuleType
@@ -45,18 +45,9 @@ REPO_GAP_DELTA_E_OK = 5 * 0.02
 REPO_GAP_DELTA_E_2000 = 5 * 2.0
 
 
-def _load(name: str, path: Path) -> ModuleType:
-    spec = importlib.util.spec_from_file_location(name, path)
-    assert spec is not None
-    assert spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
 @pytest.fixture(scope="module")
 def science() -> ModuleType:
-    return _load("branch_bg_colour_science", SCRIPTS / "colour_science.py")
+    return load_script("branch_bg_colour_science", SCRIPTS / "colour_science.py")
 
 
 @pytest.fixture(scope="module")
@@ -65,12 +56,12 @@ def generator() -> ModuleType:
     # allows by putting the script's directory first on sys.path.
     with pytest.MonkeyPatch.context() as patch:
         patch.syspath_prepend(str(SCRIPTS))
-        return _load("branch_bg_palette", SCRIPTS / "palette.py")
+        return load_script("branch_bg_palette", SCRIPTS / "palette.py")
 
 
 @pytest.fixture(scope="module")
 def hook_blocks() -> list[tuple[str, str]]:
-    return list(_load("branch_bg_hook_for_palette", HOOK).BLOCKS)
+    return list(load_script("branch_bg_hook_for_palette", HOOK).BLOCKS)
 
 
 # --- colour science against its published references ------------------------

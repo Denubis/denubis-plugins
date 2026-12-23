@@ -15,7 +15,6 @@ and `~/.claude/plugins/store/cc-plugin-you-should-know_builtin-*.json`.
 
 from __future__ import annotations
 
-import importlib.util
 import json
 import os
 import stat
@@ -24,6 +23,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from script_loader import load_script
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 HOOK = (
@@ -45,19 +45,9 @@ OFFER_VIEW = {
 }
 
 
-def _load():
-    spec = importlib.util.spec_from_file_location("supervisee_offers", HOOK)
-    mod = importlib.util.module_from_spec(spec)
-    assert spec.loader is not None
-    # dataclasses resolves deferred annotations through sys.modules[__module__].
-    sys.modules[spec.name] = mod
-    spec.loader.exec_module(mod)
-    return mod
-
-
 @pytest.fixture(scope="module")
 def mod():
-    return _load()
+    return load_script("supervisee_offers", HOOK)
 
 
 def _config(*members):

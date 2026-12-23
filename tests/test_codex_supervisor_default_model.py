@@ -17,10 +17,8 @@ documented.
 
 from __future__ import annotations
 
-import importlib.util
 import json
 import shlex
-import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -32,6 +30,7 @@ from denubis_supervision.codex_defaults import (
     resolve_default_model,
     resolve_effort,
 )
+from script_loader import load_script
 
 if TYPE_CHECKING:
     from types import ModuleType
@@ -63,12 +62,7 @@ NO_ASTRA: dict[str, object] = {
 
 @pytest.fixture(scope="module")
 def watch() -> ModuleType:
-    spec = importlib.util.spec_from_file_location("codex_supervisor", _MODULE_PATH)
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    sys.modules["codex_supervisor"] = module
-    spec.loader.exec_module(module)
-    return module
+    return load_script("codex_supervisor", _MODULE_PATH)
 
 
 def test_the_lowest_priority_listed_astra_slug_is_the_default() -> None:

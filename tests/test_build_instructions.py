@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import dataclasses
-import importlib.util
 import json
 import os
 import shutil
@@ -14,6 +13,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import pytest
+from script_loader import load_script
 
 if TYPE_CHECKING:
     from types import ModuleType
@@ -23,12 +23,7 @@ SCRIPT_PATH = ROOT / "instructions" / "build_instructions.py"
 
 
 def _load_module() -> ModuleType:
-    spec = importlib.util.spec_from_file_location("build_instructions", SCRIPT_PATH)
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = module
-    spec.loader.exec_module(module)
-    return module
+    return load_script("build_instructions", SCRIPT_PATH)
 
 
 def _write_sources(

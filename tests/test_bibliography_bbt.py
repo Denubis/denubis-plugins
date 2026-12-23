@@ -7,11 +7,10 @@ snapshot/non-PDF entries, missing or malformed file fields.
 
 from __future__ import annotations
 
-import importlib.util
-import sys
 from pathlib import Path
 
 import pytest
+from script_loader import load_script
 
 _BBT = (
     Path(__file__).resolve().parent.parent
@@ -23,16 +22,7 @@ _BBT = (
 )
 
 
-def _load_bbt():
-    spec = importlib.util.spec_from_file_location("bbt_under_test", _BBT)
-    assert spec and spec.loader
-    mod = importlib.util.module_from_spec(spec)
-    sys.modules["bbt_under_test"] = mod
-    spec.loader.exec_module(mod)
-    return mod
-
-
-bbt = _load_bbt()
+bbt = load_script("bbt_under_test", _BBT)
 
 
 def _wrap(file_field: str) -> str:

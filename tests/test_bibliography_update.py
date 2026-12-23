@@ -14,26 +14,14 @@ exercised here.
 
 from __future__ import annotations
 
-import importlib.util
 import json
 import sys
 
 import pytest
+from script_loader import load_script
 from zotero_stand_in import LOOKUP_LIBRARIES, SKILL_DIR, StandInZotero, run_main
 
-
-def _load_update():
-    spec = importlib.util.spec_from_file_location(
-        "update_under_test", SKILL_DIR / "update_item.py"
-    )
-    assert spec and spec.loader
-    mod = importlib.util.module_from_spec(spec)
-    sys.modules["update_under_test"] = mod
-    spec.loader.exec_module(mod)
-    return mod
-
-
-update_mod = _load_update()
+update_mod = load_script("update_under_test", SKILL_DIR / "update_item.py")
 
 
 class TestParseFieldAssignment:
