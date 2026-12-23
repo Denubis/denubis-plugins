@@ -32,6 +32,10 @@ class ProcessCleanupError(RuntimeError):
     """The group or its files could not be safely cleaned up."""
 
 
+class _LeaderGoneError(ProcessCleanupError):
+    """Without its leader, a group cannot be shown to be the recorded one."""
+
+
 @dataclass(frozen=True)
 class ProcessStatus:
     pid: int
@@ -232,9 +236,17 @@ def stop_recorded_group(path: Path, *, exit_grace: float = 0) -> None:
 
 def _stop_as_reader(record: OwnerRecord) -> None:
     def send(pgid: int, signum: int) -> None:
-        if not _gone(pgid):
+        if _gone(pgid):
+            return
+        try:
             _confirm_reader_identity(record)
-            _signal(pgid, signum)
+        except _LeaderGoneError:
+            # Closing a pane hangs up its whole group, and members can outlive the
+            # leader. Signal none of them, but let them exit before giving up.
+            if signum == signal.SIGTERM:
+                return
+            raise
+        _signal(pgid, signum)
 
     _stop_group(record.pgid, lambda: _gone(record.pgid), send=send)
 
@@ -242,9 +254,7 @@ def _stop_as_reader(record: OwnerRecord) -> None:
 def _confirm_reader_identity(record: OwnerRecord) -> None:
     leader = _status(record.pgid)
     if leader is None or leader.exited:
-        raise ProcessCleanupError(
-            f"leader gone for {_members_description(record.pgid)}"
-        )
+        raise _LeaderGoneError(f"leader gone for {_members_description(record.pgid)}")
     if record.start_time is None:
         raise ProcessCleanupError(
             f"no recorded start time for {_members_description(record.pgid)}"

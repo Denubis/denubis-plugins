@@ -161,7 +161,12 @@ def test_closing_bound_reviewer_pane_stops_review_process_group(
     staging = tmp_path / "stage"
     staging.mkdir()
     started = staging / "started"
-    executable.write_text("#!/bin/sh\n: >started\nexec sleep 30\n")
+    # The pane's leader exits without waiting for a reviewer's background process.
+    executable.write_text(
+        "#!/bin/sh\n"
+        "(trap 'sleep 0.3; exit' HUP; : >started; sleep 30 & wait) >/dev/null 2>&1 &\n"
+        "exec sleep 30\n"
+    )
     executable.chmod(0o700)
     monkeypatch.setenv("PATH", str(tmp_path), prepend=os.pathsep)
     owner = ProcessOwner(tmp_path / "records")
