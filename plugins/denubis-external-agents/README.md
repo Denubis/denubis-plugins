@@ -150,9 +150,10 @@ supervision-ctl doctor
 ```
 
 The first and last `systemctl` lines are for the permission-queue service. If you run
-the daemon yourself, stop and start it instead. The dump keeps everything except the
-contents of the `events` tables, including the prompts sent to workers, so keep it
-private. If `agent_record_owner` does not exist, leave out `--owner`.
+the daemon yourself, stop and start it instead. The dump leaves out the contents of the
+`events` tables, and past review results with them. It keeps everything else, including
+the prompts sent to workers, so keep it private. If `agent_record_owner` does not exist,
+leave out `--owner`.
 
 The new record does not know the sessions that are already open. Each one is registered
 when it next starts, resumes, clears or compacts, or when it uses a supervision command.

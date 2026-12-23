@@ -143,6 +143,7 @@ and consequences section. One ADR per decision.
 - [2026-12-22-bbs-no-pinned-agent-models — Nothing shipped here fixes an agent to one release of a model](2026-12-22-bbs-no-pinned-agent-models.md)
   (extends 0027)
 - [2026-12-22-bbs-check-before-reporting — An agent checks what can be checked before it reports, and says why beside any claim it could not check](2026-12-22-bbs-check-before-reporting.md)
+- [2026-12-23-bbs-the-record-keeps-only-what-something-reads — The supervision record keeps only what something reads, and drops events a week after nothing can wait for them](2026-12-23-bbs-the-record-keeps-only-what-something-reads.md)
 
 ## Status lifecycle
 
