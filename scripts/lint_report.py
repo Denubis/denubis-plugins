@@ -7,7 +7,8 @@ repository root) are printed and make the exit status 1. Other findings are
 counted and warn only, unless ``LINT_STRICT=1`` makes any tool failure exit 1.
 
 ``--other`` runs the checks for the other languages instead: the TypeScript plugins'
-own tests, shellcheck and bats. Any failure exits 1, and so does a missing tool.
+own tests, shellcheck and bats. In bats files shellcheck looks only for assertions
+that can never fail. Any failure exits 1, and so does a missing tool.
 
 Run through ``scripts/lint.sh``, which is the documented entry point.
 """
@@ -36,6 +37,9 @@ _SHELL_SHEBANG = re.compile(rb"^#!.*\b(?:ba|da|k)?sh\b")
 # Inside the Git directory: outside the working tree, and per worktree.
 REPORT = "lint-report.txt"
 OTHER_REPORT = "lint-report-other.txt"
+# What shellcheck reports, as an error, for a negated command or test whose failure
+# bats ignores: that assertion can never fail.
+_BATS_NEGATIONS = ("--severity=error", "--include=SC2314,SC2315")
 # What a shell returns for a command it cannot find.
 NOT_FOUND = 127
 
@@ -123,6 +127,11 @@ def _other_tools(root: Path) -> list[Tool]:
             for plugin in sorted(plugins)
         ),
         Tool("shellcheck", ("shellcheck", "--format=gcc", *scripts), _LOCATED),
+        Tool(
+            "bats-negations",
+            ("shellcheck", "--format=gcc", *_BATS_NEGATIONS, *suites),
+            _LOCATED,
+        ),
         Tool("bats", ("bats", *suites), _BATS),
     ]
 

@@ -115,9 +115,20 @@ Plan: [plan.md](plan.md).
 - No file was left out because another open branch had changed it.
 - One citation in an old review under `docs/implementation-plans/` named the design plan by a path
   that does not resolve. The commit check refuses it, so it is corrected.
-- Found and left, because the plan runs `shellcheck` on shell scripts and not on `.bats` files:
-  three bats assertions can never fail, because bats ignores a failed `! command` that is not a
-  test's last line (SC2314). They are `test_update_live_marker.bats:45` and `:114`, and
-  `test_crash_recovery_smoke.bats:45`. Made able to fail in a trial, two hold. The one at line 45
-  of `test_update_live_marker.bats` fails: it expects the old session id nowhere in the marker,
-  but the test's own `argv=` line holds it and the hook rightly keeps that line.
+- Three bats assertions could never fail, because bats ignores a failed `! command` that is not a
+  test's last line (shellcheck SC2314). They were in `test_update_live_marker.bats` (two) and
+  `test_crash_recovery_smoke.bats` (one). Each can now fail, and did so when the behaviour it
+  guards was broken:
+
+  | Assertion | Behaviour broken |
+  |---|---|
+  | The old session id leaves the `session_id=` line | The hook adds a line and keeps the old one |
+  | The marker does not take the id on standard input | The hook also writes that id |
+  | Lean triage leaves out "Recently concluded" | Triage always prints the full list |
+
+  The first had expected the old id nowhere in the marker. The hook changes the `session_id=` line
+  only, and the test's own `argv=` line rightly still holds the id.
+- `--other` reports such assertions as `bats-negations`: SC2314 and SC2315, at error level. At note
+  level SC2314 also names six assertions that are a test's last line. Those can fail, so they are
+  not reported and are unchanged. A `! true` planted at the start of a test in
+  `test_agy_wrapper.bats` was reported, and the suite itself still passed.

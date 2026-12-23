@@ -40,9 +40,10 @@ _payload_for() {
   NEW="bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
   _write_full_marker "$OLD"
   python3 "$HOOK" <<<"$(_payload_for "$NEW")"
-  # New value present; old value gone.
+  # The new value replaces the old one. Other lines, such as argv=, may still name
+  # the old session: the hook changes the session_id= line only.
   grep -q "^session_id=$NEW\$" "$CR_LIVE_FILE"
-  ! grep -q "$OLD" "$CR_LIVE_FILE"
+  run ! grep -q "^session_id=$OLD\$" "$CR_LIVE_FILE"
   # Exactly one session_id= line.
   [ "$(grep -c '^session_id=' "$CR_LIVE_FILE")" -eq 1 ]
 }
@@ -111,7 +112,7 @@ _payload_for() {
     "$SID" "$TPATH_UUID")"
   python3 "$HOOK" <<<"$payload"
   grep -q "^session_id=$TPATH_UUID\$" "$CR_LIVE_FILE"   # took transcript_path (B)
-  ! grep -q "$SID" "$CR_LIVE_FILE"                      # NOT the stdin session_id (A)
+  run ! grep -q "$SID" "$CR_LIVE_FILE"                  # NOT the stdin session_id (A)
   [ "$(grep -c '^session_id=' "$CR_LIVE_FILE")" -eq 1 ]
 }
 

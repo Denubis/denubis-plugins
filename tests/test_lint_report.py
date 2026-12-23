@@ -200,6 +200,8 @@ def test_staged_files_are_added_modified_and_renamed_paths(tmp_path):
 
 # The other languages: `--other` runs the real script in a scratch repository, with
 # stand-ins on PATH that fail, in each tool's own output, on a file holding FAULT.
+# The bats files are checked twice: shellcheck looks there only for the codes it is
+# asked for, which the stand-in finds as NEGATED.
 PLUGIN_TEST = """\
 #!/bin/sh
 [ "$1 $2" = "plugin test" ] || exit 64
@@ -209,9 +211,13 @@ exit 1
 """
 SHELLCHECK = """\
 #!/bin/sh
-shift
-grep -q FAULT "$@" || exit 0
-echo "$(grep -l FAULT "$@"):2:6: note: Double quote to prevent globbing. [SC2086]"
+fault=FAULT
+while [ "${1#--}" != "$1" ]; do
+  [ "$1" != --include=SC2314,SC2315 ] || fault=NEGATED
+  shift
+done
+grep -q "$fault" "$@" || exit 0
+echo "$(grep -l "$fault" "$@"):2:6: error: The stand-in found $fault. [SC0000]"
 exit 1
 """
 BATS = """\
@@ -279,22 +285,26 @@ def test_other_languages_pass_when_every_check_passes(other_repo):
     assert {name for name, line in lines.items() if " ok " in line} == {
         PLUGIN,
         "shellcheck",
+        "bats-negations",
         "bats",
     }
 
 
 @pytest.mark.parametrize(
-    ("faulty", "check"),
+    ("faulty", "fault", "check"),
     [
-        (f"plugins/{PLUGIN}/tests/two.test.tsx", PLUGIN),
-        ("bin/with-suffix.sh", "shellcheck"),
-        ("bin/with-shebang", "shellcheck"),
-        ("tests/example.bats", "bats"),
+        (f"plugins/{PLUGIN}/tests/two.test.tsx", "FAULT", PLUGIN),
+        ("bin/with-suffix.sh", "FAULT", "shellcheck"),
+        ("bin/with-shebang", "FAULT", "shellcheck"),
+        ("tests/example.bats", "NEGATED", "bats-negations"),
+        ("tests/example.bats", "FAULT", "bats"),
     ],
 )
-def test_a_fault_in_another_language_fails_its_own_check(other_repo, faulty, check):
+def test_a_fault_in_another_language_fails_its_own_check(
+    other_repo, faulty, fault, check
+):
     with (other_repo / faulty).open("a") as file:
-        file.write("FAULT\n")
+        file.write(f"{fault}\n")
 
     code, lines = _run_other(other_repo)
 

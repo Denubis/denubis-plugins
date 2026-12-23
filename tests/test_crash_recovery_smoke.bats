@@ -42,8 +42,8 @@ CR="uv run --project ${BATS_TEST_DIRNAME}/../plugins/denubis-crash-recovery/scri
   echo "$output" | grep -q "Needs investigation"
   # Lean view: with nothing on the filesystem there is no bulk, so the
   # concluded/irrecoverable sections are absent and there is no Collapsed summary.
-  ! echo "$output" | grep -q "Recently concluded"
-  ! echo "$output" | grep -q "Irrecoverable"
+  [[ "$output" != *"Recently concluded"* ]]
+  [[ "$output" != *"Irrecoverable"* ]]
 }
 
 @test "triage --all on empty filesystem prints the full six-section roster" {

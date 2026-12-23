@@ -19,9 +19,10 @@
 #
 # --other runs the checks for the other languages instead, over the tracked files:
 # `claude plugin test` on each plugin with TypeScript tests, shellcheck on the
-# shell scripts, and every bats suite. It uses the tools installed on this
-# machine, writes lint-report-other.txt, and exits 1 on any failure; a missing
-# tool is a failure. No commit hook runs it.
+# shell scripts, and every bats suite. In the bats files shellcheck looks only for
+# assertions that can never fail. It uses the tools installed on this machine,
+# writes lint-report-other.txt, and exits 1 on any failure; a missing tool is a
+# failure. No commit hook runs it.
 #
 # Every Python tool runs through the uv-locked dev group so the versions here can
 # never disagree with uv.lock. Nothing here autofixes: `ruff format` only
