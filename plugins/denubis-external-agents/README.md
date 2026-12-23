@@ -168,6 +168,9 @@ supervision-daemon --dsn "postgresql:///agent_record"
 
 `supervision-daemon` reads `--dsn`, `DENUBIS_SUPERVISION_DSN`, or `AGENT_RECORD_DSN` (`--in-memory` is for isolated tests only). If you run `permission-queue` on the machine, use its daemon service instead so only one process holds the socket lock.
 
+For a session without a supervisor the daemon stores only its stops and errors, without
+their text, because `wait_presence_event` returns them.
+
 The daemon deletes an event seven days after its supervision edge was retired or its session
 ended, both when it starts and every hour after that. The results that `review-result` reads
 and the approval log stay.
@@ -357,6 +360,7 @@ with a request.
 2. **`wait_presence_event(presence_id=None, after_event_id=None, approval_fingerprint=None, timeout=25.0)`**
    returns `timed_out`, `event`, `approval_fingerprint` and `approvals_changed`.
    Pass the baseline event ID for the first subsequent visible Stop or error.
+   Its `payload_json` is empty when the session has no supervisor.
    A silent continuation does not complete a turn. A changed approval digest
    can wake the wait with a null event. Supply a presence, a digest or both.
    A digest alone watches all sessions. A missing or foreign explicit cursor
@@ -394,7 +398,7 @@ with a request.
 ### After a daemon restart
 
 A restart ends every supervision link and its approval authority. History remains
-available. Each surviving supervisor with ended links gets one `kind=daemon_restart`
+available for seven days. Each surviving supervisor with ended links gets one `kind=daemon_restart`
 wake by push or at a Stop outside compaction. It lists each old edge, harness and pane. It also identifies
 any bound review that failed so you can rerun it.
 

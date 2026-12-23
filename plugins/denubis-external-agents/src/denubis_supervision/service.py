@@ -42,7 +42,11 @@ from denubis_supervision.codex_defaults import LaunchSettingsError
 from denubis_supervision.delivery import WakeDelivery, stop_deadline
 from denubis_supervision.process_owner import ProcessCleanupError, ProcessOwner
 from denubis_supervision.protocol import ErrorCode, ProtocolError, Request, Response
-from denubis_supervision.retention import REVIEW_RESULT_PREFIX, is_tool_call
+from denubis_supervision.retention import (
+    REVIEW_RESULT_PREFIX,
+    SESSION_WAIT_KINDS,
+    is_tool_call,
+)
 from denubis_supervision.review_gate import (
     append_ac13_open_question,
     compute_artifact_manifest_sha256,
@@ -2062,6 +2066,10 @@ class PostgresStore(SupervisionStore):
         )
 
 
+def _not_stored(presence_id: str, kind: str) -> dict[str, Any]:
+    return {"presence_id": presence_id, "kind": kind, "stored": False}
+
+
 def _adapter_result_to_dict(result: Any) -> dict[str, Any]:
     if hasattr(result, "to_dict"):
         return dict(result.to_dict())
@@ -2578,7 +2586,7 @@ class SupervisionService:
         return not self._event_decision(event)
 
     def _schedule_push_wake(self, stored: Mapping[str, Any]) -> None:
-        if stored.get("deduplicated"):
+        if stored.get("deduplicated") or not stored.get("stored", True):
             return
         try:
             if not self.store.wake_pending(stored["event_id"]):
@@ -4058,7 +4066,8 @@ class SupervisionService:
     ) -> dict[str, Any]:
         """Record a deduplicated event and return its wake message.
 
-        A Claude tool call settles a held request and is not stored.
+        A Claude tool call settles a held request and is not stored. Nor is an
+        unsupervised session's event that no wait can return.
         """
         deadline = _hook_deadline.get() or stop_deadline()
         if producer_key.startswith(
@@ -4085,7 +4094,7 @@ class SupervisionService:
             )
         if is_tool_call(producer_key, kind):
             self._release_held_permission(resolved_presence)
-            return {"presence_id": resolved_presence, "kind": kind, "stored": False}
+            return _not_stored(resolved_presence, kind)
         continuing = False
         if kind == "stop" and producer_key.startswith("agy:"):
             self._clear_agy_on_stop(resolved_presence)
@@ -4105,7 +4114,7 @@ class SupervisionService:
             stored["wake_pointer"] = self._event_wake(stored, siblings=False)
         if kind != "stop" or continuing:
             return stored
-        if _can_receive_wakes(stored["producer_key"], payload_json or {}):
+        if _can_receive_wakes(producer_key, payload_json or {}):
             pending = self._wakes.collect(resolved_presence, deadline=deadline)
             if pending:
                 stored["pending_wake"] = pending
@@ -4223,6 +4232,8 @@ class SupervisionService:
             self._record_hook_evidence(record)
             if record.get("wake_suppressed"):
                 schedule_wake = False
+        if resolved_edge_in is None:
+            return self._record_unsupervised_event(record, silent=silent)
         # Claude registers before publication. Serialise the audit
         # check and insert with answers from another approval's remaining list.
         # Codex offers instead hold the pending snapshot lock and reuse IDs.
@@ -4255,6 +4266,27 @@ class SupervisionService:
             resolved_edge=str(resolved_edge) if resolved_edge is not None else None,
             created=created,
             schedule_wake=schedule_wake,
+        )
+        return stored
+
+    def _record_unsupervised_event(
+        self, record: dict[str, Any], *, silent: bool
+    ) -> dict[str, Any]:
+        """Store only what `wait_presence_event` returns, without its text."""
+        kind, presence_id = record["kind"], record["presence_id"]
+        if silent:
+            return _not_stored(presence_id, kind)
+        if kind not in SESSION_WAIT_KINDS:
+            self._notify_change()
+            return _not_stored(presence_id, kind)
+        stored, created = self.store.create_event_or_get(record | {"payload_json": {}})
+        stored["deduplicated"] = not created
+        self._post_record_event_side_effects(
+            stored,
+            kind=kind,
+            resolved_presence=presence_id,
+            resolved_edge=None,
+            created=created,
         )
         return stored
 
@@ -4705,7 +4737,7 @@ class SupervisionService:
             events = (
                 self.store.list_events_for_presence(
                     presence_id,
-                    kinds=("stop", "error"),
+                    kinds=SESSION_WAIT_KINDS,
                     oldest_first=True,
                     after_event_id=after_event_id,
                     wake_only=True,

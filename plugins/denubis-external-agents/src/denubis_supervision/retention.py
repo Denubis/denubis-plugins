@@ -15,6 +15,9 @@ _LOG = logging.getLogger(__name__)
 EVENTS_KEPT_FOR = timedelta(days=7)
 # `supervision_review_result` still answers from these once the pane has gone.
 REVIEW_RESULT_PREFIX = "bound-review:"
+# `wait_presence_event` returns these for any session, supervised or not. It is the
+# only reader of an unsupervised session's events, and it needs none of their text.
+SESSION_WAIT_KINDS = ("stop", "error")
 
 
 def is_tool_call(producer_key: str, kind: str) -> bool:

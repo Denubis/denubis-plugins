@@ -225,3 +225,87 @@ def test_the_record_has_no_field_that_nothing_reads(hub: Hub) -> None:
     assert {name: unread[name] & set(row or ()) for name, row in kept.items()} == {
         name: set() for name in unread
     }
+
+
+def _tell(hub: Hub, kind: str, key: str, **payload: Any) -> dict[str, Any]:
+    reply = hub.client.call(
+        "record_event",
+        {
+            "producer_key": key,
+            "presence_id": hub.worker,
+            "kind": kind,
+            "payload_json": payload,
+        },
+    )
+    assert reply.ok and reply.result is not None, reply.error
+    return reply.result
+
+
+def _wait(hub: Hub, **params: Any) -> dict[str, Any]:
+    reply = hub.client.call(
+        "wait_presence_event",
+        {"presence_id": hub.worker, "timeout": 0, **params},
+        io_timeout=10,
+    )
+    assert reply.ok and reply.result is not None, reply.error
+    return reply.result
+
+
+@pytest.mark.parametrize("supervised", [True, False])
+def test_only_a_supervised_stop_keeps_its_text(hub: Hub, supervised: bool) -> None:
+    if supervised:
+        hub.bind()
+    hub.hook("Stop", last_assistant_message="the last words")
+    [row] = hub.rows()
+    assert row["kind"] == "stop"
+    assert ("the last words" in json.dumps(row)) is supervised
+    assert bool(row["payload_json"]) is supervised
+
+
+@pytest.mark.parametrize(
+    ("kind", "key", "payload"),
+    [
+        ("permission_request", "claude:request", {"tool_input": {"command": "ls"}}),
+        ("completion", "codex:turn", {}),
+        ("session_start", "codex:start", {}),
+        ("stop", "agy:stop:continuing", {"continuationActive": True}),
+    ],
+)
+def test_an_unsupervised_event_no_wait_returns_adds_no_row(
+    hub: Hub, kind: str, key: str, payload: dict[str, Any]
+) -> None:
+    reply = _tell(hub, kind, key, **payload)
+    assert reply["stored"] is False
+    assert hub.rows() == []
+
+
+def test_an_unstored_event_still_wakes_a_waiting_caller(
+    hub: Hub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    changed = hub.service._event_cond
+    sleeps = threading.Semaphore(0)
+    sleep = changed.wait
+
+    def counted(timeout: float | None = None) -> bool:
+        sleeps.release()
+        return sleep(timeout)
+
+    monkeypatch.setattr(changed, "wait", counted)
+    with ThreadPoolExecutor(1) as pool:
+        waiter = pool.submit(_wait, hub, timeout=5)
+        assert sleeps.acquire(timeout=2)
+        _tell(hub, "permission_request", "claude:request")
+        assert sleeps.acquire(timeout=2), "the waiter did not look again"
+        assert hub.rows() == []
+        stop = _tell(hub, "stop", "claude:stop")
+        assert waiter.result(timeout=2)["event"]["event_id"] == stop["event_id"]
+
+
+def test_a_cursor_from_an_unsupervised_stop_finds_the_next_one(hub: Hub) -> None:
+    first = _tell(hub, "stop", "claude:first")
+    assert _wait(hub)["event"]["event_id"] == first["event_id"]
+    _tell(hub, "permission_request", "claude:between")
+    assert _wait(hub, after_event_id=first["event_id"])["event"] is None
+    second = _tell(hub, "error", "codex:second")
+    found = _wait(hub, after_event_id=first["event_id"])["event"]
+    assert (found["event_id"], found["kind"]) == (second["event_id"], "error")
