@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import json
 import os
 import shlex
 import subprocess
 from dataclasses import dataclass
 from functools import partial
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -62,13 +64,37 @@ class PaneMembership:
         )
 
 
+def in_headless_claude(env: Mapping[str, str]) -> bool:
+    """Whether a `claude -p` run set this environment, so its pane is another's.
+
+    Neither value is enough alone. An interactive session keeps an entrypoint it
+    inherited, and a teammate in its own pane is unattended.
+    """
+    return (
+        env.get("CLAUDE_CODE_ENTRYPOINT", "").startswith("sdk-")
+        and env.get("CLAUDE_CODE_SESSION_ATTENDED") == "0"
+    )
+
+
+def is_codex_child(transcript: str | Path | None) -> bool:
+    """Whether `codex exec` or a subagent began this session in another's pane.
+
+    Codex writes a session's source on the first line of its transcript.
+    """
+    try:
+        with Path(transcript or "").open(encoding="utf-8") as lines:
+            source = json.loads(lines.readline())["payload"]["source"]
+            return source == "exec" or "subagent" in source
+    except KeyError, TypeError, OSError, ValueError:
+        return False
+
+
 def registration_target(
     env: Mapping[str, str], pane: str | None = None
 ) -> dict[str, str | int]:
     """Identify the pane for daemon observation without invoking tmux locally."""
-    target: dict[str, str | int] = {
-        "tmux_pane": pane or env.get("TMUX_PANE", "").strip()
-    }
+    own = "" if in_headless_claude(env) else env.get("TMUX_PANE", "").strip()
+    target: dict[str, str | int] = {"tmux_pane": pane or own}
     # TMUX is socket path, server PID and session number. Paths can contain commas.
     tmux = env.get("TMUX", "").rsplit(",", 2)
     if len(tmux) == 3 and tmux[1].isdecimal():

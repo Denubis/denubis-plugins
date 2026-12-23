@@ -390,6 +390,7 @@ def _run_hook(
     pane: str = "%1",
     tmux: str = "/tmp/a,b,100,0",
     payload: dict[str, Any] | None = None,
+    env_extra: dict[str, str] | None = None,
 ) -> tuple[str, dict[str, Any] | None]:
     # PEP 723 hooks use only the stdlib and the bundled source tree.
     args = [sys.executable, "-S", str(PLUGIN / script)]
@@ -403,6 +404,7 @@ def _run_hook(
         "TMUX": tmux,
         "DENUBIS_SUPERVISION_TMUX_SERVER_PID": "999",
         "DENUBIS_SUPERVISION_TMUX_WINDOW": "@9",
+        **(env_extra or {}),
     }
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
         listener.bind(str(sock_path))
@@ -465,6 +467,148 @@ def test_hook_skips_registration_outside_tmux(
     stdout, request = _run_hook(tmp_path, script, pane="")
     assert stdout == expected_stdout
     assert request is None
+
+
+# What Claude Code 2.1.354 gives its hooks and shell commands, observed 2026-12-24.
+CLAUDE_SESSIONS = {
+    "headless": ("sdk-cli", "0"),
+    "interactive": ("cli", "1"),
+    "interactive, started from a headless run": ("sdk-cli", "1"),
+    "teammate in its own pane": ("cli", "0"),
+}
+
+
+def _claude_env(session: str) -> dict[str, str]:
+    entrypoint, attended = CLAUDE_SESSIONS[session]
+    return {
+        "CLAUDE_CODE_ENTRYPOINT": entrypoint,
+        "CLAUDE_CODE_SESSION_ATTENDED": attended,
+    }
+
+
+@pytest.fixture
+def supervising():
+    """A Claude session in pane %1 with a worker and a running review."""
+    service = SupervisionService(
+        InMemoryStore(),
+        tmux=FakeTmux(100, {f"%{n}": ("@1", 200 + n) for n in (1, 2, 3)}),
+    )
+    parent, worker, reviewer = (
+        service.register_presence(
+            harness="claude",
+            project_realpath="/repo",
+            tmux_pane=f"%{n}",
+            vendor_session_id=f"session-{n}",
+            endpoint_kind="claude_inbox",
+            endpoint_addr=f"/inbox/{n}",
+        )["presence_id"]
+        for n in (1, 2, 3)
+    )
+    instance = service.start_supervisor_instance(parent, granted_by="human")
+    for presence, mandate in ((worker, "execute"), (reviewer, "review")):
+        service.bind_edge(instance["instance_id"], presence, mandate=mandate)
+    return service, parent
+
+
+def _assert_replaced(
+    service: SupervisionService, request: dict | None, parent: str, replaced: bool
+) -> None:
+    if request is not None:
+        assert _request(service, request["method"], **request["params"]).ok
+    [current] = [
+        row for row in service.store.list_active_presences() if row["tmux_pane"] == "%1"
+    ]
+    assert (current["presence_id"] != parent) == replaced
+    assert len(service.store.list_active_edges()) == (0 if replaced else 2)
+
+
+@pytest.mark.parametrize("session", CLAUDE_SESSIONS)
+def test_only_a_headless_claude_leaves_the_panes_session_alone(
+    tmp_path: Path, supervising, session: str
+) -> None:
+    service, parent = supervising
+    _, request = _run_hook(
+        tmp_path, "hooks/supervision-claude.py", env_extra=_claude_env(session)
+    )
+    _assert_replaced(service, request, parent, replaced=session != "headless")
+
+
+@pytest.mark.parametrize("source", ["exec", "ephemeral", "cli", "vscode", None])
+def test_only_codex_exec_leaves_the_panes_session_alone(
+    tmp_path: Path, supervising, source: str | None
+) -> None:
+    """An ephemeral run has no transcript path; `None` is a file never written."""
+    service, parent = supervising
+    transcript = tmp_path / "rollout.jsonl"
+    if source:
+        first = {"type": "session_meta", "payload": {"source": source}}
+        transcript.write_text(json.dumps(first) + "\n{}\n")
+    _, request = _run_hook(
+        tmp_path,
+        "hooks/supervision-codex.py",
+        payload={
+            "hook_event_name": "SessionStart",
+            "session_id": "session",
+            "transcript_path": None if source == "ephemeral" else str(transcript),
+        },
+    )
+    replaced = source not in {"exec", "ephemeral"}
+    _assert_replaced(service, request, parent, replaced)
+
+
+@pytest.mark.parametrize("session", CLAUDE_SESSIONS)
+def test_a_headless_claudes_command_keeps_the_panes_inbox(
+    supervising, monkeypatch: pytest.MonkeyPatch, session: str
+) -> None:
+    from denubis_supervision import cli
+
+    service, parent = supervising
+    found = cli._automatic_caller(
+        {
+            "TMUX_PANE": "%1",
+            "CLAUDECODE": "1",
+            "CLAUDE_CODE_MESSAGING_SOCKET": "/inbox/other",
+            **_claude_env(session),
+        }
+    )
+    response, caller = service.handle_request_with_context(
+        Request(method="reconcile_live_panes", params=found)
+    )
+    assert caller == parent, response
+    inbox = service.store.get_presence(parent)["endpoint_addr"]
+    assert inbox == ("/inbox/1" if session == "headless" else "/inbox/other")
+
+
+@pytest.mark.parametrize(
+    ("source", "replaced"),
+    [
+        ("exec", False),
+        ({"subagent": {"thread_spawn": {"depth": 1}}}, False),
+        ("cli", True),
+        (None, True),
+    ],
+)
+def test_a_codex_childs_command_leaves_the_panes_session_alone(
+    tmp_path: Path, supervising, source: Any, replaced: bool
+) -> None:
+    from denubis_supervision import cli
+
+    service, parent = supervising
+    day = tmp_path / "sessions/2026/12/24"
+    day.mkdir(parents=True)
+    if source:
+        first = {"type": "session_meta", "payload": {"source": source}}
+        transcript = day / "rollout-2026-12-24T08-00-00-child.jsonl"
+        transcript.write_text(json.dumps(first) + "\n{}\n")
+    found = cli._automatic_caller(
+        {"TMUX_PANE": "%1", "CODEX_THREAD_ID": "child", "CODEX_HOME": str(tmp_path)}
+    )
+    response, caller = service.handle_request_with_context(
+        Request(method="reconcile_live_panes", params=found)
+    )
+    assert response.ok
+    assert (caller != parent) == replaced
+    _assert_replaced(service, None, parent, replaced)
 
 
 def test_claude_hook_forwards_compacting_stop(tmp_path: Path) -> None:

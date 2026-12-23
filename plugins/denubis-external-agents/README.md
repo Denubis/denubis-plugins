@@ -396,6 +396,18 @@ with a request.
    and standing grants are refused. On uncertain delivery or settlement,
    check the session before taking further action. Never retry blindly.
 
+### Which session a pane belongs to
+
+A pane belongs to one session at a time. When you start or resume another interactive
+session there, it replaces the old one, and the old one's links and running reviews end.
+
+A `claude -p` or `codex exec` run started inside a session does not take over its pane,
+and is not registered. If such a run, or a Codex subagent, uses a supervision command, it
+acts for the session that owns the pane. If that session has a supervisor, the supervisor
+also receives the permission requests of a `claude -p` run. A session that began as
+`codex exec` stays unregistered if you resume it interactively, until it runs
+`supervision-ctl register`.
+
 ### After a daemon restart
 
 A restart ends every supervision link and its approval authority. History remains

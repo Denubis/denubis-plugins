@@ -109,6 +109,10 @@ def _read_stdin_payload() -> dict[str, Any] | None:
 
 
 def _handle_session_start(payload: dict[str, Any], session_id: str) -> None:
+    transcript = payload.get("transcript_path", "")
+    # Codex sends null for a run that keeps no transcript, such as `exec --ephemeral`.
+    if transcript is None or _tmux.is_codex_child(transcript):
+        return
     codex_socket = os.environ.get("DENUBIS_CODEX_SOCKET")
     target = _tmux.registration_target(os.environ)
     if not target["tmux_pane"]:

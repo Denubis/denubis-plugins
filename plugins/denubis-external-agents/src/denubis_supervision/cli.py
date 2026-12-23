@@ -13,7 +13,11 @@ from denubis_supervision.client import SupervisionClient, default_socket_path
 from denubis_supervision.inspection import format_inspection
 from denubis_supervision.protocol import COMPACT_IO_TIMEOUT
 from denubis_supervision.review_pass import DEFAULT_REVIEW_TIMEOUT, parse_review_timeout
-from denubis_supervision.tmux import registration_target
+from denubis_supervision.tmux import (
+    in_headless_claude,
+    is_codex_child,
+    registration_target,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -261,6 +265,24 @@ def _discover_caller_env(env: Mapping[str, str]) -> dict[str, Any]:
     return meta
 
 
+def _codex_transcript(env: Mapping[str, str]) -> Path | None:
+    thread = env.get("CODEX_THREAD_ID")
+    if not thread:
+        return None
+    home = Path(env.get("CODEX_HOME") or Path.home() / ".codex")
+    return next(home.glob(f"sessions/*/*/*/rollout-*-{thread}.jsonl"), None)
+
+
+def _automatic_caller(env: Mapping[str, str]) -> dict[str, Any]:
+    """Name the caller, or the pane's session when the caller is a run inside it."""
+    found = _discover_caller_env(env)
+    pane = found.get("caller_tmux_pane")
+    if pane and (in_headless_claude(env) or is_codex_child(_codex_transcript(env))):
+        # Act for the pane's session, as the MCP server does, without replacing it.
+        return {"caller_harness": found.get("caller_harness"), "tmux_pane": pane}
+    return found
+
+
 def _build_register_params(
     args: argparse.Namespace,
     env: Mapping[str, str],
@@ -502,7 +524,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     _validate_approval(parser, args)
     method, params = command_to_rpc(args, os.environ)
     if not args.no_auto_caller and method != "register_presence":
-        discovered = _discover_caller_env(os.environ)
+        discovered = _automatic_caller(os.environ)
         for key, value in discovered.items():
             params.setdefault(key, value)
     client = SupervisionClient(args.socket)
