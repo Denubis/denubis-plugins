@@ -29,8 +29,8 @@ awk 'NR==1479' /home/brian/.claude/projects/-home-brian-people-Brian-brian-ed3d-
 
 ## Consequences
 
-- Migration 1 and live tests T1, T3, and T4 run against `agent_record` (T2 was dropped by
-  ADR 0024).
+- Migration 1 runs against `agent_record`. Live tests run against a temporary PostgreSQL
+  server that each test run starts and deletes.
 - The synthesis design's "schema beside local_mail" alternative is removed.
 - Credentials for the three roles are local peer-auth or a local-only password file;
   nothing leaves the box, consistent with ADR 0020's Tailscale-only reach.

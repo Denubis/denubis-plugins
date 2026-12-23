@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import importlib
-import os
 import subprocess
 import sys
 import uuid
@@ -12,7 +11,7 @@ import pytest
 from denubis_supervision import daemon, migrate, schema
 from denubis_supervision.service import PostgresStore, SupervisionService
 from supervision_fake_tmux import FakeTmux
-from supervision_scratch_schema import OWNER_DSN, scratch_schema
+from supervision_postgres import SUPERUSER, dsn, new_schema
 
 
 def test_authoritative_value_sets() -> None:
@@ -124,19 +123,6 @@ def test_ddl_contains_declarative_invariants_and_roles() -> None:
     assert schema.ROLE_OWNER in roles_ddl
     assert schema.ROLE_APP in roles_ddl
     assert schema.ROLE_READER in roles_ddl
-
-
-def _try_connect_postgres():
-    try:
-        psycopg = importlib.import_module("psycopg")
-    except ModuleNotFoundError:
-        return None
-    dsn = "dbname=agent_record"
-    try:
-        conn = psycopg.connect(dsn, options=f"-c role={schema.ROLE_OWNER}")
-    except psycopg.Error:
-        return None
-    return psycopg, conn, dsn
 
 
 def _assert_live_edge_and_mandate_constraints(
@@ -311,13 +297,10 @@ def _assert_live_audit_return_event_constraints(
         conn.rollback()
 
 
-def _assert_postgres_store_roundtrip(
-    dsn: str, test_schema: str, *, app_role: str | None = None
-) -> None:
+def _assert_postgres_store_roundtrip(test_schema: str) -> None:
     from denubis_supervision.protocol import ErrorCode, ProtocolError, Request
 
-    app_dsn = f"{dsn} options='-c role={app_role}'" if app_role else dsn
-    pg_store = PostgresStore(app_dsn, schema_name=test_schema)
+    pg_store = PostgresStore(dsn(schema.ROLE_APP), schema_name=test_schema)
     pg_store.ping_database()
     assert pg_store.delete_events_ended_before(datetime.now(UTC)) == 0
     svc = SupervisionService(
@@ -495,40 +478,10 @@ def _assert_postgres_stop_wake(
 
 
 @pytest.fixture
-def postgres_schema():
-    if os.environ.get("DENUBIS_LIVE_TESTS") != "1":
-        pytest.skip("Set DENUBIS_LIVE_TESTS=1 to run live PostgreSQL tests")
-    connected = _try_connect_postgres()
-    if connected is None:
-        pytest.fail("DENUBIS_LIVE_TESTS=1 set, but psycopg or Postgres is unreachable")
-    psycopg, conn, dsn = connected
-    with scratch_schema() as test_schema, conn:
-        with conn.cursor() as cur:
-            cur.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", (schema.ROLE_APP,))
-            has_app_role = cur.fetchone() is not None
-            if has_app_role:
-                cur.execute(
-                    f"GRANT USAGE ON SCHEMA {test_schema} "
-                    f"TO {schema.ROLE_APP}, {schema.ROLE_READER}"
-                )
-        conn.commit()
-        assert schema.apply_migrations(conn, schema=test_schema) == [4]
-        if has_app_role:
-            with conn.cursor() as cur:
-                cur.execute(schema.build_grants_ddl(test_schema))
-            conn.commit()
-        yield psycopg, conn, dsn, test_schema, has_app_role
-
-
-@pytest.fixture
 def migration_schema():
-    if os.environ.get("DENUBIS_LIVE_TESTS") != "1":
-        pytest.skip("Set DENUBIS_LIVE_TESTS=1 to run migration tests")
+    name = new_schema()
     psycopg = importlib.import_module("psycopg")
-    with (
-        scratch_schema() as name,
-        psycopg.connect(OWNER_DSN) as conn,
-    ):
+    with psycopg.connect(dsn(schema.ROLE_OWNER)) as conn:
         yield conn, name, psycopg
 
 
@@ -618,8 +571,62 @@ def test_a_new_record_allows_exactly_the_listed_values(migration_schema) -> None
 
 
 @pytest.mark.live
-def test_live_postgres_throwaway_schema_constraints(postgres_schema) -> None:
-    psycopg, conn, dsn, test_schema, has_app_role = postgres_schema
+def test_each_role_gets_exactly_its_privileges(migration_schema) -> None:
+    """PostgreSQL answers for what a role can do, however it came by the privilege."""
+    conn, name, _ = migration_schema
+    schema.apply_migrations(conn, schema=name, apply_grants=True)
+
+    def privileges(role: str) -> dict[str, set[str]]:
+        rows = conn.execute(
+            "SELECT place, array_agg(privilege) FROM ("
+            "SELECT nspname AS place, privilege_type AS privilege "
+            "FROM pg_namespace AS n, aclexplode(acldefault('n', nspowner)) "
+            "WHERE nspname = %(schema)s "
+            "AND has_schema_privilege(%(role)s, n.oid, privilege_type) UNION ALL "
+            "SELECT relname, privilege_type "
+            "FROM pg_class AS c, aclexplode(acldefault('r', relowner)) "
+            "WHERE relnamespace = %(schema)s::regnamespace "
+            "AND has_table_privilege(%(role)s, c.oid, privilege_type) UNION ALL "
+            "SELECT relname, privilege || ' ' || attname "
+            "FROM pg_class AS c JOIN pg_attribute ON attrelid = c.oid AND attnum > 0, "
+            "unnest('{SELECT,INSERT,UPDATE,REFERENCES}'::text[]) AS privilege "
+            "WHERE relnamespace = %(schema)s::regnamespace "
+            "AND has_column_privilege(%(role)s, c.oid, attnum, privilege) "
+            "AND NOT has_table_privilege(%(role)s, c.oid, privilege)"
+            ") AS able GROUP BY place",
+            {"schema": name, "role": role},
+        )
+        return {place: set(able) for place, able in rows}
+
+    read, add = {"SELECT"}, {"SELECT", "INSERT"}
+    assert privileges(schema.ROLE_READER) == {
+        name: {"USAGE"},
+        **dict.fromkeys(schema.TABLES, read),
+    }
+    assert privileges(schema.ROLE_APP) == {
+        name: {"USAGE"},
+        "schema_migrations": read,
+        "participants": add | {"UPDATE"},
+        "participant_presence": add | {"UPDATE"},
+        "supervisor_instances": add | {"UPDATE"},
+        "supervision_edges": add | {"UPDATE"},
+        "approval_mandates": add | {"UPDATE"},
+        "returns": add | {"UPDATE"},
+        "approval_audit": add,
+        "dispatches": add
+        | {
+            "UPDATE delivery_state",
+            "UPDATE settled_at",
+            "UPDATE vendor_turn_id",
+        },
+        "events": add | {"DELETE", "UPDATE delivered_to_supervisor_at"},
+    }
+
+
+@pytest.mark.live
+def test_live_postgres_throwaway_schema_constraints(migration_schema) -> None:
+    conn, test_schema, psycopg = migration_schema
+    schema.apply_migrations(conn, schema=test_schema, apply_grants=True)
     p2, edge1, edge_same_fam, mandate1 = _assert_live_edge_and_mandate_constraints(
         psycopg, conn, test_schema
     )
@@ -632,9 +639,7 @@ def test_live_postgres_throwaway_schema_constraints(postgres_schema) -> None:
         edge_same_fam=edge_same_fam,
         mandate1=mandate1,
     )
-    _assert_postgres_store_roundtrip(
-        dsn, test_schema, app_role=schema.ROLE_APP if has_app_role else None
-    )
+    _assert_postgres_store_roundtrip(test_schema)
 
 
 @pytest.mark.parametrize("state", ["empty", "old", "newer", "current"])
@@ -650,9 +655,8 @@ def test_database_startup_checks_every_version(monkeypatch, capsys, state):
     cursor = conn.__enter__.return_value.cursor.return_value.__enter__.return_value
     cursor.fetchall.return_value = [{"version": v} for v in applied]
     monkeypatch.setattr(PostgresStore, "_connect", lambda self: conn)
-    dsn = "dbname=agent_record"
     if state == "current":
-        store = PostgresStore(dsn, schema_name="scratch")
+        store = PostgresStore("dbname=example", schema_name="scratch")
         store.ping_database()
         assert store.database_versions() == versions
         return
@@ -661,7 +665,7 @@ def test_database_startup_checks_every_version(monkeypatch, capsys, state):
         pytest.fail("outdated schema reached daemon construction")
 
     monkeypatch.setattr(daemon, "SupervisionDaemon", no_socket)
-    assert daemon.main(["--dsn", dsn, "--schema", "scratch"]) == 2
+    assert daemon.main(["--dsn", "dbname=example", "--schema", "scratch"]) == 2
     error = capsys.readouterr().err
     assert "refusing startup" in error and "scratch" in error
     if state == "newer":
@@ -673,9 +677,7 @@ def test_database_startup_checks_every_version(monkeypatch, capsys, state):
     else:
         assert "missing" in error
         assert all(str(v) in error for v in versions if v not in applied)
-        assert (
-            'supervision-migrate --dsn "dbname=agent_record" --schema scratch' in error
-        )
+        assert 'supervision-migrate --dsn "dbname=example" --schema scratch' in error
 
 
 @pytest.mark.parametrize(
@@ -738,9 +740,7 @@ def test_migration_command_uses_record_owner(
 def test_migration_command_creates_the_record_once(migration_schema, capsys):
     conn, name, psycopg = migration_schema
     sql = psycopg.sql
-    store = PostgresStore(
-        f"dbname=agent_record options='-c role={schema.ROLE_OWNER}'", schema_name=name
-    )
+    store = PostgresStore(dsn(schema.ROLE_OWNER), schema_name=name)
     with pytest.raises(RuntimeError, match="supervision-migrate"):
         store.ping_database()
 
@@ -752,7 +752,7 @@ def test_migration_command_creates_the_record_once(migration_schema, capsys):
             (name,),
         ).fetchall()
 
-    args = ["--dsn", "dbname=agent_record", "--schema", name]
+    args = ["--dsn", dsn(), "--schema", name]
     assert migrate.main(args) == 0
     fresh = privileges()
     assert len(fresh) == len(schema.TABLES)
@@ -800,11 +800,11 @@ def test_missing_ledger_gives_safe_operator_command(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    ("dsn", "expected"),
+    ("configured", "expected"),
     [
         (
-            "dbname=agent_record options='-c role=agent_record_app'",
-            {"dbname": "agent_record"},
+            "dbname=example options='-c role=agent_record_app'",
+            {"dbname": "example"},
         ),
         (
             "postgresql://operator:hidden@db.example:5433/second%20record?sslmode=require",
@@ -823,7 +823,7 @@ def test_missing_ledger_gives_safe_operator_command(monkeypatch):
     ],
 )
 def test_deployment_command_uses_operator_connection(
-    monkeypatch, capsys, dsn, expected
+    monkeypatch, capsys, configured, expected
 ):
     import shlex
 
@@ -833,7 +833,7 @@ def test_deployment_command_uses_operator_connection(
     cur.fetchall.return_value = []
     monkeypatch.setattr(PostgresStore, "_connect", lambda self: conn)
     monkeypatch.delenv("DENUBIS_SUPERVISION_DSN", raising=False)
-    monkeypatch.setenv("AGENT_RECORD_DSN", dsn)
+    monkeypatch.setenv("AGENT_RECORD_DSN", configured)
     assert daemon.main([]) == 2
     message = capsys.readouterr().err
     assert not any(
@@ -850,7 +850,7 @@ def test_deployment_command_uses_operator_connection(
     args = shlex.split(message.split("supervision-migrate ", 1)[1])
     assert args[0] == "--dsn" and args[2:] == ["--schema", "public"]
     assert conninfo.conninfo_to_dict(args[1]) == expected
-    if "hidden" in dsn:
+    if "hidden" in configured:
         assert "password omitted" in message.lower()
 
 
@@ -870,16 +870,14 @@ def test_fresh_owner_without_create_keeps_caller_and_grants():
 
 @pytest.mark.live
 def test_fresh_caller_owned_schema():
-    if os.environ.get("DENUBIS_LIVE_TESTS") != "1":
-        pytest.skip("Set DENUBIS_LIVE_TESTS=1 for scratch schema tests")
+    name = new_schema(owner=SUPERUSER)
     psycopg = importlib.import_module("psycopg")
-    dsn = "dbname=agent_record"
-    with scratch_schema(dsn) as name, psycopg.connect(dsn) as conn:
+    with psycopg.connect(dsn()) as conn:
         assert conn.execute(
             "SELECT has_schema_privilege(%s, %s, 'CREATE')", (schema.ROLE_OWNER, name)
         ).fetchone() == (False,)
         conn.commit()
-        assert migrate.main(["--dsn", dsn, "--schema", name]) == 0
+        assert migrate.main(["--dsn", dsn(), "--schema", name]) == 0
         owned = conn.execute(
             "SELECT tablename FROM pg_tables "
             "WHERE schemaname=%s AND tableowner=current_user",

@@ -28,8 +28,8 @@ of its own, on branch `supervision-lifecycle-repair`.
   `InMemoryStore` and `PostgresStore`.
   - The PostgreSQL parameter is gated as in `tests/test_supervision_schema.py:478-522`
     (`DENUBIS_LIVE_TESTS=1`).
-  - It creates and drops a throwaway schema on the local `agent_record` instance as
-    `agent_record_owner`, as plan approval covers (index).
+  - It creates a throwaway schema on the test run's own temporary PostgreSQL server, as
+    plan approval covers (index).
 - Create `tests/test_supervision_operations.py`. Tests through
   `SupervisionService.handle_request` for:
   - the untested operations: `compact_edge`, `retire_held_permission` and

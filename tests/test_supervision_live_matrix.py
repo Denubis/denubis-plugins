@@ -1,4 +1,4 @@
-"""Opt-in proofs using native harness panes and locally provisioned PostgreSQL."""
+"""Opt-in proofs using native harness panes and a private PostgreSQL server."""
 
 from __future__ import annotations
 
@@ -53,7 +53,7 @@ from denubis_supervision.schema import (
 )
 from denubis_supervision.service import PostgresStore, SupervisionService
 from denubis_supervision.tmux import TmuxController
-from supervision_scratch_schema import scratch_schema
+from supervision_postgres import dsn, new_schema
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -69,13 +69,8 @@ pytestmark = [
 ROOT = Path(__file__).resolve().parents[1]
 PLUGIN = ROOT / "plugins/denubis-external-agents"
 DAEMON = "permission-queue-supervision-daemon"
-DB = "dbname=agent_record"
 MODEL = {"claude": "haiku", "codex": "gpt-6.2-sol"}
 SUPERVISION_SERVER = "denubis-supervision"
-
-
-def _dsn(role: str) -> str:
-    return f"{DB} options='-c role={role}'"
 
 
 def _until(probe, *, reason: str, seconds: float = 60.0):
@@ -293,7 +288,7 @@ class LiveHub:
         return self.run([*self.mux, *args])
 
     def sql(self, statement: str, params: tuple[Any, ...] = ()) -> list[tuple]:
-        with self.pg.connect(_dsn(ROLE_READER)) as connection:
+        with self.pg.connect(dsn(ROLE_READER)) as connection:
             identifier = self.pg.sql.Identifier(self.schema)
             connection.execute(
                 self.pg.sql.SQL("SET search_path TO {}").format(identifier)
@@ -351,7 +346,7 @@ class LiveHub:
                     "--schema",
                     self.schema,
                     "--dsn",
-                    _dsn(ROLE_APP),
+                    dsn(ROLE_APP),
                 ],
                 env={
                     **self.env,
@@ -681,11 +676,11 @@ def _private_hub() -> Iterator[LiveHub]:
             cleanup.enter_context(tempfile.TemporaryDirectory(prefix="sup-live-"))
         )
         live = LiveHub(scratch, runtime, short_runtime, sockets, pg)
-        live.schema = cleanup.enter_context(scratch_schema())
+        live.schema = new_schema()
         live.screens = screens
         live.install_tools()
         assert apply_migrations(
-            _dsn(ROLE_OWNER), schema=live.schema, apply_grants=True
+            dsn(ROLE_OWNER), schema=live.schema, apply_grants=True
         ) == [4]
         assert live.sql("SELECT current_setting('server_version_num'),current_user")[
             0
@@ -735,7 +730,7 @@ def test_live_supervision_doctor(hub: LiveHub) -> None:
         observer = TmuxController(lambda argv: hub.run([*mux, *argv[1:]]))
         identity = observer.query_pane(pane)
         registrar = SupervisionService(
-            PostgresStore(_dsn(ROLE_APP), schema_name=hub.schema), tmux=observer
+            PostgresStore(dsn(ROLE_APP), schema_name=hub.schema), tmux=observer
         )
         row = registrar.register_presence(
             harness="claude",
@@ -1351,9 +1346,7 @@ def test_live_supervision_bound_review(
                WHERE d.edge_id=%s AND d.dispatch_id=%s""",
             (edge, dispatch),
         ) == [(result["return_id"],)]
-        fresh = SupervisionService(
-            PostgresStore(_dsn(ROLE_APP), schema_name=hub.schema)
-        )
+        fresh = SupervisionService(PostgresStore(dsn(ROLE_APP), schema_name=hub.schema))
         assert fresh.get_review_result(dispatch_id=dispatch) == result
         hub.stop_daemon()
         hub.start_daemon()
@@ -1985,7 +1978,7 @@ def _observable_daemon(
     """Run the private daemon in this process so we can drop its socket alone."""
     with patch.dict(os.environ, live.env, clear=True), ThreadPoolExecutor(1) as pool:
         service = service or SupervisionService(
-            PostgresStore(_dsn(ROLE_APP), schema_name=live.schema)
+            PostgresStore(dsn(ROLE_APP), schema_name=live.schema)
         )
         daemon = SupervisionDaemon(live.socket, service)
         task = pool.submit(daemon.serve_forever)
@@ -3207,7 +3200,7 @@ def _live_exchange(harness, count, exercise=None):
     with _private_hub() as live:
         _supervisor_setup(live, harness)
         service = SupervisionService(
-            PostgresStore(_dsn(ROLE_APP), schema_name=live.schema)
+            PostgresStore(dsn(ROLE_APP), schema_name=live.schema)
         )
         with _codex_thread_traffic(live), _observable_daemon(live, service):
             if harness == "claude":

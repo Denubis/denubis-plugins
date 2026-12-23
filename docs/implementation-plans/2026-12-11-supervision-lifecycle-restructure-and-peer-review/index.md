@@ -281,10 +281,12 @@ for those checks only:
   and, when present, Codex's `~/.codex/auth.json` into scratch profiles in its temporary
   directory, and running real harness sessions with them
   (`tests/test_supervision_live_matrix.py:120-171`);
-- creating and dropping throwaway schemas in the local `agent_record` database as
-  `agent_record_owner`: the live matrix's (`tests/test_supervision_live_matrix.py:455-470`),
-  the schema test's (`tests/test_supervision_schema.py:478-522`), the store contract's
-  PostgreSQL parameter (outcome 1) and outcome 2's rehearsal schema;
+- creating throwaway schemas on the test run's own temporary PostgreSQL server: the live
+  matrix's (`tests/test_supervision_live_matrix.py:455-470`), the schema test's
+  (`tests/test_supervision_schema.py:478-522`) and the store contract's PostgreSQL
+  parameter (outcome 1);
+- creating and dropping outcome 2's rehearsal schema in the local `agent_record` database
+  as `agent_record_owner`;
 - the rehearsal reading the live rows as `agent_record_reader`.
 
 Any change to the live schema or its rows stays behind the go-ahead above.

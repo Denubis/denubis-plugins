@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import contextlib
 import json
-import os
 import threading
 import time
 import uuid
@@ -26,7 +25,7 @@ from denubis_supervision.service import (
     SupervisionService,
 )
 from supervision_fake_tmux import FakeTmux
-from supervision_scratch_schema import OWNER_DSN, scratch_schema
+from supervision_postgres import dsn, new_schema
 from test_supervision_codex_adapter import fake_server
 
 if TYPE_CHECKING:
@@ -45,12 +44,9 @@ def store(request: pytest.FixtureRequest) -> Iterator[SupervisionStore]:
     if request.param == "memory":
         yield InMemoryStore()
         return
-    if os.environ.get("DENUBIS_LIVE_TESTS") != "1":
-        pytest.skip("Set DENUBIS_LIVE_TESTS=1 to run the PostgreSQL store contract")
-
-    with scratch_schema() as name:
-        schema.apply_migrations(OWNER_DSN, schema=name)
-        yield PostgresStore(OWNER_DSN, schema_name=name)
+    owner, name = dsn(schema.ROLE_OWNER), new_schema()
+    schema.apply_migrations(owner, schema=name)
+    yield PostgresStore(owner, schema_name=name)
 
 
 @pytest.fixture

@@ -21,7 +21,7 @@ Every design criterion (`AC-01`–`AC-13`) has one primary evidence owner:
 | Criterion | Primary Owner | Verification Type |
 |---|---|---|
 | `AC-01` (Package, stdlib base, `permission-queue` import; MCP launcher) | Outcome 1 (package, stdlib base, `permission-queue`), Outcome 3 (MCP launcher) | Automated + operational import/build check |
-| `AC-02` (`agent_record` DDL, composite FKs, single-action audit, `UNIQUE(producer_key)`) | Outcome 1 | Automated Postgres schema/migration tests (throwaway schema on single local Postgres) |
+| `AC-02` (`agent_record` DDL, composite FKs, single-action audit, `UNIQUE(producer_key)`) | Outcome 1 | Automated Postgres schema/migration tests (on the test run's own temporary PostgreSQL server) |
 | `AC-03` (Dual-provider & `agy` stdlib hooks, `<500 ms` fail-open, valid JSON stdout) | Outcomes 2, 3, 4 (per harness) | `test_hook_uv_script_contract.py` + `test_codex_marketplace.py` + extended `agy` hook test |
 | `AC-04` (Zero `capture-pane` scraping + 43-column phone-width invariance) | Outcome 2 (Codex), Outcome 3 (`agy`) | Static check + 43-column live smoke |
 | `AC-05` (Codex `0.172.0` adapter fidelity + approval-in-the-loop) | Outcome 2 (de-risked in Outcome 0) | Fake-server tests + live `0.172.0` smoke |
@@ -51,7 +51,7 @@ Designed so the coordinating session (`agy` / human) can drive parallel `sol` (l
 
 - **Shared files & single owner (Coordinator owns at join time):** `pyproject.toml`, `uv.lock`, `.claude-plugin/marketplace.json`, `.agents/plugins/marketplace.json`, `CHANGELOG.md`, `plugins/denubis-external-agents/{.claude-plugin/plugin.json,.codex-plugin/plugin.json,plugin.json}`, `docs/architecture/decisions/README.md`. Parallel branches O2 and O3 touch strictly disjoint files (`adapters/codex.py` + `hooks/codex-hooks.json` + `hooks/supervision-codex.py` vs `adapters/agy.py` + `hooks.json` + `scripts/agy_hook.py` + `mcp_server.py` + `mcp_config.json`).
 - **Join order & combined checks:** `O1a` -> `O1b` -> (`O2`, `O3` in either order, re-running `uv run pytest` + `scripts/lint.sh` after each join) -> `O4` (re-running full `uv run pytest`, `scripts/lint.sh`, `claude plugin validate . --strict`, `agy plugin validate plugins/denubis-external-agents`, `check_durable_records.py`, and `rg` retirement check).
-- **Test runs:** Implementers run only narrow unit/contract tests for their owned modules; the coordinator runs the full `uv run pytest` suite once per join on the combined task branch. Postgres schema tests run against a throwaway schema on the single local Postgres instance (never per-test clusters).
+- **Test runs:** Implementers run only narrow unit/contract tests for their owned modules; the coordinator runs the full `uv run pytest` suite once per join on the combined task branch. Postgres schema tests run against a temporary PostgreSQL server, one for each test run (never one for each test).
 - **Cleanup (all created worktrees and branches):** Temporary agent worktrees/branches in `brian-ed3d-plugins` (`sup-o1-core` / `feat/sup-o1-core`, `sup-o2-codex` / `feat/sup-o2-codex`, `sup-o3-agy` / `feat/sup-o3-agy`, `sup-o4-claude` / `feat/sup-o4-claude`) are each removed via `git worktree remove` + `git branch -d` after their join and combined checks pass, verified via `git worktree list` and `git branch --list`. The `brian-ed3d-plugins` task worktree/branch (`feat/any-to-any-supervision`) and the sibling `permission-queue` branch (`feat/supervision-daemon`) both remain intact until Brian authorises their final merges into `main` (via `/denubis-plan-and-execute:merge-to-main` in `brian-ed3d-plugins` and an explicit human-authorised merge/cleanup in `permission-queue`).
 - **Git lifecycle:** Plan approval authorises private checkpoints, joins, squashes on the task branch, and removal of temporary agent worktrees. Final merge to `main`, push, publication, `approver` script re-pinning, and Codex `/hooks` trust remain strictly human-authorised.
 
@@ -105,7 +105,7 @@ None: operational probe evidence settles Phase 0.
 3. Cut over `permission-queue` to import `denubis_supervision.legacy_classifier` and wrap `denubis_supervision.daemon` with Brian's Postgres credentials and `$XDG_RUNTIME_DIR/denubis-supervision/hub.sock` (`0600`).
 
 ### Verification
-- Run: `uv run pytest tests/test_supervision_*.py` (using a throwaway schema on the single local Postgres instance), `uv run --no-project --with ./plugins/denubis-external-agents --python '>=3.14' python -c "import denubis_supervision.client, denubis_supervision.cli"` (without `psycopg`), and `uv run --frozen pytest -q` in `/home/brian/people/Brian/permission-queue`.
+- Run: `uv run pytest tests/test_supervision_*.py` (with `DENUBIS_LIVE_TESTS=1`, on the test run's own temporary PostgreSQL server), `uv run --no-project --with ./plugins/denubis-external-agents --python '>=3.14' python -c "import denubis_supervision.client, denubis_supervision.cli"` (without `psycopg`), and `uv run --frozen pytest -q` in `/home/brian/people/Brian/permission-queue`.
 - Positive signal: All DDL negative-constraint tests fail on bad inserts; client imports cleanly with `psycopg` absent; `permission-queue` passes with `codex_supervisor.py` path-loader deleted.
 - Failure signal: Any DDL invariant enforced only in Python, any import of `psycopg` in base modules, or any remaining path-load of `codex_supervisor.py`.
 

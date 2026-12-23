@@ -230,7 +230,7 @@ A characterisation layer is added first and is the gate for every later phase.
 - **Store contract suite.** One suite states the `SupervisionStore` contract and runs
   against both implementations. The in-memory run is part of the default offline
   suite. The PostgreSQL run is gated the way the existing live schema test is, uses a
-  throwaway schema on the existing local instance, and is a required, explicitly run
+  schema on the test run's own temporary server, and is a required, explicitly run
   check for phases 2, 4 and 5. This is where the two stores' differing lookup order is
   pinned to one answer.
 - **Operation tests.** The untested and singly-tested operations named in Current state

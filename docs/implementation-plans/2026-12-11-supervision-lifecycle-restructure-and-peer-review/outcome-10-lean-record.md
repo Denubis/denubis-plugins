@@ -144,9 +144,9 @@ package, its hooks and scripts, voice-bridge and permission-queue.
   in each commit's hook.
 - Wire contract: `register_presence` loses `proc_start`. Nothing else changes.
 
-**Live tests.** They lock their schema's name in PostgreSQL, and the next live test drops any schema
-whose name is free. `sup_live_matrix_*` (three), `sup_live_step3` and
-`supervision_rehearsal_outcome2_20261211_1208` go with the rebuild.
+**Live tests.** Each test run starts a temporary PostgreSQL server of its own and deletes it.
+`sup_live_matrix_*` (three), `sup_live_step3` and `supervision_rehearsal_outcome2_20261211_1208` go
+with the rebuild.
 
 **Review.** Ten findings. Four led to changes: two tests that could not fail, the skill's line on
 `tail`, and four fields in the Claude hook that Claude never sends (none in 59,181 stored reports).
