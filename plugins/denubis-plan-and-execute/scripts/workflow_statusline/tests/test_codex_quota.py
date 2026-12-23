@@ -310,6 +310,53 @@ class CodexQuotaTests(unittest.TestCase):
                 )
             self.assertEqual(quota.latest_quota(home), (25.0, 10_080, 1_789_860_845))
 
+    def test_evidence_without_a_usable_time_never_replaces_dated_evidence(
+        self,
+    ) -> None:
+        def event(used: int, **timestamp: object) -> str:
+            window = {
+                "used_percent": used,
+                "window_minutes": 10_080,
+                "resets_at": 1_789_860_845,
+            }
+            fields = json.loads(_rate_event(primary=window, secondary=None))
+            del fields["timestamp"]
+            return json.dumps({**fields, **timestamp})
+
+        dated = event(20, timestamp="2026-09-14T22:00:00Z")
+        older = event(10, timestamp="2026-09-10T08:00:00Z")
+        undated = event(90)
+        for lines, alone, after_dated in (
+            # An unreadable time is passed over, wherever the line stands.
+            ([older, event(90, timestamp="soon")], 10, 20),
+            # No time at all counts only while nothing better is known.
+            ([undated], 90, 20),
+            ([older, undated], 90, 20),
+            # Lines that are not events are passed over.
+            ([dated, "[1]", "not json"], 20, 20),
+        ):
+            with self.subTest(lines=lines), tempfile.TemporaryDirectory() as directory:
+                home = Path(directory)
+                for name, content in (("dated", [dated]), ("other", lines)):
+                    (home / name).write_text("\n".join(content))
+                rollout = codex_quota.quota_from_rollout(home / "other")
+                assert rollout is not None
+                self.assertEqual(rollout[0], alone)
+                with sqlite3.connect(home / "state_5.sqlite") as connection:
+                    connection.execute(
+                        "CREATE TABLE threads (rollout_path TEXT, updated_at_ms INT)"
+                    )
+                    connection.executemany(
+                        "INSERT INTO threads VALUES (?, ?)",
+                        [(str(home / "dated"), 2), (str(home / "other"), 1)],
+                    )
+                latest = codex_quota.latest_quota(home)
+                assert latest is not None
+                self.assertEqual(latest[0], after_dated)
+
+    def test_a_rollout_that_cannot_be_read_gives_no_quota(self) -> None:
+        self.assertIsNone(codex_quota.quota_from_rollout(Path("/not/there")))
+
     def test_does_not_display_an_expired_or_invalid_snapshot(self) -> None:
         quota = codex_quota
         for snapshot in (

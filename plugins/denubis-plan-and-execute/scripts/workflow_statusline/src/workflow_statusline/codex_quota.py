@@ -121,35 +121,47 @@ def quota_from_rollout(path: Path) -> QuotaSnapshot | None:
     return result[1] if result is not None else None
 
 
+def _events_newest_first(path: Path) -> Iterator[tuple[float | None, dict]]:
+    """Yield each event of a rollout with its time, which is None when it has none.
+
+    A line that is not a JSON object, or whose timestamp cannot be read, is left out.
+    """
+    for line in reversed_lines(path):
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(event, dict):
+            continue
+        timestamp = event.get("timestamp")
+        if not isinstance(timestamp, str):
+            yield None, event
+            continue
+        try:
+            observed_at = datetime.datetime.fromisoformat(timestamp).timestamp()
+        except ValueError:
+            continue
+        yield observed_at, event
+
+
 def _dated_quota_from_rollout(
     path: Path, *, newer_than: float | None = None
 ) -> tuple[float, QuotaSnapshot] | None:
-    """Read quota evidence with its timestamp, stopping at already-older events."""
+    """Read quota evidence with its timestamp, stopping at already-older events.
+
+    Evidence without a timestamp counts only when nothing must be newer than it.
+    """
     try:
-        for line in reversed_lines(path):
-            try:
-                event = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if not isinstance(event, dict):
-                continue
-            timestamp = event.get("timestamp")
-            observed_at = None
-            if isinstance(timestamp, str):
-                try:
-                    observed_at = datetime.datetime.fromisoformat(timestamp).timestamp()
-                except ValueError:
+        for observed_at, event in _events_newest_first(path):
+            if newer_than is not None:
+                if observed_at is None:
                     continue
-            # Rollouts append events chronologically. Once we reach older data,
-            # nothing earlier in this file can replace the current best snapshot.
-            if (
-                newer_than is not None
-                and observed_at is not None
-                and observed_at <= newer_than
-            ):
-                return None
+                # Rollouts append events chronologically. Once we reach older data,
+                # nothing earlier in this file can replace the current best snapshot.
+                if observed_at <= newer_than:
+                    return None
             snapshot = quota_from_event(event)
-            if snapshot is not None and (observed_at is not None or newer_than is None):
+            if snapshot is not None:
                 return observed_at if observed_at is not None else 0.0, snapshot
     except OSError:
         return None

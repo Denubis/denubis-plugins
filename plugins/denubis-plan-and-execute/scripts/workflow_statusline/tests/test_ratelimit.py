@@ -14,7 +14,6 @@ from workflow_statusline.ratelimit import (
     eta_to_pct,
     filter_by_lookback,
     format_clock_time,
-    is_fast_burn,
     linear_regression_slope,
     next_active_end,
     theil_sen_slope,
@@ -448,50 +447,6 @@ class TestDayStopTarget:
         )
         assert day_num == 7
         assert abs(target - 100.0) < 1e-9
-
-
-# ---------------------------------------------------------------------------
-# is_fast_burn — SRE multi-window gate
-# ---------------------------------------------------------------------------
-class TestIsFastBurn:
-    def test_false_when_insufficient_data(self) -> None:
-        assert not is_fast_burn(
-            samples=[],
-            now=1000.0,
-            short_lookback=60.0,
-            long_lookback=3600.0,
-            used_pct=50.0,
-            resets_at=2000.0,
-        )
-
-    def test_true_when_both_windows_project_before_reset(self) -> None:
-        # Heavy burn: 50% over 300s in both short and long window.
-        samples = [(0.0, 0.0), (300.0, 50.0)]
-        # used=50, remaining=50. Rate=50/300=1/6 %/s.
-        # Time to exhaust = 50/(1/6) = 300s.
-        # Reset = 3600s from now → exhaustion (300s) < reset (3600s) → fast burn.
-        assert is_fast_burn(
-            samples=samples,
-            now=300.0,
-            short_lookback=300.0,
-            long_lookback=300.0,
-            used_pct=50.0,
-            resets_at=300.0 + 3600.0,
-        )
-
-    def test_false_when_reset_beats_exhaustion(self) -> None:
-        # Very slow burn: 5% over 3000s.
-        samples = [(0.0, 0.0), (3000.0, 5.0)]
-        # Rate = 5/3000 = 1/600 %/s → time to exhaust = 95 * 600 = 57000s.
-        # Reset in 60s → reset wins.
-        assert not is_fast_burn(
-            samples=samples,
-            now=3000.0,
-            short_lookback=3000.0,
-            long_lookback=3000.0,
-            used_pct=5.0,
-            resets_at=3000.0 + 60.0,
-        )
 
 
 # ---------------------------------------------------------------------------

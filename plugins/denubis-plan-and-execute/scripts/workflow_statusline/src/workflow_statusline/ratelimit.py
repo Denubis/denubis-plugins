@@ -1,23 +1,14 @@
-"""Rate-limit burn-rate forecasting.
+"""Active-hours pace and burn-rate forecasting for the rate-limit windows.
 
-Implements an idle-trimmed, multi-window blended-rate forecaster inspired by
-the Google SRE multi-window multi-burn-rate alerting pattern. The core idea:
-
-* Idle gaps (intervals where ``used_pct`` did not change) are excluded from
-  the rate calculation — they are treated as missing data, not as zero-rate
-  observations, so overnight silence does not drag the slope to flat.
-* Rate is blended between a short window (recent behaviour) and a long
-  window (baseline pace) to damp noise while remaining responsive.
-* The "fast-burn" colour gate fires only when BOTH the short and long windows
-  independently project exhaustion before reset — single bursts do not alone
-  flip the signal red.
+Pace advances only during the configured working hours. The forecast takes the
+Theil-Sen slope of the recorded samples, so the periodic drops of a sliding-window
+counter do not turn it negative.
 """
 
 from __future__ import annotations
 
 import datetime
 import time
-from typing import NamedTuple
 
 
 # ---------------------------------------------------------------------------
@@ -287,39 +278,6 @@ def day_stop_target(
     return day_in_window, target
 
 
-def is_fast_burn(
-    samples: list[tuple[float, float]],
-    now: float,
-    short_lookback: float,
-    long_lookback: float,
-    used_pct: float,
-    resets_at: float,
-) -> bool:
-    """Google SRE multi-window gate: True only when both windows project
-    exhaustion before reset."""
-    short_samples = filter_by_lookback(samples, now, short_lookback)
-    long_samples = filter_by_lookback(samples, now, long_lookback)
-    short_rate = active_time_rate(short_samples)
-    long_rate = active_time_rate(long_samples)
-
-    if short_rate is None or long_rate is None:
-        return False
-    if short_rate <= 0 or long_rate <= 0:
-        return False
-
-    remaining = 100.0 - used_pct
-    if remaining <= 0:
-        return True  # already exhausted
-
-    time_to_reset = resets_at - now
-    if time_to_reset <= 0:
-        return False
-
-    short_eta = remaining / short_rate
-    long_eta = remaining / long_rate
-    return short_eta < time_to_reset and long_eta < time_to_reset
-
-
 # ---------------------------------------------------------------------------
 # Display helpers
 # ---------------------------------------------------------------------------
@@ -357,13 +315,3 @@ def format_clock_time(ts: float | None, now: float) -> str:
 
     weekday = _WEEKDAYS[local_ts.tm_wday]
     return f"{weekday} {time_str}"
-
-
-# ---------------------------------------------------------------------------
-# Back-compat NamedTuple (still imported by older tests / callers)
-# ---------------------------------------------------------------------------
-class RateLimitDisplay(NamedTuple):
-    label: str
-    pct: int
-    time_str: str
-    is_exhausting: bool

@@ -136,6 +136,7 @@ def append_rate_sample(
     cache_file: str,
     timestamp: float,
     used_pct: float,
+    *,
     min_interval: float = 30.0,
     max_entries: int = 10_000,
     max_age_seconds: float | None = None,
