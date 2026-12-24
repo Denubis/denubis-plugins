@@ -147,7 +147,8 @@ ORDER BY p.address;
 -- name: running_at
 SELECT address, presence_id
 FROM {s}.participant_presence
-WHERE address = ANY(%(addresses)s) AND ended_at IS NULL;
+WHERE address = ANY(%(addresses)s) AND ended_at IS NULL
+ORDER BY address, seen_at DESC;
 
 -- name: stored
 SELECT m.sender_address, m.wakes, d.recipient_address
@@ -160,7 +161,8 @@ ORDER BY d.recipient_address;
 SELECT m.sender_address, m.wants_answer, m.withdrawn_reason, d.close_reason
 FROM {s}.mail_messages m
 JOIN {s}.mail_deliveries d USING (message_id)
-WHERE m.message_id = %(reply_to)s AND d.recipient_address = %(me)s;
+WHERE m.message_id = %(reply_to)s AND d.recipient_address = %(me)s
+FOR KEY SHARE OF m;
 
 -- name: lock_addresses
 SELECT address, harness, conversation_id, ended_at
@@ -185,11 +187,13 @@ INSERT INTO {s}.mail_deliveries (message_id, recipient_address)
 SELECT %(id)s, unnest(%(recipients)s::text[]);
 
 -- name: close_question
-UPDATE {s}.mail_deliveries
+UPDATE {s}.mail_deliveries d
 SET closed_at = now(), close_reason = 'answered',
-    announced_at = COALESCE(announced_at, now()), read_at = COALESCE(read_at, now())
-WHERE message_id = %(reply_to)s AND recipient_address = %(me)s AND closed_at IS NULL
-RETURNING message_id;
+    announced_at = COALESCE(d.announced_at, now()), read_at = COALESCE(d.read_at, now())
+FROM {s}.mail_messages m
+WHERE d.message_id = %(reply_to)s AND d.recipient_address = %(me)s AND d.closed_at IS NULL
+    AND m.message_id = d.message_id AND m.wants_answer
+RETURNING d.message_id;
 
 -- name: waiting
 SELECT m.message_id, m.sender_address, m.subject, m.wants_answer, m.wakes,
@@ -252,12 +256,13 @@ SELECT * FROM (
     SELECT m.message_id, m.sender_address, m.sent_at, m.audience, m.audience_name,
         m.reply_to, m.subject, m.body, m.wants_answer,
         count(*) OVER () AS unread,
-        sum(octet_length(m.body)) OVER (ORDER BY m.sent_at, m.message_id) AS bytes_so_far
+        sum(octet_length(m.body) + 1024) OVER (ORDER BY m.sent_at, m.message_id)
+            AS bytes_so_far
     FROM {s}.mail_deliveries d
     JOIN {s}.mail_messages m USING (message_id)
     WHERE d.recipient_address = %(me)s AND d.closed_at IS NULL AND d.read_at IS NULL
 ) unread_mail
-WHERE bytes_so_far <= 32768
+WHERE bytes_so_far < 32768
 ORDER BY sent_at, message_id;
 
 -- name: one_message
@@ -366,7 +371,11 @@ WHERE m.message_id = finished.message_id;
 ```
 
 `sender_told_at` is set at once when the asker itself ends, so an asker that is resumed later is not told that
-its recipient has ended.
+its recipient has ended. `running_at` puts the registration seen last first: a ping goes to the first of an
+address's registrations that can be woken.
+
+`unread_bodies` counts 1 KiB for each message besides its body: subject, names, times and standing text. So at
+most 31 messages come in one read, and one message always fits.
 
 | Statement | Index, as `EXPLAIN` chose it with 20,000 messages and 2,000 addresses |
 |---|---|
@@ -376,7 +385,8 @@ its recipient has ended.
 | `stored`, `question`, `one_message`, `confirm_read` | `mail_messages_pkey`, `mail_deliveries_pkey` |
 | `waiting`, `unread_bodies` | `idx_mail_deliveries_open`, `mail_messages_pkey` |
 | `ended_questions`, `awaiting_answer` | `idx_mail_messages_sender`, `mail_deliveries_pkey` |
-| `close_question`, `announce_again` | `idx_mail_deliveries_open` |
+| `close_question` | `idx_mail_deliveries_open`, `mail_messages_pkey` |
+| `announce_again` | `idx_mail_deliveries_open`, `mail_deliveries_pkey` |
 | `mark_announced`, `mark_told`, `withdraw_deliveries` | `mail_deliveries_pkey` |
 | `end_deliveries` | `idx_mail_deliveries_open`, `idx_mail_messages_sender`, both primary keys |
 | `leave_lists` | `idx_mail_list_members_address` |
@@ -388,25 +398,33 @@ tables, once an hour; when `forget_closed` deletes a message, `idx_mail_messages
 ## The order of locks
 
 Every transaction but `forget_closed` takes row locks in this order, and rows of one table in the order of their keys:
-`participants`, then rows of `mail_messages` and `mail_deliveries` for one message after another.
+`participants`, then rows of `mail_messages` and `mail_deliveries` for one message after another. One lock comes
+earlier: `question` takes `FOR KEY SHARE` on the message that is answered. Only the delete in `forget_closed`
+conflicts with it, and that takes no lock on `participants`.
 
 | Request | Statements, in one transaction |
 |---|---|
-| Send | `stored`: a retry answers from it and stops. For a reply, `question` names the recipient. `lock_addresses` for the sender and every recipient. For a reply, `close_question`; when that closes nothing, `question` again says why. `store_message`, `store_deliveries` |
+| Send | For a reply, `question` names the recipient. `lock_addresses` for the sender and every recipient. `stored`, before any refusal: the caller's own message is answered from it, and another sender's id is refused. For a reply to a question, `close_question`; when that closes nothing, `question` again says whether it was withdrawn. `store_message`, `store_deliveries` |
 | Ping | `waiting` and `ended_questions` take no lock. Then the push. After it, `mark_announced` and `mark_told` |
-| Read | `unread_bodies` or `one_message`, `waiting` and `awaiting_answer` take no lock. `confirm_read` is a request of its own |
+| Read | `unread_bodies` or `one_message`, `waiting` and `awaiting_answer` take no lock. `confirm_read` is a request of its own. It passes over mail that has gone, which is no error |
 | An Antigravity start | `announce_again` |
 | Withdraw | `withdraw_message`, `withdraw_deliveries` |
-| Clear, or 30 days | `end_address`, `end_deliveries`, `leave_lists` |
+| Clear, or 30 days | `end_address`, `end_deliveries`, `leave_lists`, one transaction for each address |
 
-A reply closes its question **before** it is stored, because `wakes` depends on whether it was the answer. When
-`store_message` returns nothing, a retry with the same id got there first: roll back and answer from `stored`.
+A reply closes its question **before** it is stored, because `wakes` depends on whether it was the answer. A
+reply to a message that wanted no answer leaves that delivery as it was. When `store_message` returns nothing,
+the id was stored meanwhile: roll back, and answer or refuse from `stored` as above.
 
 `FOR SHARE` is needed because the lock that a foreign key takes would let `ended_at` change. No database lock
-is held while a program is called. `forget_closed` touches only mail closed
-for 7 days. If it ever meets another transaction, PostgreSQL ends one of the two, and the next hour repeats it. In memory, the receiver's one lock in `WakeDelivery` covers push, stop
-and start, and the service's registration lock covers `address_of` up to the row it leads to, so two
-registrations of one conversation cannot both make an address. The clean-up ends an address under that lock.
+is held while a program is called.
+
+In memory, the one lock of a registration's receiver in `WakeDelivery` covers push, stop and start. The
+service's registration lock covers `address_of` up to the row it leads to, so two registrations of one
+conversation cannot both make an address. The clean-up holds that lock from `long_unused` to the last address
+it ends, so no conversation is resumed in between. With 2,000 addresses, 6,000 registrations and 20,000
+messages a registration then waits about 4 ms when none has run out, 12 ms when 20 have, 350 ms when all have.
+The test server does not flush to disk; on this machine's disk a flush adds about 0.5 ms for each address
+ended.
 
 ## What can happen at the same time
 
@@ -417,7 +435,11 @@ Those marked * were run, the second transaction being seen to wait for the first
 | Send, and its recipient is cleared * (both orders) | They meet at the row in `participants`. Send first: the ending then closes the new delivery as `ended`. Ending first: the send stores nothing and is refused |
 | Answer, and the question is withdrawn * (both orders) | They meet at the delivery. Answer first: it stays `answered`. Withdrawal first: the answer rolls back and is refused with the reason |
 | Two answers * | The first closes the question and wakes. The second is an ordinary reply and does not |
-| Two tries of one send * | One message is stored, and both get the same answer |
+| Two tries of one send * | One message is stored. Both answers name the same message and recipients; `waking` or `later` says how it stands at that moment |
+| A second try, and the recipient is cleared after the first * | The second try finds its message and is not refused |
+| Two senders with one id * | The first is stored. The second is refused and learns nothing of the first |
+| Reply, and `forget_closed` deletes the message answered * (both orders) | They meet at the row in `mail_messages`. Reply first: it is stored, and the deletion then empties its `reply_to`. Deletion first: the reply is refused as one to an unknown message |
+| Two panes with one conversation, each told at the same time | Each registration has its own receiver, so both may be told once. Nothing is lost |
 | Push, and a stop or start of the same session | The hook does not wait for the receiver's lock. It says nothing of mail, and the push says it |
 | Push, and the message is read or withdrawn | One needless ping at worst |
 | Mail arrives while a ping is on its way | The ping marks only the ids it counted. The send asks for another look after its commit |

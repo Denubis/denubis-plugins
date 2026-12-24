@@ -1,6 +1,7 @@
 # To do: mail, phase 2
 
-Waits for pieces 5 and 5b of the supervision split. Then, in this order, as [the plan](plan.md) describes them:
+Waits for pieces 5 and 5b of the supervision split, and before piece 2 for a ruling on plain `codex` windows
+([the plan](plan.md), "Open points"). Then, in this order, as [the plan](plan.md) describes them:
 
 1. Tables
 2. Who is calling
