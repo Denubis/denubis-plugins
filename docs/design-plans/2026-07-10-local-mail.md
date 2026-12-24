@@ -1,5 +1,8 @@
 # Local Mail Design
 
+**Status:** Superseded by [Mail between agent sessions](2026-12-24-mail-between-sessions.md).
+Never finished; kept for its goals.
+
 **GitHub Issue:** None
 
 ## Summary
