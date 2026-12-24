@@ -128,9 +128,6 @@ class CodexAdapter:
         self._on_approval_change = on_approval_change
         self._watcher_frame_timeout = watcher_frame_timeout
         self._watchers: dict[str, CodexSocketWatcher] = {}
-        self._process_owner = (
-            process_owner if process_owner is not None else ProcessOwner()
-        )
         self._watchers_lock = threading.Lock()
         self._approvals = CodexApprovals(
             get_live_watcher=self._get_live_watcher,
@@ -152,17 +149,15 @@ class CodexAdapter:
             runtime_dir=runtime_dir or default_runtime_dir(),
             server_launcher=server_launcher,
             server_start_timeout=server_start_timeout,
-            process_owner=lambda: self._process_owner,
+            process_owner=process_owner
+            if process_owner is not None
+            else ProcessOwner(),
             ensure_watcher=self._ensure_watcher,
             cleanup_spawn_server=self._cleanup_spawn_server,
         )
         self.spawn = self._launch.spawn
         self.launch_settings = self._launch.launch_settings
         self.check_presence = self._launch.check_presence
-
-    def set_process_owner(self, owner: ProcessOwner) -> None:
-        """Bind new adapter launches to the daemon's owner."""
-        self._process_owner = owner
 
     def set_event_callback(self, cb: Callable[[dict[str, Any]], None] | None) -> None:
         """Attach or replace the asynchronous watcher event callback."""

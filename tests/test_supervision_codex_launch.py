@@ -69,10 +69,9 @@ def test_socket_start_and_early_exit(tmp_path):
     assert _default_launch_app_server(path, owner=owner) is proc
 
 
-def test_new_launch_uses_rebound_owner(monkeypatch, tmp_path):
-    adapter = CodexAdapter()
+def test_new_launch_uses_supplied_owner(monkeypatch, tmp_path):
     owner = ProcessOwner()
-    adapter.set_process_owner(owner)
+    adapter = CodexAdapter(process_owner=owner)
     proc = Mock(spec=OwnedProcess)
     launch = Mock(return_value=proc)
     monkeypatch.setattr(

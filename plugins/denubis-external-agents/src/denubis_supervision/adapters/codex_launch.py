@@ -252,7 +252,7 @@ def private_socket_path() -> Path:
 
 @dataclass(kw_only=True, eq=False)
 class CodexLaunch:
-    """Start and probe workers using the adapter's current process owner."""
+    """Start and probe workers using the adapter's process owner."""
 
     tmux: TmuxController
     rpc_timeout: float
@@ -260,7 +260,7 @@ class CodexLaunch:
     runtime_dir: Path
     server_launcher: Callable[[Path], Any] | None
     server_start_timeout: float
-    process_owner: Callable[[], ProcessOwner]
+    process_owner: ProcessOwner
     ensure_watcher: Callable[[str, str], object]
     cleanup_spawn_server: Callable[[Path, OwnedProcess | None], list[str]]
     _server_procs: dict[str, OwnedProcess] = field(init=False, default_factory=dict)
@@ -273,9 +273,9 @@ class CodexLaunch:
     def stop_server(self, endpoint: str, proc: OwnedProcess | None) -> None:
         """Stop the selected process before forgetting its registration."""
         if proc is None:
-            self.process_owner().stop_socket(Path(endpoint))
+            self.process_owner.stop_socket(Path(endpoint))
         else:
-            self.process_owner().stop(proc)
+            self.process_owner.stop(proc)
             with self._servers_lock:
                 self._server_procs.pop(endpoint, None)
 
@@ -292,7 +292,7 @@ class CodexLaunch:
                 sock_path,
                 cwd=cwd,
                 timeout=self.server_start_timeout,
-                owner=self.process_owner(),
+                owner=self.process_owner,
             )
         if isinstance(proc, OwnedProcess):
             with self._servers_lock:

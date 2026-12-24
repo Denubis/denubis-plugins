@@ -101,3 +101,18 @@ def test_socket_resources_are_shared(tmp_path):
     assert instance.process_owner.directory == tmp_path / "hub.sock.processes"
     with pytest.raises(ValueError, match="socket_path"):
         daemon.SupervisionDaemon(tmp_path / "other.sock", service)
+
+
+def test_codex_receives_daemon_owner_at_construction(tmp_path, monkeypatch):
+    from denubis_supervision.adapters.codex import CodexAdapter
+
+    owners = []
+    init = CodexAdapter.__init__
+
+    def record_owner(self, **kwargs):
+        owners.append(kwargs.get("process_owner"))
+        init(self, **kwargs)
+
+    monkeypatch.setattr(CodexAdapter, "__init__", record_owner)
+    service = build_service(tmp_path / "hub.sock", InMemoryStore())
+    assert owners == [service.process_owner]

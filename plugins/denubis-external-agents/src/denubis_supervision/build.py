@@ -56,7 +56,6 @@ def build_service(
 ) -> SupervisionService:
     """Share one coordinator, secret store and process inventory across the daemon."""
     path = Path(socket_path)
-    codex = CodexAdapter()
     agy = AgyAdapter(secret_store=secret_store or EphemeralSecretStore())
     claude = ClaudeAdapter(state_checker=claude_state_checker)
     coordinator = claude.permission_coordinator
@@ -66,7 +65,7 @@ def build_service(
         if path == default_socket_path({})
         else None,
     )
-    codex.set_process_owner(owner)
+    codex = CodexAdapter(process_owner=owner)
     return SupervisionService(
         store,
         socket_path=path,

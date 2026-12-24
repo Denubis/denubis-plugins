@@ -347,7 +347,9 @@ def test_new_then_send_or_retire(store, panes, tmp_path, alive, action, *, monke
     )
     svc.adapters["codex"] = adapter
     monkeypatch.setattr(
-        adapter._process_owner, "stop_socket", lambda path: calls.append(("stop", path))
+        adapter._launch.process_owner,
+        "stop_socket",
+        lambda path: calls.append(("stop", path)),
     )
     edge = bind(svc, owner, worker)
     try:
