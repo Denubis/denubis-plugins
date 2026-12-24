@@ -9,8 +9,8 @@ from denubis_supervision.protocol import ErrorCode, ProtocolError
 from denubis_supervision.service import (
     InMemoryStore,
     SupervisionService,
-    generate_address,
 )
+from denubis_supervision.sessions import generate_address
 from denubis_supervision.wake import format_wake_pointer
 from supervision_fake_tmux import FakeTmux
 

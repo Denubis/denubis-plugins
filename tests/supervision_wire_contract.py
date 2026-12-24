@@ -74,17 +74,23 @@ class _Source:
         module = inspect.getmodule(function)
         namespace = vars(module) if module is not None else {}
         value = None
-        if isinstance(reference, ast.Name):
-            value = namespace.get(reference.id)
-        elif isinstance(reference, ast.Attribute) and isinstance(
-            reference.value, ast.Name
-        ):
-            if reference.value.id == "self" and isinstance(function, MethodType):
-                value = getattr(function.__self__, reference.attr, None)
-            else:
-                module = namespace.get(reference.value.id)
+        match reference:
+            case ast.Name(id=name):
+                value = namespace.get(name)
+            case ast.Attribute(value=ast.Name(id="self"), attr=name) if isinstance(
+                function, MethodType
+            ):
+                value = getattr(function.__self__, name, None)
+            case ast.Attribute(
+                value=ast.Attribute(value=ast.Name(id="self"), attr=component),
+                attr=name,
+            ) if isinstance(function, MethodType):
+                owner = vars(function.__self__).get(component)
+                value = getattr(owner, name, None)
+            case ast.Attribute(value=ast.Name(id=alias), attr=name):
+                module = namespace.get(alias)
                 if isinstance(module, ModuleType):
-                    value = getattr(module, reference.attr, None)
+                    value = getattr(module, name, None)
         if not isinstance(value, FunctionType | MethodType) or (
             value.__module__.split(".")[0] != _PACKAGE
         ):

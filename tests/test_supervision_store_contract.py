@@ -2581,9 +2581,8 @@ def test_unbound_outage_does_not_poll_the_store(offer_case, monkeypatch):
 def test_restart_offers_the_request_to_a_surviving_edge(store, edge, fake_server):
     case = _Offers(store, edge, fake_server, "R")
     try:
-        case.svc._tmux = FakeTmux(
-            100, {"%1": ("@1", 201), "%2": ("@1", 202), "%3": ("@1", 203)}
-        )
+        assert isinstance(case.svc._tmux, FakeTmux)
+        case.svc._tmux.panes["%3"] = ("@1", 203)
         other = _presence(case.svc, 3, harness="claude")["presence_id"]
         store.update_presence(
             other, endpoint_kind="claude_inbox", endpoint_addr="/tmp/test2.sock"

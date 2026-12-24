@@ -2990,7 +2990,7 @@ def _exchange_diagnostics(hub, turn, edges):
     service = turn.service
     if service is not None:
         try:
-            from denubis_supervision.service import _presence_status
+            from denubis_supervision.sessions import presence_status
 
             presence = service.store.get_presence(turn.owner)
             try:
@@ -2999,7 +2999,7 @@ def _exchange_diagnostics(hub, turn, edges):
                 report["supervisor_tool_calls"] = repr(exc)
             report["delivery"] = _delivery_state(service.events.delivery, turn.owner)
             report["push_endpoint"] = service.events.has_push_wake_endpoint(presence)
-            report["presence_status"] = _presence_status(presence, service._tmux)
+            report["presence_status"] = presence_status(presence, service._tmux)
             secrets = getattr(service.adapters.get("agy"), "_secret_store", None)
             if presence["harness"] == "agy" and secrets is not None:
                 report["agy_token_held"] = bool(

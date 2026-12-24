@@ -39,6 +39,7 @@ from denubis_supervision.wake import (
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+    from denubis_supervision.sessions import Sessions
     from denubis_supervision.store import SupervisionStore
 
 type Row = dict[str, Any]
@@ -71,7 +72,7 @@ class Events:
     approvals: Callable[[str | None], Row]
     audit_ids: Callable[[str, str, str | None], tuple[str, str | None]]
     request_answer: Callable[[Row, list[Row], str], Row]
-    live_presence: Callable[[str], Row | None]
+    sessions: Sessions
     resolve_presence_id: Callable[[str | None, str | None, str | None], str | None]
     resolve_active_edge_for_supervisee: Callable[[str], str | None]
     require_active_edge: Callable[[str], Row]

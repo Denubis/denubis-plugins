@@ -257,7 +257,7 @@ class WakeDelivery:
         return "sent"
 
     def _attempt(self, owner: str, receiver: _Receiver, event: dict[str, Any]) -> str:
-        presence = self.events.live_presence(owner)
+        presence = self.events.sessions.live_presence(owner)
         if not presence or not self.events.has_push_wake_endpoint(presence):
             return "park"
         try:
