@@ -368,3 +368,46 @@ git show 8c34a501:docs/implementation-plans/2026-12-11-supervision-lifecycle-res
   `mcp_server.py` 80%, `cli.py` 87%, `review_pass.py` 82%, `process_owner.py` 77%,
   `tmux.py` 88%, `client.py` 64%, `protocol.py` 63%, `schema.py` 45%, `codexw.py` 3%,
   `legacy_classifier.py` 14%.
+
+## 2026-12-24 and 2026-12-25: outcome 4 built and checked
+
+- **Pieces 1 to 8 are in**, on 0.30.2 and the dependency round. The package went from 27
+  modules to 56. `service.py` had 7,297 lines and has 396. It builds the parts and joins them.
+  `adapters/codex.py` had 3,729 and has 963. No module is over 1,000 lines, and the guard
+  tests hold without an exception. The
+  [README](../../../plugins/denubis-external-agents/README.md#where-to-look-in-the-supervision-package)
+  says which module answers which question.
+- **How each piece was checked.** Codex wrote it. The coordinator read every patch whole. A
+  script compared each moved body with its earlier version. Each commit went through the whole
+  commit check. On the last piece: 1,341 tests passed offline, 448 against PostgreSQL, 289 in
+  permission-queue against this worktree, and the wire contract differs only in the setting
+  that piece 5b added and the raw options that were taken out.
+- **Piece 5b, workers in other windows**, brought migration 5: each worker's own window. A
+  rehearsal on a copy of the live record without any message text kept all 49 links.
+- **Faults found on the way and repaired**, each in a commit of its own:
+  - A review copied ignored files, `.env` among them, when Git could not read the repository
+    (`252d78e1`). In the installed version since `4aa5c1b6`.
+  - A wake whose reply arrived in two parts was lost (`1caf9343`).
+  - Other tools of the MCP server waited while one long call ran (`461c2891`).
+  - A tmux slower than 0.4 seconds failed commands and delayed wakes. Both now wait two
+    seconds, and only the hooks' own requests keep the short limit (`ff3881a3`).
+  - Raw options reached a worker's program (`57b35b18`, `e134c1af`).
+- **Two fresh checkers compared the split with what was there before.** One found no change of
+  behaviour in the programs, workers and reviews. The other proved one fault, from piece 8: the
+  approver's answer was lost when a tool call held text that UTF-8 cannot carry (`9077562f`). It
+  also found an outdated instruction on compaction and two parts that still reached back into
+  the service for the tests' sake (`06df1fa7`).
+- **The tests were tested too.** That checker broke the code in 37 places, one at a time, and ran
+  the suite: 31 breaks failed a test. Tests hold the other six since then: two answers of the
+  tool server that must not run into each other (`bdd50130`), and, in `0f82589a`, the keys that
+  only the service may write, a link into another window without a proper yes, a plain shell as
+  supervisor, and a health check that must leave a stored token alone.
+- **Live tests.** Twelve that never typed into a terminal passed on the finished split. The
+  others typed their prompts and answers. They now use what each program offers (`3ff36e2f`),
+  so an agent may run them. In the full run 38 passed and 2 failed, and both passed when they ran
+  again: one was a race in the test, since repaired, and in the other the supervising model
+  looked its worker up once more than the test allows, as on 17 December. One case still needs a
+  person's key, because Antigravity takes its human's answer only in its own pane:
+  `DENUBIS_LIVE_KEYS=1` with `test_live_supervision_agy_native_approval_bridge`.
+- Known gaps, without a recorded use: two cleanups of one Codex endpoint at the same moment can
+  both stop its server, as before the split; a stopped service abandons an Antigravity compaction.

@@ -3,11 +3,11 @@
 Plan: [index.md](index.md). Completed items move to [worklog.md](worklog.md). The
 coordinating session is the only writer of this file and the worklog.
 
-## Now (2026-12-24)
+## Now (2026-12-25)
 
 Order and roles: "Current state and order of work" in the index.
 
-- [ ] **Step A, outcome 4** (list below).
+- [ ] **Step A, outcome 4:** built and checked; the go-live is left (list below).
 - [ ] **Step B, outcome 8.** Waits on step A.
 - [ ] **Step C, outcomes 5 and 6** (list below).
 - [ ] **Outcome 7:** Brian's check with a real phone.
@@ -43,27 +43,17 @@ index.
 
 ## Release 2 (branch `supervision-restructure`)
 
-- [ ] Coordinator: record the baseline.
-- [ ] **Outcome 4, restructure** ([outcome-4](outcome-4-restructure.md)).
-  - [x] Piece 1: guard tests, and every baseline but PostgreSQL's (worklog, 24 December).
-  - [ ] PostgreSQL baseline, on the tests' own temporary server, before piece 2.
-  - [ ] Piece 2: the store.
-  - [ ] Piece 3: event keys and wakes.
-  - [ ] Piece 4: sessions and binding.
-  - [ ] Piece 5: requests and caller identity.
-  - [ ] Piece 5b: workers in other windows, when Brian asks. It carries a database migration, so
-    the release notes open with the upgrade steps, and the live upgrade needs Brian's go-ahead.
-  - [ ] Checker, release metadata, combined checks, and the first hand-over. This ends
-    the refactoring that mail needs; mail itself also waits for ticket P3.
-  - [ ] Piece 6: the rest of the service, and construction.
-  - [ ] Piece 7: adapters, review file and grant rule.
-  - [ ] Piece 8: one client for the hooks. Any time after piece 1.
-  - [ ] Finishing checks, checker, release metadata, combined checks, second hand-over.
-- [ ] The next item runs at each hand-over.
+Outcome 4 is built and checked ([worklog](worklog.md), 25 December). It goes live together
+with [mail between sessions](../2026-12-24-mail-between-sessions/plan.md), which is built on it,
+in one restart, because each restart ends every live link.
+
+- [ ] Coordinator: release metadata and combined checks for that release. The notes open with the
+  upgrade steps: migration 5 (each worker's own window) and mail's migration 6.
+- [ ] One live test needs a person's key, before the go-live or with Brian's other small checks:
+  `test_live_supervision_agy_native_approval_bridge` with `DENUBIS_LIVE_KEYS=1`.
 - [ ] **Brian's go-ahead steps, in one sitting, in the index's deployment order:** stop the
-  unit; the merge; at the first hand-over, the migration from piece 5b; permission-queue
-  `uv lock`, `uv sync` and the `uv.lock` commit; start the unit; `uv tool install --force`;
-  `supervision-ctl doctor`.
+  unit; the merge; the migrations; permission-queue `uv lock`, `uv sync` and the `uv.lock`
+  commit; start the unit; `uv tool install --force`; `supervision-ctl doctor`.
 - [ ] Coordinator: remove the release 2 worktree and branch as Brian names.
 
 ## Release 3 (branch `external-peer-review`)

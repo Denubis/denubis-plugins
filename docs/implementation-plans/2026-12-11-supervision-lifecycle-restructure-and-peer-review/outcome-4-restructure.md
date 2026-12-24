@@ -7,6 +7,11 @@ have merged. Both had by 2026-12-24. Piece 1 starts from the 0.30.1 release comm
 2026-12-24 on that release's code, `d2b3de15`. Line numbers move with every piece, so find code
 by the function names given beside them.
 
+**Built 2026-12-24 and 2026-12-25** on `supervision-restructure`; what was found and decided on
+the way is in the [worklog](worklog.md). This page is the plan it was built from. The package's
+[README](../../../plugins/denubis-external-agents/README.md#where-to-look-in-the-supervision-package)
+says which module now holds what.
+
 **Goal.** The supervision package does exactly what it does today, with one addition that
 Brian asked for (piece 5b), and:
 - every module is under 1,000 lines;
@@ -68,19 +73,10 @@ merge by itself.
 - **Why two hand-overs and not nine.** The running daemon loads this package from the main
   checkout, so each merge needs the stop, merge and start in the index's deployment order,
   and a restart ends every live supervision link.
-- **What mail waits for.** Piece 5 ends the refactoring that mail needs. Piece 5b takes
-  the next database migration, so mail's comes after it. Neither settles mail's design.
-  - *Who a mailbox belongs to* is settled. Brian, 2026-12-24, on whether a session keeps its
-    address after `/clear`: "No, it shouldn't retain addressa fter clear. a reply without context
-    is kinda pointless". Its decision record is still to be written.
-  - *Mail's tables and first scope* wait for Brian, ticket P3: "Should the first version of mail
-    include mailboxes that several sessions read, or only one session writing to another?"
-  - *Without that answer*, a worker could build only the parts that store and address nothing:
-    checking a message's form and size, the text a session is shown, and a mail kind of wake
-    for a session that is running now, tested without a store.
-- **Mail and pieces 6 and 7.** Mail can be built beside them if it lives in modules of its
-  own. Both would touch only the request table from piece 5; whichever lands second rebases
-  that one file.
+- **Mail** has [its own plan](../2026-12-24-mail-between-sessions/plan.md) and is built on the
+  finished split. Piece 5b takes database migration 5, so mail's is 6. Who a mailbox belongs to,
+  and what `/clear` does to it, is
+  [decided](../../architecture/decisions/2026-12-24-bbs-cleared-session-gets-fresh-address.md).
 
 ## Rules for every piece
 
@@ -457,7 +453,7 @@ times.
    | Function | Test | What the test checks instead |
    |---|---|---|
    | `should_halt_at_stop` | `tests/test_supervision_review_gate.py:20`, `:78`, `:139` | The two assertions become checks that the link holds the mandate it was bound with. The rest of each test already checks what matters: under `execute` a second dispatch is accepted; under the other three the return is marked `halted` and there is only one dispatch |
-   | `build_roles_ddl`, with its template | `tests/test_supervision_schema.py:123-126` | Nothing more. Lines 98 and 99 check the app and reader roles in the grants, which production uses. `test_migration_command_uses_record_owner` checks the owner role |
+   | `build_roles_ddl`, with its template | `tests/test_supervision_schema.py:123-126` | Nothing more. The tests' own server creates the three roles (`tests/supervision_postgres.py`). Lines 98 and 99 check the app and reader roles in the grants, which production uses. `test_migration_command_uses_record_owner` checks the owner role |
    | `stage_review_tree` | `tests/test_supervision_review_pass.py` | The same results from `stage_review_tree_with_map`, which it wraps |
 
 3. *One grant rule.* `grants.py` answers "is this grant valid, and does it cover this path?"

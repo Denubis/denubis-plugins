@@ -38,14 +38,15 @@
   - **permission-queue paths** are named as such, and are relative to
     `/home/brian/people/Brian/permission-queue`.
 
-## Current state and order of work (2026-12-24)
+## Current state and order of work (2026-12-25)
 
 This section governs wherever the older text below differs from it.
 
 - **Shipped:** outcomes 1, 2, 3, 7, 9 and 10. `denubis-external-agents` is at 0.30.1. Outcome 7
   is in the question-zone plugin's 0.4.0; Brian's check with a real phone is not recorded.
-- **Next: the split, before any new feature.** It includes one piece of new behaviour that
-  Brian asked for, workers in other tmux windows (outcome 4, piece 5b). Brian, 2026-12-22:
+- **Built and checked, not yet live: the split** (outcome 4). It includes one piece of new
+  behaviour that Brian asked for, workers in other tmux windows (piece 5b). It came before any
+  new feature. Brian, 2026-12-22:
   "yes, no, we're going to be doing proper refactoring before we do any proper code, we have
   horrible lint, we have horrible code smells."
   (raw record `/home/brian/.claude/projects/-home-brian-people-Brian-brian-ed3d-plugins/360d1dac-28fc-42b8-9d48-db649f5eaecf.jsonl:380`)
@@ -66,14 +67,13 @@ This section governs wherever the older text below differs from it.
 
 | Step | Outcome | Release | Branch | Starts after |
 |---|---|---|---|---|
-| A | [4](outcome-4-restructure.md), the code split | 2 | `supervision-restructure` | Now |
+| A | [4](outcome-4-restructure.md), the code split | 2 | `supervision-restructure` | Built. It ships with mail |
 | B | [8](outcome-8-approver-ask.md), the approver's reason in the same message | Its own | `supervision-permission-ask` | A shipped. Brian has agreed to it ([decision](../../architecture/decisions/2026-12-12-bbs-a-permission-wake-carries-the-approvers-reason.md)) |
 | C | [5](outcome-5-review-transport.md) then [6](outcome-6-external-peer-review-skill.md) | 3 | `external-peer-review` | A shipped |
 
-  Agent mail has no plan yet. The refactoring it needs ends at outcome 4's first hand-over,
-  after piece 5b. Mail itself also waits for one ruling, whether the first version has shared
-  mailboxes (ticket P3). Outcome 4, under "Order", says what can be built without it, and records
-  Brian's answer that a session gets a new address after `/clear`.
+  Mail between sessions has [its own plan](../2026-12-24-mail-between-sessions/plan.md). It is
+  built on the finished split and goes live with it in one restart, because each restart ends
+  every live link. The two hand-overs of outcome 4 are therefore one.
 - **Roles.** Codex does the work and a Claude session supervises it critically. Brian,
   2026-12-17: "right, well, go... update the implementation plan and go critically supervise
   codex doing the work please"
