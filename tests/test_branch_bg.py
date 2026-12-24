@@ -259,7 +259,9 @@ def test_full_table_reuses_the_least_recently_seen_name(
     clock = iter(range(1, 10_000))
     monkeypatch.setattr(hook_module, "now", lambda: float(next(clock)))
     count = len(hook_module.BLOCKS)
-    paths = {f"/repo{i}": (f"/repo{i}/.git", "main") for i in range(count + 1)}
+    paths: dict[str, tuple[str | None, str | None]] = {
+        f"/repo{i}": (f"/repo{i}/.git", "main") for i in range(count + 1)
+    }
     monkeypatch.setattr(hook_module, "git_identity", _fake_git(paths))
 
     def repo_colour(path: str) -> str:

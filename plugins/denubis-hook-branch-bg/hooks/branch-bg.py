@@ -264,15 +264,26 @@ def _hashed_slot(kind: str, name: str) -> int:
     return (KIND_OFFSET[kind] + _hash_index(name, len(BLOCKS))) % len(BLOCKS)
 
 
-def assign(names: dict) -> dict:
-    """Block index per kind for the non-empty names; registry, else hash."""
-    wanted = {kind: names.get(kind, "") for kind in KINDS}
-    if names.get("repo_key"):
-        wanted["repo"] = names["repo_key"]
-    for kind, pinned in PINNED.items():
-        if wanted.get(kind) in pinned:
-            wanted[kind] = ""  # pinned names take no registry slot
-    slots = {}
+def _registry_names(names: dict) -> dict[str, str]:
+    """The name to register for each kind; a pinned or unknown name has none.
+
+    A repo is registered by its git directory, so that two repos of the same
+    name stay apart.
+    """
+    wanted = {
+        "person": names["person"],
+        "repo": names["repo_key"],
+        "branch": names["branch"],
+    }
+    return {
+        kind: name
+        for kind, name in wanted.items()
+        if name and name not in PINNED.get(kind, {})
+    }
+
+
+def _registry_slots(wanted: dict[str, str]) -> dict[str, int]:
+    """The slot the registry keeps for each name; hashed if it is unusable."""
     path = registry_path()
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -280,23 +291,27 @@ def assign(names: dict) -> dict:
         with lock.open("a") as handle:
             fcntl.flock(handle, fcntl.LOCK_EX)
             data = _load_registry(path)
-            for kind, name in wanted.items():
-                if name:
-                    table = data["kinds"][kind]
-                    slots[kind] = _assign_slot(table, name, KIND_OFFSET[kind])
+            slots = {
+                kind: _assign_slot(data["kinds"][kind], name, KIND_OFFSET[kind])
+                for kind, name in wanted.items()
+            }
             _write_registry(path, data)
     except OSError:
-        for kind, name in wanted.items():
-            if name:
-                slots[kind] = _hashed_slot(kind, name)
-    session = names.get("session", "")
+        return {kind: _hashed_slot(kind, name) for kind, name in wanted.items()}
+    return slots
+
+
+def assign(names: dict) -> dict[str, int]:
+    """Block index per kind for the names ``describe`` found."""
+    slots = _registry_slots(_registry_names(names))
+    session = names["session"]
     if session:
         # Hashed, so step past any block this strip already uses.
         slot = _hashed_slot("session", session)
         while slot in slots.values():
             slot = (slot + 1) % len(BLOCKS)
         slots["session"] = slot
-    place = names.get("place", "")
+    place = names["place"]
     if place:
         slots["place"] = _hashed_slot("place", place)
     return slots
