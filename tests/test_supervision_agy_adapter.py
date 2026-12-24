@@ -243,21 +243,13 @@ def test_agy_spawn_and_new_unconditionally_unset_antigravity_vars_with_clean_env
             assert flag in shell_cmd
 
 
-@pytest.mark.parametrize(
-    "bad_args",
-    [
-        ("--dangerously-skip-permissions",),
-        ("--mode", "auto"),
-        ("--mode=auto",),
-    ],
-)
-def test_agy_spawn_refuses_bypass_flags(bad_args: tuple[str, ...]) -> None:
+def test_agy_spawn_refuses_a_bypass_flag_given_as_its_model() -> None:
     tmux_calls: list[tuple[str, ...]] = []
     adapter = AgyAdapter(
         secret_store=EphemeralSecretStore(),
         tmux=TmuxController(runner=lambda cmd: (tmux_calls.append(cmd), "")[1]),
     )
-    res = adapter.spawn("@3", cwd="/repo", extra_args=bad_args)
+    res = adapter.spawn("@3", cwd="/repo", model="--dangerously-skip-permissions")
     assert res.ok is False
     assert res.status == "refused"
     assert res.error_code == ErrorCode.REFUSED.value

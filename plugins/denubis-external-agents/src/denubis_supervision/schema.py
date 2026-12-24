@@ -7,7 +7,6 @@ import re
 from dataclasses import dataclass
 from typing import Any, Literal
 
-DB_NAME = "agent_record"
 DEFAULT_SCHEMA = "public"
 ROLE_OWNER = "agent_record_owner"
 ROLE_APP = "agent_record_app"

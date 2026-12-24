@@ -48,7 +48,7 @@ from denubis_supervision.tmux import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping, Sequence
+    from collections.abc import Callable, Mapping
     from contextlib import AbstractContextManager
 
     from denubis_supervision.build import EphemeralSecretStore
@@ -127,15 +127,10 @@ def _build_bootstrap_register_prompt(
     return f"Run exactly once via run_command and then reply READY: {joined}"
 
 
-def _has_flag(args: Sequence[str], flag: str) -> bool:
-    return any(arg == flag or arg.startswith(f"{flag}=") for arg in args)
-
-
 def _build_agy_launch_argv(
     *,
     cwd: str | None = None,
     model: str | None = None,
-    extra_args: Sequence[str] = (),
     bootstrap_register: bool = True,
     plugin_root: Path | None = None,
     socket_path: Path | None = None,
@@ -146,10 +141,9 @@ def _build_agy_launch_argv(
     argv.append("agy")
     if model:
         argv.extend(["--model", model])
-    if cwd and not _has_flag(extra_args, "--add-dir"):
+    if cwd:
         argv.extend(["--add-dir", cwd])
-    argv.extend(extra_args)
-    if bootstrap_register and not _has_flag(extra_args, "--prompt-interactive"):
+    if bootstrap_register:
         prompt = _build_bootstrap_register_prompt(
             plugin_root=plugin_root or _default_plugin_root(),
             socket_path=socket_path,
@@ -295,7 +289,6 @@ class AgyAdapter:
         cwd: str,
         model: str | None = None,
         effort: str | None = None,
-        extra_args: Sequence[str] = (),
         env: Mapping[str, str] | None = None,
         allow_agy_auto: bool = False,
         bootstrap_register: bool = True,
@@ -305,7 +298,6 @@ class AgyAdapter:
         argv = _build_agy_launch_argv(
             cwd=cwd,
             model=model,
-            extra_args=extra_args,
             bootstrap_register=bootstrap_register,
             plugin_root=self._plugin_root,
             socket_path=self._socket_path or default_socket_path(),

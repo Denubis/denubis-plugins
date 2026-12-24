@@ -1371,10 +1371,13 @@ def test_spawn_builds_safe_args_and_refuses_bypass(tmp_path: Path) -> None:
         "@1",
         cwd=str(tmp_path),
         socket_path=sock,
-        extra_args=("--dangerously-bypass-approvals-and-sandbox",),
+        model="--dangerously-bypass-approvals-and-sandbox",
+        effort="high",
     )
     assert not bad.ok
     assert bad.status == "refused"
+    assert "forbidden bypass flag" in str(bad.message)
+    assert [cmd[1] for cmd in tmux_calls].count("split-window") == 1
 
 
 def test_codex_hook_fails_open_under_500ms_when_daemon_down(tmp_path: Path) -> None:

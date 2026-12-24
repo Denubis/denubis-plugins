@@ -13,13 +13,11 @@ PACKAGE = Path(denubis_supervision.__file__).parent
 # PLR0913 retained for keyword callers in tests and permission-queue.
 KEYWORD_INTERFACES = {
     "AgyApprovalCoordinator.open_call",
-    "_build_agy_launch_argv",
     "AgyAdapter.__init__",
     "AgyAdapter.spawn",
     "AgyAdapter.approve",
     "HeldPermissionCoordinator.register_pending",
     "HeldPermissionCoordinator.resolve",
-    "ClaudeAdapter.spawn",
     "ClaudeAdapter.approve",
     "CodexSocketWatcher.__init__",
     "CodexAdapter.__init__",

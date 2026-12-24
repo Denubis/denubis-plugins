@@ -34,7 +34,7 @@ from denubis_supervision.tmux import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Sequence
+    from collections.abc import Callable
 
 CLAUDE_CAPABILITIES: frozenset[Capability] = UNIVERSAL_CAPABILITIES | frozenset(
     {
@@ -54,38 +54,15 @@ _DISALLOWED_ASK_TOOL = "AskUserQuestion"
 _SOCKET_TIMEOUT = 1.0
 
 
-def _append_ask_tool(raw: str) -> str:
-    tools = [item.strip() for item in raw.split(",") if item.strip()]
-    if _DISALLOWED_ASK_TOOL not in tools:
-        tools.append(_DISALLOWED_ASK_TOOL)
-    return ",".join(tools)
-
-
-def _merge_disallowed_tools(extra_args: Sequence[str]) -> tuple[str, ...]:
-    """Ensure AskUserQuestion is always present in --disallowed-tools (ADR 0041)."""
-    args = list(extra_args)
-    for idx, arg in enumerate(args):
-        if arg == "--disallowed-tools" and idx + 1 < len(args):
-            args[idx + 1] = _append_ask_tool(args[idx + 1])
-            return tuple(args)
-        if arg.startswith("--disallowed-tools="):
-            args[idx] = f"--disallowed-tools={_append_ask_tool(arg.split('=', 1)[1])}"
-            return tuple(args)
-    return ("--disallowed-tools", _DISALLOWED_ASK_TOOL, *args)
-
-
 def _build_claude_launch_argv(
-    *,
-    model: str | None = None,
-    effort: str | None = None,
-    extra_args: Sequence[str] = (),
+    *, model: str | None = None, effort: str | None = None
 ) -> tuple[str, ...]:
     argv: list[str] = ["claude", "--permission-mode", "acceptEdits"]
     if model:
         argv.extend(["--model", model])
     if effort:
         argv.extend(["--effort", effort])
-    argv.extend(_merge_disallowed_tools(extra_args))
+    argv.extend(["--disallowed-tools", _DISALLOWED_ASK_TOOL])
     return tuple(argv)
 
 
@@ -410,18 +387,11 @@ class ClaudeAdapter:
         cwd: str,
         model: str | None = None,
         effort: str | None = None,
-        extra_args: Sequence[str] = (),
         env: Mapping[str, str] | None = None,
     ) -> AdapterResult:
         """Launch a new Claude Code worker pane with AskUserQuestion disabled."""
         try:
-            if any(arg.partition("=")[0] == "--permission-mode" for arg in extra_args):
-                raise SpawnPolicyError(
-                    "Claude worker permission mode is fixed to acceptEdits"
-                )
-            argv = _build_claude_launch_argv(
-                model=model, effort=effort, extra_args=extra_args
-            )
+            argv = _build_claude_launch_argv(model=model, effort=effort)
             validate_spawn_args("claude", argv)
         except SpawnPolicyError as exc:
             return AdapterResult(

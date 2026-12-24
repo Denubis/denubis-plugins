@@ -67,9 +67,6 @@ CODEX_CAPABILITIES: frozenset[Capability] = frozenset(
     }
 )
 
-_TERMINAL_TURN_STATUSES = frozenset({"completed", "failed", "interrupted"})
-
-
 _RESERVED_TOKENS = 12000
 _FULL_PERCENT = 100
 

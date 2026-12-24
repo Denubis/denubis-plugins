@@ -294,13 +294,11 @@ class Approvals:
             raise ProtocolError(ErrorCode.INVALID_REQUEST, "expires_at is required")
         if isinstance(result, Refusal):
             messages = {
-                Refusal.MISSING: "approval mandate does not match edge",
                 Refusal.REVOKED: "approval mandate is revoked",
                 Refusal.EXPIRED: "approval mandate has expired",
                 Refusal.FAMILY: "same-family approval_mandate is prohibited",
                 Refusal.TASK: "approval_mandate requires a non-empty task_statement",
                 Refusal.ROOT: "approval_mandate requires a non-empty cwd_root",
-                Refusal.OUTSIDE: "requested path is outside approval_mandate cwd_root",
             }
             raise ProtocolError(ErrorCode.MANDATE_VIOLATION, messages[result])
         return mandate

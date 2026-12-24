@@ -47,7 +47,7 @@ from denubis_supervision.tmux import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Sequence
+    from collections.abc import Callable
 
 QUESTION_TOOLS: frozenset[str] = frozenset(
     {"request_user_input_async", "send_user_message_async"}
@@ -72,7 +72,6 @@ class CodexOptions:
     model: str | None
     effort: str | None
     sandbox: str = "workspace-write"
-    extra_args: Sequence[str] = ()
 
 
 def _startup_rpc_blocker(client: CodexRpcClient, cwd: str | None) -> str:
@@ -377,7 +376,6 @@ class CodexLaunch:
             resolved_model,
             "-c",
             f"model_reasoning_effort={json.dumps(resolved_effort)}",
-            *options.extra_args,
         ]
         validate_spawn_args("codex", argv)
         return argv, resolved_model, resolved_effort, cat_path
@@ -407,7 +405,6 @@ class CodexLaunch:
         model: str | None = None,
         effort: str | None = None,
         sandbox: str = "workspace-write",
-        extra_args: Sequence[str] = (),
         env: Mapping[str, str] | None = None,
     ) -> AdapterResult:
         """Spawn a Codex TUI pane bound to a private 0700 app-server socket."""
@@ -418,9 +415,7 @@ class CodexLaunch:
             argv, resolved_model, resolved_effort, cat_path = self.build_codex_argv(
                 socket_path=sock_path,
                 cwd=cwd,
-                options=CodexOptions(
-                    model=model, effort=effort, sandbox=sandbox, extra_args=extra_args
-                ),
+                options=CodexOptions(model=model, effort=effort, sandbox=sandbox),
             )
             proc = self.ensure_app_server(sock_path, cwd=cwd)
             pane_id = self.tmux.split_window(

@@ -15,11 +15,13 @@ from denubis_supervision.tmux import (
     ("harness", "argv"),
     [
         ("claude", ["claude", "--dangerously-skip-permissions"]),
+        ("claude", ["claude", "--dangerously-bypass-approvals-and-sandbox"]),
         ("codex", ["codex", "--dangerously-bypass-approvals-and-sandbox"]),
         ("codex", ["codex", "-a", "never"]),
         ("codex", ["codex", "--ask-for-approval=never"]),
         ("codex", ["codex", "-s", "danger-full-access"]),
         ("codex", ["codex", "--sandbox", "danger-full-access"]),
+        ("agy", ["agy", "--dangerously-skip-permissions"]),
         ("agy", ["agy", "--mode", "auto"]),
         ("agy", ["agy", "--mode=auto"]),
     ],
