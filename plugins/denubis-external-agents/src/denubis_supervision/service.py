@@ -3267,6 +3267,7 @@ class SupervisionService:
             "edge_id": edge_id,
             "instance_id": edge["instance_id"],
             "pane": worker.get("tmux_pane"),
+            "window": edge["supervisee_tmux_window"],
             "harness": harness,
             "thread_id": worker.get("vendor_session_id"),
             "requests": [],
@@ -3306,11 +3307,9 @@ class SupervisionService:
                     for req in pending
                 ],
             )
-        return (
-            row
-            if row["state"] == "waiting"
-            else self._worker_status(row, adapter, worker)
-        )
+        if row["state"] == "waiting":
+            return row
+        return self._worker_status(row, adapter, worker)
 
     @staticmethod
     def _worker_status(
@@ -3351,7 +3350,8 @@ class SupervisionService:
             if current and current["presence_id"] != row["supervisee_presence_id"]:
                 continue
             live = self.sessions.observe_tmux_pane(pane, self._tmux)
-            if live and live.matches_presence(row | {"pid": live.pane_pid}):
+            worker = row | {"tmux_window": row["supervisee_tmux_window"]}
+            if live and live.matches_presence(worker | {"pid": live.pane_pid}):
                 result.append(
                     {
                         "pane_id": pane,

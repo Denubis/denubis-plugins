@@ -113,6 +113,7 @@ def test_bind_across_windows_succeeds_with_explicit_opt_in() -> None:
     row = listed["workers"][0]
     assert row["edge_id"] == edge["edge_id"]
     assert row["pane"] == "%2"
+    assert row["window"] == "@63"
     assert row["approval_mandate"]["state"] == "live"
     assert row["approval_mandate"]["cwd_root"] == "/repo"
 
@@ -179,6 +180,28 @@ def test_rpc_bind_edge_rejects_non_bool_allow_cross_window() -> None:
     assert resp.ok is False
     assert resp.error is not None
     assert resp.error.code == ErrorCode.INVALID_REQUEST.value
+
+
+def test_cross_window_unlinked_panes_uses_supervisee_window() -> None:
+    svc = SupervisionService(InMemoryStore(), tmux=_cross_window_tmux())
+    sup, worker, inst = _register_cross_window_pair(svc)
+
+    edge = svc.bind_edge(
+        inst["instance_id"],
+        worker["presence_id"],
+        mandate="execute",
+        allow_cross_window=True,
+    )
+    svc.store.retire_edge(edge["edge_id"], datetime.now(UTC).isoformat(), "done")
+
+    unlinked = svc.list_workers(sup["presence_id"])["unlinked_panes"]
+    assert unlinked == [
+        {
+            "pane_id": "%2",
+            "harness": "claude",
+            "reason": "done",
+        }
+    ]
 
 
 def test_cli_and_mcp_expose_allow_cross_window_opt_in() -> None:
