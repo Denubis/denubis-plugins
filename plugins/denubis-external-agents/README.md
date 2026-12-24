@@ -356,6 +356,10 @@ coordinator and Antigravity secret store. When embedding the daemon, use
 `SupervisionService`. The daemon checks any repeated settings against the service
 and leaves its configuration intact.
 
+[AgyApprovalCoordinator](src/denubis_supervision/adapters/agy_approvals.py)
+tracks pending Antigravity tool calls. Each occurrence has its own key so a
+late human answer cannot be applied to a new call that reuses the same ID.
+
 [Dispatches](src/denubis_supervision/dispatches.py) records delivery, worker
 returns and review decisions. It tracks verified files between return and review.
 

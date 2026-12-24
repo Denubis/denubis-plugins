@@ -82,7 +82,7 @@ from denubis_supervision.wake import bounded_request, grant_fields, listing_requ
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator
 
-    from denubis_supervision.adapters.agy import AgyPendingToolCall
+    from denubis_supervision.adapters.agy_approvals import AgyPendingToolCall
     from denubis_supervision.adapters.base import AdapterResult
 
 __all__ = [

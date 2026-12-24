@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from denubis_supervision.adapters.agy_approvals import InputGuardError
 from denubis_supervision.tmux import TmuxError
 
 if TYPE_CHECKING:
@@ -36,10 +37,6 @@ _SIGN_IN_RE = re.compile(
     r"currently not signed in\.\s+"
     r"Select login method:\s+[>\u203a*]?\s*1\. Google OAuth[ \t]*$"
 )
-
-
-class InputGuardError(RuntimeError):
-    """Raised when pane identity, dialog state, or tmux guard refuses input."""
 
 
 @dataclass(frozen=True)
