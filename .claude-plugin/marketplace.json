@@ -99,7 +99,7 @@
     },
     {
       "name": "denubis-hook-gh-fork-guard",
-      "description": "PreToolUse hook that blocks gh CLI commands targeting any repo other than the user's fork. Auto-discovered by the pretooluse-bash dispatcher.",
+      "description": "PreToolUse hook that blocks a gh command naming a repository other than yours. Needs denubis-hook-pretooluse-dispatcher.",
       "version": "1.2.6",
       "source": "./plugins/denubis-hook-gh-fork-guard",
       "author": {

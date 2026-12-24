@@ -20,7 +20,7 @@ both disable implicit model invocation; on any other provider the agent must enf
 same boundary. The authority record is
 `/home/brian/.claude/projects/-home-brian-people-Brian-brian-ed3d-plugins--worktrees-skill-skills-upstream-sync/e4421bb3-2615-4b37-944c-86e5dd65eccc.jsonl:12`;
 resolve it with
-`cc-search-chats context 0a1beea2-2d45-455f-9ced-9ec278afb8e8 --json`.
+`cc-search-chats context ccchat:v1:claude:e4421bb3-2615-4b37-944c-86e5dd65eccc:uuid:0a1beea2-2d45-455f-9ced-9ec278afb8e8 --json`.
 
 A consultation supplies another model's judgment. It neither authorises changes nor proves
 its own claims. The main session checks the cited source before acting.

@@ -34,7 +34,7 @@ reviews start on the latest Astra at `medium`, whatever `~/.codex/config.toml` s
 latest release is read from Codex's own catalogue, so a new Astra needs no change here.
 Any other model named without an effort runs at `xhigh`. Two things are refused: Astra or
 Fable named without an effort, and an effort other than `medium` without a model. `src/denubis_supervision/codex_defaults.py` holds the rule
-([ADR 2026-12-22](../../docs/architecture/decisions/2026-12-22-bbs-codex-defaults-to-astra-medium.md)),
+([ADR 2026-12-22](https://github.com/Denubis/denubis-plugins/blob/main/docs/architecture/decisions/2026-12-22-bbs-codex-defaults-to-astra-medium.md)),
 and `scripts/codex_supervisor.py --default-model` prints the current model.
 
 `codexw` and `codex-ponytail` are launched by hand and add no model of their own.
@@ -186,7 +186,7 @@ and the approval log stay.
 Supervision binds panes in the **same tmux window** (`tmux split-window -h`), so start `agy` inside `tmux` (`TMUX_PANE` set) with `codex` installed and authenticated on `PATH`.
 
 - **Spawned Codex workers** need only `codex` on `PATH` — the daemon launches a private `codex app-server` automatically. Install `denubis-external-agents@denubis-plugins` in Codex only if you also want Codex hooks/MCP or hand-opened Codex supervisors (`codexw`).
-- **CLI wrappers (`claudew`, `codexw`, `agyw`):** `codexw` is installed by Step 2 above. For `claudew` and `agyw`, see [denubis-plan-and-execute/README.md](../denubis-plan-and-execute/README.md#runtime-wrappers-and-statusline).
+- **CLI wrappers (`claudew`, `codexw`, `agyw`):** `codexw` is installed by Step 2 above. For `claudew` and `agyw`, see [denubis-plan-and-execute/README.md](https://github.com/Denubis/denubis-plugins/blob/main/plugins/denubis-plan-and-execute/README.md#runtime-wrappers-and-statusline).
 - **Target repository layout:** the `supervising-codex` skill expects an untracked, gitignored `codex-prompts/` directory, a tracked ADR register (`docs/decisions/` or `docs/architecture/decisions/`), and `.notes/project_open-questions.md`.
 
 ### 6. Approver wiring across harnesses (optional, separate repo)

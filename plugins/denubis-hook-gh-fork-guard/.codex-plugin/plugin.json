@@ -1,7 +1,7 @@
 {
   "name": "denubis-hook-gh-fork-guard",
   "version": "1.2.6",
-  "description": "Guard direct gh CLI commands from targeting repositories other than the configured fork.",
+  "description": "Block a gh command that names a repository other than yours.",
   "author": {"name": "Brian Ballsun-Stanton", "url": "https://github.com/denubis"},
   "repository": "https://github.com/denubis/denubis-plugins",
   "license": "CC-BY-SA-4.0",
@@ -10,7 +10,7 @@
   "interface": {
     "displayName": "GitHub Fork Guard",
     "shortDescription": "Guard direct gh commands against upstream targets",
-    "longDescription": "Inspect direct gh CLI commands and block explicit repository targets that do not match the configured fork.",
+    "longDescription": "Block a gh command that names another repository in a GH_REPO= prefix, --repo or -R, a gh api repos/ path, the first argument of gh repo, or a URL given to gh pr or gh issue. A gh after $( inside a word is read. Here-documents, bash -c text, a command with an unclosed quote, an exported GH_REPO and GraphQL queries are not.",
     "developerName": "Brian Ballsun-Stanton",
     "category": "Developer Tools",
     "capabilities": ["Hooks"],

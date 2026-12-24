@@ -48,7 +48,7 @@ behaviour are described by each plugin's own README, where it has one.
 |---|---|---|---|
 | `denubis-hook-branch-bg` | Yes | Yes | Colours the terminal by repository and branch (needs an OSC 11 terminal and `/proc`; [details](docs/architecture/plugins/denubis-hook-branch-bg/0-context.md)) |
 | `denubis-hook-code-quality-guard` | Yes | Yes | Blocks two unsafe kinds of code in file edits; code written by a shell command is not checked ([README](plugins/denubis-hook-code-quality-guard/README.md)) |
-| `denubis-hook-gh-fork-guard` | Yes | Yes | Blocks `gh` commands that name a repository other than yours, and at most advises when a command names none ([limits](docs/architecture/constraints.md#hook-boundaries)); on Claude Code it runs through the dispatcher below |
+| `denubis-hook-gh-fork-guard` | Yes | Yes | Blocks `gh` commands that name a repository other than yours, and at most advises when a command names none ([README](plugins/denubis-hook-gh-fork-guard/README.md)); on Claude Code it runs through the dispatcher below |
 | `denubis-hook-instruction-budget` | Yes | Yes | Warns when the always-loaded instructions grow too long ([README](plugins/denubis-hook-instruction-budget/README.md)) |
 | `denubis-hook-question-zone` | Yes | Yes | Queues questions for you and looks for an answer you already gave ([README](plugins/denubis-hook-question-zone/README.md)) |
 | `denubis-hook-pretooluse-dispatcher` | Yes | — | Runs several shell-command guards in order and merges their results; Codex merges hook results itself ([README](plugins/denubis-hook-pretooluse-dispatcher/README.md)) |
