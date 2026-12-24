@@ -215,21 +215,6 @@ class SupervisionStore(Protocol):
         ...
 
     def pending_wakes(self, owner: str) -> list[dict[str, Any]]: ...
-    def pop_undelivered_event_for_supervisor(
-        self,
-        supervisor_presence_id: str,
-        delivered_at: str,
-        *,
-        exclude_event_ids: Sequence[str] = (),
-    ) -> dict[str, Any] | None:
-        for event in self.pending_wakes(supervisor_presence_id):
-            eid = event["event_id"]
-            if eid not in exclude_event_ids and self.claim_event_for_supervisor(
-                eid, delivered_at
-            ):
-                return dict(event, delivered_to_supervisor_at=delivered_at)
-        return None
-
     def claim_stop_batch(
         self, owner: str, event_ids: list[str], delivered_at: str, *, deadline: float
     ) -> set[str]: ...

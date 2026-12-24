@@ -296,14 +296,8 @@ def test_event_delivery_and_review_completion(
     assert store.list_events_for_edge(edge["edge_id"], limit=1) == [saved]
 
     supervisor = edge["supervisor_presence_id"]
-    assert (
-        store.pop_undelivered_event_for_supervisor(
-            supervisor, LATER, exclude_event_ids=(event["event_id"],)
-        )
-        is None
-    )
-    popped = store.pop_undelivered_event_for_supervisor(supervisor, LATER)
-    assert popped is not None and popped["event_id"] == event["event_id"]
+    assert store.pending_wakes(supervisor) == [saved]
+    assert store.claim_event_for_supervisor(event["event_id"], LATER)
     assert not store.claim_event_for_supervisor(event["event_id"], LATER)
 
     terminal = _event(edge, "review-terminal")
@@ -311,7 +305,7 @@ def test_event_delivery_and_review_completion(
     assert not store.finish_review_event(terminal, _return(dispatch))
     assert store.count_returns_for_dispatch(dispatch) == 1
     assert store.claim_event_for_supervisor(terminal["event_id"], LATER)
-    assert store.pop_undelivered_event_for_supervisor(supervisor, LATER) is None
+    assert store.pending_wakes(supervisor) == []
 
 
 def test_active_lookup_prefers_latest_seen(
@@ -720,12 +714,7 @@ def test_helper_stop(store: SupervisionStore, edge: dict) -> None:
     assert pointers == [parent["wake_pointer"]]
     assert not store.wake_pending(helper["event_id"])
     _assert_stop_history(service, edge, [parent, helper], {}, pointers[0])
-    assert (
-        store.pop_undelivered_event_for_supervisor(
-            edge["supervisor_presence_id"], LATER
-        )
-        is None
-    )
+    assert store.pending_wakes(edge["supervisor_presence_id"]) == []
     for cursor in (None, parent["event_id"]):
         assert service.wait_event(
             edge_id=edge["edge_id"], timeout=0, after_event_id=cursor
@@ -843,7 +832,7 @@ def test_one_stop_wake(store: SupervisionStore, edge: dict, order: str) -> None:
     assert service.wait_event(
         edge_id=edge["edge_id"], timeout=0, after_event_id=winner["event_id"]
     )["timed_out"]
-    assert store.pop_undelivered_event_for_supervisor(supervisor, LATER) is None
+    assert store.pending_wakes(supervisor) == []
     assert service.wait_event(edge_id=edge["edge_id"], timeout=0)["timed_out"]
     for i, turn in enumerate(("t2", None, None, "", "")):
         service.record_event(
@@ -870,16 +859,11 @@ def test_one_stop_pending(store: SupervisionStore, edge: dict) -> None:
     for event in (first, second):
         assert store.create_event_or_get(event)[1]
     supervisor = edge["supervisor_presence_id"]
-    assert (
-        store.pop_undelivered_event_for_supervisor(
-            supervisor, LATER, exclude_event_ids=(first["event_id"],)
-        )
-        is None
-    )
-    popped = store.pop_undelivered_event_for_supervisor(supervisor, LATER)
-    assert popped and popped["event_id"] == first["event_id"]
+    pending = store.pending_wakes(supervisor)
+    assert [row["event_id"] for row in pending] == [first["event_id"]]
+    assert store.claim_event_for_supervisor(first["event_id"], LATER)
     assert not store.claim_event_for_supervisor(second["event_id"], LATER)
-    assert store.pop_undelivered_event_for_supervisor(supervisor, LATER) is None
+    assert store.pending_wakes(supervisor) == []
 
 
 def _assert_stop_history(

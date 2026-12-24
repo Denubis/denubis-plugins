@@ -102,12 +102,7 @@ def test_supervisor_stop_skips_session_start_and_delivers_other_events(
     stored_start = store.get_event_by_producer_key(start["producer_key"])
     assert stored_start is not None
     assert stored_start["delivered_to_supervisor_at"] is None
-    assert (
-        store.pop_undelivered_event_for_supervisor(
-            supervisor["presence_id"], datetime.now(UTC).isoformat()
-        )
-        is None
-    )
+    assert store.pending_wakes(supervisor["presence_id"]) == []
 
 
 def test_independent_supervisor_restart_and_daemon_restart_ac11() -> None:

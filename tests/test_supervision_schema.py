@@ -474,7 +474,7 @@ def _assert_postgres_stop_wake(
         schedule_wake=False,
     )
     assert stop["pending_wake"] == wake["wake_pointer"]
-    assert store.pop_undelivered_event_for_supervisor(supervisor_id, now) is None
+    assert store.pending_wakes(supervisor_id) == []
 
 
 @pytest.fixture
