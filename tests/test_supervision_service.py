@@ -663,3 +663,234 @@ def test_retire_edge_retains_supervisee_runtime_while_another_edge_is_active() -
     assert second["retired"] is True
     assert second.get("runtime_retained") is not True
     assert retire_calls == [(wrk["presence_id"], True)]
+
+
+@pytest.mark.parametrize(
+    ("harness", "endpoint"), [("unknown", "none"), ("agy", "unknown")]
+)
+def test_registration_rejects_unknown_kind(harness, endpoint):
+    svc = SupervisionService(InMemoryStore(), tmux=_pair_tmux())
+    with pytest.raises(ProtocolError, match="invalid") as error:
+        svc.register_presence(
+            harness=harness,
+            endpoint_kind=endpoint,
+            tmux_pane="%1",
+            project_realpath="/repo",
+        )
+    assert error.value.code == ErrorCode.INVALID_REQUEST
+    assert not svc.store.list_active_presences()
+
+
+def test_replacement_retires_links_before_cleanup_failure(monkeypatch):
+    from denubis_supervision.process_owner import ProcessCleanupError
+
+    svc = SupervisionService(InMemoryStore(), tmux=_pair_tmux())
+    _, worker, _, edge = _setup_pair(svc)
+
+    def fail(pid):
+        assert pid == worker["presence_id"]
+        retired = svc.store.get_edge(edge["edge_id"])
+        assert retired and retired["retire_reason"] == "pane_gone"
+        raise ProcessCleanupError("cleanup failed")
+
+    monkeypatch.setattr(svc._process_owner, "stop_presence", fail)
+    with pytest.raises(ProtocolError, match="cleanup failed") as error:
+        svc.register_presence(
+            harness="claude",
+            tmux_pane="%2",
+            project_realpath="/repo",
+            address=worker["address"],
+        )
+    assert error.value.code == ErrorCode.SERVICE_UNAVAILABLE
+    ended = svc.store.get_presence(worker["presence_id"])
+    assert ended and ended["ended_at"]
+
+
+def test_restart_skips_missing_worker():
+    svc = SupervisionService(InMemoryStore(), tmux=_pair_tmux())
+    sup, _, _, edge = _setup_pair(svc)
+    svc.store.create_edge(
+        {**edge, "edge_id": "orphan", "supervisee_presence_id": "absent"}
+    )
+    assert svc.restart_supervisor(sup["presence_id"])["retired_edges"] == 2
+
+
+def test_instance_requires_authority_and_expires_on_restart():
+    svc = SupervisionService(InMemoryStore(), tmux=_pair_tmux())
+    sup, worker, inst, _ = _setup_pair(svc)
+    with pytest.raises(ProtocolError, match="granted_by is required"):
+        svc.start_supervisor_instance(sup["presence_id"], granted_by=" ")
+    svc.restart_supervisor(sup["presence_id"])
+    with pytest.raises(ProtocolError, match="instance expired"):
+        svc.bind_edge(inst["instance_id"], worker["presence_id"], mandate="execute")
+    with pytest.raises(ProtocolError, match="instance not found"):
+        svc.bind_edge("absent", worker["presence_id"], mandate="execute")
+    with pytest.raises(ProtocolError, match="edge not found"):
+        svc.wait_event(edge_id="absent", timeout=0)
+
+
+@pytest.mark.parametrize(
+    ("target", "mandate", "reason"),
+    [
+        (1, "execute", "self-supervision"),
+        (2, "invalid", "invalid mandate"),
+        (3, "execute", "cross-window"),
+    ],
+)
+def test_binding_refuses_invalid_link(target, mandate, reason):
+    svc = SupervisionService(InMemoryStore(), tmux=_pair_tmux("@1", "@2"))
+    sup, worker, inst, edge = _setup_pair(svc)
+    other = svc.register_presence(
+        harness="claude", tmux_pane="%3", project_realpath="/repo"
+    )
+    with pytest.raises(ProtocolError, match=reason):
+        svc.bind_edge(
+            inst["instance_id"],
+            (sup, worker, other)[target - 1]["presence_id"],
+            mandate=mandate,
+        )
+    assert svc.store.list_active_edges() == [edge]
+
+
+@pytest.mark.parametrize(
+    ("params", "reason"),
+    [
+        ({}, "supervisee_presence_id or supervisee_pane"),
+        ({"supervisee_pane": "%2"}, "instance_id is required"),
+        ({"supervisee_pane": "%9", "tmux_pane": "%1"}, "no active presence"),
+        (
+            {"supervisee_pane": "%2", "tmux_pane": "%1", "approval_mandate": 42},
+            "must be an object",
+        ),
+    ],
+)
+def test_bind_request_rejects_incomplete_identity_or_grant(params, reason):
+    from denubis_supervision.protocol import Request
+
+    svc = SupervisionService(InMemoryStore(), tmux=_pair_tmux("@1", "@2"))
+    _setup_pair(svc, window="@2")
+    _setup_pair(svc)
+    reply = svc.handle_request(
+        Request(method="bind_edge", params={"mandate": "execute", **params})
+    )
+    assert reply.error and reason in reply.error.message
+
+
+@pytest.mark.parametrize("reuse", [True, False])
+def test_failed_grant_rolls_back_only_new_link(monkeypatch, reuse):
+    from denubis_supervision.protocol import Request
+
+    svc = SupervisionService(InMemoryStore(), tmux=_pair_tmux())
+    _, worker, inst, edge = _setup_pair(svc)
+
+    def fail(*args, **kwargs):
+        raise OSError("grant write failed")
+
+    monkeypatch.setattr(svc.store, "create_approval_mandate", fail)
+    reply = svc.handle_request(
+        Request(
+            method="bind_edge",
+            params={
+                "instance_id": inst["instance_id"],
+                "supervisee_presence_id": worker["presence_id"],
+                "mandate": "execute",
+                "allowed_scope": None if reuse else "/repo",
+                "approval_task_statement": "test",
+                "approval_cwd_root": "/repo",
+                "approval_expires_at": (
+                    datetime.now(UTC) + timedelta(hours=1)
+                ).isoformat(),
+            },
+        )
+    )
+    assert reply.error and "grant write failed" in reply.error.message
+    assert svc.store.list_active_edges() == [edge]
+
+
+@pytest.mark.parametrize("ended", [False, True])
+def test_restart_advice_when_worker_cannot_be_checked(tmp_path, monkeypatch, ended):
+    from denubis_supervision.event_keys import Key
+
+    panes = _pair_tmux()
+    svc = SupervisionService(InMemoryStore(), tmux=panes)
+    _, worker, _, edge = _setup_pair(svc)
+    if ended:
+        svc.store.end_review_presence(
+            worker["presence_id"], datetime.now(UTC).isoformat()
+        )
+        query = panes.query_pane
+
+        def observe(pane):
+            if pane == "%2":
+                raise OSError("offline")
+            return query(pane)
+
+        monkeypatch.setattr(panes, "query_pane", observe)
+        advice = "registration ended — check pane and worker before binding"
+    else:
+        file = tmp_path / "file"
+        file.touch()
+        svc.store.update_presence(
+            worker["presence_id"],
+            endpoint_kind="codex_rpc",
+            endpoint_addr=str(file / "socket"),
+        )
+        advice = "bind again"
+    svc.start_daemon_epoch()
+    event = svc.store.get_event_by_producer_key(Key.RESTART.build(edge["edge_id"]))
+    assert event
+    assert event["payload_json"]["links"][0].endswith(advice)
+
+
+def test_no_crash_notice_for_ended_supervisor():
+    panes = _pair_tmux()
+    svc = SupervisionService(InMemoryStore(), tmux=panes)
+    sup, _, _, edge = _setup_pair(svc)
+    svc.store.end_review_presence(sup["presence_id"], datetime.now(UTC).isoformat())
+    panes.kill_pane("%2")
+    assert svc.reconcile_live_panes()["retired_edges"] == [edge["edge_id"]]
+    assert not svc.store.list_events_for_edge(edge["edge_id"], limit=10)
+
+
+@pytest.mark.parametrize("during_retirement", [True, False])
+def test_pane_loss_propagates_non_outage_errors(monkeypatch, during_retirement):
+    panes = _pair_tmux()
+    svc = SupervisionService(InMemoryStore(), tmux=panes)
+    _, _, _, edge = _setup_pair(svc)
+    panes.kill_pane("%2")
+    if during_retirement:
+
+        def refuse(*args, **kwargs):
+            raise ProtocolError(ErrorCode.REFUSED, "retirement refused")
+
+        monkeypatch.setattr(svc.store, "retire_edge", refuse)
+    else:
+        query = panes.query_pane
+
+        def observe(pane):
+            current = svc.store.get_edge(edge["edge_id"])
+            if pane == "%1" and current and current["retired_at"]:
+                raise ProtocolError(ErrorCode.REFUSED, "observation refused")
+            return query(pane)
+
+        monkeypatch.setattr(panes, "query_pane", observe)
+    with pytest.raises(ProtocolError, match="refused") as error:
+        svc.reconcile_live_panes()
+    assert error.value.code == ErrorCode.REFUSED
+
+
+def test_bind_skips_another_supervisors_instance():
+    from denubis_supervision.protocol import Request
+
+    svc = SupervisionService(InMemoryStore(), tmux=_pair_tmux())
+    _, worker, _, _ = _setup_pair(svc)
+    reply = svc.handle_request(
+        Request(
+            method="bind_edge",
+            caller_presence_id=worker["presence_id"],
+            params={"mandate": "investigate", "supervisee_pane": "%1"},
+        )
+    )
+    assert (
+        reply.result and reply.result["supervisor_presence_id"] == worker["presence_id"]
+    )
