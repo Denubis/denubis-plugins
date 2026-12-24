@@ -81,6 +81,8 @@ class Registration:
     endpoint_addr: str | None = None
     vendor_session_id: str | None = None
     capabilities: Sequence[str] = ()
+    # The program has started, so the server that is recorded has ended.
+    server_is_new: bool = False
 
 
 @dataclass
@@ -206,7 +208,7 @@ class Sessions:
         }
         with self._presence_lock:
             registered, previous, route_changed = self._upsert_observed_presence(
-                record, cleared
+                record, cleared, server_is_new=told.server_is_new
             )
         record_owner = getattr(
             self.adapters.get(told.harness), "record_presence_owner", None
@@ -228,7 +230,7 @@ class Sessions:
         return registered
 
     def _upsert_observed_presence(
-        self, record: dict[str, Any], cleared: str | None
+        self, record: dict[str, Any], cleared: str | None, *, server_is_new: bool
     ) -> tuple[dict[str, Any], dict[str, Any] | None, bool]:
         existing = self.store.find_matching_presence_for_upsert(
             harness=record["harness"],
@@ -247,7 +249,10 @@ class Sessions:
                 endpoint_addr=record["endpoint_addr"],
                 capabilities=record["capabilities"],
                 seen_at=record["seen_at"],
+                forget=("endpoint_addr",) if server_is_new else (),
             )
+            if server_is_new:
+                self._forget_server(existing)
             self._leave_address(existing, address)
             changed = any(
                 existing.get(key) != updated.get(key)
@@ -295,6 +300,13 @@ class Sessions:
         if left["address"] != address:
             self.store.addresses.end(str(left["address"]))
 
+    def _forget_server(self, presence: Mapping[str, Any]) -> None:
+        """Drop what an adapter keeps in memory of a server that has ended."""
+        adapter = self.adapters.get(str(presence["harness"]))
+        forget = getattr(adapter, "forget_server", None)
+        if callable(forget):
+            forget(str(presence["presence_id"]))
+
     def begin_conversation(
         self,
         presence_id: str,
@@ -329,6 +341,8 @@ class Sessions:
                 pid=pid,
                 forget=() if pid is None else ("vendor_session_id", "endpoint_addr"),
             )
+            if pid is not None:
+                self._forget_server(presence)
             self._leave_address(presence, address)
 
     def _retire_replaced_presence(self, previous: Mapping[str, Any]) -> None:

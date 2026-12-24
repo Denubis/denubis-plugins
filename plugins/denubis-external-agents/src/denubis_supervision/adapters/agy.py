@@ -212,6 +212,10 @@ class AgyAdapter:
     def approval_coordinator(self) -> AgyApprovalCoordinator:
         return self._approvals
 
+    def forget_server(self, presence_id: str) -> None:
+        """Forget the token of a session's server, which has ended."""
+        self.secret_store.forget(presence_id)
+
     def _target_ls_env(
         self, presence: dict[str, Any]
     ) -> tuple[dict[str, str], str] | AdapterResult:

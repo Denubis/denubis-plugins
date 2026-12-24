@@ -104,6 +104,8 @@ class Events:
     )
     outages: dict[str, str] = field(init=False, default_factory=dict)
     unwatched_outages: set[str] = field(init=False, default_factory=set)
+    # By registration, the conversations begun in its pane that may be a clear.
+    _unknown_starts: dict[str, set[str]] = field(init=False, default_factory=dict)
 
     def __post_init__(self, sync_push_wake: bool) -> None:
         def live_presence(pid: str) -> dict[str, Any] | None:
@@ -150,6 +152,8 @@ class Events:
         if presence is None or presence.get("ended_at") is not None:
             return False
         presence_id = str(presence.get("presence_id") or "")
+        if self._unknown_starts.get(presence_id):
+            return False
         if not str(presence.get("endpoint_addr") or "").strip():
             return False
         harness = str(presence.get("harness") or "")
@@ -163,6 +167,26 @@ class Events:
             ):
                 return False
         return True
+
+    def hold_pushes(self, presence_id: str, conversation: str) -> None:
+        """Push nothing to a session until a stop tells what this conversation is.
+
+        If it followed a clear, a push would reach the conversation that was cleared.
+        """
+        self._unknown_starts.setdefault(presence_id, set()).add(conversation)
+
+    def release_pushes(self, presence_id: str, sub_agent: str | None = None) -> None:
+        """Take note of a stop: the session's own, or that of its sub-agent."""
+        unknown = self._unknown_starts.get(presence_id)
+        if not unknown:
+            return
+        if sub_agent is not None:
+            unknown.discard(sub_agent)
+        else:
+            unknown.clear()
+        if not unknown:
+            # What came in the meantime waits for nothing else.
+            self.resume_wakes(presence_id)
 
     def supervisor_wake_delivery(self, edge: Mapping[str, Any]) -> str:
         sup = self.store.get_presence(str(edge["supervisor_presence_id"]))
@@ -447,11 +471,13 @@ class Events:
 
         if stored.get("edge_id") is not None:
             stored["wake_pointer"] = self.event_wake(stored, siblings=False)
-        if kind != "stop" or continuing:
+        if kind != "stop":
             return stored
-        self._deliver_stop_wakes(
-            stored, resolved_presence, producer_key, payload_json, deadline
-        )
+        if not continuing:
+            self._deliver_stop_wakes(
+                stored, resolved_presence, producer_key, payload_json, deadline
+            )
+        self.release_pushes(resolved_presence)
         return stored
 
     def record_resolved_event(

@@ -18,7 +18,7 @@ from denubis_supervision.requests import OPERATIONS, UNKNOWN, Caller
 from denubis_supervision.sessions import HARNESS_ENDPOINT_KIND, Registration
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Callable, Mapping
 
     from denubis_supervision.events import Events
     from denubis_supervision.process_owner import ProcessOwner
@@ -27,6 +27,8 @@ if TYPE_CHECKING:
     from denubis_supervision.sessions import Sessions
     from denubis_supervision.store import SupervisionStore
     from denubis_supervision.tmux import TmuxController
+
+SUB_AGENT = "a sub-agent's conversation is not its pane's session"
 
 
 @dataclass
@@ -47,6 +49,8 @@ class Callers:
     tmux: TmuxController
     events: Events
     process_owner: ProcessOwner
+    # The parent of an Antigravity conversation, "" for none, None for unknown.
+    parent_of: Callable[[str], str | None]
 
     def resolve(
         self,
@@ -190,8 +194,8 @@ class Callers:
         """Register the session that a request names.
 
         `source` is the program's reason for a start: `startup`, `resume`, `clear`,
-        `compact` or `fork`. A hook below a server that the service started knows no
-        pane and sends an empty one.
+        `compact` or `fork`. Antigravity gives none. A hook below a server that the
+        service started knows no pane and sends an empty one.
         """
         # Older clients also supplied window and pane PID. Always observe both.
         del tmux_window, pid
@@ -203,20 +207,65 @@ class Callers:
                 # Nor does it know the address of that server.
                 endpoint_kind = str(caller["endpoint_kind"])
                 endpoint_addr = caller["endpoint_addr"]
+        told = Registration(
+            harness=harness,
+            project_realpath=project_realpath,
+            tmux_server_pid=tmux_server_pid,
+            tmux_pane=tmux_pane,
+            endpoint_kind=endpoint_kind,
+            endpoint_addr=endpoint_addr,
+            vendor_session_id=vendor_session_id,
+            capabilities=capabilities or (),
+            server_is_new=harness == "agy",
+        )
+        if harness == "agy" and source is None:
+            registered = self._register_agy(told)
+            if registered is None:
+                raise ProtocolError(ErrorCode.REFUSED, SUB_AGENT)
+            return registered
         return self.sessions.register_presence(
-            Registration(
-                harness=harness,
-                project_realpath=project_realpath,
-                tmux_server_pid=tmux_server_pid,
-                tmux_pane=tmux_pane,
-                endpoint_kind=endpoint_kind,
-                endpoint_addr=endpoint_addr,
-                vendor_session_id=vendor_session_id,
-                capabilities=capabilities or (),
-            ),
+            told,
             # A clear that comes from elsewhere ends no conversation of this pane.
             cleared=str(caller["presence_id"]) if clears and caller else None,
         )
+
+    def _register_agy(self, told: Registration) -> dict[str, Any] | None:
+        """Register a conversation of which Antigravity does not say why it began.
+
+        A conversation that is new in its pane counts as a clear. A sub-agent's changes
+        nothing, so a pane without a registration then still has none. Nor does an
+        unknown one, but it may be a clear: until the next stop in the pane tells,
+        nothing is pushed into it.
+        """
+        conversation = told.vendor_session_id
+        kept = self._running_in_pane(told)
+        if conversation and (
+            kept is None or kept["vendor_session_id"] not in (None, conversation)
+        ):
+            parent = self.parent_of(conversation)
+            if parent:
+                return kept
+            if parent is None and kept is not None:
+                self.events.hold_pushes(str(kept["presence_id"]), conversation)
+                return kept
+        caller = self.calling_session()
+        return self.sessions.register_presence(
+            told, cleared=str(caller["presence_id"]) if caller else None
+        )
+
+    def _running_in_pane(self, told: Registration) -> dict[str, Any] | None:
+        """Return the registration of the program that runs in this pane now."""
+        seen = self.sessions.require_tmux_pane(told.tmux_pane)
+        if told.tmux_server_pid not in (None, seen.server_pid):
+            return None
+        found = self.store.find_active_presence(
+            tmux_pane=seen.pane_id, tmux_server_pid=seen.server_pid
+        )
+        same = found is not None and (found["harness"], found["pid"]) == (
+            told.harness,
+            seen.pane_pid,
+        )
+        return found if same else None
 
     def take_missed_clear(self, registration: Mapping[str, Any]) -> str | None:
         """Register the conversation that a stop reports, if a clear began it unseen.
@@ -224,7 +273,7 @@ class Callers:
         Return the new registration. None when this conversation is the registered
         one, as at nearly every stop, when the stop comes from outside the pane, or
         when this conversation has ended: Codex completes a turn that ran when its
-        window was given a new conversation.
+        window was given a new conversation. A sub-agent's stop is refused.
         """
         pane = registration["tmux_pane"]
         conversation = registration["vendor_session_id"]
@@ -238,6 +287,9 @@ class Callers:
             return None
         if self.store.addresses.has_ended(registration["harness"], conversation):
             return None
+        if registration["harness"] == "agy" and self.parent_of(conversation):
+            self.events.release_pushes(str(caller["presence_id"]), conversation)
+            raise ProtocolError(ErrorCode.REFUSED, SUB_AGENT)
         registered = self.register_presence(**registration, source="clear")
         return str(registered["presence_id"])
 
@@ -294,22 +346,25 @@ class Callers:
             or HARNESS_ENDPOINT_KIND.get(harness, "none")
         )
         cwd = str(params.get("caller_cwd") or ".")
+        told = Registration(
+            harness=harness,
+            project_realpath=os.path.realpath(cwd) if cwd != "." else ".",
+            tmux_pane=pane if isinstance(pane, str) else "",
+            endpoint_kind=endpoint_kind,
+            endpoint_addr=str(endpoint_addr) if endpoint_addr else None,
+            vendor_session_id=str(vendor_id) if vendor_id else None,
+        )
         try:
-            upserted = self.sessions.register_presence(
-                Registration(
-                    harness=harness,
-                    project_realpath=os.path.realpath(cwd) if cwd != "." else ".",
-                    tmux_pane=pane if isinstance(pane, str) else "",
-                    endpoint_kind=endpoint_kind,
-                    endpoint_addr=str(endpoint_addr) if endpoint_addr else None,
-                    vendor_session_id=str(vendor_id) if vendor_id else None,
-                )
+            registered = (
+                self._register_agy(told)
+                if harness == "agy"
+                else self.sessions.register_presence(told)
             )
         except ProtocolError as exc:
             if exc.code != ErrorCode.SERVICE_UNAVAILABLE:
                 raise
             return caller_presence_id
-        return str(upserted["presence_id"])
+        return str(registered["presence_id"]) if registered else caller_presence_id
 
     def resolve_presence_id(
         self,

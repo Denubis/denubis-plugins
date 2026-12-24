@@ -31,7 +31,7 @@ SILENT = (0, "")
 
 
 class Program:
-    """A process named `claude` or `codex` that runs hooks when it is told to."""
+    """A process named as an agent program, which runs hooks when it is told to."""
 
     def __init__(self, folder: Path, name: str, start: Callable[..., Any]) -> None:
         folder.mkdir()
@@ -80,17 +80,25 @@ class Program:
             environment |= {"TMUX_PANE": pane, "TMUX": f"/tmp/t,{os.getpid()},0"}
         if headless := told.pop("headless", None):
             environment |= headless
+        script = f"hooks/supervision-{self.name}.py"
+        return self.run([script], said | told, environment)
+
+    def run(
+        self, command: list[str], said: dict[str, Any], environment: dict[str, str]
+    ) -> tuple[int, str]:
+        """Run a script of the plugin below the program, with this input."""
         variables = [f"{key}={value}" for key, value in environment.items()]
-        script = str(PLUGIN / f"hooks/supervision-{self.name}.py")
-        command = shlex.join(["env", "-i", *variables, sys.executable, "-S", script])
-        words = shlex.quote(json.dumps(said | told))
-        self._ask.write(f"printf %s {words} | {command} 2>&1\n")
+        script, *options = command
+        python = ["env", "-i", *variables, sys.executable, "-S", str(PLUGIN / script)]
+        line = shlex.join([*python, *options])
+        words = shlex.quote(json.dumps(said))
+        self._ask.write(f"printf %s {words} | {line} 2>&1\n")
         self._ask.flush()
         printed = ""
-        while not (line := self._answer.readline()).startswith("exit "):
-            assert line, "the program ended"
-            printed += line
-        return int(line.split()[1]), printed
+        while not (answer := self._answer.readline()).startswith("exit "):
+            assert answer, "the program ended"
+            printed += answer
+        return int(answer.split()[1]), printed
 
 
 @pytest.fixture(params=["claude", "codex"])

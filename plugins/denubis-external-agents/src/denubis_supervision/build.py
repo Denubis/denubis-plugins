@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import tempfile
 import threading
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from denubis_supervision.adapters.agy import AgyAdapter
 from denubis_supervision.adapters.claude import ClaudeAdapter
 from denubis_supervision.adapters.codex import CodexAdapter
+from denubis_supervision.agy_transcript import parent_of
 from denubis_supervision.client import default_socket_path
 from denubis_supervision.process_owner import ProcessOwner
 from denubis_supervision.service import SupervisionService
@@ -35,6 +37,10 @@ class EphemeralSecretStore:
     def get(self, presence_id: str, key: str) -> str | None:
         with self._lock:
             return self._secrets.get(presence_id, {}).get(key)
+
+    def forget(self, presence_id: str) -> None:
+        with self._lock:
+            self._secrets.pop(presence_id, None)
 
     def clear_all(self) -> None:
         with self._lock:
@@ -73,4 +79,8 @@ def build_service(
         permission_coordinator=coordinator,
         process_owner=owner,
         tmux=tmux,
+        agy_parent_of=partial(
+            parent_of,
+            summaries=Path.home() / ".gemini/antigravity-cli/conversation_summaries.db",
+        ),
     )

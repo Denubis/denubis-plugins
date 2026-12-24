@@ -671,7 +671,10 @@ def test_agy_hook_stop_unique_producer_keys_and_unset_presence_id(
         for req in received_reqs:
             assert req["method"] == "record_event"
             assert req["params"]["vendor_session_id"] == "conv-repeat-1"
-            assert req["params"]["tmux_pane"] == "%55"
+            registration = req["params"]["registration"]
+            assert registration["tmux_pane"] == "%55"
+            assert registration["vendor_session_id"] == "conv-repeat-1"
+            assert "tmux_pane" not in req["params"]
     finally:
         stop_flag.set()
         thread.join(timeout=2.0)

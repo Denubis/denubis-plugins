@@ -366,7 +366,7 @@ adapter callbacks after sessions, bindings and workers are ready.
 | Which operations and timeouts do clients share? | [`requests`](src/denubis_supervision/requests.py) defines the operation table. [`cli`](src/denubis_supervision/cli.py) parses commands. [`mcp_server`](src/denubis_supervision/mcp_server.py) exposes tools. [`client`](src/denubis_supervision/client.py) calls the daemon. [`inspection`](src/denubis_supervision/inspection.py) renders terminal output. |
 | Who owns a process? | [`build`](src/denubis_supervision/build.py) creates the daemon’s shared resources. [`process_owner`](src/denubis_supervision/process_owner.py) tracks process groups and cleans them up. [`processes`](src/denubis_supervision/processes.py) reads one process from `/proc`. [`health`](src/denubis_supervision/health.py) checks the installation and sweeps stale groups. |
 | Which session and worker does a pane represent? | [`tmux`](src/denubis_supervision/tmux.py) checks pane identity and launch policy. [`sessions`](src/denubis_supervision/sessions.py) registers and expires presences. [`binding`](src/denubis_supervision/binding.py) manages links, grants and restarts. [`workers`](src/denubis_supervision/workers.py) launches, controls and retires workers. |
-| What can a supervisor see or send? | [`listing`](src/denubis_supervision/listing.py) assembles worker lists, inspections and tails. [`session_messages`](src/denubis_supervision/session_messages.py) handles voice messages and replies. [`agy_transcript`](src/denubis_supervision/agy_transcript.py) reads Antigravity history. |
+| What can a supervisor see or send? | [`listing`](src/denubis_supervision/listing.py) assembles worker lists, inspections and tails. [`session_messages`](src/denubis_supervision/session_messages.py) handles voice messages and replies. [`agy_transcript`](src/denubis_supervision/agy_transcript.py) reads Antigravity history and tells a sub-agent's conversation from a session's. |
 | What creates a wake? | [`event_keys`](src/denubis_supervision/event_keys.py) defines stored keys and routes. [`events`](src/denubis_supervision/events.py) records events and notifies waiters. [`delivery`](src/denubis_supervision/delivery.py) serialises retries and acknowledgements. [`wake`](src/denubis_supervision/wake.py) formats messages. |
 | How does one session write to another? | [`mail_store`](src/denubis_supervision/mail_store.py) keeps messages, answers and what each session was told. [`mail_text`](src/denubis_supervision/mail_text.py) words the notices of mail and checks what a sender may write. |
 | Who can answer a request? | [`pending_requests`](src/denubis_supervision/pending_requests.py) checks ownership and evidence. [`grants`](src/denubis_supervision/grants.py) validates authority and paths. [`approvals`](src/denubis_supervision/approvals.py) routes answers and records decisions. [`permission_holds`](src/denubis_supervision/permission_holds.py) waits for Claude answers. [`agy_dialogs`](src/denubis_supervision/agy_dialogs.py) watches Antigravity dialogs. |
@@ -485,15 +485,17 @@ with a request.
 
 A pane belongs to one session at a time. When you start or resume another interactive
 session there, it replaces the old one, and the old one's links and running reviews end.
-`/clear` in Claude Code or Codex does the same, because a new conversation begins. If the
-service was stopped at that moment, it finds out when the session's next turn ends.
+`/clear` does the same, because a new conversation begins. If the service was stopped at
+that moment, it finds out when the session's next turn ends. Antigravity does not say why a
+conversation began. If the service cannot tell a clear from a subagent, it also waits for the
+end of the next turn, and until then starts no turn in that session.
 
 A `claude -p` or `codex exec` run started inside a session does not take over its pane,
-and is not registered. If such a run, or a Codex subagent, uses a supervision command, it
-acts for the session that owns the pane. If that session has a supervisor, the supervisor
-also receives the permission requests of a `claude -p` run. A session that began as
-`codex exec` stays unregistered if you resume it interactively, until it runs
-`supervision-ctl register`.
+and is not registered. If such a run, or a subagent of Codex or Antigravity, uses a
+supervision command, it acts for the session that owns the pane. If that session has a
+supervisor, the supervisor also receives the permission requests of a `claude -p` run. A
+session that began as `codex exec` stays unregistered if you resume it interactively,
+until it runs `supervision-ctl register`.
 
 Windows opened with plain `codex` are not registered. They share one background server, and
 everything that server starts names the pane of the first such window, so the service cannot

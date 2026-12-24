@@ -59,24 +59,33 @@ def _read_stdin_payload() -> dict[str, Any]:
         return {}
 
 
-def _handle_session_start(payload: dict[str, Any]) -> dict[str, Any]:
-    target = _tmux.registration_target(os.environ)
-    if not target["tmux_pane"]:
-        return {}
-    cwd = payload.get("cwd") or str(Path.cwd())
-    project_realpath = os.path.realpath(str(cwd))
-    conv_id = payload.get("conversationId") or os.environ.get(
+def _conversation(payload: dict[str, Any]) -> str | None:
+    named = payload.get("conversationId") or os.environ.get(
         "ANTIGRAVITY_CONVERSATION_ID"
     )
-    params: dict[str, Any] = {
+    return str(named) if named else None
+
+
+def _registration(payload: dict[str, Any]) -> dict[str, Any] | None:
+    """Say which conversation runs in which pane, or None outside a pane."""
+    target = _tmux.registration_target(os.environ)
+    if not target["tmux_pane"]:
+        return None
+    return {
         "harness": "agy",
-        "project_realpath": project_realpath,
+        "project_realpath": os.path.realpath(str(payload.get("cwd") or Path.cwd())),
         **target,
         "endpoint_kind": "agy_agentapi",
         "endpoint_addr": os.environ.get("ANTIGRAVITY_LS_ADDRESS"),
-        "vendor_session_id": str(conv_id) if conv_id else None,
+        "vendor_session_id": _conversation(payload),
         "capabilities": AGY_CAPABILITIES,
     }
+
+
+def _handle_session_start(payload: dict[str, Any]) -> dict[str, Any]:
+    params = _registration(payload)
+    if params is None:
+        return {}
     csrf_token = os.environ.get("ANTIGRAVITY_CSRF_TOKEN")
     if csrf_token:
         params["antigravity_csrf_token"] = csrf_token
@@ -102,15 +111,12 @@ def _extract_wake_reason(result: dict[str, Any] | None) -> str | None:
 
 def _handle_stop(payload: dict[str, Any]) -> dict[str, Any]:
     presence_id = os.environ.get("DENUBIS_SUPERVISION_PRESENCE_ID")
-    conv_id = payload.get("conversationId") or os.environ.get(
-        "ANTIGRAVITY_CONVERSATION_ID"
-    )
+    conversation = _conversation(payload)
     producer_key = f"agy:stop:{uuid.uuid7()}"
     params: dict[str, Any] = {
         "producer_key": producer_key,
         "kind": "stop",
-        "vendor_session_id": str(conv_id) if conv_id else None,
-        "tmux_pane": os.environ.get("TMUX_PANE"),
+        "vendor_session_id": conversation,
         "edge_id": os.environ.get("DENUBIS_SUPERVISION_EDGE_ID"),
         "payload_json": {
             "continuationActive": bool(payload.get("continuationActive")),
@@ -118,6 +124,12 @@ def _handle_stop(payload: dict[str, Any]) -> dict[str, Any]:
             "fullyIdle": payload.get("fullyIdle"),
         },
     }
+    if conversation:
+        # In it the service finds a clear that it missed. A pane named beside it would
+        # record the stop of a sub-agent's conversation on the pane's session.
+        params["registration"] = _registration(payload)
+    else:
+        params["tmux_pane"] = os.environ.get("TMUX_PANE")
     if presence_id:
         params["presence_id"] = presence_id
     result = _call(
@@ -140,12 +152,9 @@ def _handle_post_tool_use(payload: dict[str, Any]) -> dict[str, Any]:
         if isinstance(tool_call, dict) and tool_call.get("id")
         else None
     )
-    conv_id = payload.get("conversationId") or os.environ.get(
-        "ANTIGRAVITY_CONVERSATION_ID"
-    )
     params: dict[str, Any] = {
         "tool_call_id": tool_call_id,
-        "conversation_id": str(conv_id) if conv_id else None,
+        "conversation_id": _conversation(payload),
         "tmux_pane": os.environ.get("TMUX_PANE"),
     }
     presence_id = os.environ.get("DENUBIS_SUPERVISION_PRESENCE_ID")

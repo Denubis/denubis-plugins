@@ -1,9 +1,11 @@
-"""Read the registered Antigravity conversation's transcript."""
+"""Read what Antigravity records of its conversations."""
 
 from __future__ import annotations
 
 import json
 import re
+import sqlite3
+from contextlib import closing
 from operator import itemgetter
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -12,6 +14,25 @@ from denubis_supervision.protocol import ErrorCode, ProtocolError
 
 if TYPE_CHECKING:
     from typing import BinaryIO
+
+
+def parent_of(conversation: str, *, summaries: Path) -> str | None:
+    """Return the conversation that began this one as its sub-agent's, "" for none.
+
+    None when Antigravity's record does not say, or cannot be read at once.
+    """
+    try:
+        with closing(
+            sqlite3.connect(f"{summaries.as_uri()}?mode=ro", uri=True, timeout=0)
+        ) as record:
+            row = record.execute(
+                "SELECT parent_conversation_id FROM conversation_summaries "
+                "WHERE conversation_id = ?",
+                (conversation,),
+            ).fetchone()
+    except sqlite3.Error:
+        return None
+    return row[0] if row else None
 
 
 def validate_conversation_id(conversation_id: str) -> None:

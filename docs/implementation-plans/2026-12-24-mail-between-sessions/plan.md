@@ -225,8 +225,9 @@ that names another pane (no address ends); `new`.
 
 **For:** the hooks' half of AC5 and AC6.
 **Files:** `hooks/supervision-claude.py`, `hooks/supervision-codex.py`, `scripts/agy_hook.py`, `tmux.py`,
-`cli.py`, `callers.py`, `events.py`, `store.py` and both stores' addresses, `process_owner.py`,
-`agy_transcript.py`, `adapters/codex_connection.py`, `codexw.py`; the hooks' tests, new `tests/test_mail_hooks.py`.
+`cli.py`, `callers.py`, `sessions.py`, `events.py`, `store.py` and both stores' addresses, `process_owner.py`,
+`agy_transcript.py`, `build.py`, `adapters/agy.py`, `adapters/codex_connection.py`, `codexw.py`; the hooks' tests,
+new `tests/test_mail_hooks.py` and `tests/test_mail_antigravity_hooks.py`.
 
 1. The start hooks of Claude and Codex pass on `source`, which both programs give in the same five words.
 2. Their Stop hooks send what the start hook sends, without `source`, in one field `registration`. If the pane's
@@ -252,22 +253,28 @@ that names another pane (no address ends); `new`.
    `calling_session()` finds. The server's owner record then names the new registration, also when an earlier
    service started it (`ProcessOwner.assign_socket`): a clean-up stops a server whose session has ended.
 
-4. Antigravity gives no source. For a conversation that is not the pane's registered one, the service asks
-   `agy_transcript.parent_of(conversation)`, which reads `parent_conversation_id` in
-   `~/.gemini/antigravity-cli/conversation_summaries.db`, opened read-only. An empty value means no parent:
+4. Antigravity gives no source, and its Stop hook sends `registration` too. For a conversation that is not the
+   pane's registered one, the service asks `agy_transcript.parent_of(conversation)`, which reads
+   `parent_conversation_id` in `~/.gemini/antigravity-cli/conversation_summaries.db`, opened read-only. An empty
+   value means no parent. A database that is locked or has another shape is as good as none:
 
    | Answer | At a start | At a stop |
    |---|---|---|
    | No parent | Counts as a clear | Counts as a clear |
-   | A parent | It is a sub-agent's. Nothing changes | Nothing changes, and no mail is told |
+   | A parent | It is a sub-agent's. Nothing changes, and a pane without a registration gets none | The stop is refused. It is not recorded on the pane's session, whose waiting wakes and mail it would take |
    | No row, or no such file | A pane with a live registration keeps it. A pane without one registers this conversation | Counts as a clear |
 
+   What a stop counts as a clear follows the rules of step 2. A `supervision-ctl` command, which also registers
+   the conversation of its shell, follows the column for a start.
+
    After an unknown start in a pane that kept its registration, `has_push_wake_endpoint` is false for it until
-   the next stop in that pane, because a ping could reach a conversation that was cleared. The service
-   remembers this in memory: after a restart it has no token either, and cannot ping.
-5. An Antigravity start without an address clears the recorded one, which belonged to an earlier process.
-   `update_presence` keeps an old value where the new one is null, unless `forget` names it: here
-   `forget=("endpoint_addr",)`.
+   the next stop in that pane, because a ping could reach a conversation that was cleared. The stop of a
+   sub-agent answers only for its own conversation. Wakes that came in the meantime are then pushed, unless the
+   stop told them. The service remembers this in memory (`Events.hold_pushes`): after a restart it has no token
+   either, and cannot ping.
+5. An Antigravity start without an address clears the recorded one, which belonged to an earlier process, and
+   the token in memory with it. `update_presence` keeps an old value where the new one is null, unless `forget`
+   names it: here `forget=("endpoint_addr",)`. A command may lack the address and clears nothing.
 6. `user_conversations()` as in point (f), and `codexw.py` uses it.
 
 First tests: a recorded hook input of each program for each source; a clear found at Stop, and the same Stop

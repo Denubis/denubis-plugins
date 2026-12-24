@@ -85,6 +85,7 @@ class SupervisionService:
         bound_reviewer_spawner: Callable[..., BoundReviewer] = spawn_bound_reviewer,
         review_staging_root: Path | None = None,
         brain_root: Path | None = None,
+        agy_parent_of: Callable[[str], str | None] = lambda _conversation: None,
     ) -> None:
         self.store = store
         self.adapters: dict[str, Any] = dict(adapters) if adapters is not None else {}
@@ -133,6 +134,7 @@ class SupervisionService:
             tmux=self._tmux,
             events=self.events,
             process_owner=self.process_owner,
+            parent_of=agy_parent_of,
         )
         self.register_presence = self.callers.register_presence
         self.binding = Binding(

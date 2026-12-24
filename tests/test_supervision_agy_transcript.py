@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import json
+import sqlite3
+import time
+from contextlib import closing
 from typing import TYPE_CHECKING, Any
 
 import pytest
-from denubis_supervision.agy_transcript import read_transcript
+from denubis_supervision.agy_transcript import parent_of, read_transcript
 from denubis_supervision.protocol import ErrorCode, ProtocolError
 
 if TYPE_CHECKING:
@@ -528,3 +531,45 @@ def test_messages_keep_typed_text_and_replies_and_page_independently(
     assert page(limit=2) == messages[2:]
     assert page(after_step_index=0, limit=2) == messages[1:3]
     assert page(limit=0) == page(after_step_index=0, limit=0) == []
+
+
+@pytest.fixture
+def summaries(tmp_path: Path) -> Path:
+    """Antigravity's record of conversations, with the columns that are read."""
+    path = tmp_path / "conversation summaries.db"
+    with closing(sqlite3.connect(path)) as record, record:
+        record.execute(
+            "CREATE TABLE conversation_summaries (conversation_id text PRIMARY KEY, "
+            "parent_conversation_id text NOT NULL DEFAULT '')"
+        )
+        record.execute(
+            "INSERT INTO conversation_summaries VALUES ('mine', ''), ('its', 'mine')"
+        )
+    return path
+
+
+def test_the_parent_of_a_conversation(summaries: Path) -> None:
+    found = [parent_of(each, summaries=summaries) for each in ("its", "mine", "none")]
+    assert found == ["mine", "", None]
+
+
+def test_a_record_that_cannot_be_read_says_nothing_of_a_parent(
+    summaries: Path, tmp_path: Path
+) -> None:
+    missing = tmp_path / "missing.db"
+    assert parent_of("its", summaries=missing) is None
+    assert not missing.exists()
+    other = tmp_path / "other.db"
+    with closing(sqlite3.connect(other)) as record, record:
+        record.execute("CREATE TABLE conversation_summaries (id text)")
+    assert parent_of("its", summaries=other) is None
+    other.write_text("no database at all, but long enough to be read as a header" * 20)
+    assert parent_of("its", summaries=other) is None
+    # Antigravity holds the lock while it writes. The hook has no time to wait for it.
+    with closing(sqlite3.connect(summaries)) as antigravity:
+        antigravity.execute("BEGIN EXCLUSIVE")
+        asked = time.monotonic()
+        assert parent_of("its", summaries=summaries) is None
+        assert time.monotonic() - asked < 1
+        antigravity.rollback()
+    assert parent_of("its", summaries=summaries) == "mine"

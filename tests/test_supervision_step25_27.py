@@ -550,6 +550,7 @@ def test_ac11_replacement_session_start_and_pane_reconcile(tmp_path: Path) -> No
                 "%12": ("@2", 301),
             },
         ),
+        agy_parent_of=lambda _conversation: "",
     )
     sup_a = svc.register_presence(
         harness="agy",
