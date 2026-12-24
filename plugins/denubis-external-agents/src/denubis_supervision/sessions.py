@@ -348,38 +348,6 @@ class Sessions:
             )
         return inst
 
-    def caller_presence(self, caller_presence_id: str | None) -> dict[str, Any] | None:
-        if caller_presence_id is None:
-            return None
-        return self.require_live_presence(caller_presence_id)
-
-    def ensure_supervisor_presence(
-        self,
-        *,
-        caller_presence_id: str | None,
-        params: Mapping[str, Any],
-        default_cwd: str,
-    ) -> dict[str, Any] | None:
-        caller = self.caller_presence(caller_presence_id)
-        if caller is not None:
-            return caller
-        tmux_pane = params.get("tmux_pane")
-        if not tmux_pane:
-            return None
-        raw_harness = str(params.get("caller_harness") or "agy")
-        harness = raw_harness if raw_harness in schema.HARNESSES else "agy"
-        return self.register_observed_presence(
-            harness=harness,
-            project_realpath=default_cwd,
-            tmux_pane=str(tmux_pane),
-            vendor_session_id=(
-                str(params["vendor_session_id"])
-                if params.get("vendor_session_id")
-                else None
-            ),
-            endpoint_kind=HARNESS_ENDPOINT_KIND.get(harness, "none"),
-        )
-
     def ensure_supervisor_instance(self, supervisor_presence_id: str) -> dict[str, Any]:
         for inst in self.store.list_active_supervisor_instances():
             if (

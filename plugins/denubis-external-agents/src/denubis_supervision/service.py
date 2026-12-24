@@ -36,6 +36,7 @@ from denubis_supervision.adapters.codex import (
 )
 from denubis_supervision.agy_transcript import read_transcript
 from denubis_supervision.binding import Binding, inactive_reason
+from denubis_supervision.callers import CallerContext, Callers
 from denubis_supervision.codex_defaults import LaunchSettingsError
 from denubis_supervision.delivery import caller_gone, stop_deadline
 from denubis_supervision.event_keys import (
@@ -107,19 +108,6 @@ __all__ = [
 ]
 
 _LOGGER = logging.getLogger(__name__)
-_CALLER_METADATA_KEYS = frozenset(
-    {
-        "vendor_session_id",
-        "tmux_pane",
-        "caller_harness",
-        "caller_tmux_pane",
-        "caller_vendor_session_id",
-        "caller_endpoint_kind",
-        "caller_endpoint_addr",
-        "caller_cwd",
-        "caller_pid",
-    }
-)
 _AUTO_CALLER_KEYS = frozenset(
     {
         "caller_tmux_pane",
@@ -130,6 +118,11 @@ _AUTO_CALLER_KEYS = frozenset(
         "caller_pid",
     }
 )
+_CALLER_METADATA_KEYS = _AUTO_CALLER_KEYS | {
+    "vendor_session_id",
+    "tmux_pane",
+    "caller_harness",
+}
 
 
 def _adapter_result_to_dict(result: Any) -> dict[str, Any]:
@@ -443,7 +436,9 @@ class SupervisionService:
         self.start_supervisor_instance = self.sessions.start_supervisor_instance
         self.restart_supervisor = self.sessions.restart_supervisor
         self.reconcile_live_panes = self.sessions.reconcile_live_panes
+        self.callers = Callers(self.sessions)
         self.binding = Binding(
+            callers=self.callers,
             store=store,
             sessions=self.sessions,
             get_events=get_events,
@@ -464,9 +459,7 @@ class SupervisionService:
             approvals=lambda pid: self.list_human_approvals(presence_id=pid),
             audit_ids=_normalize_audit_request_ids,
             request_answer=_request_answer,
-            resolve_presence_id=lambda pid, session, pane: self._resolve_presence_id(
-                pid, vendor_session_id=session, tmux_pane=pane
-            ),
+            callers=self.callers,
             siblings_waiting=self._siblings_waiting,
             sessions=self.sessions,
             binding=self.binding,
@@ -1301,50 +1294,6 @@ class SupervisionService:
             updated["escalation_notice"] = notice
         return updated
 
-    def _resolve_presence_id(
-        self,
-        presence_id: str | None,
-        vendor_session_id: str | None = None,
-        tmux_pane: str | None = None,
-        *,
-        allow_unverified: bool = False,
-    ) -> str | None:
-        if presence_id:
-            presence = self.sessions.require_live_presence(
-                presence_id, allow_unverified=allow_unverified
-            )
-            return str(presence["presence_id"])
-        if vendor_session_id:
-            session = self.store.find_active_presence(
-                vendor_session_id=vendor_session_id
-            )
-            if session is not None:
-                row = self.sessions.live_presence(
-                    str(session["presence_id"]), allow_unverified=allow_unverified
-                )
-                return str(row["presence_id"]) if row is not None else None
-        try:
-            membership = (
-                self.sessions.observe_tmux_pane(tmux_pane, self._tmux)
-                if tmux_pane
-                else None
-            )
-        except ProtocolError as exc:
-            if not allow_unverified or exc.code != ErrorCode.SERVICE_UNAVAILABLE:
-                raise
-            membership = None
-        if membership is None:
-            return None
-        found = self.store.find_active_presence(
-            tmux_pane=membership.pane_id, tmux_server_pid=membership.server_pid
-        )
-        if found is None:
-            return None
-        if not membership.matches_presence(found):
-            self.sessions.expire_presence(found, self._tmux)
-            return None
-        return str(found["presence_id"])
-
     @staticmethod
     def _tool_readback(row: dict[str, Any]) -> dict[str, Any]:
         args = row.get("rewritten_args")
@@ -1711,7 +1660,7 @@ class SupervisionService:
             allow_agy_auto=allow_agy_auto,
         )
         adapter = self._require_adapter(harness)
-        caller = self.sessions.ensure_supervisor_presence(
+        caller = self.callers.ensure_supervisor_presence(
             caller_presence_id=caller_presence_id, params=params, default_cwd=cwd
         )
         instance = (
@@ -2043,7 +1992,7 @@ class SupervisionService:
         hold_timeout: float = 280.0,
     ) -> dict[str, Any]:
         """Hold a bound Claude PermissionRequest until approve or native retirement."""
-        resolved_presence = self._resolve_presence_id(
+        resolved_presence = self.callers.resolve_presence_id(
             presence_id, vendor_session_id=vendor_session_id, tmux_pane=tmux_pane
         )
         if resolved_presence is None or self.permission_coordinator is None:
@@ -2254,7 +2203,7 @@ class SupervisionService:
         poll_timeout: float = 3.0,
     ) -> dict[str, Any]:
         """Track identifiable agy approvals and route them to their owner."""
-        resolved_presence = self._resolve_presence_id(
+        resolved_presence = self.callers.resolve_presence_id(
             presence_id, vendor_session_id=conversation_id, tmux_pane=tmux_pane
         )
         agy_adapter = self.adapters.get("agy")
@@ -2350,7 +2299,7 @@ class SupervisionService:
         coordinator = getattr(agy_adapter, "approval_coordinator", None)
         if coordinator is None:
             return {"cleared": []}
-        resolved = self._resolve_presence_id(
+        resolved = self.callers.resolve_presence_id(
             presence_id, vendor_session_id=conversation_id, tmux_pane=tmux_pane
         )
         cleared = coordinator.clear_call(tool_call_id, presence_id=resolved)
@@ -3063,7 +3012,7 @@ class SupervisionService:
             params.get("target_harness") or params["reviewer_harness"]
         )
         adapter = self._require_adapter(reviewer_harness)
-        caller = self.sessions.caller_presence(caller_presence_id)
+        caller = self.callers.caller_presence(caller_presence_id)
         resolved_supervisor = params.get("supervisor_harness") or (
             caller["harness"] if caller is not None else None
         )
@@ -3629,120 +3578,17 @@ class SupervisionService:
                     result["live_error"] = error
         return result
 
-    def _diagnostic_caller(self, request: Request) -> str | None:
-        if request.caller_presence_id:
-            return request.caller_presence_id
-        params = request.params
-        session = params.get("caller_vendor_session_id") or params.get(
-            "vendor_session_id"
-        )
-        pane = params.get("caller_tmux_pane") or params.get("tmux_pane")
-        if session:
-            presence = self.store.find_active_presence(vendor_session_id=session)
-            if presence:
-                return str(presence["presence_id"])
-        if not pane:
-            return None
-        try:
-            return self._listing_caller(None, params)
-        except ProtocolError as exc:
-            if exc.code != ErrorCode.SERVICE_UNAVAILABLE:
-                raise
-            return None
-
-    def _listing_caller(
-        self, caller: str | None, params: Mapping[str, Any]
-    ) -> str | None:
-        pane = params.get("caller_tmux_pane") or params.get("tmux_pane")
-        session = params.get("caller_vendor_session_id") or params.get(
-            "vendor_session_id"
-        )
-        presence = None
-        if caller:
-            presence = self.store.get_presence(caller)
-        elif session:
-            presence = self.store.find_active_presence(vendor_session_id=str(session))
-        if not caller and presence is None and pane:
-            observed = self.sessions.require_tmux_pane(str(pane))
-            presence = self.store.find_active_presence(
-                tmux_pane=str(pane), tmux_server_pid=observed.server_pid
-            )
-        if (
-            presence
-            and not presence["ended_at"]
-            and self.sessions.presence_confirmed(presence, self._tmux)
-        ):
-            return str(presence["presence_id"])
-        return None
-
-    def _auto_upsert_caller_presence(
-        self,
-        params: Mapping[str, Any],
-        caller_presence_id: str | None,
-    ) -> str | None:
-        harness = params.get("caller_harness")
-        pane = params.get("caller_tmux_pane")
-        vendor_id = params.get("caller_vendor_session_id")
-        endpoint_addr = params.get("caller_endpoint_addr")
-        if not isinstance(harness, str) or harness not in schema.HARNESSES:
-            return caller_presence_id
-        if not isinstance(pane, str) and not any((vendor_id, endpoint_addr)):
-            return caller_presence_id
-        endpoint_kind = str(
-            params.get("caller_endpoint_kind")
-            or HARNESS_ENDPOINT_KIND.get(harness, "none")
-        )
-        cwd = str(params.get("caller_cwd") or ".")
-        try:
-            upserted = self.sessions.register_observed_presence(
-                harness=harness,
-                project_realpath=os.path.realpath(cwd) if cwd != "." else ".",
-                tmux_pane=pane if isinstance(pane, str) else "",
-                endpoint_kind=endpoint_kind,
-                endpoint_addr=str(endpoint_addr) if endpoint_addr else None,
-                vendor_session_id=str(vendor_id) if vendor_id else None,
-            )
-        except ProtocolError as exc:
-            if exc.code != ErrorCode.SERVICE_UNAVAILABLE:
-                raise
-            return caller_presence_id
-        return str(upserted["presence_id"])
-
     def handle_request_with_context(
         self, request: Request
     ) -> tuple[Response, str | None]:
         """Handle one decoded Request and return (Response, resolved_presence_id)."""
-        caller_id: str | None = None
+        context = CallerContext()
         token = hook_deadline.set(stop_deadline())
         try:
             row = OPERATIONS.get(request.method, UNKNOWN)
-            if row.caller is Caller.BEST_EFFORT:
-                caller_id = self._diagnostic_caller(request)
-            elif row.caller is Caller.EXISTING_TARGET:
-                # Target metadata must never register or replace the caller.
-                caller_id = self._resolve_presence_id(
-                    request.caller_presence_id,
-                    vendor_session_id=request.params.get("caller_vendor_session_id")
-                    or request.params.get("vendor_session_id"),
-                    tmux_pane=request.params.get("caller_tmux_pane")
-                    or request.params.get("tmux_pane"),
-                    allow_unverified=row.read_only,
-                )
-            elif row.caller is Caller.CONFIRMED:
-                caller_id = self._listing_caller(
-                    request.caller_presence_id, request.params
-                )
-            else:
-                caller_id = self._auto_upsert_caller_presence(
-                    request.params,
-                    request.caller_presence_id,
-                )
-                caller_id = self._resolve_presence_id(
-                    caller_id,
-                    vendor_session_id=request.params.get("vendor_session_id"),
-                    tmux_pane=request.params.get("tmux_pane"),
-                    allow_unverified=row.read_only,
-                )
+            caller_id = self.callers.resolve(
+                request.caller_presence_id, request.params, row, context
+            )
             self.check_mcp_permission(caller_id, request.method)
             excluded = (
                 _AUTO_CALLER_KEYS if row.forward_identity else _CALLER_METADATA_KEYS
@@ -3773,7 +3619,7 @@ class SupervisionService:
                 Response.failure(
                     request.request_id, exc.code, exc.message, details=exc.details
                 ),
-                caller_id,
+                context.presence_id,
             )
         except (KeyError, ValueError, TypeError) as exc:
             return (
@@ -3782,7 +3628,7 @@ class SupervisionService:
                     ErrorCode.INVALID_REQUEST,
                     f"invalid parameters for {request.method}: {exc}",
                 ),
-                caller_id,
+                context.presence_id,
             )
         except Exception as exc:
             return (
@@ -3791,7 +3637,7 @@ class SupervisionService:
                     ErrorCode.INTERNAL_ERROR,
                     f"internal error handling {request.method}: {exc}",
                 ),
-                caller_id,
+                context.presence_id,
             )
         finally:
             hook_deadline.reset(token)

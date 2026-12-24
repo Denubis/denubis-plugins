@@ -19,6 +19,7 @@ from denubis_supervision.store import now_iso, parse_dt
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+    from denubis_supervision.callers import Callers
     from denubis_supervision.events import Events
     from denubis_supervision.sessions import Sessions
     from denubis_supervision.store import SupervisionStore
@@ -95,6 +96,7 @@ class Binding:
 
     store: SupervisionStore
     sessions: Sessions
+    callers: Callers
     get_events: Callable[[], Events]
     get_adapters: Callable[[], dict[str, Any]]
     bound_review_lock: threading.RLock
@@ -397,7 +399,7 @@ class Binding:
             )
         instance_id = params.get("instance_id")
         if not instance_id:
-            caller = self.sessions.ensure_supervisor_presence(
+            caller = self.callers.ensure_supervisor_presence(
                 caller_presence_id=caller_presence_id, params=params, default_cwd="."
             )
             if caller is None:

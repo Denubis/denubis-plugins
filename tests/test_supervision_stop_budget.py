@@ -78,7 +78,7 @@ def test_incoming_stop_time_counts_but_oldest_can_still_fit(
     svc, owner = queue
     rows = svc.store.pending_wakes(owner)
     now = monotonic()
-    resolve = svc._resolve_presence_id
+    resolve = svc.callers.resolve_presence_id
 
     def slow_resolution(*args, **kwargs):
         nonlocal now
@@ -86,7 +86,7 @@ def test_incoming_stop_time_counts_but_oldest_can_still_fit(
         return resolve(*args, **kwargs)
 
     monkeypatch.setattr(delivery, "monotonic", lambda: now)
-    monkeypatch.setattr(svc, "_resolve_presence_id", slow_resolution)
+    monkeypatch.setattr(svc.callers, "resolve_presence_id", slow_resolution)
     batch = stop(svc, owner, 1)
     assert (batch or "").splitlines() == [
         svc.events.event_wake(r) for r in rows[:expected]
@@ -135,7 +135,7 @@ def test_hook_budget_starts_before_caller_lookup(queue, monkeypatch):
 
     with monkeypatch.context() as patch:
         patch.setattr(delivery, "monotonic", lambda: now)
-        patch.setattr(svc, "_auto_upsert_caller_presence", slow_caller)
+        patch.setattr(svc.callers, "_register", slow_caller)
         patch.setattr(svc.store, "pending_wakes", lambda pid: pytest.fail("late scan"))
         reply = svc.handle_request(
             Request(

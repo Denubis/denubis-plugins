@@ -40,6 +40,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
     from denubis_supervision.binding import Binding
+    from denubis_supervision.callers import Callers
     from denubis_supervision.sessions import Sessions
     from denubis_supervision.store import SupervisionStore
 
@@ -74,7 +75,7 @@ class Events:
     audit_ids: Callable[[str, str, str | None], tuple[str, str | None]]
     request_answer: Callable[[Row, list[Row], str], Row]
     sessions: Sessions
-    resolve_presence_id: Callable[[str | None, str | None, str | None], str | None]
+    callers: Callers
     binding: Binding
     event_decision: Callable[[Row], str | None]
     siblings_waiting: Callable[[str], int]
@@ -309,7 +310,7 @@ class Events:
             raise ProtocolError(
                 ErrorCode.INVALID_REQUEST, f"invalid event kind: {kind}"
             )
-        resolved_presence = self.resolve_presence_id(
+        resolved_presence = self.callers.resolve_presence_id(
             presence_id, vendor_session_id, tmux_pane
         )
         if resolved_presence is None:

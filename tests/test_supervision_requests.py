@@ -248,3 +248,125 @@ def test_read_only_settings_match_observations():
 
     for method, row in OPERATIONS.items():
         assert row.read_only == EXPECTED[method][1], method
+
+
+def test_one_row_one_handler(monkeypatch, tmp_path, capsys):
+    import json
+    import threading
+
+    from denubis_supervision.daemon import SupervisionDaemon
+    from denubis_supervision.requests import OPERATIONS, Command, Operation, option
+
+    class EchoService(SupervisionService):
+        def echo(self, *, text, caller_presence_id):
+            return {"heard": text, "from": caller_presence_id}
+
+    row = Operation(
+        "echo",
+        pass_caller=True,
+        command=Command("echo", "Echo text", (option("--text", required=True),)),
+        tool={
+            "name": "supervision_echo",
+            "description": "Echo text",
+            "inputSchema": {
+                "type": "object",
+                "properties": {"text": {"type": "string"}},
+                "required": ["text"],
+            },
+        },
+    )
+    monkeypatch.setitem(OPERATIONS, "echo_text", row)
+    service = EchoService(InMemoryStore(), tmux=FakeTmux(50, {"%1": ("@1", 21)}))
+    path = tmp_path / "run" / "hub.sock"
+    daemon = SupervisionDaemon(path, service, adapters={})
+    thread = threading.Thread(target=daemon.serve_forever, daemon=True)
+    thread.start()
+    try:
+        assert daemon.wait_until_ready()
+        owner = service.register_presence(
+            harness="claude", project_realpath=".", tmux_pane="%1"
+        )["presence_id"]
+        params = {"text": "hello"}
+        expected = {"heard": "hello", "from": owner}
+        response = service.handle_request(
+            Request(method="echo_text", params=params, caller_presence_id=owner)
+        )
+        assert response.ok and response.result == expected
+
+        server = SupervisionMCPServer(path, caller_presence_id=owner)
+        listing = server.handle_message(
+            {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
+        )
+        assert listing and row.tool in listing["result"]["tools"]
+        reply = server.handle_message(
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {"name": "supervision_echo", "arguments": params},
+            }
+        )
+        assert reply and not reply["result"]["isError"]
+        assert json.loads(reply["result"]["content"][0]["text"]) == expected
+
+        assert (
+            cli.main(
+                [
+                    "--socket",
+                    str(path),
+                    "--no-auto-caller",
+                    "--caller-presence-id",
+                    owner,
+                    "echo",
+                    "--text",
+                    "hello",
+                ]
+            )
+            == 0
+        )
+        assert json.loads(capsys.readouterr().out)["result"] == expected
+    finally:
+        daemon.shutdown()
+        thread.join(timeout=2)
+        assert not thread.is_alive()
+
+
+def test_failed_lookup_retains_only_registration_candidate():
+    service = SupervisionService(InMemoryStore())
+    for method, expected in [("ping", "missing"), ("send_presence_message", None)]:
+        response, caller = service.handle_request_with_context(
+            Request(method=method, caller_presence_id="missing")
+        )
+        assert response.error and response.error.message == "no live presence: missing"
+        assert caller == expected
+
+
+def test_vendor_and_pane_precedence_at_dispatch():
+    service = Router(
+        InMemoryStore(), tmux=FakeTmux(50, {"%1": ("@1", 21), "%2": ("@1", 22)})
+    )
+    first, second = [
+        service.register_presence(
+            harness="claude",
+            project_realpath=".",
+            tmux_pane=pane,
+            vendor_session_id=vendor,
+        )["presence_id"]
+        for pane, vendor in [("%1", "one"), ("%2", "two")]
+    ]
+    for method, (source, *_) in EXPECTED.items():
+        if method.endswith(" wait"):
+            continue
+        params = {
+            "caller_vendor_session_id": "two",
+            "vendor_session_id": "one",
+            "caller_tmux_pane": "%1",
+            "tmux_pane": "%2",
+        }
+        expected = first if source == "register" else second
+        reply = service.handle_request(Request(method=method, params=params))
+        assert reply.result and reply.result["caller"] == expected, method
+        params = {"caller_tmux_pane": "%1", "tmux_pane": "%2"}
+        expected = second if source == "register" else first
+        reply = service.handle_request(Request(method=method, params=params))
+        assert reply.result and reply.result["caller"] == expected, method
