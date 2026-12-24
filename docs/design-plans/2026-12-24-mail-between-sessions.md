@@ -189,37 +189,42 @@ either way for one recipient, never for a group. Fresh messages in place of repl
 | Claude Code | Its messaging socket starts a turn. The socket confirms only that it took the bytes | The same message waits for the turn to end | Stop hook | SessionStart hook adds the text |
 | Codex with a socket (`codexw`, or started by a supervisor) | Its app server starts a turn | Refused, and tried again every 0.5 to 4 seconds | Stop hook | SessionStart hook adds the text |
 | Plain `codex` | Nothing; the sender sees `later` | Nothing | Stop hook | SessionStart hook adds the text |
-| Antigravity | `agentapi` starts a turn | Arrives during the turn | Stop hook | At its next stop. Its start hook returns no text today |
+| Antigravity | `agentapi` starts a turn, once the session has run any `supervision-ctl` command. Until then, and again after a restart of it or of the service, the sender sees `later` | Arrives during the turn | Stop hook | At its next stop. Its start hook returns no text today |
 
 - Group mail uses only the last two columns, so an idle session is told when its next turn ends, not at the
   prompt. Telling Claude at the prompt needs a hook on every prompt, which the repository forbids
   (`docs/architecture/constraints.md:30`), and Brian asked for stopping points: "it just goes until it
   pauses".
 - At a start after resume or compaction the text that announced mail may be gone. The start text counts
-  unread mail and read questions still unanswered, whatever `announced_at` says. For Antigravity the service
-  clears `announced_at` on both, so its next stop says it.
+  unread mail and read questions still unanswered, whatever `announced_at` says. Antigravity reports a
+  resume and no compaction, so the service clears `announced_at` on a resume and on a compaction that it ran
+  itself, and the next stop says it.
 - The start hook passes on the program's reason for starting. Only `clear` ends the pane's previous
   conversation; after `startup`, `resume` or `fork` it can still be resumed, with its mail. Antigravity
-  gives no reason, so a new conversation in its pane counts as a clear.
+  gives no reason, so a new conversation in its pane counts as a clear, unless it is a sub-agent's.
 - Every Stop hook already names its conversation. Claude's and Codex's will name their pane too, so the
   service learns at the next stop of a clear it missed while it was down. A session cleared in those seconds
-  that reads mail before its first stop sees the old conversation's mail. A Stop from a Codex sub-agent or
-  from `codex exec` never counts as a clear: the hook names no pane when `transcript_path` is null or
-  when `is_codex_child` (`tmux.py:79`) finds either as the source on the transcript's first line, a test
-  that only its SessionStart makes today.
+  that reads mail before its first stop sees the old conversation's mail. Codex runs no Stop
+  hook for a sub-agent. A Stop from `codex exec`, from a Codex that serves another program as a tool, or from a
+  side chat that Codex stores never counts as a clear: the hook names its pane only when the transcript's first
+  line can be read and shows none of these. Only its SessionStart makes such a test today
+  (`is_codex_child`, `tmux.py:79`).
 - Codex may not report a clear until the next prompt
   ([ADR 0007](../architecture/decisions/0007-supervisor-reads-codex-session-files.md), line 72). Before
   waking it, the service asks its app server which conversations are loaded. If there is one that is neither
   the recorded conversation nor its sub-agent, it sends no ping and waits for the next hook. That catches a
   clear the app server already shows, and no other; phase 1 finds out what it shows.
-- Tools find the caller by pane, because the conversation id a tool server started with goes stale.
+- Tools find the caller by the calling process, as the next part says, because the conversation id a tool
+  server started with goes stale.
 
 ### Brian's messages
 
 The service decides who is writing; there is no flag to claim it. It takes the calling process from the
 socket and walks up its parents. The writer is `human` only when the caller has a terminal and no parent is
 Claude Code, Codex or Antigravity. Under one of those, it writes as that session, or is refused if the
-session is not registered. So a `!` command typed inside Claude Code writes as Claude's session.
+session is not registered. So a `!` command typed inside Claude Code writes as Claude's session. A Codex session
+that the service started runs its commands under its app server, outside the pane; there the service finds the
+session in its own record of who owns that process.
 
 This stops a session passing as Brian by mistake or in ordinary use. It cannot stop one that sets out to
 deceive: every agent runs as Brian's user, so it could start a process outside its own tree, type into

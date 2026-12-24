@@ -36,8 +36,8 @@ Piece 10 should pass before piece 9 is released. Groups are phase 4, writing as 
 | Work | Implementer | Starts after | Checker |
 |---|---|---|---|
 | Pieces 1 to 10, one at a time, because they share `sessions.py`, `delivery.py` and the hooks | A fresh worker for each (Opus at `high`), in that worktree | The piece before is accepted | A fresh Astra at `medium`, which reads the diff against the piece and runs only the narrowest check of what it doubts |
-| Version, changelog | The coordinating session | 10 | |
-| Merge; removal of the worktree and branch | Brian starts it | 10 | |
+| Version, changelog; merge into local `main` | The coordinating session | 10 | The supervising session accepts the merge |
+| Push, release, removal of the worktree and branch | Brian says when | 10 | |
 
 **Checks of every piece**, run by its implementer:
 
@@ -109,14 +109,16 @@ What a request answers when it refuses, from `mail_text.py` as well:
 ## Piece 1: tables
 
 **For:** the rules that the database keeps whatever the code does.
-**Files:** `schema.py` (migration 6 `add_mail`, grants, `TABLES`), new `mail_store.py`, `store_postgres.py`, new
+**Files:** `schema.py` (the migration `add_mail`, grants, `TABLES`), new `mail_store.py`, `store_postgres.py`, new
 `tests/test_mail_store.py`.
 
 1. Begin with failing tests: each refusal by a `CHECK`; the fill, with two addresses on one conversation; each
    race marked * in the SQL file, asserting that the second transaction waited.
 2. `MailStore` holds the queries, one method for each row of "The order of locks". `PostgresStore` gets one
    public `transaction()` for it. `store.py` and `store_memory.py` get no mail.
-3. Run the migration on an empty copy of the live schema at migration 5.
+3. The migration takes the next free number: 6 after piece 5b, or 7 if
+   the undisturbed restart of the service went in before it. Run it
+   on an empty copy of the live schema at the migration before.
 
 ## Piece 2: who is calling
 

@@ -6,7 +6,7 @@ again after it.
 
 `{s}` is the schema, as in `schema.py`. `%(me)s` is the address of the session that asks.
 
-## Migration 6, `add_mail`
+## The migration `add_mail`
 
 ```sql
 -- name: migration
