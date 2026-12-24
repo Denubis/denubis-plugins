@@ -29,68 +29,35 @@ _PATCH_FILE_HEADER = re.compile(r"^\*\*\* (?:Add|Update) File: (.+)$")
 _PATCH_MOVE_HEADER = re.compile(r"^\*\*\* Move to: (.+)$")
 
 
-def _new_text(input_data: dict) -> str:
-    tool_input = input_data.get("tool_input", {})
-    if not isinstance(tool_input, dict):
-        return ""
-    return tool_input.get("content", "") or tool_input.get("new_string", "")
-
-
-def _file_path(input_data: dict) -> str:
-    tool_input = input_data.get("tool_input", {})
-    if not isinstance(tool_input, dict):
-        return ""
-    return tool_input.get("file_path", "")
-
-
-def _patch_writes(input_data: dict) -> list[tuple[str, str]]:
-    tool_input = input_data.get("tool_input", {})
-    if not isinstance(tool_input, dict):
-        return []
-    command = tool_input.get("command", "")
-    if not isinstance(command, str):
-        return []
-
-    writes: list[tuple[str, str]] = []
-    file_path: str | None = None
-    additions: list[str] = []
-
-    def flush() -> None:
-        if file_path is not None:
-            writes.append((file_path, "\n".join(additions)))
-
+def _patch_writes(command: str) -> list[tuple[str, str]]:
+    """Each file a patch adds or updates, under its new name, with the added lines."""
+    writes: list[tuple[str, list[str]]] = []
+    additions: list[str] | None = None
     for line in command.splitlines():
-        file_match = _PATCH_FILE_HEADER.match(line)
-        if file_match:
-            flush()
-            file_path = file_match.group(1)
+        if file_match := _PATCH_FILE_HEADER.match(line):
             additions = []
+            writes.append((file_match.group(1), additions))
+        elif additions is None:
             continue
-
-        move_match = _PATCH_MOVE_HEADER.match(line)
-        if move_match and file_path is not None:
-            file_path = move_match.group(1)
-            continue
-
-        if line.startswith("*** Delete File:") or line == "*** End Patch":
-            flush()
-            file_path = None
-            additions = []
-            continue
-
-        if file_path is not None and line.startswith("+"):
+        elif move_match := _PATCH_MOVE_HEADER.match(line):
+            writes[-1] = (move_match.group(1), additions)
+        elif line.startswith("*** Delete File:") or line == "*** End Patch":
+            additions = None
+        elif line.startswith("+"):
             additions.append(line[1:])
-
-    flush()
-    return writes
+    return [(file_path, "\n".join(lines)) for file_path, lines in writes]
 
 
 def _writes(input_data: dict) -> list[tuple[str, str]]:
+    tool_input = input_data.get("tool_input")
+    if not isinstance(tool_input, dict):
+        return []
     if input_data.get("tool_name") == "apply_patch":
-        return _patch_writes(input_data)
+        command = tool_input.get("command")
+        return _patch_writes(command) if isinstance(command, str) else []
 
-    file_path = _file_path(input_data)
-    new_text = _new_text(input_data)
+    file_path = tool_input.get("file_path", "")
+    new_text = tool_input.get("content", "") or tool_input.get("new_string", "")
     if not isinstance(file_path, str) or not isinstance(new_text, str):
         return []
     return [(file_path, new_text)]

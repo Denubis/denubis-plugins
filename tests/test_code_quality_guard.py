@@ -345,6 +345,63 @@ def test_codex_patch_allows_schema_creation_inside_migration() -> None:
     assert result.stdout == ""
 
 
+def test_codex_patch_judges_each_file_by_its_own_additions() -> None:
+    result = _run_codex_hook(
+        """*** Begin Patch
+*** Add File: alembic/versions/20260817_create_tables.py
++metadata.create_all(engine)
+*** Update File: src/database.py
+@@
++SAFE = True
+*** End Patch
+"""
+    )
+
+    assert (result.returncode, result.stdout) == (0, "")
+
+
+@pytest.mark.parametrize(
+    ("source", "destination", "denied"),
+    [
+        ("src/create_tables.py", "alembic/versions/create_tables.py", False),
+        ("alembic/versions/create_tables.py", "src/create_tables.py", True),
+    ],
+)
+def test_codex_patch_judges_a_moved_file_by_its_destination(
+    source: str, destination: str, *, denied: bool
+) -> None:
+    result = _run_codex_hook(
+        f"""*** Begin Patch
+*** Update File: {source}
+*** Move to: {destination}
+@@
++metadata.create_all(engine)
+*** End Patch
+"""
+    )
+
+    assert result.returncode == 0
+    assert bool(result.stdout) is denied
+
+
+@pytest.mark.parametrize("tool_name", ["Write", "Edit", "apply_patch"])
+@pytest.mark.parametrize(
+    "tool_input", ["not an object", {}, {"file_path": 1, "command": 1}]
+)
+def test_unusable_tool_input_is_allowed_without_output(
+    tool_name: str, tool_input: object
+) -> None:
+    result = subprocess.run(
+        [sys.executable, str(HOOK_PATH)],
+        input=json.dumps({"tool_name": tool_name, "tool_input": tool_input}),
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+
+    assert (result.returncode, result.stdout, result.stderr) == (0, "", "")
+
+
 def test_codex_plugin_routes_apply_patch_to_shared_guard() -> None:
     manifest = json.loads(CODEX_MANIFEST_PATH.read_text(encoding="utf-8"))
     hooks = json.loads(CODEX_HOOKS_PATH.read_text(encoding="utf-8"))
