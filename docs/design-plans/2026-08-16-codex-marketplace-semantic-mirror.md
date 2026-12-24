@@ -1,6 +1,7 @@
 # Codex Marketplace Semantic Mirror
 
-**Status:** Current design; installed-runtime UAT correction is in progress.
+**Closed 24 December 2026.** Built. Codex installs these plugins from
+[its catalogue](../../.agents/plugins/marketplace.json) in this repository.
 
 ## Objective
 
@@ -233,8 +234,7 @@ behavioural contract and hidden oracle.
 
 - Repository: `/home/brian/people/Brian/brian-ed3d-plugins`
 - Branch: `codex-marketplace-semantic-mirror`
-- Worktree:
-  `/home/brian/people/Brian/brian-ed3d-plugins/.worktrees/codex-marketplace-semantic-mirror`
+- Worktree: one of its own, named after the branch
 - Original base: `main` at `293036ccab3e2b0c5939b1248856718c92c17c05`; updated
   `main` through `16582b3` is merged into the private candidate without rewriting its
   pre-UAT history.

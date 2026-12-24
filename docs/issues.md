@@ -48,6 +48,9 @@ Part 1 left these open:
   (`cdedacdb`).
 - **Helper agents that do not use a skill unless told to.** The plan found that rewording a
   skill's description no longer helped, and called this a separate design task.
+- **Matching the form of advice to the way it fails.** The
+  [probe of 5 July](audits/2026-07-05-form-taxonomy-probe.md) tested our skills against that idea
+  from `obra/superpowers`. Importing it was approved the same day and has not been done.
 
 The four findings it left on `testing-skills-with-subagents` no longer apply: the text they judge
 is gone.

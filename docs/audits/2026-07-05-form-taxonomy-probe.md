@@ -12,6 +12,9 @@
 
 # Form-Taxonomy Probe — denubis-extending-claude skills vs obra "Match the Form to the Failure"
 
+**Closed 24 December 2026.** What it recommends is still to be decided, in
+[ISSUE-03](../issues.md).
+
 **Date:** 2026-07-05
 **Corpus root:** `plugins/denubis-extending-claude/skills/`
 **Taxonomy:** obra/superpowers "Match the Form to the Failure" (2026-05/06), plus the supporting rules (no-nuance-clauses, exemption-clauses-don't-scope, prohibitions-aimed-at-shaping-backfire *as a hypothesis lens*).

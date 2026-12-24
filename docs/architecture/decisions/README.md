@@ -177,8 +177,11 @@ invocation that opens the original human message. Do not substitute a quotation,
 paraphrase, model summary, or bare session identifier. When current technical evidence
 determines the decision, label and cite that evidence without inventing human approval.
 
-A missing, stale, ambiguous, or wrong-role source is an integrity defect. Repair it when
-found or return the ADR to Proposed until a focused human invocation resolves it.
+A missing, stale, ambiguous, or wrong-role source is an integrity defect: repair it when
+found. When the source itself is gone, keep the quotation and say beside it that the source
+is lost, how that was checked, and when. The ADR stays Accepted while the code still follows
+it and nobody disputes it. In every other case return it to Proposed until a focused human
+invocation resolves it.
 
 ## When to write an ADR vs. a constraint row
 
