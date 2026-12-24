@@ -170,3 +170,15 @@ def test_stop_prints_wake_split_across_reads(tmp_path: Path, hook: str) -> None:
     result = serve_once(PLUGIN / hook, tmp_path / "hub", None, split_wake=True)
     assert result.returncode == 0, result.stderr
     assert result.stdout == b'{"decision": "block", "reason": "Check worker"}\n'
+
+
+@pytest.mark.parametrize("hook", HOOKS)
+def test_hook_leaves_review_and_service_unloaded(
+    tmp_path: Path, hook: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PYTHONPROFILEIMPORTTIME", "1")
+    result = run_hook(PLUGIN / hook, tmp_path / "hub")
+    assert result.returncode == 0, result.stderr
+    assert b"denubis_supervision.requests" in result.stderr
+    assert b"denubis_supervision.review_pass" not in result.stderr
+    assert b"denubis_supervision.service" not in result.stderr

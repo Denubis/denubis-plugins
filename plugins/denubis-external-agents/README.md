@@ -199,7 +199,7 @@ The standalone command approver lives in its own repository (deployed to `~/.cla
 
 - **Claude Code:** keep standalone `approver.py` in `~/.claude/settings.json` (do not remove it when configuring `denubis-hook-pretooluse-dispatcher`; see `plugins/denubis-00-getting-started/commands/setup.md`). Supervision's held `PermissionRequest` hook registers automatically from `hooks/claude-hooks.json` when `denubis-external-agents` is enabled.
 - **Codex:** approver hook registration is owned by the `approver` repository. Supervision's `hooks/codex-hooks.json` registers when `denubis-external-agents@denubis-plugins` is installed in Codex (review and trust in `/hooks`).
-- **Antigravity (`agy`)** needs the intake wrapper for remote approvals, including unbound sessions, and supervised auto-settlement. Wrap `~/.claude/hooks/approver/agy_approver.py` with `scripts/agy_approver_intake.py` in `~/.gemini/config/hooks.json`. It preserves the approver's stdout, stderr and exit status and reports `PreToolUse` and `PostToolUse` to the daemon fail-open.
+- **Antigravity (`agy`)** needs the intake wrapper for remote approvals, including unbound sessions, and supervised auto-settlement. Wrap `~/.claude/hooks/approver/agy_approver.py` with `scripts/agy_approver_intake.py` in `~/.gemini/config/hooks.json`. It preserves the approver's stdout, stderr and exit status and reports `PreToolUse` and `PostToolUse` to the daemon through the bundled supervision client. If the client cannot load or the daemon is unavailable, the wrapper still passes the answer through.
 
 ```json
 {

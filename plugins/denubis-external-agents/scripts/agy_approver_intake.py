@@ -18,13 +18,11 @@ never confer auto-allow.
 from __future__ import annotations
 
 import argparse
+import importlib
 import json
 import os
-import socket
 import subprocess
 import sys
-import tempfile
-import uuid
 from pathlib import Path
 from typing import Any
 
@@ -32,15 +30,6 @@ DEFAULT_APPROVER_PYTHON = "/home/brian/.claude/hooks/approver/.venv/bin/python3"
 DEFAULT_APPROVER_SCRIPT = "/home/brian/.claude/hooks/approver/agy_approver.py"
 CONNECT_TIMEOUT = 0.25
 IO_TIMEOUT = 0.25
-
-
-def _socket_path() -> Path:
-    override = os.environ.get("DENUBIS_SUPERVISION_SOCKET")
-    if override and override.strip():
-        return Path(override.strip())
-    return (
-        Path(tempfile.gettempdir()) / f"denubis-supervision-{os.getuid()}" / "hub.sock"
-    )
 
 
 def classify_effective_decision(
@@ -70,23 +59,18 @@ def classify_effective_decision(
 
 
 def _notify_daemon(method: str, params: dict[str, Any]) -> None:
-    req = {
-        "version": 1,
-        "request_id": str(uuid.uuid7()),
-        "method": method,
-        "params": params,
-    }
-    payload = (json.dumps(req, separators=(",", ":")) + "\n").encode("utf-8")
-    try:
-        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
-            sock.settimeout(CONNECT_TIMEOUT)
-            sock.connect(str(_socket_path()))
-            sock.settimeout(IO_TIMEOUT)
-            sock.sendall(payload)
-            sock.shutdown(socket.SHUT_WR)
-            sock.recv(4096)
-    except OSError:
+    src = Path(__file__).resolve().parents[1] / "src"
+    if not (src / "denubis_supervision/client.py").is_file():
         return
+    sys.path.insert(0, str(src))
+    try:
+        client = importlib.import_module("denubis_supervision.client")
+    except Exception:
+        # An unusable plugin must never replace the approver's answer.
+        return
+    client.call_fail_open(
+        None, method, params, connect_timeout=CONNECT_TIMEOUT, io_timeout=IO_TIMEOUT
+    )
 
 
 def _report_to_daemon(event_name: str, stdin_bytes: bytes, stdout_bytes: bytes) -> None:

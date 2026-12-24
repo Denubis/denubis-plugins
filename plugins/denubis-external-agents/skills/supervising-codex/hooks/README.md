@@ -1,5 +1,10 @@
 # Codex hook wiring
 
+The installer below registers `scripts/codex_supervisor.py` for a per-pane monitor.
+The [plugin hooks](../../../README.md) run separately.
+`hooks/supervision-codex.py` uses the bundled `denubis_supervision.client` to
+reach the shared daemon and identifies a Stop by session ID.
+
 The supervision relay is **global**, in `~/.codex/hooks.json`. Install it once per
 machine, from the marketplace's own checkout:
 
