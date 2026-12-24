@@ -566,7 +566,7 @@ def test_rich_status_spawn_autoregister_ergonomic_bind_and_live_dispatch(
     daemon.wait_until_ready(timeout=2.0)
     try:
         client = SupervisionClient(sock_path)
-        sup = client.call(
+        registered = client.call(
             "register_presence",
             {
                 "harness": "agy",
@@ -577,9 +577,9 @@ def test_rich_status_spawn_autoregister_ergonomic_bind_and_live_dispatch(
                 "pid": 3001,
                 "endpoint_kind": "agy_agentapi",
             },
-        ).result
-        assert sup is not None
-        sup_id = str(sup["presence_id"])
+        )
+        assert registered.result is not None, registered.error
+        sup_id = str(registered.result["presence_id"])
 
         worker_sock = tmp_path / "codex-worker.sock"
         spawn_resp = client.call(
