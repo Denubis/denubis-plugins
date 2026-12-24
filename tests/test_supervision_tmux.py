@@ -144,7 +144,8 @@ def test_closing_bound_reviewer_pane_stops_review_process_group(
     # The pane's leader exits without waiting for a reviewer's background process.
     executable.write_text(
         "#!/bin/sh\n"
-        "(trap 'sleep 0.3; exit' HUP; : >started; sleep 30 & wait) >/dev/null 2>&1 &\n"
+        "(trap 'sleep 0.3; exit' HUP; "
+        "sh -c ': >started; exec sleep 30' & wait) >/dev/null 2>&1 &\n"
         "exec sleep 30\n"
     )
     executable.chmod(0o700)

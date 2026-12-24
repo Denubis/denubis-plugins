@@ -2275,7 +2275,17 @@ class _Offers:
                 self.rpc("wait_event", edge_id=eid, timeout=0)["wake_pointer"]
                 == self.sent[0]
             )
-            assert self.svc.events.delivery.collect(self.sup) == self.sent[0]
+
+            # Seeing the pointer does not mean the failed push has released
+            # the receiver. A busy Stop returns nothing. Retry on that alone.
+            def collect_after_push():
+                pointer = self.svc.events.delivery.collect(self.sup)
+                if pointer is None:
+                    return False
+                assert pointer == self.sent[0]
+                return True
+
+            _eventually(collect_after_push)
             assert self.svc.events.delivery.collect(self.sup) is None
 
 

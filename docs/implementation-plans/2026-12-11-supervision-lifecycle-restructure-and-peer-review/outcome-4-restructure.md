@@ -425,9 +425,10 @@ service after creating it, by setting its fields and calling its private methods
    commit, because a strict one that passes fails the suite.
 
 **Watch for.** `review_runs.py` and `test_closing_bound_reviewer_pane_stops_review_process_group`
-(`tests/test_supervision_tmux.py:145`). That test used to fail now and then. `ef2c72cb` found
-the cause: a closed review pane's last process could outlive its leader. Move the two-second wait
-that `process_owner.py` now has as it is.
+(`tests/test_supervision_tmux.py:125`). A closed review pane's last process can outlive
+its leader (`ef2c72cb`). Keep the two-second wait in `process_owner.py`. The test also
+had a separate race. The child now signals readiness after exec so it cannot catch
+the hangup with the parent's inherited handler.
 
 ## Piece 7: adapters, review file and grant rule
 
