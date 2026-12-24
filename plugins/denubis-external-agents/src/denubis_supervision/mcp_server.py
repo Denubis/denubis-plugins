@@ -249,7 +249,7 @@ class SupervisionMCPServer:
         calls: set[threading.Thread] = set()
 
         def write(response: dict[str, Any]) -> None:
-            line = json.dumps(response, ensure_ascii=False, separators=(",", ":"))
+            line = json.dumps(response, separators=(",", ":"))
             with output_lock:
                 stdout.write(line + "\n")
                 stdout.flush()

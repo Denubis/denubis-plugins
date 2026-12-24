@@ -10,7 +10,7 @@
 
 Runs the configured agy_approver.py completely unchanged, forwards its exact
 stdout bytes, stderr bytes, and exit code to Antigravity without altering any
-decision, and fail-open reports structured PreToolUse/PostToolUse outcomes to
+decision, and then fail-open reports structured PreToolUse/PostToolUse outcomes to
 supervision-daemon. Missing, ambiguous, or bare-allow (no-opinion) decisions
 never confer auto-allow.
 """
@@ -18,6 +18,7 @@ never confer auto-allow.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import importlib
 import json
 import os
@@ -63,11 +64,7 @@ def _notify_daemon(method: str, params: dict[str, Any]) -> None:
     if not (src / "denubis_supervision/client.py").is_file():
         return
     sys.path.insert(0, str(src))
-    try:
-        client = importlib.import_module("denubis_supervision.client")
-    except Exception:
-        # An unusable plugin must never replace the approver's answer.
-        return
+    client = importlib.import_module("denubis_supervision.client")
     client.call_fail_open(
         None, method, params, connect_timeout=CONNECT_TIMEOUT, io_timeout=IO_TIMEOUT
     )
@@ -145,13 +142,16 @@ def main(argv: list[str] | None = None) -> int:
         capture_output=True,
         check=False,
     )
-    _report_to_daemon(args.event, stdin_bytes, completed.stdout)
     if completed.stderr:
         sys.stderr.buffer.write(completed.stderr)
         sys.stderr.buffer.flush()
     if completed.stdout:
         sys.stdout.buffer.write(completed.stdout)
         sys.stdout.buffer.flush()
+    # Antigravity reads the answer when this program ends, and ignores a deny whose exit
+    # status is not 0. So nothing in the report may change the status either.
+    with contextlib.suppress(Exception):
+        _report_to_daemon(args.event, stdin_bytes, completed.stdout)
     return completed.returncode
 
 

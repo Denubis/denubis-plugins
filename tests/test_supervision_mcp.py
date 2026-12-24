@@ -54,15 +54,24 @@ def _run_mcp_exchange(
     messages: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
     stdin = io.StringIO("\n".join(json.dumps(m) for m in messages) + "\n")
-    stdout = io.StringIO()
+    output = io.BytesIO()
+    stdout = io.TextIOWrapper(output, encoding="utf-8")
     server.serve_stdio(stdin, stdout)
-    lines = [line for line in stdout.getvalue().splitlines() if line.strip()]
+    lines = [line for line in output.getvalue().splitlines() if line.strip()]
     replies = [json.loads(line) for line in lines]
     if all(m["method"] == "tools/call" for m in messages):
         ids = [m["id"] for m in messages if "id" in m]
         replies.sort(key=lambda reply: ids.index(reply["id"]))
         assert [reply["id"] for reply in replies] == ids
     return replies
+
+
+def test_mcp_answers_text_that_utf8_cannot_carry(tmp_path: Path) -> None:
+    server = SupervisionMCPServer(socket_path=tmp_path / "unused.sock")
+    [reply] = _run_mcp_exchange(
+        server, [{"jsonrpc": "2.0", "id": 1, "method": "\ud83d"}]
+    )
+    assert reply["error"]["message"] == "method not found: \ud83d"
 
 
 def test_mcp_initialize_and_tools_list(tmp_path: Path) -> None:

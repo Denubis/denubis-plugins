@@ -17,6 +17,7 @@ PLUGIN = Path(__file__).resolve().parents[1] / "plugins/denubis-external-agents"
 INTAKE = "scripts/agy_approver_intake.py"
 AGY = "scripts/agy_hook.py"
 ANSWER = b'{"decision": "deny", "reason": "keep this"}\n'
+LONE_SURROGATE = "\ud83d"
 HOOKS = {
     "hooks/supervision-claude.py": b"",
     "hooks/supervision-codex.py": b"",
@@ -26,24 +27,29 @@ HOOKS = {
 
 
 def run_hook(
-    script: Path, path: Path, *, status: int = 0
+    script: Path, path: Path, *, status: int = 0, text: str = "text"
 ) -> subprocess.CompletedProcess[bytes]:
     cmd = ["uv", "run"]
     if script.name != Path(INTAKE).name:
         cmd.extend(["--project", str(script.parents[1])])
     cmd.extend(["--script", "--python", ">=3.14", "--no-project", str(script)])
-    payload: dict[str, object] = {"hook_event_name": "Stop", "session_id": "session"}
+    payload: dict[str, object] = {
+        "hook_event_name": "Stop",
+        "session_id": "session",
+        "last_assistant_message": text,
+    }
     if script.name == Path(AGY).name:
         cmd.extend(["--event", "Stop"])
         payload = {
             "hookEventName": "Stop",
             "conversationId": "session",
             "continuationActive": False,
+            "terminationReason": text,
         }
     elif script.name == Path(INTAKE).name:
         payload = {
             "conversationId": "session",
-            "toolCall": {"id": "call", "name": "write_file", "args": {}},
+            "toolCall": {"id": "call", "name": "write_file", "args": {"text": text}},
         }
         approver = path.with_suffix(".py")
         approver.write_text(
@@ -80,7 +86,12 @@ def run_hook(
 
 
 def serve_once(
-    script: Path, path: Path, reply: bytes | None, *, split_wake: bool = False
+    script: Path,
+    path: Path,
+    reply: bytes | None,
+    *,
+    wake: str | None = None,
+    text: str = "text",
 ) -> subprocess.CompletedProcess[bytes]:
     with (
         socket.socket(socket.AF_UNIX) as server,
@@ -89,7 +100,7 @@ def serve_once(
         server.bind(str(path))
         server.listen()
         server.settimeout(5)
-        process = pool.submit(run_hook, script, path)
+        process = pool.submit(run_hook, script, path, text=text)
         conn, _ = server.accept()
         with conn:
             conn.settimeout(5)
@@ -101,10 +112,9 @@ def serve_once(
             else:
                 assert request.method == "record_event"
                 assert request.params["kind"] == "stop"
-            if split_wake:
-                response = Response.success(
-                    request.request_id, {"pending_wake": "Check worker"}
-                )
+            assert json.dumps(text) in json.dumps(request.params)
+            if wake is not None:
+                response = Response.success(request.request_id, {"pending_wake": wake})
                 line = encode_message(response).encode()
                 middle = len(line) // 2
                 conn.sendall(line[:middle])
@@ -122,7 +132,8 @@ def serve_once(
 
 @pytest.mark.parametrize("hook", HOOKS)
 @pytest.mark.parametrize(
-    "failure", ["absent", "silent", "malformed", "invalid-utf8", "truncated"]
+    "failure",
+    ["absent", "silent", "malformed", "invalid-utf8", "truncated", "too-deep"],
 )
 def test_hook_fails_open(tmp_path: Path, hook: str, failure: str) -> None:
     path = tmp_path / "hub"
@@ -135,6 +146,7 @@ def test_hook_fails_open(tmp_path: Path, hook: str, failure: str) -> None:
             "malformed": b"oops\n",
             "invalid-utf8": b"\xff\n",
             "truncated": b'{"version":1,"ok":true,"result":',
+            "too-deep": b"[" * 500_000 + b"\n",
         }
         result = serve_once(script, path, replies[failure])
     assert result.returncode == 0, result.stderr
@@ -143,21 +155,52 @@ def test_hook_fails_open(tmp_path: Path, hook: str, failure: str) -> None:
         assert result.stderr == b"diagnostic"
 
 
-@pytest.mark.parametrize("broken", [False, True])
-def test_intake_without_package_keeps_approver_result(
-    tmp_path: Path, broken: bool
-) -> None:
+@pytest.mark.parametrize("hook", HOOKS)
+def test_hook_reports_a_lone_surrogate(tmp_path: Path, hook: str) -> None:
+    result = serve_once(PLUGIN / hook, tmp_path / "hub", None, text=LONE_SURROGATE)
+    assert (result.returncode, result.stdout) == (0, HOOKS[hook]), result.stderr
+
+
+def intake_with_client(tmp_path: Path, source: str | None) -> Path:
+    """Copy the wrapper beside a stand-in client module, or beside none."""
     script = tmp_path / INTAKE
     script.parent.mkdir()
     shutil.copyfile(PLUGIN / INTAKE, script)
-    if broken:
+    if source is not None:
         package = tmp_path / "src/denubis_supervision"
         package.mkdir(parents=True)
-        (package / "__init__.py").write_text("raise RuntimeError('broken package')\n")
-        (package / "client.py").touch()
+        (package / "client.py").write_text(source)
+    return script
+
+
+@pytest.mark.parametrize(
+    "client",
+    [
+        None,
+        "raise RuntimeError('broken package')\n",
+        "def call_fail_open(*_, **__):\n    raise RuntimeError('broken call')\n",
+    ],
+    ids=["absent", "broken-package", "broken-call"],
+)
+def test_intake_keeps_approver_result_when_the_report_fails(
+    tmp_path: Path, client: str | None
+) -> None:
+    script = intake_with_client(tmp_path, client)
     result = run_hook(script, tmp_path / "hub", status=7)
     assert (result.returncode, result.stdout, result.stderr) == (
         7,
+        ANSWER,
+        b"diagnostic",
+    )
+
+
+def test_intake_answers_before_it_reports(tmp_path: Path) -> None:
+    script = intake_with_client(
+        tmp_path, "import os\n\ndef call_fail_open(*_, **__):\n    os._exit(9)\n"
+    )
+    result = run_hook(script, tmp_path / "hub")
+    assert (result.returncode, result.stdout, result.stderr) == (
+        9,
         ANSWER,
         b"diagnostic",
     )
@@ -167,9 +210,16 @@ def test_intake_without_package_keeps_approver_result(
     "hook", ["hooks/supervision-claude.py", "hooks/supervision-codex.py"]
 )
 def test_stop_prints_wake_split_across_reads(tmp_path: Path, hook: str) -> None:
-    result = serve_once(PLUGIN / hook, tmp_path / "hub", None, split_wake=True)
+    result = serve_once(PLUGIN / hook, tmp_path / "hub", None, wake="Check worker")
     assert result.returncode == 0, result.stderr
     assert result.stdout == b'{"decision": "block", "reason": "Check worker"}\n'
+
+
+@pytest.mark.parametrize("hook", [hook for hook in HOOKS if hook != INTAKE])
+def test_stop_prints_wake_with_a_lone_surrogate(tmp_path: Path, hook: str) -> None:
+    result = serve_once(PLUGIN / hook, tmp_path / "hub", None, wake=LONE_SURROGATE)
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout)["reason"] == LONE_SURROGATE
 
 
 @pytest.mark.parametrize("hook", HOOKS)

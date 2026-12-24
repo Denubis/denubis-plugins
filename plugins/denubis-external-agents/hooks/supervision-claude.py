@@ -183,7 +183,7 @@ def _handle_permission_request(
     if isinstance(result, dict):
         output = _format_permission_output(result)
         if output is not None:
-            print(json.dumps(output, ensure_ascii=False))
+            print(json.dumps(output))
 
 
 def _dispatch_event(payload: dict[str, Any], event_name: str, session_id: str) -> None:
@@ -209,12 +209,7 @@ def _dispatch_event(payload: dict[str, Any], event_name: str, session_id: str) -
         return
     pending_wake = result.get("pending_wake")
     if isinstance(pending_wake, str) and pending_wake.strip():
-        print(
-            json.dumps(
-                {"decision": "block", "reason": pending_wake},
-                ensure_ascii=False,
-            )
-        )
+        print(json.dumps({"decision": "block", "reason": pending_wake}))
 
 
 def main() -> int:

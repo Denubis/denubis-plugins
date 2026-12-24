@@ -130,16 +130,11 @@ class Response:
 
 
 def encode_message(message: Request | Response) -> str:
-    """Encode a Request or Response as a single NDJSON line."""
-    return (
-        json.dumps(
-            message.to_dict(),
-            ensure_ascii=False,
-            separators=(",", ":"),
-            sort_keys=True,
-        )
-        + "\n"
-    )
+    """Encode a Request or Response as a single ASCII NDJSON line.
+
+    The escapes carry any text, including half of a surrogate pair, which UTF-8 cannot.
+    """
+    return json.dumps(message.to_dict(), separators=(",", ":"), sort_keys=True) + "\n"
 
 
 def _parse_json_object(raw: str | bytes) -> dict[str, Any]:

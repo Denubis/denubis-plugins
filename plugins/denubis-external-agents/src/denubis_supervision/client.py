@@ -135,13 +135,17 @@ def call_fail_open(
     io_timeout: float = 0.5,
     caller_presence_id: str | None = None,
 ) -> dict[str, Any] | None:
-    """Return the result or None using the supplied socket timeouts."""
-    client = SupervisionClient(
-        socket_path,
-        connect_timeout=min(connect_timeout, 0.49),
-        io_timeout=io_timeout,
-    )
-    response = client.call(method, params, caller_presence_id=caller_presence_id)
+    """Return the result, or None after any failure, within the supplied timeouts."""
+    try:
+        client = SupervisionClient(
+            socket_path,
+            connect_timeout=min(connect_timeout, 0.49),
+            io_timeout=io_timeout,
+        )
+        response = client.call(method, params, caller_presence_id=caller_presence_id)
+    except Exception:
+        # A hook has its own answer to give, whatever became of this call.
+        return None
     if not response.ok:
         return None
     return response.result

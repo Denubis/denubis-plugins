@@ -58,6 +58,14 @@ def test_response_success_and_failure_round_trip() -> None:
     assert parsed_err.error.details == {"edge_id": "e1"}
 
 
+def test_a_lone_surrogate_crosses_the_wire_both_ways() -> None:
+    text = "caf\u00e9 \U0001f600 \ud83d"
+    request = Request(method="ping", params={"text": text})
+    assert decode_request(encode_message(request).encode()).params == {"text": text}
+    response = Response.success("req-1", {"text": text})
+    assert decode_response(encode_message(response).encode()).result == {"text": text}
+
+
 def test_required_error_codes_present() -> None:
     expected = {
         "service_unavailable",

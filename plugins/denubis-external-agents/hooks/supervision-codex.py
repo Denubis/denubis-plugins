@@ -141,12 +141,7 @@ def main() -> int:
     if kind == "stop" and isinstance(result, dict):
         pending_wake = result.get("pending_wake")
         if isinstance(pending_wake, str) and pending_wake.strip():
-            print(
-                json.dumps(
-                    {"decision": "block", "reason": pending_wake},
-                    ensure_ascii=False,
-                )
-            )
+            print(json.dumps({"decision": "block", "reason": pending_wake}))
     return 0
 
 

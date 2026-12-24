@@ -178,7 +178,7 @@ def main(argv: list[str] | None = None) -> int:
     else:
         output = {}
 
-    sys.stdout.write(json.dumps(output, ensure_ascii=False) + "\n")
+    sys.stdout.write(json.dumps(output) + "\n")
     sys.stdout.flush()
     return 0
 

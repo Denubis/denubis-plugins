@@ -17,9 +17,17 @@ import pytest
 from denubis_supervision import schema
 from denubis_supervision.adapters.base import AdapterResult
 from denubis_supervision.adapters.claude import ClaudeAdapter, HeldPermissionCoordinator
+from denubis_supervision.daemon import SupervisionDaemon
 from denubis_supervision.event_keys import Key, offer_key
 from denubis_supervision.mcp_server import SupervisionMCPServer
-from denubis_supervision.protocol import ErrorCode, ProtocolError, Request
+from denubis_supervision.protocol import (
+    ErrorCode,
+    ProtocolError,
+    Request,
+    Response,
+    decode_response,
+    encode_message,
+)
 from denubis_supervision.service import (
     InMemoryStore,
     PostgresStore,
@@ -31,6 +39,7 @@ from test_supervision_codex_adapter import fake_server
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
+    from pathlib import Path
 
     from denubis_supervision.service import SupervisionStore
 
@@ -4017,3 +4026,29 @@ def test_busy_supervisor_retries_completion_once(service, store, edge):
     service.events.delivery.drain(caller)
     assert attempts == [pointer, pointer]
     assert not store.wake_pending(event["event_id"])
+
+
+@pytest.mark.parametrize("column", ["json", "text"])
+def test_a_lone_surrogate_gets_a_reply_and_harms_no_later_call(
+    store: SupervisionStore,
+    service: SupervisionService,
+    edge: dict,
+    tmp_path: Path,
+    column: str,
+) -> None:
+    """PostgreSQL refuses such text, both as JSON and as a string."""
+    daemon = SupervisionDaemon(tmp_path / "hub.sock", service)
+
+    def call(text: str) -> Response:
+        params = {
+            "presence_id": edge["supervisee_presence_id"],
+            "edge_id": edge["edge_id"],
+            "producer_key": f"key:{text}" if column == "text" else str(uuid.uuid7()),
+            "kind": "stop",
+            "payload_json": {"text": text} if column == "json" else {},
+        }
+        line = encode_message(Request(method="record_event", params=params)).encode()
+        return decode_response(encode_message(daemon.process_raw_line(line)).encode())
+
+    assert call("\ud83d").ok is isinstance(store, InMemoryStore)
+    assert call("plain").ok
