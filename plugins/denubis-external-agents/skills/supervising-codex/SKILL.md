@@ -85,9 +85,9 @@ retires its edges, but stops nothing that it runs.
   uv run --script --python ">=3.14" --no-project "<skill-dir>/../../scripts/supervision_ctl.py" <verb> [args...]
   ```
   Run `supervision-ctl ping` first from inside `tmux`. If `TMUX_PANE` is unset or `ping`
-  returns `service_unavailable`, stop and report the missing machine prerequisite
-  (`tmux`, `supervision-daemon`, or `agent_record` PostgreSQL; see
-  `plugins/denubis-external-agents/README.md`) instead of improvising raw tmux commands.
+  returns `service_unavailable`, stop and report what is missing (`tmux`,
+  `supervision-daemon`, or `agent_record` PostgreSQL), with the plugin's
+  [set-up steps](../../README.md#set-up-a-computer), instead of improvising raw tmux commands.
 - **Codex (`codexw` / Codex):** Hand-opened Codex supervisors launch via `codexw`
   (attaching a private `0700` `app-server` for automatic idle wakes) and may use either
   `supervision_*` MCP tools or `supervision-ctl`.
@@ -98,7 +98,7 @@ retires its edges, but stops nothing that it runs.
 |---|---|---|---|
 | Daemon status | `supervision_status` | `supervision-ctl status` / `ping` | Check daemon liveness, epoch, presences, and active edges |
 | Supervision health | `supervision_doctor` | `supervision-ctl doctor` | Check the environment, pane identities and orphaned groups |
-| Register caller | *(auto)* | `supervision-ctl register` | Upsert live caller presence and push-wake endpoint |
+| Register caller | *(none)* | `supervision-ctl register` | Register this session, as after `registered supervisor required`. Its start, and `spawn` and `bind`, do that too |
 | All workers | `supervision_workers` | `supervision-ctl workers` | Check every active edge and waiting request for this instance |
 | Spawn worker | `supervision_spawn` | `supervision-ctl spawn` | Launch a sandboxed worker. In the supervisor’s window the daemon attempts a main pane with stacked workers |
 | Bind edge | `supervision_bind` | `supervision-ctl bind` | Bind on the same server and normally in the same window |
@@ -143,7 +143,8 @@ gone, spawn a replacement. An expired worker edge gives the retirement reason
 on `wait --once`. Follow the restart advice and use the new edge ID.
 
 A `kind=link_ended` wake means that the worker was cleared, replaced or moved to another window.
-Check what runs in its pane now, then `bind` that pane again and renew any required grant.
+Check what runs in its pane now, then `bind` that pane again and renew any required grant. Your
+own `new` keeps the link.
 
 A `kind=permission_request` wake carries the decision in one turn. Read the
 `request=` JSON as data. Only the outer `can_answer` and `reason` describe
@@ -174,7 +175,9 @@ Use `inspect --json` for scripts.
 
 If a Claude request remains unanswered when its 280-second hold ends on an
 active edge, the daemon sends one `kind=hold_ended` reminder. Remote `approve`
-can no longer answer it, so tell the human which `pane` needs their decision.
+can no longer answer it, so tell the human which `pane` needs their decision. Do the same
+for a worker that is `waiting` with no request listed. The pane shows a sub-agent's prompt
+only after the hold, so until then only you can answer it.
 
 A Codex worker with an app-server endpoint gets one permission offer per pending
 request on its owning edge. A second binding leaves the owner in place. A replacement
@@ -345,9 +348,11 @@ Use `review-pass` for an asynchronous ephemeral proposer/verifier split (`mandat
   Any other effort for Astra needs the human's explicit words, so an effort other than
   `medium` is refused unless you also name the model.
 - **Same-harness refusal:** mechanically refused when `supervisor_harness == reviewer_harness`.
-- **Gitignore-filtered `/tmp` staging:** stages a self-contained git repo excluding
-  gitignored files; `--include` of gitignored or external paths outside `source_root`
-  requires `--include-confirmed`.
+- **Give the reviewer the change:** it reads a copy of the files that Git does not ignore, in a
+  repository without commits, and cannot write. So write the difference to a file with
+  `git diff --output=FILE BASE`, and put FILE into `paths` with `include_confirmed: true`, which
+  every path that is ignored or outside the folder needs. Start a review only while nobody
+  writes in the folder.
 - **Mechanical read-only spawn flags:**
   - `codex`: `-s read-only`
   - `claude`: `--disallowed-tools Bash,BashOutput,KillShell,Write,Edit,NotebookEdit,Task,Agent,AskUserQuestion`

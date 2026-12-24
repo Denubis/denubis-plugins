@@ -375,7 +375,7 @@ git show 8c34a501:docs/implementation-plans/2026-12-11-supervision-lifecycle-res
   modules to 56. `service.py` had 7,297 lines and has 396. It builds the parts and joins them.
   `adapters/codex.py` had 3,729 and has 963. No module is over 1,000 lines, and the guard
   tests hold without an exception. The
-  [README](../../../plugins/denubis-external-agents/README.md#where-to-look-in-the-supervision-package)
+  [guide](../../../plugins/denubis-external-agents/docs/how-supervision-works.md#where-to-look-in-the-supervision-package)
   says which module answers which question.
 - **How each piece was checked.** Codex wrote it. The coordinator read every patch whole. A
   script compared each moved body with its earlier version. Each commit went through the whole

@@ -34,8 +34,10 @@ supervision-ctl mail
 supervision-ctl mail show MESSAGE_ID
 ```
 
-The last two have no tool. In any program's shell they show you your own mail: all that is
-unread or unanswered, and what became of one message. They mark nothing as read.
+The last two have no tool. They show you your own mail: all that is unread or unanswered, and
+what became of one message. They mark nothing as read. In a Codex sandbox without network
+access every one of these commands ends with `Operation not permitted`. Use the tools there,
+and do not ask the human to let the command run outside the sandbox.
 
 `--body-file -` reads standard input, and `--body TEXT` takes the text itself. Leave out
 `--wants-answer` when you need no reply. `--wake` and `--no-wake` override who is woken.

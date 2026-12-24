@@ -148,10 +148,9 @@ what it finds wrong. Run it after installing, and when a plugin's hook reports a
 ## Updating
 
 Nothing here updates by itself unless you turn that on. Each section says how to update and
-what a session that is already open then needs. The command-line tools of
-`denubis-external-agents` are installed apart from the plugin, so
-[install them again](plugins/denubis-external-agents/README.md#2-install-the-denubis-supervision-cli-tools-non-editable)
-after you update it.
+what a session that is already open then needs. `denubis-external-agents` also has tools, a
+database and a service: after you update the plugin,
+[update those too](plugins/denubis-external-agents/README.md#update).
 
 ### Claude Code
 
@@ -213,12 +212,12 @@ new or its `hooks.json` changed.
 |---|---|---|
 | `claudew` | Claude Code | Symlink `plugins/denubis-plan-and-execute/scripts/claude-wrapper.sh` to `~/.local/bin/claudew` ([details](plugins/denubis-plan-and-execute/README.md#claudew-scriptsclaude-wrappersh)) |
 | `agyw` | Antigravity (`agy`) | Symlink `plugins/denubis-plan-and-execute/scripts/agy-wrapper.sh` to `~/.local/bin/agyw` ([details](plugins/denubis-plan-and-execute/README.md#agyw-scriptsagy-wrappersh)) |
-| `codexw` | Codex | Installed to `~/.local/bin/codexw` via `uv tool install --force ./plugins/denubis-external-agents` ([details](plugins/denubis-external-agents/README.md#2-install-the-denubis-supervision-cli-tools-non-editable)) |
+| `codexw` | Codex | Installed to `~/.local/bin/codexw` via `uv tool install --force ./plugins/denubis-external-agents` ([details](plugins/denubis-external-agents/README.md#2-install-the-command-line-tools)) |
 
 The standalone command approver lives in a separate repository (deployed to
 `~/.claude/hooks/approver/`) and owns its base Claude Code, Codex, and Antigravity hook
 installations. See
-[Approver wiring across harnesses](plugins/denubis-external-agents/README.md#6-approver-wiring-across-harnesses-optional-separate-repo)
+[Connect the command approver](plugins/denubis-external-agents/README.md#5-connect-the-command-approver-optional)
 for how this repository connects to it.
 
 ## Requirements

@@ -9,7 +9,7 @@ by the function names given beside them.
 
 **Built 2026-12-24 and 2026-12-25** on `supervision-restructure`; what was found and decided on
 the way is in the [worklog](worklog.md). This page is the plan it was built from. The package's
-[README](../../../plugins/denubis-external-agents/README.md#where-to-look-in-the-supervision-package)
+[guide](../../../plugins/denubis-external-agents/docs/how-supervision-works.md#where-to-look-in-the-supervision-package)
 says which module now holds what.
 
 **Goal.** The supervision package does exactly what it does today, with one addition that
