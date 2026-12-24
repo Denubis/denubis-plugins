@@ -35,7 +35,6 @@ ALLOWED = {
         "self.service._request_waiting": 1,
         "self.service._wake_relevant": 1,
     },
-    "store_postgres.py": {"schema._validate_identifier": 1},
     "service.py": {
         "from denubis_supervision.adapters.claude import "
         "_approval_mandate_error_reason": 1,

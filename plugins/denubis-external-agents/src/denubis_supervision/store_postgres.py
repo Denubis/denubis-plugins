@@ -31,7 +31,7 @@ class PostgresStore(SupervisionStore):
 
     def __init__(self, dsn: str, *, schema_name: str = schema.DEFAULT_SCHEMA) -> None:
         self._dsn = dsn
-        self._schema = schema._validate_identifier(schema_name)
+        self._schema = schema.validate_identifier(schema_name)
         self._psycopg = importlib.import_module("psycopg")
         self.read_errors: tuple[type[Exception], ...] = (OSError, self._psycopg.Error)
         self._dict_row = importlib.import_module("psycopg.rows").dict_row

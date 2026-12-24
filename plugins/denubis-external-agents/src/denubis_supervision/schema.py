@@ -49,7 +49,7 @@ TABLES: tuple[str, ...] = (
 _IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
-def _validate_identifier(name: str) -> str:
+def validate_identifier(name: str) -> str:
     if not _IDENT_RE.fullmatch(name):
         raise ValueError(f"invalid SQL identifier: {name!r}")
     return name
@@ -79,7 +79,7 @@ def build_roles_ddl(
 ) -> str:
     """Return idempotent role creation DDL per ADR 0026."""
     validated = [
-        _validate_identifier(role) for role in (owner_role, app_role, reader_role)
+        validate_identifier(role) for role in (owner_role, app_role, reader_role)
     ]
     blocks = [_ROLE_CHECK_TEMPLATE.replace("__ROLE__", role) for role in validated]
     return "\n".join(["DO $$", "BEGIN", *blocks, "END", "$$;"])
@@ -331,9 +331,9 @@ def build_grants_ddl(
     grantees: frozenset[str] | Literal[True] = True,
 ) -> str:
     """Return role grant DDL separating app and reader roles per ADR 0026."""
-    s = _validate_identifier(schema)
-    app = _validate_identifier(app_role)
-    reader = _validate_identifier(reader_role)
+    s = validate_identifier(schema)
+    app = validate_identifier(app_role)
+    reader = validate_identifier(reader_role)
     mutable_tables = (
         "participants",
         "participant_presence",
@@ -447,7 +447,7 @@ def apply_migrations(
     Lazy-imports `psycopg` only when given a DSN string so `schema.py` remains
     100% importable in stdlib-only environments.
     """
-    s = _validate_identifier(schema)
+    s = validate_identifier(schema)
     owns_conn = isinstance(conn_or_dsn, str)
     if owns_conn:
         psycopg = importlib.import_module("psycopg")
