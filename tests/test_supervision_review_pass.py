@@ -31,10 +31,9 @@ from denubis_supervision.review_pass import (
     _default_execute_review,
     readonly_spawn_args,
     run_review_pass,
-    stage_review_tree,
-    stage_review_tree_with_map,
     verify_quote_provenance,
 )
+from denubis_supervision.review_staging import stage_review_tree_with_map
 from denubis_supervision.service import InMemoryStore, SupervisionService
 from denubis_supervision.sessions import PaneChanges, pane_changes
 from denubis_supervision.tmux import PaneMembership, TmuxController, TmuxPaneGone
@@ -94,7 +93,7 @@ def test_stage_review_tree_excludes_gitignored_and_guards_include(
     repo.mkdir()
     _init_git_repo(repo)
 
-    staged = stage_review_tree(repo, staging_parent=tmp_path)
+    staged, _ = stage_review_tree_with_map(repo, staging_parent=tmp_path)
     try:
         assert staged.is_dir()
         assert (staged / "src" / "module.py").is_file()
@@ -109,7 +108,7 @@ def test_stage_review_tree_excludes_gitignored_and_guards_include(
 
     # Explicitly including a gitignored path without include_confirmed is refused
     with pytest.raises(ReviewPassError, match="include_confirmed"):
-        stage_review_tree(
+        stage_review_tree_with_map(
             repo,
             include=(".env",),
             include_confirmed=False,
@@ -117,7 +116,7 @@ def test_stage_review_tree_excludes_gitignored_and_guards_include(
         )
 
     # Explicitly including a gitignored path WITH include_confirmed=True succeeds
-    staged_confirmed = stage_review_tree(
+    staged_confirmed, _ = stage_review_tree_with_map(
         repo,
         include=(".env",),
         include_confirmed=True,
@@ -140,7 +139,7 @@ def test_stage_review_tree_excludes_gitignored_and_guards_include(
     (subdir / "ok.txt").write_text("visible\n", encoding="utf-8")
     (subdir / ".env").write_text("NESTED_SECRET=1\n", encoding="utf-8")
     with pytest.raises(ReviewPassError, match="include_confirmed"):
-        stage_review_tree(
+        stage_review_tree_with_map(
             repo,
             include=("subdir",),
             include_confirmed=False,
@@ -210,7 +209,7 @@ def test_staging_excludes_an_unconfirmed_external_symlink(tmp_path: Path) -> Non
     external = tmp_path / "outside"
     external.write_text("not in the review scope")
     (source / "shortcut").symlink_to(external)
-    staged = stage_review_tree(source, staging_parent=tmp_path)
+    staged, _ = stage_review_tree_with_map(source, staging_parent=tmp_path)
     assert not (staged / "shortcut").exists()
 
 

@@ -363,6 +363,11 @@ late human answer cannot be applied to a new call that reuses the same ID.
 [Dispatches](src/denubis_supervision/dispatches.py) records delivery, worker
 returns and review decisions. It tracks verified files between return and review.
 
+[Review staging](src/denubis_supervision/review_staging.py) copies files into
+a separate Git repository and maps confirmed external files back to their
+sources. If Git cannot list the source files, staging walks the directory
+without applying Git ignore rules.
+
 ### Presence messages and human approvals over `hub.sock`
 
 [SessionMessages](src/denubis_supervision/session_messages.py) handles voice

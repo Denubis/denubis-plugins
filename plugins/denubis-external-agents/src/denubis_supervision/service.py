@@ -54,15 +54,17 @@ from denubis_supervision.review_gate import (
 from denubis_supervision.review_pass import (
     DEFAULT_REVIEW_TIMEOUT,
     BoundReviewer,
-    ReviewPassError,
     ReviewPassResult,
     _default_execute_review,
     _evaluate_review_output,
     parse_review_timeout,
     run_review_pass,
     spawn_bound_reviewer,
-    stage_review_tree_with_map,
     stop_bound_reviewer,
+)
+from denubis_supervision.review_staging import (
+    ReviewPassError,
+    stage_review_tree_with_map,
 )
 from denubis_supervision.session_messages import SessionMessages
 from denubis_supervision.sessions import (

@@ -28,9 +28,9 @@ from denubis_supervision.protocol import ErrorCode, ProtocolError, Request
 from denubis_supervision.review_gate import compute_artifact_manifest_sha256
 from denubis_supervision.review_pass import (
     BoundReviewer,
-    stage_review_tree_with_map,
     verify_quote_provenance,
 )
+from denubis_supervision.review_staging import stage_review_tree_with_map
 from denubis_supervision.service import InMemoryStore, SupervisionService
 from denubis_supervision.tmux import PaneMembership, TmuxController, TmuxError
 from supervision_fake_codex import codex_reviewer_adapter

@@ -8,7 +8,6 @@ PACKAGE = Path(denubis_supervision.__file__).parent
 LIMIT = 1000
 CEILINGS = {
     "service.py": 3207,
-    "review_pass.py": 1048,
 }
 
 
