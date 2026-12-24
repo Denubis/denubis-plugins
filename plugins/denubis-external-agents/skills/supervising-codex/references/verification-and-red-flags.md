@@ -76,8 +76,9 @@ in frozen snapshots are load-bearing; never edit them.
   disposition first.
 - "Context is at 22%, but this prompt is small." Below the 30% context floor on Codex,
   compact or respawn (`supervision_new`) unless the human explicitly rules otherwise.
-- "I'll run `compact` on Claude." Claude refuses direct `compact` (`unsupported_capability`,
-  `context = "unknown"`); send a handover prompt or respawn with `supervision_new`.
+- "I'll run `compact` on Claude or Antigravity." Both refuse it (`unsupported_capability`,
+  `context = "unknown"`); send a handover prompt, wait until the handover is written, then
+  respawn with `supervision_new`.
 - "I'll approve `agy` remotely without a mandate or by sending keys." Remote `agy` approvals
   require an active cross-family mandate and execute only through `supervision-daemon`'s
   server-side 6-field `input_guard` bridge over `PreToolUse`/`PostToolUse` intake; out-of-scope

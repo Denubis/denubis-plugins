@@ -10,7 +10,7 @@ Detailed transport, quota, context-hygiene, and approval notes backing the
 | `presence`, `send`, `wake`, `status`, `tail`, `new` | Yes (WebSocket JSON-RPC over private Unix socket) | Yes (`$CLAUDE_CODE_MESSAGING_SOCKET` NDJSON) | Yes (multi-LS `agy agentapi` with RAM-only CSRF token) |
 | `steer` | Yes (`turn/steer`) | Yes (default priority, no `"priority": "later"`) | Yes (`agentapi send-message`) |
 | `interrupt` | Yes (`turn/interrupt`) | Yes (non-scraping `Escape`) | Yes (non-scraping `Escape`) |
-| `compact` | Yes (`thread/compact/start`, confirmed on `contextCompaction` + `turn/completed`) | **Refused** (`unsupported_capability`; `context = "unknown"` — send handover prompt) | Yes (`agy conversations compact <id> --yes`) |
+| `compact` | Yes (`thread/compact/start`, confirmed on `contextCompaction` + `turn/completed`) | **Refused** (`unsupported_capability`; `context = "unknown"` — send handover prompt) | **Refused**, as for Claude |
 | `approve` | Yes (single-action `accept`/`decline` over JSON-RPC, cross-family mandate) | Yes (single-action `allow`/`deny` via held `PermissionRequest` hook, retired when its own call finishes or Claude stops the hook) | Yes (server-side 6-field `input_guard` bridge over `PreToolUse`/`PostToolUse` intake; single-action `1`/`Escape` under cross-family mandate or `agy_approver.py` `auto_approve`; out-of-scope escalates to human) |
 | `quota` / `context` | Yes (session metadata / RPC) | No (`context = "unknown"`, ADR 0041) | No |
 
@@ -56,9 +56,12 @@ list with `workers` while keeping the completed decision.
   - `running` means the worker is still compacting. Inspect it before sending work.
   - `uncertain` means Codex did not confirm the result. The compaction may not have started,
     or may still be running. Inspect the worker before trying again.
-- **Claude compaction handover.** Direct `compact` is unsupported; send a handover prompt
-  to capture state and respawn with `supervision_new`. During ~80 s compaction, the Claude
-  `Stop` hook suppresses `compact-nag` wake nudges.
+- **Claude and Antigravity handover.** Direct `compact` is unsupported; send a handover prompt
+  to capture state, wait until the handover is written, then respawn with `supervision_new`.
+  During ~80 s compaction, the Claude `Stop` hook suppresses `compact-nag` wake nudges.
+- **Never send `/compact` to Antigravity as a message.** The model gets it as text and may
+  answer with a summary, but its context stays as it was. `/compact` works as a prompt of
+  the human's own in that pane.
 - **Antigravity isolation.** `spawn` and `new` always bind the workspace via tmux `-c <cwd>`
   (never `agy -c`, which resumes a conversation) and unconditionally unset all
   `ANTIGRAVITY_*` environment variables so each worker boots its own Language Server.

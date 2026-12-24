@@ -18,7 +18,7 @@ from denubis_supervision.adapters.base import (
     AdapterResult,
     Capability,
     interrupt_pane,
-    refused_unsupported,
+    refused_compaction,
 )
 from denubis_supervision.grants import validate_held_grant
 from denubis_supervision.protocol import ErrorCode
@@ -515,19 +515,8 @@ class ClaudeAdapter:
 
     def compact(self, presence: dict[str, Any]) -> AdapterResult:
         """Refuse direct compact; direct supervisor to send a handover prompt."""
-        _ = presence
-        base = refused_unsupported(Capability.COMPACT, self.capabilities)
-        return AdapterResult(
-            ok=False,
-            status=base.status,
-            error_code=base.error_code,
-            message=(
-                f"{base.message}; send a handover prompt instead "
-                "(context='unknown' per ADR 0041)"
-            ),
-            declared_capabilities=base.declared_capabilities,
-            payload={"context": "unknown", "guidance": "send a handover prompt"},
-        )
+        del presence
+        return refused_compaction(self.capabilities)
 
     def recorded_requests(self, presence: dict[str, Any]) -> list[dict[str, Any]]:
         return self._permissions.list_pending(presence_id=presence["presence_id"])

@@ -356,7 +356,7 @@ OPERATIONS = {
         ),
         tool={
             "name": "supervision_compact",
-            "description": "Compact supervisee context where supported (Codex/agy).",
+            "description": "Compact a Codex worker's context. Others refuse it.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

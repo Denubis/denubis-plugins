@@ -17,13 +17,11 @@ from typing import TYPE_CHECKING, Any
 import pytest
 from denubis_supervision.adapters.agy import (
     AgyAdapter,
-    AgyCommandError,
     _build_bootstrap_register_prompt,
 )
 from denubis_supervision.adapters.base import (
     UNIVERSAL_CAPABILITIES,
     Adapter,
-    AdapterResult,
     Capability,
 )
 from denubis_supervision.build import build_service
@@ -34,7 +32,7 @@ from denubis_supervision.tmux import TmuxController
 from supervision_fake_tmux import FakeTmux
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping
+    from collections.abc import Mapping
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 PLUGIN_ROOT = REPO_ROOT / "plugins" / "denubis-external-agents"
@@ -70,7 +68,6 @@ def test_agy_adapter_capabilities_and_approve_refused() -> None:
             {
                 Capability.STEER,
                 Capability.INTERRUPT,
-                Capability.COMPACT,
                 Capability.APPROVE,
             }
         )
@@ -326,23 +323,20 @@ def test_agy_send_wake_steer_isolate_csrf_in_ram_and_never_log_or_persist(
     assert target_csrf not in caplog.text
 
 
-def test_agy_interrupt_compact_status_and_tail_never_capture_pane() -> None:
+def test_agy_interrupt_status_and_tail_never_capture_pane() -> None:
     secrets = EphemeralSecretStore()
     presence = _make_presence()
     secrets.set(presence["presence_id"], "antigravity_csrf_token", "tok-123")
 
     tmux_calls: list[tuple[str, ...]] = []
-    agy_calls: list[tuple[tuple[str, ...], dict[str, str]]] = []
 
     def fake_tmux(cmd: tuple[str, ...]) -> str:
         tmux_calls.append(cmd)
         return ""
 
-    def fake_agy(cmd: tuple[str, ...], env: Mapping[str, str]) -> str:
-        agy_calls.append((cmd, dict(env)))
-        if "get-conversation-metadata" in cmd:
-            return json.dumps({"conversationId": "conv-uuid-1234", "status": "idle"})
-        return "{}"
+    def fake_agy(cmd: tuple[str, ...], _env: Mapping[str, str]) -> str:
+        assert "get-conversation-metadata" in cmd
+        return json.dumps({"conversationId": "conv-uuid-1234", "status": "idle"})
 
     adapter = AgyAdapter(
         secret_store=secrets,
@@ -355,16 +349,6 @@ def test_agy_interrupt_compact_status_and_tail_never_capture_pane() -> None:
     assert int_res.ok is True
     assert tmux_calls == [("tmux", "send-keys", "-t", "%42", "Escape")]
 
-    cmp_res = adapter.compact(presence)
-    assert cmp_res.ok is True
-    assert agy_calls[0][0] == (
-        "agy",
-        "conversations",
-        "compact",
-        "conv-uuid-1234",
-        "--yes",
-    )
-
     pres_res = adapter.check_presence(presence)
     assert pres_res.ok is True
     assert pres_res.payload["metadata"]["status"] == "idle"
@@ -375,47 +359,27 @@ def test_agy_interrupt_compact_status_and_tail_never_capture_pane() -> None:
     assert all("capture-pane" not in " ".join(c) for c in tmux_calls)
 
 
-def _compact_with(
-    runner: Callable[[tuple[str, ...], Mapping[str, str]], str],
-    *,
-    compact_timeout: float = 5.0,
-) -> AdapterResult:
+def test_agy_refuses_to_compact_and_says_what_to_do_instead() -> None:
     secrets = EphemeralSecretStore()
     presence = _make_presence()
     secrets.set(presence["presence_id"], "antigravity_csrf_token", "tok-123")
-    adapter = AgyAdapter(
-        secret_store=secrets, agy_runner=runner, compact_timeout=compact_timeout
-    )
-    return adapter.compact(presence)
+    ran: list[tuple[str, ...]] = []
 
-
-def test_agy_compact_past_its_limit_is_left_to_finish() -> None:
-    release, finished = threading.Event(), threading.Event()
-
-    def slow_agy(_cmd: tuple[str, ...], _env: Mapping[str, str]) -> str:
-        release.wait(timeout=5)
-        finished.set()
+    def fake_agy(cmd: tuple[str, ...], _env: Mapping[str, str]) -> str:
+        ran.append(cmd)
         return "{}"
 
-    result = _compact_with(slow_agy, compact_timeout=0.05)
-    assert (result.ok, result.status, result.error_code) == (True, "running", None)
-    assert not finished.is_set()
-    release.set()
-    assert finished.wait(timeout=5)
-
-
-def test_agy_compact_reports_a_command_that_fails_or_cannot_start() -> None:
-    def failing_agy(_cmd: tuple[str, ...], _env: Mapping[str, str]) -> str:
-        raise AgyCommandError("conversation is busy")
-
-    result = _compact_with(failing_agy)
-    assert (result.status, result.message) == ("error", "conversation is busy")
-
-    def missing_agy(_cmd: tuple[str, ...], _env: Mapping[str, str]) -> str:
-        raise FileNotFoundError("agy")
-
-    with pytest.raises(FileNotFoundError):
-        _compact_with(missing_agy)
+    adapter = AgyAdapter(secret_store=secrets, agy_runner=fake_agy)
+    result = adapter.compact(presence)
+    assert (result.ok, result.status, result.error_code) == (
+        False,
+        "refused",
+        ErrorCode.UNSUPPORTED_CAPABILITY.value,
+    )
+    assert "handover" in (result.message or "")
+    assert "`new`" in (result.message or "")
+    assert "compact" not in result.declared_capabilities
+    assert ran == []
 
 
 def test_agy_hook_emits_valid_json_when_daemon_down_ac03(tmp_path: Path) -> None:
@@ -505,6 +469,9 @@ def test_agy_hook_session_start_passes_csrf_to_daemon_ram_only(
         presence_id = next(iter(store.presences))
         assert secrets.get(presence_id, "antigravity_csrf_token") == csrf_secret
         assert csrf_secret not in json.dumps(store.presences, default=str)
+        # What the hook registers is what a supervisor may ask of this worker.
+        registered = set(store.presences[presence_id]["capabilities"])
+        assert registered <= service.adapters["agy"].capabilities
     finally:
         daemon.shutdown()
         thread.join(timeout=2.0)

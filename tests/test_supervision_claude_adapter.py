@@ -137,6 +137,7 @@ def test_claude_adapter_protocol_capabilities_and_compact_refusal() -> None:
     assert res.error_code == ErrorCode.UNSUPPORTED_CAPABILITY.value
     assert "compact" not in res.declared_capabilities
     assert "handover" in (res.message or "").lower()
+    assert "`new`" in (res.message or "")
     assert res.payload.get("context") == "unknown"
 
 

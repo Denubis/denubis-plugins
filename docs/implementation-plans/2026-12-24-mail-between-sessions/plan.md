@@ -450,10 +450,10 @@ user conversation in the app server.
    before the next look for mail. It takes the place of any record of what was told before, by a push or an answer
    on its way too. `Sessions` asks for the text before it lets any push begin, or a session resumed in the pane of
    another one would be told twice.
-7. `announce_again` runs alone, and the next stop tells, in three cases: at an Antigravity start that names the
-   conversation of its pane's session, after the service's own `compact` of an Antigravity session, and when a stop
-   shows a conversation whose start the service missed. A later look that finds a question read but not announced
-   uses `waiting_mail`.
+7. `announce_again` runs alone, and the next stop tells, in two cases: at an Antigravity start that names the
+   conversation of its pane's session, and when a stop shows a conversation whose start the service missed. A later
+   look that finds a question read but not announced uses `waiting_mail`. After a compaction of an Antigravity
+   session nothing runs: the service cannot compact one, and no hook reports one.
 8. `WakeDelivery.resume`, which `Events.resume_wakes` calls, has the queue of a session look, and that asks every
    source since piece 6. So a start of the service looks at mail as it does at events.
    `start_daemon_epoch` leaves out the supervisors to which it sends a restart event; the attempt that

@@ -962,6 +962,37 @@ def test_live_codex_compaction_is_reported_when_it_finishes(hub: LiveHub) -> Non
         assert hub.rpc("retire_edge", {"edge_id": edge}, caller)["ok"]
 
 
+def test_live_antigravity_compaction_is_refused_with_advice(hub: LiveHub) -> None:
+    caller, _window, _pane = hub.observed_shell()
+    with hub.supervisor("agy") as worker:
+        bound = {
+            "supervisee_presence_id": worker.presence,
+            "mandate": "verify",
+            "allow_cross_window": True,
+        }
+        edge = hub.rpc("bind_edge", bound, caller)["edge_id"]
+        before = hub.rpc("inspect_edge", {"edge_id": edge}, caller)["live_status"]
+        server = SupervisionMCPServer(
+            socket_path=hub.socket, caller_presence_id=caller, harness="claude"
+        )
+        reply = server._call_tool(
+            {"name": "supervision_compact", "arguments": {"edge_id": edge}}
+        )
+        result = json.loads(reply["content"][0]["text"])
+        print(f"live refusal: {result}", flush=True)
+        assert (result["ok"], result["status"], result["error_code"]) == (
+            False,
+            "refused",
+            "unsupported_capability",
+        )
+        assert "handover" in result["message"] and "`new`" in result["message"]
+        # The worker keeps its conversation.
+        after = hub.rpc("inspect_edge", {"edge_id": edge}, caller)["live_status"]
+        assert before["conversation_id"], before
+        assert after["conversation_id"] == before["conversation_id"], after
+        assert hub.rpc("retire_edge", {"edge_id": edge, "kill_pane": False}, caller)
+
+
 class _RecordingOwner(ProcessOwner):
     def __init__(self, directory: Path) -> None:
         super().__init__(directory)

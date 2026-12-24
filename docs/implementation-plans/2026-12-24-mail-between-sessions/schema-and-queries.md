@@ -57,7 +57,7 @@ meet itself.
 | `send` | For a reply, `question` names the recipient. `lock_addresses` for the sender and every recipient. `stored`, before any refusal: the caller's own message is answered from it, and another sender's id is refused. `on_review` refuses a recipient on a read-only review, and takes no lock; `session` and `sessions` use it too. With no recipient it stops here and stores nothing. For a reply, `close_question`; when that closes nothing, `question` again says whether it was withdrawn. `store_message`, `store_deliveries` |
 | `untold`, then the push or the hook's answer, then `mark_told` | `waiting` and `ended_questions` take no lock. After the push or the answer, `mark_announced` and `mark_told` |
 | `read`, then `confirm_read` | `unread_bodies` or `one_message`, `waiting` and `awaiting_answer` take no lock. `confirm_read` passes over mail that has gone, which is no error |
-| `announce_again`, at a start, after the service's own `compact` of an Antigravity session, and at a stop that shows a missed start | `announce_again` |
+| `announce_again`, at a start, and at a stop that shows a missed start | `announce_again` |
 | `withdraw` | `stored`, which refuses an unknown message and another sender's. `withdraw_message`, `withdraw_deliveries`. `stored` again, for the answer |
 | `note_running`, before `long_unused` | `note_running` |
 | `end`, at a clear or after 30 days | `end_address`, `end_deliveries`, `leave_lists`, one transaction for each address |

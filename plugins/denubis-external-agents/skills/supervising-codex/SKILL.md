@@ -106,7 +106,7 @@ retires its edges, but stops nothing that it runs.
 | Dispatch task | `supervision_send` | `supervision-ctl send` | Create a bounded dispatch under an explicit mandate |
 | Steer in-flight | `supervision_steer` | `supervision-ctl steer` | Send an in-flight steering note (where supported) |
 | Interrupt | `supervision_interrupt` | `supervision-ctl interrupt` | Interrupt the active turn without scraping |
-| Compact context | `supervision_compact` | `supervision-ctl compact` | Compact `codex`/`agy` context (`claude` refuses cleanly). Waits up to 285 s; `running` means it has not finished yet |
+| Compact context | `supervision_compact` | `supervision-ctl compact` | Compact a `codex` worker's context (`claude` and `agy` refuse, with advice). Waits up to 285 s; `running` means it has not finished yet |
 | Inspect / tail | `supervision_inspect`, `supervision_tail` | `supervision-ctl inspect`, `tail` | Both read recent events, without a Claude worker's tool calls. `inspect` adds the edge, its grants, the worker's live state and its pending requests. `tail` adds a Codex or Antigravity worker's pending requests and a Codex worker's latest conversation items |
 | Record return | `supervision_return` | `supervision-ctl return` | Record a worker's structured return (and review findings) |
 | Review return | `supervision_review` | `supervision-ctl review` | Record `accepted`, `changes_requested`, or `halted` disposition |
@@ -293,9 +293,10 @@ Documents are the supervisor's job, and they change when the facts change, not a
    question supplies; on the 3rd valid rejection in
    a lineage, the daemon durably sets `halted`, logs an open-question ticket in
    `.notes/project_open-questions.md`, and returns `escalation_notice` in the `review` response.
-5. **Hygiene & teardown.** Reset (`new`) or compact (`codex`/`agy`) before the next
-   independent task. On `claude`, direct `compact` is refused (`context = "unknown"`);
-   send a handover prompt and respawn with `new`. Call `retire` when finished.
+5. **Hygiene & teardown.** Reset (`new`) or compact (`codex` only) before the next
+   independent task. On `claude` and `agy`, `compact` is refused (`context = "unknown"`);
+   send a handover prompt, wait until the handover is written, then respawn with `new`,
+   which ends the old session at once. Call `retire` when finished.
    After `retire` or a replacement, check `unlinked_panes` in `workers` for panes still
    open. Close the ones you spawned. The list can also hold a pane the human opened and
    you only bound: leave that to them. Know how many windows you have open, where each is and what it is doing.
@@ -387,7 +388,7 @@ decline or pass it to the human.
   (zero AI turns). If it returned `ask` inside an active cross-family mandate, the daemon
   wakes the driving supervisor once to decide and call `approve` (executed server-side via
   6-field `input_guard`); out-of-scope or unmandated calls escalate straight to Brian on
-  `permission-queue`.
+  `permission-queue`. Refuses `compact`.
 
 See [codex-operational-notes.md](references/codex-operational-notes.md) and
 [verification-and-red-flags.md](references/verification-and-red-flags.md) for detailed

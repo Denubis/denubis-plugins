@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import tempfile
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
@@ -166,6 +166,17 @@ def refused_unsupported(
         error_code=ErrorCode.UNSUPPORTED_CAPABILITY.value,
         message=f"adapter does not support capability '{capability.value}'",
         declared_capabilities=declared_names,
+    )
+
+
+def refused_compaction(declared: Iterable[Capability]) -> AdapterResult:
+    """Refuse to compact, and say how to give the worker an empty context instead."""
+    refused = refused_unsupported(Capability.COMPACT, declared)
+    instead = "ask for a handover, wait until it is written, then use `new`"
+    return replace(
+        refused,
+        message=f"{refused.message}; {instead}",
+        payload={"context": "unknown", "guidance": instead},
     )
 
 

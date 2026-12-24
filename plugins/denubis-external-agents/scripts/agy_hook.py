@@ -44,7 +44,6 @@ AGY_CAPABILITIES = [
     "new",
     "steer",
     "interrupt",
-    "compact",
 ]
 
 

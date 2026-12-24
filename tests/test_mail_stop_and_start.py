@@ -839,23 +839,6 @@ def test_an_answer_on_its_way_when_an_antigravity_starts_counts_as_lost(
     assert text is not None and text.startswith(f"[mail] 2 unread, first {SECOND} ")
 
 
-def test_an_antigravity_that_the_service_compacted_is_told_at_its_next_stop(
-    service: SupervisionService,
-    hub: Hub,
-    third: Session,
-    reader: Session,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    adapter = service.adapters["agy"]
-    monkeypatch.setattr(
-        adapter, "compact", lambda _presence: {"status": "compacted"}, raising=False
-    )
-    instance = service.start_supervisor_instance(reader.presence, granted_by="human")
-    edge = service.bind_edge(instance["instance_id"], third.presence, mandate="execute")
-    service.workers.handle_compact_edge({"edge_id": edge["edge_id"]})
-    assert hub.stop(third, ANTIGRAVITY) == AGAIN
-
-
 # ---- a restart of the service ----
 
 

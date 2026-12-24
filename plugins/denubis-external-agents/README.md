@@ -62,8 +62,9 @@ to use mail, and when its own program's messages or the supervision tools.
 - **A session that is working, or cannot be woken, hears of its mail when its turn ends.**
   Claude Code and Codex are also reminded when a conversation is resumed or has been
   compacted: how much is unread and how many questions wait for their answer.
-  Antigravity is reminded at its next stop. Mail goes only to a hook that runs in the pane
-  and conversation that it names.
+  Antigravity is reminded at the first stop after it was resumed. It does not report a
+  compaction, so nothing reminds it after one. Mail goes only to a hook that runs in the
+  pane and conversation that it names.
 - **Mail never approves anything.** Every message says beside its text whether an agent
   session or a human wrote it. A worker on a read-only review can neither send nor read mail.
 - **Nothing is sent twice.** When the service does not answer, the client asks once more
@@ -200,8 +201,8 @@ leave out `--owner`.
 
 The new record does not know the sessions that are already open. In a Claude Code session
 that was open while the plugin was updated, type `/reload-plugins` first: until then it uses
-the old version's hooks. Each session is registered when it next starts, resumes, clears or
-compacts. To register it sooner, run
+the old version's hooks. Each session is registered when it next starts, resumes or clears,
+and in Claude Code and Codex also when it compacts. To register it sooner, run
 `supervision-ctl register` in that session. Any other `supervision-ctl` command except
 `workers` and `doctor` also registers it. Of the MCP tools, only `supervision_spawn` and
 `supervision_bind` do. Until it is registered, no other session can bind it, and its own
