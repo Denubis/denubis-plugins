@@ -3,10 +3,14 @@
 # Uses environment variable overrides to isolate from real hooks.
 
 REPO_ROOT="$(cd "$(dirname "$BATS_TEST_FILENAME")/.." && pwd)"
-# The dispatcher is a pure-stdlib Python script; invoke via `uv run python`
-# (the same entrypoint hooks.json uses). uv is silent on stderr in a synced
-# project, so the `[ -z "$output" ]` assertions stay valid.
-DISPATCHER="$REPO_ROOT/plugins/denubis-hook-pretooluse-dispatcher/hooks/pretooluse-bash-dispatcher.py"
+PLUGIN_ROOT="$REPO_ROOT/plugins/denubis-hook-pretooluse-dispatcher"
+DISPATCHER="$PLUGIN_ROOT/hooks/pretooluse-bash-dispatcher.py"
+
+# Start the dispatcher with the launch command in its hooks.json. --no-project keeps uv away
+# from this repository's environment and lock file.
+dispatch() {
+    uv run --project "$PLUGIN_ROOT" --script --python '>=3.14' --no-project "$DISPATCHER" "$@"
+}
 
 setup() {
     export TEST_DIR="$(mktemp -d)"
@@ -55,7 +59,7 @@ enable_plugin() {
 # ═══════════════════════════════════════════════════════════════════════
 
 @test "empty state exits silently" {
-    run uv run python "$DISPATCHER" <<< "$SAMPLE_INPUT"
+    run dispatch <<< "$SAMPLE_INPUT"
     [ "$status" -eq 0 ]
     [ -z "$output" ]
 }
@@ -68,7 +72,7 @@ exit 0
 HOOK
     chmod +x "$DISPATCHER_DROP_DIR/10-noop"
 
-    run uv run python "$DISPATCHER" <<< "$SAMPLE_INPUT"
+    run dispatch <<< "$SAMPLE_INPUT"
     [ "$status" -eq 0 ]
     [ -z "$output" ]
 }
@@ -81,7 +85,7 @@ echo '{"hookSpecificOutput":{"permissionDecision":"deny"},"systemMessage":"block
 HOOK
     chmod +x "$DISPATCHER_DROP_DIR/10-deny"
 
-    run uv run python "$DISPATCHER" <<< "$SAMPLE_INPUT"
+    run dispatch <<< "$SAMPLE_INPUT"
     [ "$status" -eq 0 ]
     result=$(echo "$output" | jq -r '.hookSpecificOutput.permissionDecision')
     [ "$result" = "deny" ]
@@ -97,7 +101,7 @@ echo '{"hookSpecificOutput":{"permissionDecision":"deny"}}'
 HOOK
     chmod +x "$DISPATCHER_DROP_DIR/10-deny"
 
-    run uv run python "$DISPATCHER" <<< "$SAMPLE_INPUT"
+    run dispatch <<< "$SAMPLE_INPUT"
     [ "$status" -eq 0 ]
     reason=$(echo "$output" | jq -r '.hookSpecificOutput.permissionDecisionReason')
     [ -n "$reason" ]
@@ -112,7 +116,7 @@ echo '{"hookSpecificOutput":{"permissionDecision":"deny","systemMessage":"legacy
 HOOK
     chmod +x "$DISPATCHER_DROP_DIR/10-deny"
 
-    run uv run python "$DISPATCHER" <<< "$SAMPLE_INPUT"
+    run dispatch <<< "$SAMPLE_INPUT"
     [ "$status" -eq 0 ]
     reason=$(echo "$output" | jq -r '.hookSpecificOutput.permissionDecisionReason')
     [ "$reason" = "legacy reason" ]
@@ -128,7 +132,7 @@ echo '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"
 HOOK
     chmod +x "$DISPATCHER_DROP_DIR/50-rewrite"
 
-    run uv run python "$DISPATCHER" <<< "$SAMPLE_INPUT"
+    run dispatch <<< "$SAMPLE_INPUT"
     [ "$status" -eq 0 ]
     decision=$(echo "$output" | jq -r '.hookSpecificOutput.permissionDecision')
     [ "$decision" = "allow" ]
@@ -151,7 +155,7 @@ echo '{"hookSpecificOutput":{"permissionDecision":"allow","updatedInput":{"comma
 HOOK
     chmod +x "$DISPATCHER_DROP_DIR/50-allow"
 
-    run uv run python "$DISPATCHER" <<< "$SAMPLE_INPUT"
+    run dispatch <<< "$SAMPLE_INPUT"
     [ "$status" -eq 0 ]
     decision=$(echo "$output" | jq -r '.hookSpecificOutput.permissionDecision')
     [ "$decision" = "deny" ]
@@ -172,7 +176,7 @@ echo '{"hookSpecificOutput":{"permissionDecision":"allow","updatedInput":{"comma
 HOOK
     chmod +x "$DISPATCHER_DROP_DIR/50-rewrite"
 
-    run uv run python "$DISPATCHER" <<< "$SAMPLE_INPUT"
+    run dispatch <<< "$SAMPLE_INPUT"
     [ "$status" -eq 0 ]
     context=$(echo "$output" | jq -r '.hookSpecificOutput.additionalContext')
     [[ "$context" == *"fork policy"* ]]
@@ -184,7 +188,7 @@ HOOK
     echo "This is not a hook script." > "$DISPATCHER_DROP_DIR/README"
     # Deliberately NOT chmod +x
 
-    run uv run python "$DISPATCHER" <<< "$SAMPLE_INPUT"
+    run dispatch <<< "$SAMPLE_INPUT"
     [ "$status" -eq 0 ]
     [ -z "$output" ]
 }
@@ -204,7 +208,7 @@ echo '{"hookSpecificOutput":{"additionalContext":"from good hook"}}'
 HOOK
     chmod +x "$DISPATCHER_DROP_DIR/50-good"
 
-    run uv run python "$DISPATCHER" <<< "$SAMPLE_INPUT"
+    run dispatch <<< "$SAMPLE_INPUT"
     [ "$status" -eq 0 ]
     context=$(echo "$output" | jq -r '.hookSpecificOutput.additionalContext')
     [[ "$context" == *"from good hook"* ]]
@@ -219,7 +223,7 @@ HOOK
         'cat > /dev/null; echo "{\"hookSpecificOutput\":{\"additionalContext\":\"should not appear\"}}"'
     # Plugin NOT enabled in settings
 
-    run uv run python "$DISPATCHER" <<< "$SAMPLE_INPUT"
+    run dispatch <<< "$SAMPLE_INPUT"
     [ "$status" -eq 0 ]
     [ -z "$output" ]
 }
@@ -232,7 +236,7 @@ echo '[]'
 HOOK
     chmod +x "$DISPATCHER_DROP_DIR/10-bad"
 
-    run uv run python "$DISPATCHER" <<< "$SAMPLE_INPUT"
+    run dispatch <<< "$SAMPLE_INPUT"
     [ "$status" -eq 0 ]
     [ -z "$output" ]
 }
@@ -242,7 +246,7 @@ HOOK
         'cat > /dev/null; echo "{\"hookSpecificOutput\":{\"additionalContext\":\"from plugin\"}}"'
     enable_plugin "test-plugin" "test-mp"
 
-    run uv run python "$DISPATCHER" <<< "$SAMPLE_INPUT"
+    run dispatch <<< "$SAMPLE_INPUT"
     [ "$status" -eq 0 ]
     context=$(echo "$output" | jq -r '.hookSpecificOutput.additionalContext')
     [[ "$context" == *"from plugin"* ]]
@@ -262,7 +266,7 @@ echo '{"hookSpecificOutput":{"permissionDecision":"allow","updatedInput":{"comma
 HOOK
     chmod +x "$DISPATCHER_DROP_DIR/50-rewrite"
 
-    run uv run python "$DISPATCHER" <<< "$SAMPLE_INPUT"
+    run dispatch <<< "$SAMPLE_INPUT"
     [ "$status" -eq 0 ]
     # Deny from plugin at priority 10 should win
     decision=$(echo "$output" | jq -r '.hookSpecificOutput.permissionDecision')
@@ -283,7 +287,7 @@ echo '{"hookSpecificOutput":{"permissionDecision":"allow","updatedInput":{"comma
 HOOK
     chmod +x "$DISPATCHER_DROP_DIR/50-rewrite"
 
-    run uv run python "$DISPATCHER" <<< "$SAMPLE_INPUT"
+    run dispatch <<< "$SAMPLE_INPUT"
     [ "$status" -eq 0 ]
     context=$(echo "$output" | jq -r '.hookSpecificOutput.additionalContext')
     [[ "$context" == *"plugin advisory"* ]]
@@ -312,7 +316,7 @@ echo '{"hookSpecificOutput":{"additionalContext":"first hook"}}'
 HOOK
     chmod +x "$DISPATCHER_DROP_DIR/10-first"
 
-    run uv run python "$DISPATCHER" <<< "$SAMPLE_INPUT"
+    run dispatch <<< "$SAMPLE_INPUT"
     [ "$status" -eq 0 ]
     # Both should appear in context (concatenated)
     context=$(echo "$output" | jq -r '.hookSpecificOutput.additionalContext')
@@ -330,7 +334,7 @@ REPAIR="run /denubis-00-getting-started:setup to check and repair plugin environ
     create_plugin_hook "test-mp" "guard" 10 'cat > /dev/null; exit 1'
     enable_plugin "guard" "test-mp"
 
-    run uv run python "$DISPATCHER" <<< "$SAMPLE_INPUT"
+    run dispatch <<< "$SAMPLE_INPUT"
     [ "$status" -eq 0 ]
     message=$(echo "$output" | jq -r '.systemMessage')
     [ "$message" = "guard: pretooluse-bash.sh failed (exit 1) and did not check this command; $REPAIR" ]
@@ -343,7 +347,7 @@ REPAIR="run /denubis-00-getting-started:setup to check and repair plugin environ
     enable_plugin "guard" "test-mp"
     echo '#!/nonexistent/interpreter' > "$DISPATCHER_MARKETPLACE_DIR/test-mp/plugins/guard/hooks/pretooluse-bash.sh"
 
-    run uv run python "$DISPATCHER" <<< "$SAMPLE_INPUT"
+    run dispatch <<< "$SAMPLE_INPUT"
     [ "$status" -eq 0 ]
     message=$(echo "$output" | jq -r '.systemMessage')
     [ "$message" = "guard: pretooluse-bash.sh failed (No such file or directory) and did not check this command; $REPAIR" ]
@@ -356,7 +360,7 @@ REPAIR="run /denubis-00-getting-started:setup to check and repair plugin environ
         > "$DISPATCHER_DROP_DIR/50-good"
     chmod +x "$DISPATCHER_DROP_DIR/10-broken" "$DISPATCHER_DROP_DIR/50-good"
 
-    run uv run python "$DISPATCHER" <<< "$SAMPLE_INPUT"
+    run dispatch <<< "$SAMPLE_INPUT"
     [ "$status" -eq 0 ]
     message=$(echo "$output" | jq -r '.systemMessage')
     [ "$message" = "$DISPATCHER_DROP_DIR/10-broken failed (exit 3) and did not check this command" ]
@@ -369,7 +373,7 @@ REPAIR="run /denubis-00-getting-started:setup to check and repair plugin environ
         'echo "{\"hookSpecificOutput\":{\"additionalContext\":\"answered\"}}"; exit 1'
     enable_plugin "guard" "test-mp"
 
-    run uv run python "$DISPATCHER" <<< "$SAMPLE_INPUT"
+    run dispatch <<< "$SAMPLE_INPUT"
     [ "$status" -eq 0 ]
     context=$(echo "$output" | jq -r '.hookSpecificOutput.additionalContext')
     [ "$context" = "answered" ]
@@ -387,7 +391,7 @@ REPAIR="run /denubis-00-getting-started:setup to check and repair plugin environ
     enable_plugin "cached" "test-mp"
 
     # First run — builds cache
-    run uv run python "$DISPATCHER" <<< "$SAMPLE_INPUT"
+    run dispatch <<< "$SAMPLE_INPUT"
     [ "$status" -eq 0 ]
     [ -f "$DISPATCHER_CACHE_FILE" ]
 
@@ -395,7 +399,7 @@ REPAIR="run /denubis-00-getting-started:setup to check and repair plugin environ
     head -1 "$DISPATCHER_CACHE_FILE" | grep -q "^HASH:"
 
     # Second run — should use cache (same result)
-    run uv run python "$DISPATCHER" <<< "$SAMPLE_INPUT"
+    run dispatch <<< "$SAMPLE_INPUT"
     [ "$status" -eq 0 ]
     context=$(echo "$output" | jq -r '.hookSpecificOutput.additionalContext')
     [[ "$context" == *"cached result"* ]]
@@ -406,7 +410,7 @@ REPAIR="run /denubis-00-getting-started:setup to check and repair plugin environ
         'cat > /dev/null; echo "{\"hookSpecificOutput\":{\"additionalContext\":\"should appear\"}}"'
 
     # First run — plugin not enabled, cache built with no hooks
-    run uv run python "$DISPATCHER" <<< "$SAMPLE_INPUT"
+    run dispatch <<< "$SAMPLE_INPUT"
     [ "$status" -eq 0 ]
     [ -z "$output" ]
 
@@ -418,7 +422,7 @@ REPAIR="run /denubis-00-getting-started:setup to check and repair plugin environ
     enable_plugin "cached" "test-mp"
 
     # Second run — cache should be invalidated, plugin discovered
-    run uv run python "$DISPATCHER" <<< "$SAMPLE_INPUT"
+    run dispatch <<< "$SAMPLE_INPUT"
     [ "$status" -eq 0 ]
     context=$(echo "$output" | jq -r '.hookSpecificOutput.additionalContext')
     [[ "$context" == *"should appear"* ]]
@@ -429,15 +433,15 @@ REPAIR="run /denubis-00-getting-started:setup to check and repair plugin environ
         "'{\"hookSpecificOutput\":{\"additionalContext\":\"from hook\"}}'" \
         > "$DISPATCHER_DROP_DIR/50-hook"
 
-    run uv run python "$DISPATCHER" <<< "$SAMPLE_INPUT"
+    run dispatch <<< "$SAMPLE_INPUT"
     [ -z "$output" ]
 
     chmod +x "$DISPATCHER_DROP_DIR/50-hook"
-    run uv run python "$DISPATCHER" <<< "$SAMPLE_INPUT"
+    run dispatch <<< "$SAMPLE_INPUT"
     [[ "$output" == *"from hook"* ]]
 
     chmod -x "$DISPATCHER_DROP_DIR/50-hook"
-    run uv run python "$DISPATCHER" <<< "$SAMPLE_INPUT"
+    run dispatch <<< "$SAMPLE_INPUT"
     [ -z "$output" ]
 }
 
@@ -455,7 +459,7 @@ exit 0
 HOOK
     chmod +x "$DISPATCHER_DROP_DIR/50-rewrite"
 
-    run uv run python "$DISPATCHER" --list
+    run dispatch --list
     [ "$status" -eq 0 ]
     [[ "$output" == *"plugin:guard@test-mp"* ]]
     [[ "$output" == *"drop:50-rewrite"* ]]
@@ -463,7 +467,7 @@ HOOK
 }
 
 @test "--list shows empty state" {
-    run uv run python "$DISPATCHER" --list
+    run dispatch --list
     [ "$status" -eq 0 ]
     [[ "$output" == *"(none)"* ]]
 }
@@ -476,7 +480,7 @@ echo '{"hookSpecificOutput":{"additionalContext":"advisory only"}}'
 HOOK
     chmod +x "$DISPATCHER_DROP_DIR/30-context"
 
-    run uv run python "$DISPATCHER" <<< "$SAMPLE_INPUT"
+    run dispatch <<< "$SAMPLE_INPUT"
     [ "$status" -eq 0 ]
     event=$(echo "$output" | jq -r '.hookSpecificOutput.hookEventName')
     [ "$event" = "PreToolUse" ]
@@ -492,7 +496,7 @@ echo '{"hookSpecificOutput":{"permissionDecision":"deny"},"systemMessage":"block
 HOOK
     chmod +x "$DISPATCHER_DROP_DIR/10-deny"
 
-    run uv run python "$DISPATCHER" <<< "$SAMPLE_INPUT"
+    run dispatch <<< "$SAMPLE_INPUT"
     [ "$status" -eq 0 ]
     event=$(echo "$output" | jq -r '.hookSpecificOutput.hookEventName')
     [ "$event" = "PreToolUse" ]

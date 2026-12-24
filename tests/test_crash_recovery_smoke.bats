@@ -24,7 +24,7 @@ teardown() {
   rm -rf "$CRASH_RECOVERY_TEST_TMP"
 }
 
-CR="uv run --project ${BATS_TEST_DIRNAME}/../plugins/denubis-crash-recovery/scripts/crash_recovery crash-recovery"
+CR="uv run --frozen --project ${BATS_TEST_DIRNAME}/../plugins/denubis-crash-recovery/scripts/crash_recovery crash-recovery"
 
 @test "init creates the database" {
   run $CR init

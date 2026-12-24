@@ -245,7 +245,7 @@ EOF
 
   # Run init → scan → render via the same CLI invocation form the smoke
   # bats test uses (uv run --project ... crash-recovery).
-  CR_CLI="uv run --project ${BATS_TEST_DIRNAME}/../plugins/denubis-crash-recovery/scripts/crash_recovery crash-recovery"
+  CR_CLI="uv run --frozen --project ${BATS_TEST_DIRNAME}/../plugins/denubis-crash-recovery/scripts/crash_recovery crash-recovery"
   DB_PATH="$CR_TEST_DIR/crash-recovery.db"
   RESUME_PATH="$CR_TEST_DIR/llm-resume.md"
 
@@ -551,7 +551,7 @@ EOF
   PROJECTS_ROOT="$CR_TEST_DIR/projects"
   DB_PATH="$CR_TEST_DIR/crash-recovery.db"
   RESUME_PATH="$CR_TEST_DIR/llm-resume.md"
-  CR_CLI="uv run --project ${BATS_TEST_DIRNAME}/../plugins/denubis-crash-recovery/scripts/crash_recovery crash-recovery"
+  CR_CLI="uv run --frozen --project ${BATS_TEST_DIRNAME}/../plugins/denubis-crash-recovery/scripts/crash_recovery crash-recovery"
 
   # init BEFORE launching so the slow cold-start is outside the live window.
   run $CR_CLI init --db "$DB_PATH"
@@ -632,7 +632,7 @@ EOF
   PROJECTS_ROOT="$CR_TEST_DIR/projects"
   DB_PATH="$CR_TEST_DIR/crash-recovery.db"
   RESUME_PATH="$CR_TEST_DIR/llm-resume.md"
-  CR_CLI="uv run --project ${BATS_TEST_DIRNAME}/../plugins/denubis-crash-recovery/scripts/crash_recovery crash-recovery"
+  CR_CLI="uv run --frozen --project ${BATS_TEST_DIRNAME}/../plugins/denubis-crash-recovery/scripts/crash_recovery crash-recovery"
 
   run $CR_CLI init --db "$DB_PATH"
   [ "$status" -eq 0 ]
