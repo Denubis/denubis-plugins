@@ -2,12 +2,11 @@
 
 An installed plugin sits outside this workspace, so uv reads the lock beside the
 package there and never the one at the repository root. No command run in the
-workspace updates that lock. The suite runs a package with the root lock, so both
-locks give a dependency of the package the same version.
+workspace updates that lock. The suite runs a package with the root lock, so each
+package in the installed lock has the root lock's version.
 """
 
 import os
-import re
 import shutil
 import subprocess
 import tomllib
@@ -46,16 +45,8 @@ def _versions(lock: Path) -> dict[str, str]:
 
 @pytest.mark.parametrize("package", PACKAGES)
 def test_an_installed_package_runs_the_versions_that_the_suite_tests(package):
-    metadata = tomllib.loads((REPO_ROOT / package / "pyproject.toml").read_text())
-    requirements = [
-        *metadata["project"].get("dependencies", []),
-        *metadata["dependency-groups"]["dev"],
-    ]
-    names = [re.split(r"[^\w.-]", requirement)[0] for requirement in requirements]
     installed = _versions(REPO_ROOT / package / "uv.lock")
     tested = _versions(REPO_ROOT / "uv.lock")
 
-    assert names
-    assert {name: installed[name] for name in names} == {
-        name: tested[name] for name in names
-    }
+    assert installed
+    assert installed == {name: tested.get(name) for name in installed}
