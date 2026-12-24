@@ -1,7 +1,7 @@
 # gh fork guard
 
-Stops an agent from acting on somebody else's repository with a `gh` command. It checks
-each shell command before it runs, in Claude Code and in Codex.
+Blocks a `gh` command that names somebody else's repository. It checks each shell command
+before it runs, in Claude Code and in Codex.
 
 Your repository is the one in `ALLOWED_GH_REPO`, or else the `origin` remote. With
 neither, the guard does nothing. On Claude Code, install

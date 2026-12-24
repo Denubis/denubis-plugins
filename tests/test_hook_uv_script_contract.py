@@ -6,6 +6,10 @@ registration consumed by each host, including the explicit interpreter request
 that overrides UV_PYTHON. The missing-uv diagnostic is exercised in a real shell.
 A Claude launcher also reports a hook uv could not start (ADR 0046 decision 8); that
 behaviour is exercised in `test_hook_launcher_failure_report.py`.
+
+A plugin's `hooks/pretooluse-bash.sh` is started by the PreToolUse dispatcher, not by a
+host, so it holds only the launch line; the dispatcher reports a failure
+(`test_dispatcher.bats`).
 """
 
 import json
@@ -24,6 +28,7 @@ _TY_VERSION = _PROJECT["tool"]["ty"]["environment"]["python-version"]
 _INSTALL_URL = "https://docs.astral.sh/uv/getting-started/installation/"
 _HOOKS = sorted((_ROOT / "plugins").glob("*/hooks/*.py"))
 _REGISTRATIONS = sorted((_ROOT / "plugins").glob("*/hooks/*.json"))
+_DISPATCHED = sorted((_ROOT / "plugins").glob("*/hooks/pretooluse-bash.sh"))
 _SCRIPT_REFERENCE = re.compile(r"hooks/([a-z-]+\.py)")
 
 
@@ -110,6 +115,7 @@ def _assert_registration(path: Path, command: str) -> None:
 def test_hook_and_registration_discovery_is_nonempty_and_complete() -> None:
     assert _HOOKS, "no Python hooks discovered"
     assert _ENTRIES, "no Python hook registration commands discovered"
+    assert _DISPATCHED, "no hooks/pretooluse-bash.sh discovered"
     registered = set()
     for path, command in _ENTRIES:
         reference = _SCRIPT_REFERENCE.search(command)
@@ -132,6 +138,25 @@ def test_every_registration_has_fixed_preflight_and_floor_launcher(
     path: Path, command: str
 ) -> None:
     _assert_registration(path, command)
+
+
+@pytest.mark.parametrize(
+    "path", _DISPATCHED, ids=lambda path: str(path.relative_to(_ROOT))
+)
+def test_every_dispatched_hook_uses_the_floor_launcher(path: Path) -> None:
+    source = path.read_text(encoding="utf-8")
+    script = re.search(r"/([a-z-]+\.py)", source)
+    assert script is not None, f"{path}: missing hook script reference"
+    launches = [
+        line
+        for line in source.splitlines()
+        if not line.startswith("#") and re.search(r"\buv\b|python|\.py\b", line)
+    ]
+    assert launches == [
+        f"exec uv run --project \"$PLUGIN_ROOT\" --script --python '{_FLOOR}' "
+        f'--no-project "$PLUGIN_ROOT/hooks/{script[1]}"'
+    ]
+    assert 'PLUGIN_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"' in source
 
 
 @pytest.mark.parametrize(

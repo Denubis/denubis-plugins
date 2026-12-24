@@ -3,6 +3,7 @@
 import importlib.util
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -18,6 +19,7 @@ _HOOK_PATH = (
     / "gh-fork-guard.py"
 )
 _PLUGIN_ROOT = _HOOK_PATH.parents[1]
+_DISPATCHER_ROOT = _PLUGIN_ROOT.with_name("denubis-hook-pretooluse-dispatcher")
 _CODEX_MANIFEST_PATH = _PLUGIN_ROOT / ".codex-plugin" / "plugin.json"
 _CODEX_HOOKS_PATH = _PLUGIN_ROOT / "hooks" / "codex-hooks.json"
 _CODEX_MARKETPLACE_PATH = _PLUGIN_ROOT.parents[1] / ".agents/plugins/marketplace.json"
@@ -481,6 +483,52 @@ def test_codex_plugin_routes_bash_to_shared_guard() -> None:
     assert (
         "upstream/project" in output["hookSpecificOutput"]["permissionDecisionReason"]
     )
+
+
+def test_claude_guard_denies_in_a_project_limited_to_an_older_python(
+    tmp_path: Path,
+) -> None:
+    """The dispatcher's own launcher runs the guard, and the project stays as it was."""
+    marketplaces = tmp_path / "marketplaces"
+    shutil.copytree(_PLUGIN_ROOT, marketplaces / "market/plugins" / _PLUGIN_ROOT.name)
+    settings = tmp_path / "settings.json"
+    settings.write_text(
+        json.dumps({"enabledPlugins": {f"{_PLUGIN_ROOT.name}@market": True}}),
+        encoding="utf-8",
+    )
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / "pyproject.toml").write_text(
+        '[project]\nname = "older"\nversion = "0"\nrequires-python = "==3.12.*"\n',
+        encoding="utf-8",
+    )
+    hooks = json.loads((_DISPATCHER_ROOT / "hooks/hooks.json").read_text("utf-8"))
+    result = subprocess.run(
+        ["/bin/sh", "-c", hooks["hooks"]["PreToolUse"][0]["hooks"][0]["command"]],
+        cwd=project,
+        env={
+            **os.environ,
+            "ALLOWED_GH_REPO": "denubis/denubis-plugins",
+            "CLAUDE_PLUGIN_ROOT": str(_DISPATCHER_ROOT),
+            "DISPATCHER_CACHE_FILE": str(tmp_path / "cache"),
+            "DISPATCHER_DROP_DIR": str(tmp_path / "drop"),
+            "DISPATCHER_MARKETPLACE_DIR": str(marketplaces),
+            "DISPATCHER_SETTINGS_FILE": str(settings),
+        },
+        input=json.dumps(
+            {
+                "tool_name": "Bash",
+                "tool_input": {"command": "gh issue list --repo upstream/project"},
+            }
+        ),
+        text=True,
+        capture_output=True,
+        check=False,
+        timeout=180,
+    )
+    assert result.returncode == 0, result.stderr
+    assert '"permissionDecision": "deny"' in result.stdout, result
+    assert [path.name for path in project.iterdir()] == ["pyproject.toml"]
 
 
 def test_codex_marketplace_exposes_gh_fork_guard() -> None:

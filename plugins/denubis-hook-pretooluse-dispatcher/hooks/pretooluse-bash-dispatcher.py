@@ -8,7 +8,7 @@
 
 """PreToolUse:Bash dispatcher — discover, run, and merge hooks by priority.
 
-Port of pretooluse-bash-dispatcher.sh. Two hook sources, run in priority order:
+Two hook sources, run in priority order:
 
   1. Plugin convention files: hooks/pretooluse-bash.sh in *enabled* marketplace
      plugins. Priority from a "# dispatcher-priority: N" comment in the first
@@ -23,19 +23,17 @@ Each hook receives the original stdin. Outputs merge as:
   - permissionDecision "allow": preserved if any hook sets it.
   - updatedInput: last hook's value wins.
   - additionalContext / systemMessage: concatenated across hooks.
+  - a hook that cannot be started, or ends with a status other than 0, without a
+    JSON answer is named in systemMessage. The command goes ahead (ADR 0046).
 
 Discovery is cached in DISPATCHER_CACHE_FILE, keyed on the size+mtime of the
-convention files, the drop-dir contents, and the settings file mtime.
+convention files, the mode+size+mtime of the drop-dir entries, and the settings file
+mtime.
 
 All paths are overridable via DISPATCHER_DROP_DIR, DISPATCHER_MARKETPLACE_DIR,
 DISPATCHER_SETTINGS_FILE, and DISPATCHER_CACHE_FILE (used by the test suite).
 
 Pass --list to print the discovered hooks and cache state.
-
-Note on concatenation: the bash original joined additionalContext/systemMessage
-with a literal "\\n\\n" (an uninterpreted escape in a double-quoted string);
-this port joins with real newlines, which was the evident intent. No test
-pinned the separator.
 """
 
 import contextlib
@@ -49,6 +47,7 @@ from pathlib import Path
 
 CONVENTION_FILE = "pretooluse-bash.sh"
 DEFAULT_PRIORITY = 50
+REPAIR = "run /denubis-00-getting-started:setup to check and repair plugin environments"
 
 _PRIORITY_RE = re.compile(r"#\s*dispatcher-priority:\s*(\d+)")
 _LEADING_DIGITS_RE = re.compile(r"^(\d+)")
@@ -117,8 +116,6 @@ def _discover_plugins() -> list[tuple[int, str, str, str]]:
     settings_present = SETTINGS_FILE.exists()
     found = []
     for conv in sorted(MARKETPLACE_DIR.glob(_MARKETPLACE_GLOB)):
-        if not (conv.is_file() and os.access(conv, os.X_OK)):
-            continue
         rel = conv.relative_to(MARKETPLACE_DIR).parts
         # path layout: marketplace, then plugins, the plugin name, hooks, file
         key = f"{rel[2]}@{rel[0]}"
@@ -166,7 +163,9 @@ def compute_cache_key() -> str:
                 stat = hook.stat()
             except OSError:
                 continue
-            parts.append(f"{hook.name}|{stat.st_size}|{stat.st_mtime_ns}")
+            parts.append(
+                f"{hook.name}|{stat.st_mode}|{stat.st_size}|{stat.st_mtime_ns}"
+            )
     with contextlib.suppress(OSError):
         parts.append(f"settings|{SETTINGS_FILE.stat().st_mtime_ns}")
     digest = hashlib.md5("\n".join(parts).encode(), usedforsecurity=False)
@@ -199,7 +198,8 @@ def get_hook_list() -> list[str]:
 # ── Dispatch ───────────────────────────────────────────────────────────────
 
 
-def _run_one(path: str, stdin_bytes: bytes) -> str | None:
+def _run_one(path: str, stdin_bytes: bytes) -> tuple[str, str]:
+    """Run one hook. Return its stdout, and how it failed ("" if it did not)."""
     try:
         proc = subprocess.run(
             [path],
@@ -208,10 +208,20 @@ def _run_one(path: str, stdin_bytes: bytes) -> str | None:
             stderr=subprocess.DEVNULL,
             check=False,
         )
-    except OSError:
-        return None
+    except OSError as error:
+        return "", error.strerror or str(error)
     out = proc.stdout.decode("utf-8", "replace").strip()
-    return out or None
+    return out, f"exit {proc.returncode}" if proc.returncode else ""
+
+
+def _failure_message(source: str, name: str, path: str, failure: str) -> str:
+    """Name a hook that failed, and the command that repairs a plugin's hook."""
+    if source == "plugin":
+        plugin = name.partition("@")[0]
+        hook, repair = f"{plugin}: {CONVENTION_FILE}", f"; {REPAIR}"
+    else:
+        hook, repair = path, ""
+    return f"{hook} failed ({failure}) and did not check this command{repair}"
 
 
 def _append(final: dict, field: str, value: object) -> None:
@@ -220,20 +230,23 @@ def _append(final: dict, field: str, value: object) -> None:
     final[field] = value if not final[field] else f"{final[field]}\n\n{value}"
 
 
-def _merge_hook_output(out: str, final: dict) -> bool:
-    """Merge one hook's stdout into ``final``. Return True on deny (stop)."""
+def _read_answer(out: str) -> dict | None:
+    """Return the JSON answer in a hook's stdout, or None if it holds none."""
     try:
         data = json.loads(out)
     except json.JSONDecodeError:
-        return False
+        return None
     if not isinstance(data, dict):
-        return False
+        return None
+    return data if isinstance(data.get("hookSpecificOutput") or {}, dict) else None
+
+
+def _merge_answer(data: dict, final: dict) -> bool:
+    """Merge one hook's answer into ``final``. Return True on deny (stop)."""
     hook_output = data.get("hookSpecificOutput") or {}
-    if not isinstance(hook_output, dict):
-        return False
     decision = hook_output.get("permissionDecision")
     if decision == "deny":
-        final["deny_output"] = out
+        final["deny"] = data
         return True
     if decision == "allow":
         final["decision"] = "allow"
@@ -255,21 +268,20 @@ def run_hooks(hook_list: list[str], stdin_bytes: bytes) -> dict:
         "updated": None,
         "context": "",
         "system": "",
-        "deny_output": None,
+        "deny": None,
     }
     for line in hook_list:
         parts = line.split(":", 3)
         if len(parts) != 4:
             continue
-        path = parts[3]
-        candidate = Path(path)
-        if not (candidate.is_file() and os.access(candidate, os.X_OK)):
-            continue
-        out = _run_one(path, stdin_bytes)
-        if out is None:
-            continue
-        if _merge_hook_output(out, final):
-            break
+        _, source, name, path = parts
+        out, failure = _run_one(path, stdin_bytes)
+        answer = _read_answer(out)
+        if answer is not None:
+            if _merge_answer(answer, final):
+                break
+        elif failure:
+            _append(final, "system", _failure_message(source, name, path, failure))
     return final
 
 
@@ -283,30 +295,19 @@ def build_output(final: dict) -> dict:
         hook_output["updatedInput"] = final["updated"]
     if final["context"]:
         hook_output["additionalContext"] = final["context"]
-    # Claude Code validates hookSpecificOutput.hookEventName on EVERY
-    # response, not only permission decisions — a context-only annotation
-    # without it is rejected ("missing required field hookEventName").
+    output: dict = {}
+    # Claude Code rejects a whole answer whose hookSpecificOutput has no
+    # hookEventName, an empty one included.
     if hook_output:
-        hook_output["hookEventName"] = "PreToolUse"
-    output = {"hookSpecificOutput": hook_output}
+        output["hookSpecificOutput"] = {**hook_output, "hookEventName": "PreToolUse"}
     if final["system"]:
         output["systemMessage"] = final["system"]
     return output
 
 
-def normalize_deny_output(out: str) -> str:
-    """Give every deny both model-facing and transcript-facing reasons."""
-    try:
-        data = json.loads(out)
-    except json.JSONDecodeError, TypeError:
-        return out
-    if not isinstance(data, dict):
-        return out
-
-    hook_output = data.get("hookSpecificOutput")
-    if not isinstance(hook_output, dict):
-        return out
-
+def complete_deny(data: dict) -> dict:
+    """Give a deny both model-facing and transcript-facing reasons."""
+    hook_output = data["hookSpecificOutput"]
     hook_output["hookEventName"] = "PreToolUse"
     reason = hook_output.get("permissionDecisionReason")
     if not isinstance(reason, str) or not reason:
@@ -325,7 +326,7 @@ def normalize_deny_output(out: str) -> str:
         hook_output["permissionDecisionReason"] = reason
     if not isinstance(data.get("systemMessage"), str) or not data["systemMessage"]:
         data["systemMessage"] = reason
-    return json.dumps(data)
+    return data
 
 
 # ── Diagnostics ────────────────────────────────────────────────────────────
@@ -375,8 +376,8 @@ def main(argv: list[str]) -> int:
         return 0
 
     final = run_hooks(hook_list, sys.stdin.buffer.read())
-    if final["deny_output"] is not None:
-        print(normalize_deny_output(final["deny_output"]))
+    if final["deny"] is not None:
+        print(json.dumps(complete_deny(final["deny"])))
         return 0
     if not (
         final["decision"]

@@ -321,6 +321,63 @@ HOOK
 }
 
 # ═══════════════════════════════════════════════════════════════════════
+# Hooks that fail
+# ═══════════════════════════════════════════════════════════════════════
+
+REPAIR="run /denubis-00-getting-started:setup to check and repair plugin environments"
+
+@test "failure: plugin hook that ends with status 1 and no output is reported" {
+    create_plugin_hook "test-mp" "guard" 10 'cat > /dev/null; exit 1'
+    enable_plugin "guard" "test-mp"
+
+    run uv run python "$DISPATCHER" <<< "$SAMPLE_INPUT"
+    [ "$status" -eq 0 ]
+    message=$(echo "$output" | jq -r '.systemMessage')
+    [ "$message" = "guard: pretooluse-bash.sh failed (exit 1) and did not check this command; $REPAIR" ]
+    # Claude Code rejects an answer that holds an empty hookSpecificOutput.
+    [ "$(echo "$output" | jq -c keys)" = '["systemMessage"]' ]
+}
+
+@test "failure: plugin hook that cannot be started is reported" {
+    create_plugin_hook "test-mp" "guard" 10 ''
+    enable_plugin "guard" "test-mp"
+    echo '#!/nonexistent/interpreter' > "$DISPATCHER_MARKETPLACE_DIR/test-mp/plugins/guard/hooks/pretooluse-bash.sh"
+
+    run uv run python "$DISPATCHER" <<< "$SAMPLE_INPUT"
+    [ "$status" -eq 0 ]
+    message=$(echo "$output" | jq -r '.systemMessage')
+    [ "$message" = "guard: pretooluse-bash.sh failed (No such file or directory) and did not check this command; $REPAIR" ]
+}
+
+@test "failure: drop dir hook is reported by its file name, and later hooks still run" {
+    printf '#!/usr/bin/env bash\necho "not json"\nexit 3\n' > "$DISPATCHER_DROP_DIR/10-broken"
+    printf '#!/usr/bin/env bash\necho %s\n' \
+        "'{\"hookSpecificOutput\":{\"additionalContext\":\"from good hook\"}}'" \
+        > "$DISPATCHER_DROP_DIR/50-good"
+    chmod +x "$DISPATCHER_DROP_DIR/10-broken" "$DISPATCHER_DROP_DIR/50-good"
+
+    run uv run python "$DISPATCHER" <<< "$SAMPLE_INPUT"
+    [ "$status" -eq 0 ]
+    message=$(echo "$output" | jq -r '.systemMessage')
+    [ "$message" = "$DISPATCHER_DROP_DIR/10-broken failed (exit 3) and did not check this command" ]
+    context=$(echo "$output" | jq -r '.hookSpecificOutput.additionalContext')
+    [ "$context" = "from good hook" ]
+}
+
+@test "failure: a hook's answer counts whatever its status" {
+    create_plugin_hook "test-mp" "guard" 10 \
+        'echo "{\"hookSpecificOutput\":{\"additionalContext\":\"answered\"}}"; exit 1'
+    enable_plugin "guard" "test-mp"
+
+    run uv run python "$DISPATCHER" <<< "$SAMPLE_INPUT"
+    [ "$status" -eq 0 ]
+    context=$(echo "$output" | jq -r '.hookSpecificOutput.additionalContext')
+    [ "$context" = "answered" ]
+    message=$(echo "$output" | jq -r '.systemMessage')
+    [ "$message" = "null" ]
+}
+
+# ═══════════════════════════════════════════════════════════════════════
 # Caching tests
 # ═══════════════════════════════════════════════════════════════════════
 
@@ -365,6 +422,23 @@ HOOK
     [ "$status" -eq 0 ]
     context=$(echo "$output" | jq -r '.hookSpecificOutput.additionalContext')
     [[ "$context" == *"should appear"* ]]
+}
+
+@test "cache: invalidated when a drop dir hook gains or loses its executable bit" {
+    printf '#!/usr/bin/env bash\necho %s\n' \
+        "'{\"hookSpecificOutput\":{\"additionalContext\":\"from hook\"}}'" \
+        > "$DISPATCHER_DROP_DIR/50-hook"
+
+    run uv run python "$DISPATCHER" <<< "$SAMPLE_INPUT"
+    [ -z "$output" ]
+
+    chmod +x "$DISPATCHER_DROP_DIR/50-hook"
+    run uv run python "$DISPATCHER" <<< "$SAMPLE_INPUT"
+    [[ "$output" == *"from hook"* ]]
+
+    chmod -x "$DISPATCHER_DROP_DIR/50-hook"
+    run uv run python "$DISPATCHER" <<< "$SAMPLE_INPUT"
+    [ -z "$output" ]
 }
 
 # ═══════════════════════════════════════════════════════════════════════
