@@ -5,7 +5,7 @@ import os
 import shlex
 import subprocess
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from .core import (
     OUTPUT_SCHEMA,
@@ -159,6 +159,11 @@ def history_words(command: object) -> list[str] | None:
     return None
 
 
+def _sentences(*parts: str) -> str:
+    """The parts that say something, as one text."""
+    return " ".join(part for part in parts if part)
+
+
 @dataclass
 class SearchTrace:
     fresh: bool = False
@@ -174,7 +179,7 @@ class SearchTrace:
             PARTIAL_NOTE if self.partial else "",
             STALE_NOTE if self.refresh_failed else "",
         )
-        return " ".join(note for note in notes if note)
+        return _sentences(*notes)
 
     def observe(self, item: dict) -> None:
         words = history_words(item.get("command"))
@@ -306,9 +311,7 @@ def finding(verdict: Verdict, trace: SearchTrace) -> Finding:
     if verdict.outcome == "go_ahead":
         return Finding()
     if verdict.outcome == "unavailable":
-        return Finding(
-            warning=" ".join(part for part in (trace.warning, verdict.reason) if part)
-        )
+        return Finding(warning=_sentences(trace.warning, verdict.reason))
     trace.require_search_evidence()
     return Finding(warning=trace.warning)
 
@@ -335,6 +338,7 @@ def check(question: Question, *, timeout: float = REVIEW_SECONDS) -> Finding:
     proxy = Proxy(endpoint(deadline), deadline)
     turn_id = None
     finished = False
+    found = Finding()
     try:
         started = proxy.request(
             "thread/start",
@@ -364,12 +368,16 @@ def check(question: Question, *, timeout: float = REVIEW_SECONDS) -> Finding:
         turn_id = start_turn(proxy, question)
         verdict, trace = collect(proxy, turn_id)
         finished = True
-        return finding(verdict, trace)
+        found = finding(verdict, trace)
+    except Unavailable as error:
+        found = Finding(warning=str(error))
     finally:
-        cleanup(proxy, turn_id, finished)
+        unreleased = cleanup(proxy, turn_id, finished)
+    return replace(found, unreleased=unreleased)
 
 
-def cleanup(proxy: Proxy, turn_id: str | None, finished: bool) -> None:
+def cleanup(proxy: Proxy, turn_id: str | None, finished: bool) -> str:
+    """Release the search thread; the errors that prevented it, or an empty text."""
     errors = []
     proxy.deadline = time.monotonic() + CLEANUP_SECONDS
     try:
@@ -388,5 +396,4 @@ def cleanup(proxy: Proxy, turn_id: str | None, finished: bool) -> None:
                 errors.append(str(error))
     finally:
         proxy.close()
-    if errors:
-        raise Unavailable("searcher cleanup failed: " + "; ".join(errors))
+    return "; ".join(errors)

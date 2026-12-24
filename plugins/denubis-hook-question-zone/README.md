@@ -54,15 +54,20 @@ If the box already holds something, it is left alone, and a message asks you to 
 clear that first. One question is taken at a time. If you clear the box and take another, the
 first goes back to the front of the queue.
 
+Only a prompt that you send at the terminal answers a question. If you answer from a phone or
+another Remote Control client, the model reads your message, but the question stays in the
+queue until the model withdraws it or you answer it at the terminal.
+
 After you answer, the model is given the place in the transcript that holds your answer: the
 file, the line, the record's id and its time. It can then cite your words in a decision
 record. The place reaches the model with its next request, after its first tool call or in the
-next turn.
+next turn. If the record cannot be found within 30 seconds, the model is told so, and gets only
+the record's id.
 
 To hear what is still open, ask the model where things stand. It then describes each open
 decision in plain words. At other times it does not mention waiting questions. When a phone is
 attached to the session, the model also states the first waiting question's decision in the
-chat, once. The question stays in the queue.
+chat, once, after the search for that question has ended. The question stays in the queue.
 
 ## What happens to a question
 
@@ -75,7 +80,8 @@ needs.
 **A reader checks it.** A subagent that has not seen the conversation, and has no tools, looks
 for unexplained terms, missing references and more than one question. A clear question joins
 the queue. An unclear one goes back to the model to be rewritten, and you see nothing. If the
-check cannot run, the model tells you once what stopped it, and the question is held.
+check cannot run, the question does not join the queue. The model tells you once what stopped
+the check, and asks again after you say that it is fixed.
 
 **A search looks for your earlier answer.** It starts when the question joins the queue, so it
 never delays it. A question that only asks you to approve something the model is about to do,
@@ -85,33 +91,45 @@ words count as an answer.
 
 - If it finds one, the question leaves the queue, and the model gets your words and where they
   are.
-- If the search fails, or could not read everything, the question stays, with a warning.
+- If the search fails, or could not read everything and found no answer, the question stays,
+  with a warning. You see the warning above the prompt when the question is first in the
+  queue, and above the quote when you take it.
 - If it finds nothing, the question stays as it is.
 
-Once you have taken a question into the prompt box, the search changes nothing.
+Once you have taken a question into the prompt box, the search changes nothing, even if the
+question goes back to the queue.
 
 Both checks run on Sonnet at `xhigh` effort. The search brings the chat index up to date first,
 unless the index is under five minutes old. Both keep your instruction files and follow the
 session's permission rules.
 
 When a check has something to tell the model and no turn is running, the plugin sends one
-short prompt to start a turn. You see that prompt.
+short prompt to start a turn: `question-zone: read this plugin's notes about questions you
+asked.` It first waits up to five minutes for the other checks to end, so that one prompt
+covers them all.
 
 ## In Codex
 
 The plugin acts when Codex shows a question from its `request_user_input_async` tool. A search
 like the one above runs in the background, on the latest Terra model at `xhigh` effort. It
-cannot hold or change the question.
+cannot hold, change, answer or close the question: that stays in Codex's own box for you,
+whether or not you ever answer it. Several questions that Codex shows together get one search.
 
 - **An earlier answer** reaches the session at its next request, or with your next message. The
   model is told to show it to you and let you confirm or change it, and not to take it as
   approval. It is passed on only when the quoted words are found, as words that you typed, in
-  the cited row of the original transcript.
-- **A search that failed or was incomplete** gives a warning. Codex shows it as a count on the
-  status line: press F2 to read it.
-- **Nothing found** gives no message.
+  the cited row of the original transcript; otherwise you get a warning. Text that you pasted
+  or quoted does not count. The answer can arrive after you have answered in the box.
+- **A search that failed or was incomplete** gives a warning with the reason. Codex shows it as
+  a count on the status line: press F2 to read it. An earlier answer can come with a warning
+  about what was not searched. A search that finished also gives a warning if its temporary
+  session could not be released; its result still stands.
+- **Nothing found** gives no message. Nor does a question that only asks you to approve
+  something the model is about to do.
 
-The search stops after 150 seconds.
+The search stops with a warning after 150 seconds, or when it needs a permission, which it is
+never given. It runs in a temporary Codex session that is not kept. The plugin itself saves
+nothing.
 
 ## Limits
 
@@ -127,8 +145,10 @@ The search stops after 150 seconds.
   (`CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS`), a question waits and is tried again every 15
   seconds. The plugin knows that refusal only by its wording, so a Claude Code version that
   words it differently sends the question back to the model.
-- Searches run one at a time and have no time limit in Claude Code. One that never ends holds
-  back the rest until you run `/reload-plugins`.
+- In Claude Code, neither check has a time limit, and searches run one at a time. A search that
+  never ends holds back the rest until the plugin is loaded again. `/reload-plugins` alone does
+  not do that, because it keeps a plugin like this one running when its code has not changed:
+  turn the plugin off and on in `/plugin`.
 - The queue survives a reload of the plugin, and starts empty in a new session.
 - In Codex, a question written in the chat, or asked with the synchronous
   `request_user_input` tool, is not searched.
@@ -145,10 +165,14 @@ The search stops after 150 seconds.
 
 - **A question says that its search could not finish.** You can still answer it. To see what is
   wrong with the chat index, run `cc-search-chats index --status --json`.
-- **The model says that the clarity check could not run.** Fix what it names. The question is
-  asked again after you say that it is fixed.
-- **Codex shows no search result or warning.** Check in `/hooks` that the hook is trusted, and
-  that `codex app-server daemon version` reports a running daemon.
+- **The model says that the clarity check could not run.** Fix what it names, and tell the
+  model.
+- **Codex shows a warning.** You can still answer the question. If the warning says that the
+  daemon is unavailable or cannot be reached, check that `codex app-server daemon version`
+  reports a running one.
+- **Codex shows no search result and no warning.** Usually the search found nothing. If it
+  never shows either, check in `/hooks` that the hook is trusted, and that `uv` is on the
+  `PATH`.
 
 ## For maintainers
 

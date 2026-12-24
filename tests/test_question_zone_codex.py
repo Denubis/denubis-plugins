@@ -24,7 +24,7 @@ MANIFEST = PLUGIN / "hooks/codex-hooks.json"
 sys.path.insert(0, str(HOOK.parent))
 
 from question_zone_codex.checker import check  # noqa: E402
-from question_zone_codex.core import Question, Unavailable  # noqa: E402
+from question_zone_codex.core import Question  # noqa: E402
 
 QUOTE = "Tuesday works for the meeting."
 QUESTION_TOOLS = ("request_user_input", "request_user_input_async")
@@ -568,6 +568,29 @@ def test_cleanup_failure_only_warns(tmp_path) -> None:
     ):
         result = invoke(shown(tmp_path), endpoint=endpoint)
     assert set(result) == {"systemMessage"}, result
+    assert "finished" in result["systemMessage"]
+    assert "incomplete" not in result["systemMessage"]
+
+
+def test_cleanup_failure_keeps_a_verified_answer(tmp_path) -> None:
+    path = transcript(tmp_path, HUMAN_ROWS["typed"])
+    with daemon(tmp_path, cited(path), failure="cleanup") as (endpoint, _):
+        result = invoke(shown(tmp_path), endpoint=endpoint)
+    assert QUOTE in result["hookSpecificOutput"]["additionalContext"]
+    assert "cleanup failed" in result["systemMessage"]
+    assert "incomplete" not in result["systemMessage"]
+
+
+def test_cleanup_failure_does_not_hide_why_the_search_failed(tmp_path) -> None:
+    with daemon(
+        tmp_path, verdict("not_answered"), approval="git status", failure="cleanup"
+    ) as (endpoint, _):
+        result = invoke(shown(tmp_path), endpoint=endpoint)
+    assert set(result) == {"systemMessage"}, result
+    assert "git status" in result["systemMessage"]
+    assert "cleanup failed" in result["systemMessage"]
+    assert "incomplete" in result["systemMessage"]
+    assert "finished" not in result["systemMessage"]
 
 
 PARTIAL = {"completeness": "partial", "blocked_files": 6}
@@ -936,9 +959,9 @@ def test_search_deadline_interrupts_and_unsubscribes(tmp_path, monkeypatch) -> N
     ):
         monkeypatch.setenv("QUESTION_ZONE_CODEX_SOCKET", endpoint)
         started = time.monotonic()
-        with pytest.raises(Unavailable, match=r"response unavailable|deadline"):
-            check(Question("Which day works for you?", str(tmp_path)), timeout=0.15)
+        found = check(Question("Which day works for you?", str(tmp_path)), timeout=0.15)
         elapsed = time.monotonic() - started
+    assert re.search(r"response unavailable|deadline", found.warning)
     assert elapsed < 2
     assert any(row.get("method") == "turn/interrupt" for row in fake.requests)
     assert fake.released()

@@ -218,10 +218,28 @@ def parse_verdict(text: str) -> Verdict:
 
 @dataclass(frozen=True)
 class Finding:
-    """What the search leaves: an earlier answer, a warning, or nothing."""
+    """What the search leaves: an earlier answer, warnings, or nothing.
+
+    ``warning`` says why the search failed or what it did not cover;
+    ``unreleased`` why its temporary session could not be released.
+    """
 
     answer: Citation | None = None
     warning: str = ""
+    unreleased: str = ""
+
+
+def warning_text(finding: Finding) -> str:
+    """What the person reads about a search with something wrong; else empty."""
+    if not finding.warning and not finding.unreleased:
+        return ""
+    text = "question-zone: the search for an earlier answer to the question just shown "
+    if finding.warning:
+        text += f"failed or was incomplete: {finding.warning.rstrip('.')}. "
+    if finding.unreleased:
+        text += "Its" if finding.warning else "finished, but its"
+        text += f" temporary session could not be released: {finding.unreleased}. "
+    return text + "The question stays shown; this warning authorises nothing."
 
 
 def hook_output(finding: Finding) -> dict:
@@ -240,10 +258,7 @@ def hook_output(finding: Finding) -> dict:
                 "not take it as approval of what the question asks about."
             ),
         }
-    if finding.warning:
-        result["systemMessage"] = (
-            "question-zone: the search for an earlier answer to the question "
-            f"just shown was incomplete: {finding.warning} The question stays "
-            "shown; this warning authorises nothing."
-        )
+    warning = warning_text(finding)
+    if warning:
+        result["systemMessage"] = warning
     return result
