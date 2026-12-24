@@ -1,32 +1,17 @@
-"""Supervision storage protocol and shared row and wake rules."""
+"""Supervision storage protocol and shared row rules."""
 
 from __future__ import annotations
 
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any, LiteralString, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
 
 WAIT_EVENT_KINDS = frozenset(
     {"permission_request", "stop", "completion", "error", "crash"}
-)
-
-PENDING_WAKE_SQL: LiteralString = (
-    "FROM {s}.events e "
-    "LEFT JOIN {s}.supervision_edges se ON se.edge_id = e.edge_id "
-    "WHERE NOT e.wake_suppressed "
-    "AND e.delivered_to_supervisor_at IS NULL "
-    "AND e.kind = ANY(%s) AND ("
-    "(se.supervisor_presence_id = %s AND e.presence_id <> %s AND "
-    "(se.retired_at IS NULL OR e.producer_key = ANY(ARRAY["
-    "'daemon_restart:' || se.edge_id::text, "
-    "'pane_gone:' || se.edge_id::text, "
-    "'bound-review:end:' || se.edge_id::text]))) OR "
-    "(e.edge_id IS NULL AND e.presence_id = %s AND "
-    "e.producer_key = 'unbound-review:' || e.event_id::text)) "
 )
 
 
@@ -69,22 +54,6 @@ class Sibling:
     edge_id: str
     worker: dict[str, Any]
     pending_wake: bool
-
-
-def wake_owner(event: Mapping[str, Any], edge: Mapping[str, Any] | None) -> str | None:
-    key = event["producer_key"]
-    if event.get("edge_id") is None and key == f"unbound-review:{event['event_id']}":
-        return event["presence_id"]
-    if not edge or event["presence_id"] == edge["supervisor_presence_id"]:
-        return None
-    eid = edge["edge_id"]
-    if edge["retired_at"] and key not in {
-        f"daemon_restart:{eid}",
-        f"pane_gone:{eid}",
-        f"bound-review:end:{eid}",
-    }:
-        return None
-    return edge["supervisor_presence_id"]
 
 
 class SupervisionStore(Protocol):

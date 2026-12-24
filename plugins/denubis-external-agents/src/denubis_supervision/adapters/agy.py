@@ -32,6 +32,7 @@ from denubis_supervision.adapters.base import (
 )
 from denubis_supervision.adapters.claude import _validate_approval_mandate
 from denubis_supervision.client import default_socket_path
+from denubis_supervision.event_keys import Key
 from denubis_supervision.protocol import COMPACT_TIMEOUT, ErrorCode
 from denubis_supervision.tmux import (
     CommandRunner,
@@ -81,9 +82,7 @@ class AgyPendingToolCall:
     state: str = "open"
     escalated_to_human: bool = False
     conversation_id: str | None = None
-    producer_key: str = field(
-        default_factory=lambda: f"agy:pre_tool_use:{uuid.uuid7()}"
-    )
+    producer_key: str = field(default_factory=lambda: Key.AGY_CALL.build(uuid.uuid7()))
     answered: bool = False
     awaiting_dialog: bool = False
     input_reserved: bool = False

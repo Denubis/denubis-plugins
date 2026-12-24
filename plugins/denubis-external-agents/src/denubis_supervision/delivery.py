@@ -11,6 +11,7 @@ from datetime import UTC, datetime
 from time import monotonic
 from typing import TYPE_CHECKING, Any
 
+from denubis_supervision.event_keys import Key
 from denubis_supervision.wake import MAX_STOP_BLOCK_BYTES
 
 if TYPE_CHECKING:
@@ -214,7 +215,7 @@ class WakeDelivery:
         self, owner: str, event: dict[str, Any], *, siblings: bool
     ) -> tuple[str, bool | None]:
         # Replay or disconnect during rendering can invalidate the answer instructions.
-        offer = event["producer_key"].startswith("offer:")
+        offer = Key.OFFER.matches(event["producer_key"])
         before = self.service._offer_state(event) if offer else None
         pointer = self.service._event_wake(event, siblings=siblings)
         relevant = self.service._wake_relevant(owner, event)

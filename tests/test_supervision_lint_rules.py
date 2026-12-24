@@ -151,3 +151,56 @@ def test_extra_lint_rules():
             numbers[function, literal] += 1
     assert arguments == Counter(KEYWORD_INTERFACES | TO_GROUP)
     assert numbers == Counter(CLASSIFIER_NUMBERS | TO_NAME)
+
+
+def _producer_target(target):
+    match target:
+        case ast.Name(id="producer_key") | ast.Attribute(attr="producer_key"):
+            return True
+        case ast.Subscript(slice=ast.Constant(value="producer_key")):
+            return True
+    return False
+
+
+def _producer_values(tree):
+    for node in ast.walk(tree):
+        match node:
+            case ast.keyword(arg="producer_key", value=value):
+                yield value
+            case ast.Dict(keys=keys, values=values):
+                for key, value in zip(keys, values, strict=True):
+                    if isinstance(key, ast.Constant) and key.value == "producer_key":
+                        yield value
+            case ast.Assign(targets=targets, value=value) if any(
+                map(_producer_target, targets)
+            ):
+                yield value
+            case ast.AnnAssign() | ast.NamedExpr() | ast.AugAssign():
+                if _producer_target(node.target) and node.value is not None:
+                    yield node.value
+
+
+def _builds_key(value):
+    match value:
+        case ast.Constant(value=str()) | ast.JoinedStr() | ast.BinOp(op=ast.Add()):
+            return True
+        case ast.Lambda(body=body):
+            return _builds_key(body)
+        case ast.Call(keywords=keywords):
+            return any(
+                _builds_key(arg.value)
+                for arg in keywords
+                if arg.arg in {"default", "default_factory"}
+            )
+    return False
+
+
+def test_producer_keys_are_built_in_event_keys():
+    violations = [
+        f"{path.relative_to(PACKAGE)}:{value.lineno}: {ast.unparse(value)}"
+        for path in PACKAGE.rglob("*.py")
+        if path != PACKAGE / "event_keys.py"
+        for value in _producer_values(ast.parse(path.read_text()))
+        if _builds_key(value)
+    ]
+    assert not violations, violations

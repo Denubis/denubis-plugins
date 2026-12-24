@@ -9,11 +9,10 @@ import uuid
 from typing import TYPE_CHECKING, Any, LiteralString
 
 from denubis_supervision import schema
+from denubis_supervision.event_keys import PENDING_WAKE_SQL, Key
 from denubis_supervision.protocol import ErrorCode, ProtocolError
-from denubis_supervision.retention import REVIEW_RESULT_PREFIX
 from denubis_supervision.schema import migration_instructions
 from denubis_supervision.store import (
-    PENDING_WAKE_SQL,
     WAIT_EVENT_KINDS,
     Sibling,
     SupervisionStore,
@@ -767,7 +766,7 @@ class PostgresStore(SupervisionStore):
         )
         if cursor.fetchone() is not None:
             return True
-        if not record["producer_key"].startswith("adapter:"):
+        if not Key.ADAPTER.matches(record["producer_key"]):
             return False
         presence, edge, turn = key
         # No dispatches gives NULL, so a turn without evidence still wakes.
@@ -971,5 +970,5 @@ class PostgresStore(SupervisionStore):
                 "OR EXISTS (SELECT 1 FROM {s}.participant_presence p "
                 "WHERE p.presence_id = e.presence_id AND p.ended_at < %s))"
             ),
-            (REVIEW_RESULT_PREFIX, moment, moment),
+            (Key.REVIEW.prefix, moment, moment),
         )

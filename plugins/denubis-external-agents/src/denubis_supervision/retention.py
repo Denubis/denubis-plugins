@@ -7,14 +7,14 @@ import threading
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
+from denubis_supervision.event_keys import Key
+
 if TYPE_CHECKING:
     from denubis_supervision.service import SupervisionStore
 
 _LOG = logging.getLogger(__name__)
 
 EVENTS_KEPT_FOR = timedelta(days=7)
-# `supervision_review_result` still answers from these once the pane has gone.
-REVIEW_RESULT_PREFIX = "bound-review:"
 # `wait_presence_event` returns these for any session, supervised or not. It is the
 # only reader of an unsupervised session's events, and it needs none of their text.
 SESSION_WAIT_KINDS = ("stop", "error")
@@ -25,7 +25,7 @@ def is_tool_call(producer_key: str, kind: str) -> bool:
 
     The report can settle a held permission request. Nothing reads it afterwards.
     """
-    return kind in {"completion", "error"} and producer_key.startswith("claude:")
+    return kind in {"completion", "error"} and Key.CLAUDE.matches(producer_key)
 
 
 class EventPruner:

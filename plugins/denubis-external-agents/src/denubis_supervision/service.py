@@ -39,6 +39,16 @@ from denubis_supervision.adapters.codex import (
 from denubis_supervision.agy_transcript import read_transcript
 from denubis_supervision.codex_defaults import LaunchSettingsError
 from denubis_supervision.delivery import WakeDelivery, caller_gone, stop_deadline
+from denubis_supervision.event_keys import (
+    Key,
+    hook_evidence_key,
+    is_direct,
+    offer_key,
+    pointer_kind,
+    reminder_source,
+    reserved,
+    wake_owner,
+)
 from denubis_supervision.process_owner import ProcessCleanupError, ProcessOwner
 from denubis_supervision.protocol import ErrorCode, ProtocolError, Request, Response
 from denubis_supervision.retention import (
@@ -69,7 +79,6 @@ from denubis_supervision.store import (
     SupervisionStore,
     now_iso,
     parse_dt,
-    wake_owner,
 )
 from denubis_supervision.store_memory import InMemoryStore
 from denubis_supervision.store_postgres import PostgresStore
@@ -82,7 +91,6 @@ from denubis_supervision.tmux import (
     validate_spawn_args,
 )
 from denubis_supervision.wake import (
-    ERROR_WAKE_KINDS,
     PERMISSION_KINDS,
     bounded_request,
     format_wake_pointer,
@@ -181,18 +189,10 @@ def generate_address() -> str:
     return f"ag-{suffix}"
 
 
-def _pointer_kind(event: Mapping[str, Any]) -> str:
-    if event["kind"] == "error":
-        prefix, separator, _ = event["producer_key"].partition(":")
-        if separator and prefix in ERROR_WAKE_KINDS:
-            return prefix
-    return str(event["kind"])
-
-
 def _can_receive_wakes(producer_key: str, payload: Mapping[str, Any]) -> bool:
     reason = payload.get("stop_reason")
     return not (
-        producer_key.startswith("adapter:")
+        Key.ADAPTER.matches(producer_key)
         or payload.get("compact_in_progress")
         or payload.get("compacting")
         or (isinstance(reason, str) and "compact" in reason.casefold())
@@ -341,12 +341,10 @@ def _match_hook_evidence(
     hooks = [
         e["payload_json"]
         for e in events
-        if e["producer_key"].startswith("codex:")
+        if Key.CODEX.matches(e["producer_key"])
         and e["payload_json"].get("session_id") == session
     ]
-    offers = [
-        e["payload_json"] for e in events if e["producer_key"].startswith("offer:")
-    ]
+    offers = [e["payload_json"] for e in events if Key.OFFER.matches(e["producer_key"])]
     if (
         len(hooks) != 1
         or len(offers) != 1
@@ -667,7 +665,7 @@ class SupervisionService:
         edge = self.store.get_edge(event["edge_id"]) if event.get("edge_id") else None
         if wake_owner(event, edge) != owner or not self.store.wake_pending(eid):
             return False
-        if _pointer_kind(event) not in PERMISSION_KINDS:
+        if pointer_kind(event) not in PERMISSION_KINDS:
             return True
         waiting = self._request_waiting(event)
         if waiting is False:
@@ -678,7 +676,7 @@ class SupervisionService:
         worker = self.store.get_presence(event["presence_id"])
         if (
             not worker
-            or self._offer_key(worker, event["payload_json"], event["edge_id"])
+            or offer_key(worker, event["payload_json"], event["edge_id"])
             != event["producer_key"]
         ):
             return None
@@ -689,10 +687,7 @@ class SupervisionService:
             if pending is None:
                 return None
             for req in pending:
-                if (
-                    self._offer_key(worker, req, event["edge_id"])
-                    == event["producer_key"]
-                ):
+                if offer_key(worker, req, event["edge_id"]) == event["producer_key"]:
                     return "visible"
             return None
 
@@ -701,10 +696,10 @@ class SupervisionService:
         if rid is None:
             return True
         key = event["producer_key"]
-        if key.startswith("offer:"):
+        if Key.OFFER.matches(key):
             state = self._offer_state(event)
             return None if state is None else state != "ended"
-        if key.startswith("agy:pre_tool_use:"):
+        if Key.AGY_CALL.matches(key):
             call = self.adapters["agy"].approval_coordinator.get(rid)
             if call is None or call.producer_key != key:
                 return None
@@ -713,7 +708,7 @@ class SupervisionService:
             held = self.permission_coordinator.get(rid)
             if held:
                 expected = (
-                    "expired" if _pointer_kind(event) == "hold_ended" else "pending"
+                    "expired" if pointer_kind(event) == "hold_ended" else "pending"
                 )
                 return held.state == expected
         return not self._event_decision(event)
@@ -766,7 +761,7 @@ class SupervisionService:
         unique = (
             vendor_req if vendor_req is not None else (vendor_turn or str(uuid.uuid7()))
         )
-        producer_key = f"adapter:{presence_id}:{kind}:{unique}"
+        producer_key = Key.ADAPTER.build(presence_id, kind, unique)
         raw_payload = event.get("payload")
         payload = dict(raw_payload) if isinstance(raw_payload, Mapping) else {}
         try:
@@ -904,7 +899,7 @@ class SupervisionService:
                 continue
             anchor = min(links, key=lambda link: link["edge_id"])
             self._record_resolved_event(
-                producer_key=f"daemon_restart:{anchor['edge_id']}",
+                producer_key=Key.RESTART.build(anchor["edge_id"]),
                 kind="error",
                 resolved_presence=anchor["supervisee_presence_id"],
                 edge_id=anchor["edge_id"],
@@ -1381,25 +1376,13 @@ class SupervisionService:
         self._notify_change()
         return grant
 
-    @staticmethod
-    def _offer_key(worker: Mapping[str, Any], req: Mapping[str, Any], edge: str) -> str:
-        identity = [
-            worker["presence_id"],
-            worker.get("vendor_session_id"),
-            req.get("thread_id"),
-            req["request_id"],
-            req.get("item_id"),
-            edge,
-        ]
-        return "offer:" + json.dumps(identity, separators=(",", ":"))
-
     def _codex_permission_edge(
         self, worker: Mapping[str, Any], req: Mapping[str, Any]
     ) -> str | None:
         active = self.store.list_active_edges_for_supervisee(worker["presence_id"])
         for binding in active:
             edge = str(binding["edge_id"])
-            if self.store.get_event_by_producer_key(self._offer_key(worker, req, edge)):
+            if self.store.get_event_by_producer_key(offer_key(worker, req, edge)):
                 return edge
         return str(active[0]["edge_id"]) if active else None
 
@@ -1486,7 +1469,7 @@ class SupervisionService:
     def _event_decision(self, event: dict[str, Any]) -> str | None:
         req = event["payload_json"]
         rid = req.get("request_id")
-        vendor = json.dumps(rid) if event["producer_key"].startswith("offer:") else None
+        vendor = json.dumps(rid) if Key.OFFER.matches(event["producer_key"]) else None
         edge = event["edge_id"]
         ids = _normalize_audit_request_ids(edge, str(rid), vendor)
         since = event["received_at"]
@@ -1498,7 +1481,7 @@ class SupervisionService:
             for offer in offers:  # newest first, stop at this occurrence
                 if offer["event_id"] == event["event_id"]:
                     break
-                if offer["producer_key"].startswith("offer:"):
+                if Key.OFFER.matches(offer["producer_key"]):
                     until = offer["received_at"]
         return self.store.prior_decision(edge, *ids, since, until)
 
@@ -2203,15 +2186,7 @@ class SupervisionService:
         unsupervised session's event that no wait can return.
         """
         deadline = _hook_deadline.get() or stop_deadline()
-        if producer_key.startswith(
-            (
-                "bound-review:",
-                "unbound-review:",
-                "pane_gone:",
-                "offer:",
-                *(kind + ":" for kind in ERROR_WAKE_KINDS),
-            )
-        ):
+        if reserved(producer_key):
             raise ProtocolError(ErrorCode.REFUSED, "reserved review event producer key")
         if kind not in schema.EVENT_KINDS:
             raise ProtocolError(
@@ -2229,7 +2204,7 @@ class SupervisionService:
             self._end_finished_call(resolved_presence, (payload_json or {}).get("call"))
             return _not_stored(resolved_presence, kind)
         continuing = False
-        if kind == "stop" and producer_key.startswith("agy:"):
+        if kind == "stop" and Key.AGY.matches(producer_key):
             self._clear_agy_on_stop(resolved_presence)
             continuing = bool((payload_json or {}).get("continuationActive"))
         stored = self._record_resolved_event(
@@ -2270,7 +2245,7 @@ class SupervisionService:
                 if not edge:
                     continue
                 stored = self._record_resolved_event(
-                    producer_key=self._offer_key(worker, req, edge),
+                    producer_key=offer_key(worker, req, edge),
                     kind="permission_request",
                     resolved_presence=pid,
                     edge_id=edge,
@@ -2302,7 +2277,7 @@ class SupervisionService:
                 self._unwatched_outages.add(pid)
                 return False
             self._unwatched_outages.discard(pid)
-            key = f"lost_sight:{pid}:{uuid.uuid7()}"
+            key = Key.LOST_SIGHT.build(pid, uuid.uuid7())
             warning = self._record_resolved_event(
                 producer_key=key,
                 kind="error",
@@ -2322,9 +2297,10 @@ class SupervisionService:
         key = record["producer_key"]
         turn = record["vendor_turn_id"]
         session = worker.get("vendor_session_id")
-        if turn and key == f"codex:{session}:permission_request:{turn}":
-            # A turn without individual hook IDs can contain several approvals.
-            record["producer_key"] = f"{key}:{record['event_id']}"
+        if turn:
+            record["producer_key"] = hook_evidence_key(
+                key, session, turn, record["event_id"]
+            )
         if worker["endpoint_kind"] == "codex_rpc" and worker.get("endpoint_addr"):
             record["wake_suppressed"] = True
             retry = getattr(self.adapters.get("codex"), "retry_permission_watch", None)
@@ -2361,7 +2337,7 @@ class SupervisionService:
             "received_at": now_iso(),
             "delivered_to_supervisor_at": None,
         }
-        if kind == "permission_request" and producer_key.startswith("codex:"):
+        if kind == "permission_request" and Key.CODEX.matches(producer_key):
             self._record_hook_evidence(record)
             if record.get("wake_suppressed"):
                 schedule_wake = False
@@ -2370,7 +2346,7 @@ class SupervisionService:
         # Claude registers before publication. Serialise the audit
         # check and insert with answers from another approval's remaining list.
         # Codex offers instead hold the pending snapshot lock and reuse IDs.
-        early = kind == "permission_request" and producer_key.startswith("claude:")
+        early = kind == "permission_request" and Key.CLAUDE.matches(producer_key)
         with (
             self._binding_lock(resolved_presence) if early else contextlib.nullcontext()
         ):
@@ -2422,17 +2398,14 @@ class SupervisionService:
         return stored
 
     def _event_wake(self, event: Mapping[str, Any], *, siblings: bool = True) -> str:
-        if (
-            event.get("edge_id") is None
-            and event["producer_key"] == f"unbound-review:{event['event_id']}"
-        ):
+        if is_direct(event):
             return format_wake_pointer(
                 event_id=event["event_id"],
                 edge_id=event["payload_json"]["edge_id"],
                 kind=event["kind"],
             )
         edge_id = str(event["edge_id"])
-        kind = _pointer_kind(event)
+        kind = pointer_kind(event)
         render = partial(
             format_wake_pointer,
             event_id=str(event["event_id"]),
@@ -2460,7 +2433,7 @@ class SupervisionService:
         recorded = getattr(self.adapters.get("codex"), "recorded_requests", None)
         if recorded:
             for req in recorded(worker):
-                if self._offer_key(worker, req, edge_id) == producer_key:
+                if offer_key(worker, req, edge_id) == producer_key:
                     return req
         return None
 
@@ -2488,7 +2461,7 @@ class SupervisionService:
 
     def _reminder_request(self, event: Mapping[str, Any]) -> dict[str, Any]:
         """The original event owns the tool input, including large edits."""
-        key = event["producer_key"].removeprefix("hold_ended:")
+        key = reminder_source(event["producer_key"])
         source = self.store.get_event_by_producer_key(key)
         reference = event["payload_json"]
         if (
@@ -2501,7 +2474,7 @@ class SupervisionService:
     def _permission_details(
         self, event: Mapping[str, Any], edge_id: str
     ) -> dict[str, Any]:
-        reminder = _pointer_kind(event) == "hold_ended"
+        reminder = pointer_kind(event) == "hold_ended"
         req = self._reminder_request(event) if reminder else event["payload_json"]
         worker = self.store.get_presence(event["presence_id"])
         if not worker or req.get("request_id") is None:
@@ -2510,7 +2483,7 @@ class SupervisionService:
             )
         harness = worker["harness"]
         if harness == "codex":
-            if not event["producer_key"].startswith("offer:"):
+            if not Key.OFFER.matches(event["producer_key"]):
                 return permission_details(
                     req, {"can_answer": False, "reason": "hook evidence only"}
                 )
@@ -2925,7 +2898,7 @@ class SupervisionService:
                 edge = self.store.get_edge(edge_id)
                 if edge is None or (
                     edge["retired_at"] is not None
-                    and (matched is None or _pointer_kind(matched) == "hold_ended")
+                    and (matched is None or pointer_kind(matched) == "hold_ended")
                 ):
                     raise ProtocolError(
                         ErrorCode.EDGE_EXPIRED, f"edge expired: {edge_id}"
@@ -2939,7 +2912,7 @@ class SupervisionService:
                 return {"timed_out": True, "edge_id": edge_id}
             self._wait_for_change(before, deadline)
         event_id = str(matched["event_id"])
-        kind = _pointer_kind(matched)
+        kind = pointer_kind(matched)
         turn_id = matched.get("vendor_turn_id")
         return {
             "timed_out": False,
@@ -3592,7 +3565,7 @@ class SupervisionService:
             and self._reminder_edge_active(resolved_edge)
         ):
             self._record_resolved_event(
-                producer_key=f"hold_ended:{producer_key}",
+                producer_key=Key.HOLD_ENDED.build(producer_key),
                 kind="error",
                 resolved_presence=resolved_presence,
                 edge_id=resolved_edge,
@@ -3967,7 +3940,7 @@ class SupervisionService:
                     self._review_results[val] = dict(record)
 
     def _bound_review_start(self, edge_id: str) -> dict[str, Any] | None:
-        return self.store.get_event_by_producer_key(f"bound-review:start:{edge_id}")
+        return self.store.get_event_by_producer_key(Key.REVIEW_START.build(edge_id))
 
     def _matching_bound_review_event(
         self, edge_id: str, after_event_id: str | None = None
@@ -3975,7 +3948,7 @@ class SupervisionService:
         edge = self.store.get_edge(edge_id)
         if edge is None or edge.get("retired_at") is None:
             return None
-        terminal = self.store.get_event_by_producer_key(f"bound-review:end:{edge_id}")
+        terminal = self.store.get_event_by_producer_key(Key.REVIEW_END.build(edge_id))
         return (
             terminal
             if terminal and str(terminal["event_id"]) > (after_event_id or "")
@@ -3990,7 +3963,7 @@ class SupervisionService:
         if end is not None:
             result = dict(end["payload_json"])
             cleanup = self.store.get_event_by_producer_key(
-                f"bound-review:cleanup:{edge_id}"
+                Key.REVIEW_CLEANUP.build(edge_id)
             )
             if cleanup is not None:
                 result["cleanup_errors"] = cleanup["payload_json"]["cleanup_errors"]
@@ -4089,7 +4062,7 @@ class SupervisionService:
             self.store.create_event_or_get(
                 {
                     "event_id": str(uuid.uuid7()),
-                    "producer_key": f"bound-review:cleanup:{edge_id}",
+                    "producer_key": Key.REVIEW_CLEANUP.build(edge_id),
                     "presence_id": worker_id,
                     "edge_id": edge_id,
                     "kind": "error",
@@ -4138,7 +4111,7 @@ class SupervisionService:
             event_id = str(uuid.uuid7())
             event = {
                 "event_id": event_id,
-                "producer_key": f"bound-review:end:{edge_id}",
+                "producer_key": Key.REVIEW_END.build(edge_id),
                 "presence_id": start["presence_id"],
                 "edge_id": edge_id,
                 "kind": "completion" if stored["ok"] else "error",
@@ -4329,7 +4302,7 @@ class SupervisionService:
             start, _ = self.store.create_event_or_get(
                 {
                     "event_id": str(uuid.uuid7()),
-                    "producer_key": f"bound-review:start:{edge_id}",
+                    "producer_key": Key.REVIEW_START.build(edge_id),
                     "presence_id": worker["presence_id"],
                     "edge_id": edge_id,
                     "kind": "session_start",
@@ -4466,7 +4439,7 @@ class SupervisionService:
             event, created = self.store.create_event_or_get(
                 {
                     "event_id": pass_id,
-                    "producer_key": f"unbound-review:{pass_id}",
+                    "producer_key": Key.UNBOUND.build(pass_id),
                     "presence_id": supervisor_presence_id,
                     "edge_id": None,
                     "kind": "completion",
@@ -4721,7 +4694,7 @@ class SupervisionService:
             # The delivery worker retries transient tmux failures.
         edge_id = str(edge["edge_id"])
         self._record_resolved_event(
-            producer_key=f"pane_gone:{edge_id}",
+            producer_key=Key.PANE_GONE.build(edge_id),
             resolved_presence=str(edge["supervisee_presence_id"]),
             edge_id=edge_id,
             kind="crash",
@@ -5146,7 +5119,7 @@ class SupervisionService:
         details = self._pending_permission(req, worker, grants)
         if worker["harness"] == "codex":
             event = self.store.get_event_by_producer_key(
-                self._offer_key(worker, req, edge_id)
+                offer_key(worker, req, edge_id)
             )
         elif worker["harness"] == "agy":
             key = req.get("agy_key")

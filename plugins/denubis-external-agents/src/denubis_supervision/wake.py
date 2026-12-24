@@ -7,12 +7,12 @@ from datetime import datetime
 from typing import Any
 
 from denubis_supervision import schema
+from denubis_supervision.event_keys import ERROR_WAKE_KINDS
 
 # Claude Code delivered Stop block reasons through 40,000 characters intact
 # (live transcript and trailing word check, 2026-12-17). Count escaped ASCII
 # bytes below that and agy's single Linux argument limit of 128 KiB.
 MAX_STOP_BLOCK_BYTES = 32_000
-ERROR_WAKE_KINDS = frozenset({"lost_sight", "hold_ended", "daemon_restart"})
 PERMISSION_KINDS = frozenset({"permission_request", "hold_ended"})
 _SAFE_TOKEN_RE = re.compile(r"^[A-Za-z0-9_.:@%-]+$")
 

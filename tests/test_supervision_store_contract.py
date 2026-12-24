@@ -17,6 +17,7 @@ import pytest
 from denubis_supervision import schema
 from denubis_supervision.adapters.base import AdapterResult
 from denubis_supervision.adapters.claude import ClaudeAdapter, HeldPermissionCoordinator
+from denubis_supervision.event_keys import Key, offer_key
 from denubis_supervision.mcp_server import SupervisionMCPServer
 from denubis_supervision.protocol import ErrorCode, ProtocolError, Request
 from denubis_supervision.service import (
@@ -313,6 +314,30 @@ _WAKE_CASES = {
     "external": ("completion", "supervisor", None),
     "self": ("error", None, None),
 }
+
+
+def test_every_producer_has_a_wake_case() -> None:
+    prefixes = {key.prefix for key in Key}
+    assert prefixes == {
+        "adapter:",
+        "claude:",
+        "codex:",
+        "agy:",
+        "agy:pre_tool_use:",
+        "offer:",
+        "lost_sight:",
+        "hold_ended:",
+        "daemon_restart:",
+        "pane_gone:",
+        "bound-review:",
+        "bound-review:start:",
+        "bound-review:cleanup:",
+        "bound-review:end:",
+        "unbound-review:",
+    }
+    for prefix in prefixes:
+        assert any(template.startswith(prefix) for template in _WAKE_CASES), prefix
+    assert {case[0] for case in _WAKE_CASES.values()} == set(schema.EVENT_KINDS)
 
 
 def test_wake_recipients_by_key(store: SupervisionStore, edge: dict) -> None:
@@ -3092,7 +3117,7 @@ def _bad_path_offer(svc, store, other):
     )
     [pending] = Pending().recorded_requests(worker)
     svc._record_resolved_event(
-        producer_key=svc._offer_key(worker, pending, other["edge_id"]),
+        producer_key=offer_key(worker, pending, other["edge_id"]),
         kind="permission_request",
         resolved_presence=worker["presence_id"],
         edge_id=other["edge_id"],

@@ -7,8 +7,8 @@ import time
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
+from denubis_supervision.event_keys import Key, wake_owner
 from denubis_supervision.protocol import ErrorCode, ProtocolError
-from denubis_supervision.retention import REVIEW_RESULT_PREFIX
 from denubis_supervision.store import (
     WAIT_EVENT_KINDS,
     Sibling,
@@ -16,7 +16,6 @@ from denubis_supervision.store import (
     now_iso,
     parse_dt,
     stop_key,
-    wake_owner,
 )
 
 if TYPE_CHECKING:
@@ -511,7 +510,7 @@ class InMemoryStore(SupervisionStore):
     def _helper_stop(self, producer: str, key: tuple[str, str, str]) -> bool:
         presence, edge, turn = key
         if (
-            not producer.startswith("adapter:")
+            not Key.ADAPTER.matches(producer)
             or self.presences.get(presence, {}).get("harness") != "codex"
         ):
             return False
@@ -674,7 +673,7 @@ class InMemoryStore(SupervisionStore):
             old = [
                 event
                 for event in self.events.values()
-                if not event["producer_key"].startswith(REVIEW_RESULT_PREFIX)
+                if not Key.REVIEW.matches(event["producer_key"])
                 and (
                     ended(self.edges.get(event.get("edge_id") or ""), "retired_at")
                     or ended(self.presences.get(event["presence_id"]), "ended_at")
