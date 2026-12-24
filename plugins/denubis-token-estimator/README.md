@@ -81,18 +81,8 @@ the method itself.
 
 ## Layout
 
-```
-commands/estimate.md                  # /estimate
-skills/using-token-estimator/         # methodology + usage reference (user-invocable)
-scripts/verify.py                     # single source of truth: rules + audit harness
-scripts/mapper.py                     # .token-estimator reader
-scripts/estimate.py                   # report engine
-scripts/agent_logs/                   # denubis-agent-logs: log roots, reading, dedup
-docs/DESIGN.md                        # current methodology and limitations
-docs/AUDIT-BRIEF.md                   # adversarial brief for an external engine
-docs/AUDIT-ORACLE.md                  # evaluator answers; never give to audit actor
-docs/findings.schema.json
-```
+[Implementation ownership](docs/DESIGN.md#implementation-ownership) says what each script
+and audit document is for.
 
 All log access is **read-only** over `$CLAUDE_CONFIG_DIR/projects` (default
 `~/.claude/projects`) and `$CODEX_HOME/sessions` (default `~/.codex/sessions`).

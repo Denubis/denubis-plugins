@@ -39,9 +39,11 @@ These handovers were written for a later session to pick up. None records finish
 | Document | What it was | Where the subject lives now |
 |---|---|---|
 | `8c34a501:docs/implementation-plans/2026-12-11-supervision-lifecycle-restructure-and-peer-review/worklog.md` | The supervision plan's worklog as it stood, with the planning evidence of 2026-12-11 and the entries up to 2026-12-12 | [`worklog.md`](../implementation-plans/2026-12-11-supervision-lifecycle-restructure-and-peer-review/worklog.md) holds the entries from 2026-12-17 |
+| `0ad12afe:docs/test-plans/2026-02-18-maintain-arch-docs.md` | The manual test plan for the two architecture-documentation skills, February 2026 | [`maintain-architecture`](../../plugins/denubis-plan-and-execute/skills/maintain-architecture/SKILL.md), the one skill that replaced them |
+| `0ad12afe:docs/test-plans/2026-05-08-crash-recovery.md` | The manual test plan for `denubis-crash-recovery` 1.0.0, May 2026 | [`plugins/denubis-crash-recovery/README.md`](../../plugins/denubis-crash-recovery/README.md) |
 
-The retired entries cite prompt and return files that were never tracked. They exist only on
-Brian's machine.
+The worklog's retired entries cite prompt and return files that were never tracked. They
+exist only on Brian's machine.
 
 ## Retired earlier
 

@@ -55,7 +55,7 @@ Shared source repository for Claude Code, Codex, and Antigravity CLI plugins (`p
 - Design decisions: `docs/architecture/decisions/`.
 - Open work: `docs/issues.md`. Retired documents: `docs/archive/README.md`.
 - Reviews of instruction, skill, hook, evidence, or deployment-control changes: `docs/review-rubrics/instruction-control.md`.
-- Lint, test, and hook gates: `.ed3d/testing-guidance.md` when present, otherwise `pyproject.toml` and `.pre-commit-config.yaml`.
+- Lint, test, and hook gates: `pyproject.toml` and `.pre-commit-config.yaml`.
 - Task-invocation syntax and directive structure: `denubis-extending-agents:writing-claude-directives`.
 - Repository search flags, scope, and negative-result handling: `denubis-plan-and-execute:using-code-search`.
 - Project memory: resolve the Git common directory, inventory its parent's `.notes/` including hidden and ignored files, and open relevant bodies and sources (`denubis-project-notes:scanning-project-notes`).
