@@ -11,8 +11,8 @@ body useful when loaded, and every verification claim proportionate to what can 
 be observed.
 
 The verification boundary is authorised by
-`/home/brian/.codex/sessions/2026/08/10/rollout-2026-08-10T14-13-59-019fe9e0-9c27-70b2-b485-2a603b698ecb.jsonl:9797`
-and bound as `TEST01` in the instruction-control candidate manifest.
+`ccchat:v1:codex:019fe9e0-9c27-70b2-b485-2a603b698ecb:ordinal:9796:sha256:e6212fd5c06872c375e0a8b2fd8a77f543670dbb4a97a0d1edaf882fe2cb4222`
+(raw record: `/home/brian/.codex/sessions/2026/08/10/rollout-2026-08-10T14-13-59-019fe9e0-9c27-70b2-b485-2a603b698ecb.jsonl:9797`).
 
 ## Decide whether a skill is the right owner
 
