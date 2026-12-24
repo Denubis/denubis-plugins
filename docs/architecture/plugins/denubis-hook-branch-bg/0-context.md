@@ -3,7 +3,7 @@
 > System boundary: a Python script and a small shell helper that colour tmux panes and
 > the terminal by person, repo, branch and session. tmux draws a four-block title strip
 > for every pane from the pane's own path and title; the SessionStart hook paints the
-> field and installs the strip into the running server once.
+> field and installs the strip into the running server.
 
 ## Diagram
 
@@ -24,7 +24,7 @@ flowchart LR
     Hook -->|"git -C cwd rev-parse …"| Git
     Hook -->|"read /proc/<pid>/fd/0, /proc/<pid>/stat"| Proc
     Hook -->|"OSC 11 with the field colour"| TTY
-    Hook -->|"set-option -p window-style bg=<field>;\nset -g pane-border-status top and\npane-border-format → 0.1 (once)"| Tmux
+    Hook -->|"set-option -p window-style bg=<field>;\nset -g pane-border-status top and\npane-border-format → 0.1 (if missing)"| Tmux
     Hook <-->|"flock; assign slots"| Reg
     Tmux -->|"#(0.1 path title pane_id)\nevery status-interval, visible panes"| Strip
     Strip <-->|"20 s per (path,title)"| Cache
@@ -52,7 +52,7 @@ flowchart LR
 - Pinned colours: `main` and `master` are always `#ff0000` with black text and take no registry slot (`branch-bg.py::PINNED`, `block_colour`).
 - Assigning colours: person, repo and branch through the registry (lowest free slot from a per-kind offset; least-recently-seen slot reused when the table is full; hash fallback when the registry is unusable); session and place by hash, a session stepping past any block already on its strip (`assign`).
 - Drawing: the strip format `#[bg=…,fg=…,bold] label ` per known block, `#` escaped (`strip_format`); the field as an 80% shade toward black of the repo colour, else person, else place (`field_for`, `shade`).
-- Installing the strip into the running tmux server once per server, and only when `pane-border-format` is unset or still tmux's default (`ensure_tmux_strip`).
+- Installing the strip into the running tmux server when `pane-border-format` is unset or still tmux's default, and pointing it at the present script when it is the hook's own format and the script it names is gone (`ensure_tmux_strip`). An update of the plugin removes the old version's folder, so the strips of that server are empty until the next Claude Code or Codex session starts inside it. While the named script exists the format stays as it is, so the Claude Code and Codex copies do not replace each other's.
 
 **Out of scope:**
 - Restoring prior terminal colours or tmux options; a hand-set `pane-border-format` is left alone.

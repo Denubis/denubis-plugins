@@ -397,9 +397,10 @@ def test_session_start_outside_git_paints_a_derived_tint_and_prints_nothing(
     assert capsys.readouterr().out == ""
 
 
-def test_a_hand_set_border_format_is_left_alone(
-    hook_module: ModuleType, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def _global_options_set_on_start(
+    hook_module: ModuleType, monkeypatch: pytest.MonkeyPatch, border_format: str
+) -> list[list[str]]:
+    """The global options one session start sets on a server with this format."""
     monkeypatch.setenv("TMUX_PANE", "%42")
     monkeypatch.setattr(
         hook_module, "git_identity", _fake_git({"/r": ("/r/.git", "main")})
@@ -411,11 +412,61 @@ def test_a_hand_set_border_format_is_left_alone(
     def fake_tmux(argv: list[str]) -> str:
         calls.append(list(argv))
         if argv[:2] == ["show-options", "-gv"]:
-            return "#{pane_title} (mine)"
+            return border_format + "\n"
         return ""
 
     monkeypatch.setattr(hook_module, "run_tmux", fake_tmux)
 
     hook_module.main([])
 
-    assert not [c for c in calls if c[:2] == ["set-option", "-g"]]
+    return [c[2:] for c in calls if c[:2] == ["set-option", "-g"]]
+
+
+def _format_naming(script: Path) -> str:
+    return f'#(bash "{script}" #{{q:pane_current_path}} #{{q:pane_title}} #{{pane_id}})'
+
+
+def test_a_strip_whose_script_an_update_removed_is_pointed_at_the_present_one(
+    hook_module: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    removed = tmp_path / "0.0.1" / "hooks" / "branch-strip.sh"
+
+    options = _global_options_set_on_start(
+        hook_module, monkeypatch, _format_naming(removed)
+    )
+
+    present = HOOK_PATH.with_name("branch-strip.sh")
+    assert options == [["pane-border-format", _format_naming(present)]]
+
+
+def test_a_strip_whose_script_still_exists_is_left_alone(
+    hook_module: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    other_copy = tmp_path / "branch-strip.sh"
+    other_copy.touch()
+
+    assert not _global_options_set_on_start(
+        hook_module, monkeypatch, _format_naming(other_copy)
+    )
+
+
+@pytest.mark.parametrize(
+    "border_format",
+    [
+        "#{pane_title} (mine)",
+        '#{pane_index} #(bash "/gone/branch-strip.sh" #{q:pane_current_path} '
+        "#{q:pane_title} #{pane_id})",
+        '#{pane_index} "#{pane_title}" #(bash /custom/branch-strip.sh)',
+        _format_naming(Path("hooks/branch-strip.sh")),
+    ],
+    ids=[
+        "without-the-strip",
+        "around-a-strip-whose-script-is-gone",
+        "tmux-default-with-the-strip-added",
+        "strip-at-a-relative-path",
+    ],
+)
+def test_a_hand_set_border_format_is_left_alone(
+    hook_module: ModuleType, monkeypatch: pytest.MonkeyPatch, border_format: str
+) -> None:
+    assert not _global_options_set_on_start(hook_module, monkeypatch, border_format)

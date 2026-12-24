@@ -38,6 +38,7 @@ import fcntl
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -100,6 +101,9 @@ KIND_OFFSET = {"person": 0, "repo": 13, "branch": 26, "session": 33, "place": 7}
 FIELD_SHADE = 0.80  # the pane field is this far from the repo colour toward black
 REGISTRY_VERSION = 2
 STRIP_SCRIPT = Path(__file__).resolve().with_name("branch-strip.sh")
+# tmux's pane-border-format as this hook writes it, around the script's path.
+# `q:` already shell-escapes the value, so the arguments go unquoted.
+STRIP_FORMAT = ('#(bash "', '" #{q:pane_current_path} #{q:pane_title} #{pane_id})')
 
 
 def now() -> float:
@@ -419,28 +423,43 @@ def run_tmux(argv: list[str]) -> str:
 
 
 def is_default_border_format(value: str) -> bool:
-    """tmux's own default pane-border-format shows the index and quoted title."""
-    return "#{pane_index}" in value and '"#{pane_title}"' in value
+    """tmux's own default pane-border-format shows the index and quoted title.
+
+    One that also names the strip's script is the default edited by hand.
+    """
+    return (
+        "#{pane_index}" in value
+        and '"#{pane_title}"' in value
+        and STRIP_SCRIPT.name not in value
+    )
+
+
+def installed_strip_script(border_format: str) -> Path | None:
+    """The script named by a format this hook wrote; None for any other format."""
+    before, after = map(re.escape, STRIP_FORMAT)
+    script = f'/(?:[^"]*/)?{re.escape(STRIP_SCRIPT.name)}'
+    ours = re.fullmatch(f"{before}({script}){after}", border_format)
+    return Path(ours[1]) if ours else None
 
 
 def ensure_tmux_strip() -> None:
-    """Point the server's pane title strip at branch-strip.sh, once.
+    """Have the server's pane title strip drawn by a branch-strip.sh that exists.
 
-    Replaces tmux's default format or an earlier one of ours; a format set by
-    hand is left alone.
+    Replaces tmux's default format, and one of ours whose script is gone: an
+    update removes the folder of the version before it. One of ours whose script
+    exists is left alone, whichever copy of the plugin it belongs to, and so is a
+    format set by hand.
     """
-    current = run_tmux(["show-options", "-gv", "pane-border-format"])
-    if STRIP_SCRIPT.name in current:
+    current = run_tmux(["show-options", "-gv", "pane-border-format"]).strip()
+    script = installed_strip_script(current)
+    if script is None:
+        if current and not is_default_border_format(current):
+            return
+        run_tmux(["set-option", "-g", "pane-border-status", "top"])
+    elif script.exists():
         return
-    if current.strip() and not is_default_border_format(current):
-        return
-    # `q:` already shell-escapes the value, so the arguments go unquoted.
-    command = (
-        f'#(bash "{STRIP_SCRIPT}" '
-        "#{q:pane_current_path} #{q:pane_title} #{pane_id})"
-    )
-    run_tmux(["set-option", "-g", "pane-border-status", "top"])
-    run_tmux(["set-option", "-g", "pane-border-format", command])
+    strip = str(STRIP_SCRIPT).join(STRIP_FORMAT)
+    run_tmux(["set-option", "-g", "pane-border-format", strip])
 
 
 def apply_session_start(path: str) -> None:
