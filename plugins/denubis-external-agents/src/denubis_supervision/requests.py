@@ -175,10 +175,8 @@ OPERATIONS = {
                 option("--effort", default=None),
                 option("--sandbox", default=None),
                 option("--target-window", default=None),
-                option("--extra-arg", action="append", default=[]),
                 option("--allow-agy-auto", action="store_true", default=False),
             ),
-            rename=(("extra_arg", "extra_args"),),
         ),
         tool={
             "name": "supervision_spawn",

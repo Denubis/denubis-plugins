@@ -13,6 +13,7 @@ from typing import Any
 
 import pytest
 from denubis_supervision.adapters.base import AdapterResult, Capability
+from denubis_supervision.cli import build_parser
 from denubis_supervision.cli import main as cli_main
 from denubis_supervision.client import SupervisionClient, call_fail_open
 from denubis_supervision.daemon import EphemeralSecretStore, SupervisionDaemon
@@ -239,12 +240,13 @@ class _StubCodexAdapter:
         model: str | None = None,
         effort: str | None = None,
         socket_path: Path | str | None = None,
-        **_kwargs: Any,
+        **kwargs: Any,
     ) -> AdapterResult:
         self._calls.append(
             (
                 "spawn",
                 {
+                    **kwargs,
                     "target_window": target_window,
                     "cwd": cwd,
                     "model": model,
@@ -373,6 +375,15 @@ def _register_pair_and_bind(
     return str(sup["presence_id"]), str(edge["edge_id"])
 
 
+def test_spawn_rejects_raw_cli_arguments(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as error:
+        build_parser().parse_args(
+            ["spawn", "--harness", "codex", "--cwd", "/repo", "--extra-arg=--verbose"]
+        )
+    assert error.value.code == 2
+    assert "unrecognized arguments: --extra-arg=--verbose" in capsys.readouterr().err
+
+
 def test_daemon_attaches_default_adapters_and_dispatches_adapter_rpcs(
     tmp_path: Path,
 ) -> None:
@@ -424,17 +435,14 @@ def test_daemon_attaches_default_adapters_and_dispatches_adapter_rpcs(
         assert spawn_resp.result["status"] == "spawned"
         assert spawn_resp.result["payload"]["pane_id"] == "%42"
 
-        bad_spawn = client.call(
+        flag = "--dangerously-bypass-approvals-and-sandbox"
+        legacy = client.call(
             "spawn_worker",
-            {
-                "harness": "codex",
-                "cwd": str(tmp_path),
-                "extra_args": ["--dangerously-bypass-approvals-and-sandbox"],
-            },
+            {"harness": "codex", "cwd": str(tmp_path), "extra_args": [flag]},
             caller_presence_id=sup_id,
         )
-        assert bad_spawn.ok is False and bad_spawn.error is not None
-        assert bad_spawn.error.code == ErrorCode.REFUSED.value
+        assert legacy.ok and legacy.result and legacy.result["status"] == "spawned"
+        assert "extra_args" not in calls[-1][1] and flag not in json.dumps(calls[-1][1])
 
         missing_spawn = client.call(
             "spawn_worker",
@@ -488,6 +496,7 @@ def test_daemon_attaches_default_adapters_and_dispatches_adapter_rpcs(
         assert calls[-1][1]["effort"] == "medium"
 
         assert [name for name, _ in calls] == [
+            "spawn",
             "spawn",
             "new",
             "steer",

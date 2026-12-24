@@ -805,15 +805,6 @@
         },
         {
           "choices": null,
-          "default": [],
-          "dest": "extra_arg",
-          "option_strings": [
-            "--extra-arg"
-          ],
-          "required": false
-        },
-        {
-          "choices": null,
           "default": false,
           "dest": "allow_agy_auto",
           "option_strings": [
@@ -826,7 +817,6 @@
         "allow_agy_auto",
         "cwd",
         "effort",
-        "extra_args",
         "harness",
         "model",
         "sandbox",
@@ -2311,19 +2301,6 @@
         },
         {
           "name": "env",
-          "required": true
-        },
-        {
-          "default": null,
-          "name": "extra_args",
-          "required": false
-        },
-        {
-          "name": "extra_args",
-          "required": false
-        },
-        {
-          "name": "extra_args",
           "required": true
         },
         {

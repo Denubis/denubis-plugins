@@ -82,11 +82,9 @@ from denubis_supervision.store import (
 from denubis_supervision.store_memory import InMemoryStore
 from denubis_supervision.store_postgres import PostgresStore
 from denubis_supervision.tmux import (
-    SpawnPolicyError,
     TmuxController,
     TmuxError,
     pane_timeout,
-    validate_spawn_args,
 )
 from denubis_supervision.wake import (
     bounded_request,
@@ -95,7 +93,7 @@ from denubis_supervision.wake import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator, Sequence
+    from collections.abc import Callable, Iterator
 
     from denubis_supervision.adapters.agy import AgyPendingToolCall
     from denubis_supervision.adapters.base import AdapterResult
@@ -1556,19 +1554,6 @@ class SupervisionService:
                 f"not {tool_name}",
             )
 
-    def validate_spawn_request(
-        self,
-        harness: str,
-        argv: Sequence[str],
-        *,
-        allow_agy_auto: bool = False,
-    ) -> None:
-        """Validate spawn arguments against bypass-flag policy (AC-11)."""
-        try:
-            validate_spawn_args(harness, argv, allow_agy_auto=allow_agy_auto)
-        except SpawnPolicyError as exc:
-            raise ProtocolError(ErrorCode.REFUSED, str(exc)) from exc
-
     def _require_adapter(self, harness: str) -> Any:
         adapter = self.adapters.get(harness)
         if adapter is None:
@@ -1629,7 +1614,7 @@ class SupervisionService:
             "model": params.get("model"),
             "effort": params.get("effort"),
         }
-        for opt_key in ("extra_args", "env", "sandbox", "socket_path"):
+        for opt_key in ("env", "sandbox", "socket_path"):
             if opt_key in params and params[opt_key] is not None:
                 spawn_kwargs[opt_key] = params[opt_key]
         if allow_agy_auto and harness == "agy":
@@ -1652,14 +1637,7 @@ class SupervisionService:
     ) -> dict[str, Any]:
         harness = str(params["harness"])
         cwd = str(params["cwd"])
-        raw_extra = params.get("extra_args")
-        extra_args = tuple(str(arg) for arg in raw_extra) if raw_extra else ()
         allow_agy_auto = bool(params.get("allow_agy_auto", False))
-        self.validate_spawn_request(
-            harness,
-            [harness, *extra_args],
-            allow_agy_auto=allow_agy_auto,
-        )
         adapter = self._require_adapter(harness)
         caller = self.callers.ensure_supervisor_presence(
             caller_presence_id=caller_presence_id, params=params, default_cwd=cwd

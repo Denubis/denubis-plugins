@@ -307,9 +307,11 @@ has six routes (`:4012`, `:4877`, `:4882`, `:7130`, `:7151`, `:7176`).
    `tools/call` on its own thread, write each reply whole under one lock, and at end of input
    finish the calls already begun, as now. Test: with one call held open at a stand-in daemon, a
    second call is answered first.
-7. *Behaviour change, own commit: remove `spawn --extra-arg`* (`cli.py:52`) and the request's
-   `extra_args` (`service.py:4963`, `:4986-4991`). It hands raw options to the worker's program.
-   The check (`tmux.py`, `validate_spawn_args`) refuses two flags and two pairs, and lets through
+7. *Behaviour change, own commit: remove `spawn --extra-arg`* (in `requests.py`) and the request's
+   `extra_args` (`_handle_spawn_worker` and `_build_spawn_kwargs`).
+   Keep validation of the commands built by the adapters and tmux. Raw options reached the worker's program.
+   The check (`tmux.py`, `validate_spawn_args`) refuses two flags, two pairs and unauthorised
+   Antigravity auto mode. It lets through
    `-c approval_policy="never"` and `-c sandbox_mode="danger-full-access"`, either of which
    starts a Codex worker that asks nobody. The MCP tool never offered the option and no document
    names it. Its one user is a live test (`tests/test_supervision_live_matrix.py:1156`), which

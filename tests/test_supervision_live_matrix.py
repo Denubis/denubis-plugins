@@ -1148,7 +1148,6 @@ def _matrix_worker_args(
     worker_bootstrap = None
     if worker_harness == "agy":
         prompt = hub.agy_argv()[-1]
-        args.extend(["--extra-arg=--prompt-interactive", f"--extra-arg={prompt}"])
         worker_bootstrap = prompt.partition(": ")[2]
     return args, worker_bootstrap
 
