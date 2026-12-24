@@ -25,6 +25,9 @@ KEYWORD_INTERFACES = {
     "CodexAdapter.__init__",
     "CodexLaunch.spawn",
     "CodexApprovals.approve",
+    "CodexSocketWatcher._send_watched_approval",
+    "CodexApprovals._validate_pending_approval",
+    "CodexApprovals._send_approval_and_capture",
     "call_fail_open",
     "ProcessOwner.start",
     "execute_review_process",
@@ -51,55 +54,8 @@ KEYWORD_INTERFACES = {
     "format_wake_pointer",
 }
 
-TO_GROUP = {
-    "AgyAdapter._validate_open_call",
-    "pending_entry",
-    "CodexSocketWatcher.respond_approval",
-    "CodexSocketWatcher._send_watched_approval",
-    "CodexLaunch.build_codex_argv",
-    "CodexAdapter._dispatch_turn_start",
-    "CodexApprovals._validate_pending_approval",
-    "CodexApprovals._approve_via_watcher",
-    "CodexApprovals._execute_approval",
-    "CodexApprovals._approve_on_new_connection",
-    "CodexApprovals._send_approval_and_capture",
-    "_poll_and_register_thread",
-    "_launch_in_pane",
-    "append_ac13_open_question",
-    "_parse_grep_match",
-    "_build_review_exec_argv",
-    "_execute_owned_review",
-    "_teardown_review_pass",
-    "Sessions.register_observed_presence",
-    "TmuxController.respawn_pane",
-}
-
 # PLR2004 retained in legacy_classifier.py.
 CLASSIFIER_NUMBERS = {("_command_line", "2"), ("_process_group", "2")}
-
-TO_NAME = {
-    ("capture_pane_guard_snapshot", "6"),
-    ("CodexRpcWire.handshake", "16384"),
-    ("CodexRpcWire._validate_upgrade", "2"),
-    ("CodexRpcWire.send_frame", "126"),
-    ("CodexRpcWire.send_frame", "65536"),
-    ("CodexRpcWire._read_payload", "126"),
-    ("CodexRpcWire._read_payload", "127"),
-    ("CodexRpcWire.recv_json", "9"),
-    ("CodexRpcWire.recv_json", "10"),
-    ("CodexRpcWire.recv_json", "8"),
-    ("_collect_tokens_from_subcommand", "3"),
-    ("_extract_command_path_tokens", "3"),
-    ("_context_percent_left", "12000"),
-    ("CodexApprovals.human_answer_approval", "4"),
-    ("CodexAdapter.quota", "100"),
-    ("_ensure_private_parent_dir", "0o700"),
-    ("WakeDelivery._deliver", "3"),
-    ("is_concrete_demonstrated_gap", "2"),
-    ("_parse_grep_match", "2"),
-    ("BoundReviewer._read_result", "126"),
-    ("registration_target", "3"),
-}
 
 
 def function_at(tree: ast.Module, row: int) -> str:
@@ -142,8 +98,8 @@ def test_extra_lint_rules():
             assert finding["code"] == "PLR2004"
             literal = finding["message"].split("`")[1]
             numbers[function, literal] += 1
-    assert arguments == Counter(KEYWORD_INTERFACES | TO_GROUP)
-    assert numbers == Counter(CLASSIFIER_NUMBERS | TO_NAME)
+    assert arguments == Counter(KEYWORD_INTERFACES)
+    assert numbers == Counter(CLASSIFIER_NUMBERS)
 
 
 def _producer_target(target):

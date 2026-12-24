@@ -46,6 +46,9 @@ if TYPE_CHECKING:
 EPHEMERAL_SECRET_KEYS = frozenset({"antigravity_csrf_token", "antigravity_project_id"})
 
 
+_PRIVATE_DIR_MODE = 0o700
+
+
 class DaemonAlreadyRunningError(RuntimeError):
     """Raised when another supervision-daemon already holds the socket lock."""
 
@@ -58,8 +61,8 @@ def _ensure_private_parent_dir(socket_path: Path) -> Path:
             f"Refusing to bind socket directly inside shared directory: {parent}"
         )
     if not parent.exists() and not parent.is_symlink():
-        parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        parent.chmod(0o700)
+        parent.mkdir(parents=True, exist_ok=True, mode=_PRIVATE_DIR_MODE)
+        parent.chmod(_PRIVATE_DIR_MODE)
     st = os.lstat(parent)
     if stat.S_ISLNK(st.st_mode):
         raise RuntimeError(f"Refusing symlink socket directory: {parent}")
@@ -75,8 +78,8 @@ def _ensure_private_parent_dir(socket_path: Path) -> Path:
             f"Socket directory {parent} is owned by uid {st.st_uid}, "
             f"expected {os.getuid()}"
         )
-    if stat.S_IMODE(st.st_mode) != 0o700:
-        parent.chmod(0o700)
+    if stat.S_IMODE(st.st_mode) != _PRIVATE_DIR_MODE:
+        parent.chmod(_PRIVATE_DIR_MODE)
     return parent
 
 

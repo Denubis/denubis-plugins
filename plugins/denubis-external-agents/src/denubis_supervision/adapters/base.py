@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
 from denubis_supervision.protocol import ErrorCode, ProtocolError
+from denubis_supervision.tmux import CommandRunner, TmuxError
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -116,6 +117,32 @@ class AdapterResult:
         if self.declared_capabilities:
             result["declared_capabilities"] = list(self.declared_capabilities)
         return result
+
+
+def interrupt_pane(presence: Mapping[str, Any], runner: CommandRunner) -> AdapterResult:
+    """Send a non-scraping Escape keystroke to interrupt the target pane."""
+    pane_id = presence.get("tmux_pane")
+    if not pane_id:
+        return AdapterResult(
+            ok=False,
+            status="refused",
+            error_code=ErrorCode.INVALID_REQUEST.value,
+            message="presence missing tmux_pane",
+        )
+    try:
+        runner(("tmux", "send-keys", "-t", str(pane_id), "Escape"))
+    except TmuxError as exc:
+        return AdapterResult(
+            ok=False,
+            status="error",
+            error_code=ErrorCode.SERVICE_UNAVAILABLE.value,
+            message=str(exc),
+        )
+    return AdapterResult(
+        ok=True,
+        status="interrupted",
+        payload={"pane_id": str(pane_id)},
+    )
 
 
 def refused_unsupported(

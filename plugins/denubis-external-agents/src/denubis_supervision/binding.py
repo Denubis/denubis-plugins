@@ -23,6 +23,7 @@ if TYPE_CHECKING:
     from denubis_supervision.review_runs import ReviewResults
     from denubis_supervision.sessions import Sessions
     from denubis_supervision.store import SupervisionStore
+    from denubis_supervision.tmux import TmuxController
 
 
 def _extract_approval_mandate_spec(
@@ -90,6 +91,7 @@ class Binding:
     """Serialise changes to a worker's links, grants and approval decisions."""
 
     store: SupervisionStore
+    tmux: TmuxController
     sessions: Sessions
     callers: Callers
     events: Events
@@ -150,7 +152,7 @@ class Binding:
 
     def _ended_registration_advice(self, pane: str, worker: dict[str, Any]) -> str:
         try:
-            live = self.sessions.observe_tmux_pane(pane, self.sessions.tmux)
+            live = self.sessions.observe_tmux_pane(pane, self.tmux)
         except ProtocolError:
             return "registration ended — check pane and worker before binding"
         if live and live.server_pid == worker["tmux_server_pid"]:

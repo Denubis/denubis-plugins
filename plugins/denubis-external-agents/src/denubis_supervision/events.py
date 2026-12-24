@@ -64,8 +64,6 @@ def _not_stored(presence_id: str, kind: str) -> dict[str, Any]:
 class EventContext:
     """Dependencies shared with sessions and binding, which both publish events."""
 
-    adapters: dict[str, Any]
-    get_coordinator: Callable[[], Any]
     approvals: Callable[[str | None], Row]
     audit_ids: Callable[[str, str, str | None], tuple[str, str | None]]
     pending: PendingRequests
@@ -82,6 +80,8 @@ class Events:
     """One change counter shared by presence, permission and edge waits."""
 
     store: SupervisionStore
+    adapters: dict[str, Any]
+    get_coordinator: Callable[[], Any]
     sync_push_wake: InitVar[bool]
     get_context: Callable[[], EventContext]
     delivery: WakeDelivery = field(init=False)
@@ -99,15 +99,20 @@ class Events:
     unwatched_outages: set[str] = field(init=False, default_factory=set)
 
     def __post_init__(self, sync_push_wake: bool) -> None:
-        self.delivery = WakeDelivery(self, sync_push_wake)
+        def live_presence(pid: str) -> dict[str, Any] | None:
+            return self.context.sessions.live_presence(pid)
 
-    @property
-    def adapters(self) -> dict[str, Any]:
-        return self.context.adapters
+        self.delivery = WakeDelivery(
+            self,
+            sync_push_wake,
+            store=self.store,
+            adapters=self.adapters,
+            live_presence=live_presence,
+        )
 
     @property
     def permission_coordinator(self) -> Any:
-        return self.context.get_coordinator()
+        return self.get_coordinator()
 
     @property
     def context(self) -> EventContext:

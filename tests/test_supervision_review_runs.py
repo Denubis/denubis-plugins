@@ -147,3 +147,25 @@ def test_review_failure_record(reviewer, registered, tmp_path, monkeypatch):
         assert "failure" not in result
     with pytest.raises(ProtocolError, match="not found"):
         service.get_review_result(pass_id="other")
+
+
+@pytest.mark.parametrize("busy", [True, False])
+def test_unstarted_owned_reviewer(reviewer, tmp_path, monkeypatch, busy):
+    service, _, _ = reviewer
+    output = tmp_path / "denubis-review-output-test"
+    staging = tmp_path / "staging"
+    staging.mkdir()
+    stopped = []
+
+    def stop(owner, directory):
+        stopped.append((owner, directory))
+        if busy:
+            raise OSError("busy")
+
+    monkeypatch.setattr("denubis_supervision.review_runs.stop_bound_reviewer", stop)
+    service.review_runs._cleanup_unstarted_review(
+        BoundReviewer("%2", output, owner_record=output / "owner"), staging
+    )
+    assert stopped == [(service.process_owner, output)]
+    assert output.exists() == busy
+    assert staging.exists() == busy

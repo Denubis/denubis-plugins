@@ -1339,3 +1339,42 @@ def test_invalid_owned_output_records_cleanup_error_and_ends_presence(
     assert event["payload_json"] == {"cleanup_errors": errors}
     assert store.presences[worker]["ended_at"] == event["received_at"]
     assert staging.is_dir() and not tmux.pane_exited("%1")
+
+
+@pytest.mark.parametrize("path", [None, "source"])
+def test_quote_requires_valid_location(tmp_path, path, monkeypatch):
+    from types import SimpleNamespace
+
+    (tmp_path / "source").write_text("start\nend\n")
+    spec = {"quote": "start\nwrong", "path": path}
+    assert not verify_quote_provenance([spec], tmp_path).ok
+    assert not verify_quote_provenance([dict(spec, quote="start", line=2)], tmp_path).ok
+    monkeypatch.setattr(
+        "denubis_supervision.review_pass.subprocess.run",
+        lambda *a, **kw: SimpleNamespace(returncode=0, stdout="malformed"),
+    )
+    assert not verify_quote_provenance([spec], tmp_path).ok
+
+
+def test_keep_review_staging(tmp_path):
+    from unittest.mock import Mock
+
+    controller = Mock()
+    controller.split_window.return_value = "%8"
+    result = run_review_pass(
+        supervisor_harness="agy",
+        reviewer_harness="claude",
+        source_root=tmp_path,
+        target_window="@3",
+        tmux=controller,
+        keep_staging=True,
+        staging_parent=tmp_path.parent,
+        execute_review=lambda *_: {"findings": []},
+    )
+    try:
+        assert result.staging_dir.is_dir()
+        controller.kill_pane.assert_called_once_with("%8")
+    finally:
+        import shutil
+
+        shutil.rmtree(result.staging_dir)

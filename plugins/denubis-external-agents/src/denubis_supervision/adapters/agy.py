@@ -11,6 +11,7 @@ import threading
 import time
 from concurrent.futures import Future, wait
 from contextlib import nullcontext
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
@@ -30,6 +31,7 @@ from denubis_supervision.adapters.base import (
     UNIVERSAL_CAPABILITIES,
     AdapterResult,
     Capability,
+    interrupt_pane,
     still_compacting,
 )
 from denubis_supervision.client import default_socket_path
@@ -40,6 +42,7 @@ from denubis_supervision.tmux import (
     SpawnPolicyError,
     TmuxController,
     TmuxError,
+    adapter_runner,
     scrub_antigravity_env,
     validate_spawn_args,
 )
@@ -62,6 +65,15 @@ AGY_CAPABILITIES: frozenset[Capability] = UNIVERSAL_CAPABILITIES | frozenset(
 )
 
 
+@dataclass(frozen=True, kw_only=True)
+class _CallDecision:
+    request_id: str
+    decision: str
+    vendor_request_id: str | None
+    approval_mandate: Mapping[str, Any] | None
+    human_override: bool
+
+
 class AgyCommandError(RuntimeError):
     """Operational error invoking the agy CLI."""
 
@@ -77,14 +89,6 @@ def _default_agy_runner(cmd: tuple[str, ...], env: Mapping[str, str]) -> str:
     if completed.returncode != 0:
         msg = completed.stderr.strip() or f"agy exited {completed.returncode}"
         raise AgyCommandError(msg)
-    return completed.stdout
-
-
-def _default_tmux_runner(cmd: tuple[str, ...]) -> str:
-    completed = subprocess.run(cmd, capture_output=True, text=True, check=False)
-    if completed.returncode != 0:
-        msg = completed.stderr.strip() or f"tmux exited {completed.returncode}"
-        raise TmuxError(msg)
     return completed.stdout
 
 
@@ -198,7 +202,7 @@ class AgyAdapter:
         guarded_decision_sender: Callable[[str, str], None] | None = None,
     ) -> None:
         self.secret_store = secret_store
-        self._tmux_runner = tmux_runner or _default_tmux_runner
+        self._tmux_runner = tmux_runner or adapter_runner
         self._tmux = tmux or TmuxController(runner=self._tmux_runner)
         self._agy_runner = agy_runner or _default_agy_runner
         self._approvals = approval_coordinator or AgyApprovalCoordinator()
@@ -492,29 +496,7 @@ class AgyAdapter:
         )
 
     def interrupt(self, presence: dict[str, Any]) -> AdapterResult:
-        """Send a non-scraping Escape keystroke to interrupt the target pane."""
-        pane_id = presence.get("tmux_pane")
-        if not pane_id:
-            return AdapterResult(
-                ok=False,
-                status="refused",
-                error_code=ErrorCode.INVALID_REQUEST.value,
-                message="presence missing tmux_pane",
-            )
-        try:
-            self._tmux_runner(("tmux", "send-keys", "-t", str(pane_id), "Escape"))
-        except TmuxError as exc:
-            return AdapterResult(
-                ok=False,
-                status="error",
-                error_code=ErrorCode.SERVICE_UNAVAILABLE.value,
-                message=str(exc),
-            )
-        return AdapterResult(
-            ok=True,
-            status="interrupted",
-            payload={"pane_id": str(pane_id)},
-        )
+        return interrupt_pane(presence, self._tmux_runner)
 
     def compact(self, presence: dict[str, Any]) -> AdapterResult:
         """Compact an idle Antigravity conversation via agy CLI."""
@@ -590,24 +572,19 @@ class AgyAdapter:
         return call.cleared.is_set()
 
     def _validate_open_call(
-        self,
-        presence: dict[str, Any],
-        *,
-        request_id: str,
-        decision: str,
-        vendor_request_id: str | None,
-        approval_mandate: Mapping[str, Any] | None,
-        human_override: bool,
+        self, presence: dict[str, Any], *, answer: _CallDecision
     ) -> tuple[AgyPendingToolCall, str] | AdapterResult:
-        if decision not in {"accept", "decline"}:
+        if answer.decision not in {"accept", "decline"}:
             return AdapterResult(
                 ok=False,
                 status="refused",
                 error_code=ErrorCode.REFUSED.value,
-                message=f"standing or unsupported agy decision refused: {decision!r}",
+                message=(
+                    f"standing or unsupported agy decision refused: {answer.decision!r}"
+                ),
             )
-        lookup_id = vendor_request_id or request_id
-        call = self._approvals.get(lookup_id) or self._approvals.get(request_id)
+        lookup_id = answer.vendor_request_id or answer.request_id
+        call = self._approvals.get(lookup_id) or self._approvals.get(answer.request_id)
         if call is None or call.state != "open":
             return AdapterResult(
                 ok=False,
@@ -616,7 +593,8 @@ class AgyAdapter:
                 message=f"no open agy PreToolUse tool_call_id: {lookup_id}",
             )
         if call.presence_id != presence.get("presence_id") or (
-            human_override and (not call.escalated_to_human or call.awaiting_dialog)
+            answer.human_override
+            and (not call.escalated_to_human or call.awaiting_dialog)
         ):
             return AdapterResult(
                 ok=False,
@@ -624,8 +602,8 @@ class AgyAdapter:
                 error_code=ErrorCode.REFUSED.value,
                 message="agy approval no longer matches its active presence",
             )
-        if not human_override:
-            mandate_err = self._validate_call_mandate(call, approval_mandate)
+        if not answer.human_override:
+            mandate_err = self._validate_call_mandate(call, answer.approval_mandate)
             if mandate_err is not None:
                 return mandate_err
         pane_id = call.pane_id or str(presence.get("tmux_pane") or "")
@@ -719,11 +697,13 @@ class AgyAdapter:
                 return self._closed_approval()
             validated = self._validate_open_call(
                 presence,
-                request_id=request_id,
-                decision=decision,
-                vendor_request_id=vendor_request_id,
-                approval_mandate=approval_mandate,
-                human_override=human_override,
+                answer=_CallDecision(
+                    request_id=request_id,
+                    decision=decision,
+                    vendor_request_id=vendor_request_id,
+                    approval_mandate=approval_mandate,
+                    human_override=human_override,
+                ),
             )
             if isinstance(validated, AdapterResult):
                 return validated

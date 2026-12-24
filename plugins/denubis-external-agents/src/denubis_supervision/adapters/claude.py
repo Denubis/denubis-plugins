@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import os
 import socket
-import subprocess
 import threading
 import time
 import uuid
@@ -19,6 +18,7 @@ from denubis_supervision.adapters.base import (
     UNIVERSAL_CAPABILITIES,
     AdapterResult,
     Capability,
+    interrupt_pane,
     refused_unsupported,
 )
 from denubis_supervision.grants import validate_held_grant
@@ -28,6 +28,7 @@ from denubis_supervision.tmux import (
     SpawnPolicyError,
     TmuxController,
     TmuxError,
+    adapter_runner,
     scrub_antigravity_env,
     validate_spawn_args,
 )
@@ -51,14 +52,6 @@ _SINGLE_ACTION_DECISIONS: dict[str, str] = {
 }
 _DISALLOWED_ASK_TOOL = "AskUserQuestion"
 _SOCKET_TIMEOUT = 1.0
-
-
-def _default_tmux_runner(cmd: tuple[str, ...]) -> str:
-    completed = subprocess.run(cmd, capture_output=True, text=True, check=False)
-    if completed.returncode != 0:
-        msg = completed.stderr.strip() or f"tmux exited {completed.returncode}"
-        raise TmuxError(msg)
-    return completed.stdout
 
 
 def _append_ask_tool(raw: str) -> str:
@@ -357,7 +350,7 @@ class ClaudeAdapter:
         state_checker: Callable[[Mapping[str, Any]], str | None] | None = None,
     ) -> None:
         self._state_checker = state_checker
-        self._tmux_runner = tmux_runner or _default_tmux_runner
+        self._tmux_runner = tmux_runner or adapter_runner
         self._tmux = tmux or TmuxController(runner=self._tmux_runner)
         self._permissions = permission_coordinator or HeldPermissionCoordinator()
         self._socket_timeout = socket_timeout
@@ -553,29 +546,7 @@ class ClaudeAdapter:
         return self._post_message(presence, content=content, priority=None)
 
     def interrupt(self, presence: dict[str, Any]) -> AdapterResult:
-        """Send a non-scraping Escape keystroke to interrupt the target pane."""
-        pane_id = presence.get("tmux_pane")
-        if not pane_id:
-            return AdapterResult(
-                ok=False,
-                status="refused",
-                error_code=ErrorCode.INVALID_REQUEST.value,
-                message="presence missing tmux_pane",
-            )
-        try:
-            self._tmux_runner(("tmux", "send-keys", "-t", str(pane_id), "Escape"))
-        except TmuxError as exc:
-            return AdapterResult(
-                ok=False,
-                status="error",
-                error_code=ErrorCode.SERVICE_UNAVAILABLE.value,
-                message=str(exc),
-            )
-        return AdapterResult(
-            ok=True,
-            status="interrupted",
-            payload={"pane_id": str(pane_id)},
-        )
+        return interrupt_pane(presence, self._tmux_runner)
 
     def compact(self, presence: dict[str, Any]) -> AdapterResult:
         """Refuse direct compact; direct supervisor to send a handover prompt."""

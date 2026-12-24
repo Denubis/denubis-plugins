@@ -61,6 +61,30 @@ NOT_VISIBLE = (
 )
 
 
+_HANDLE_FIELDS = 4
+
+
+@dataclass(frozen=True, kw_only=True)
+class ApprovalTarget:
+    bound: str | None = None
+    occurrence: str | None = None
+
+
+@dataclass(frozen=True, kw_only=True)
+class _ApprovalDecision:
+    request_id: str
+    decision: str
+    cwd_root: str
+    human_override: bool
+    occurrence: str | None
+
+
+@dataclass(frozen=True, kw_only=True)
+class RequestLineage:
+    belongs: bool
+    bound: str
+
+
 def parse_vendor_request_id(raw: str | int) -> int | str:
     if not isinstance(raw, str):
         return raw
@@ -235,11 +259,10 @@ type PendingView = Literal["offer", "inspect", "details", "human"]
 def pending_entry(
     request: Mapping[str, Any],
     *,
-    belongs: bool,
-    bound: str,
     changes: Sequence[Any],
     view: PendingView,
     visible: bool = True,
+    lineage: RequestLineage,
 ) -> dict[str, Any]:
     """Show one held request as the supervisor sees it."""
     entry = (
@@ -249,9 +272,13 @@ def pending_entry(
     )
     thread = request_thread(request)
     entry["lineage"] = (
-        "worker" if thread == bound else "helper" if belongs else "unverified"
+        "worker"
+        if thread == lineage.bound
+        else "helper"
+        if lineage.belongs
+        else "unverified"
     )
-    if not belongs:
+    if not lineage.belongs:
         entry["escalate_to_human"] = True
     if request.get("method") == FILE_CHANGE_METHOD:
         params = request.get("params", {})
@@ -263,7 +290,7 @@ def pending_entry(
         entry["occurrence"] = request["occurrence"]
         entry["can_answer"] = (
             visible
-            and belongs
+            and lineage.belongs
             and not request["uncertain"]
             and request.get("method") in _APPROVAL_METHODS
         )
@@ -282,27 +309,6 @@ def _not_shown_refusal(request_id: str) -> AdapterResult:
             "descends from the supervised worker; pass it to the human"
         ),
         payload={"escalate_to_human": True, "request_id": request_id},
-    )
-
-
-def permission_event(
-    msg: Mapping[str, Any], socket_path: str, thread_id: str
-) -> dict[str, Any]:
-    return {
-        "socket_path": socket_path,
-        "thread_id": thread_id,
-        "kind": "permission_request",
-        "vendor_request_id": str(msg["id"]),
-        "payload": format_pending_approval(msg),
-    }
-
-
-def offer_identity(row: Mapping[str, Any]) -> tuple[Any, ...]:
-    return (
-        row.get("thread_id"),
-        row["request_id"],
-        row.get("item_id"),
-        row.get("turn_id"),
     )
 
 
@@ -467,7 +473,7 @@ class CodexApprovals:
         edges = {edge_id} if isinstance(edge_id, str) else edge_id
         if (
             not isinstance(handle, list)
-            or len(handle) != 4
+            or len(handle) != _HANDLE_FIELDS
             or handle[0] != presence["presence_id"]
             or not isinstance(handle[1], str)
             or handle[1] not in edges
@@ -547,12 +553,14 @@ class CodexApprovals:
             pending = [
                 pending_entry(
                     req,
-                    belongs=belongs_on_connection(
-                        client, lineage, request_thread(req), thread_id
-                    ),
-                    bound=thread_id,
                     changes=file_change_events(client.events, req["params"]),
                     view="details" if details else "inspect",
+                    lineage=RequestLineage(
+                        belongs=belongs_on_connection(
+                            client, lineage, request_thread(req), thread_id
+                        ),
+                        bound=thread_id,
+                    ),
                 )
                 for req in held
             ]
@@ -607,12 +615,14 @@ class CodexApprovals:
             cwd_root = str(mandate["cwd_root"])
         return self._execute_approval(
             presence,
-            request_id=request_id,
-            decision=decision,
             vendor_request_id=vendor_request_id,
-            cwd_root=cwd_root,
-            human_override=human_override,
-            occurrence=occurrence,
+            answer=_ApprovalDecision(
+                request_id=request_id,
+                decision=decision,
+                cwd_root=cwd_root,
+                human_override=human_override,
+                occurrence=occurrence,
+            ),
         )
 
     def _validate_pending_approval(
@@ -666,17 +676,15 @@ class CodexApprovals:
         watcher: CodexSocketWatcher,
         *,
         thread_id: str,
-        request_id: str,
         target_id: int | str,
-        decision: str,
-        cwd_root: str,
-        human_override: bool,
-        occurrence: str | None,
+        answer: _ApprovalDecision,
     ) -> AdapterResult | None:
         try:
             pending = (
-                watcher.answerable_request(id_key(target_id), thread_id, occurrence)
-                if human_override
+                watcher.answerable_request(
+                    id_key(target_id), thread_id, answer.occurrence
+                )
+                if answer.human_override
                 else watcher.get_pending(target_id)
             )
         except CodexRpcError as exc:
@@ -688,46 +696,47 @@ class CodexApprovals:
                     status="refused",
                     error_code=ErrorCode.REFUSED.value,
                     message=unavailable,
-                    payload={"request_id": request_id},
+                    payload={"request_id": answer.request_id},
                 )
             return None
         changes = (
             watcher.file_change_context(pending["params"])
-            if not human_override
-            and decision == "accept"
+            if not answer.human_override
+            and answer.decision == "accept"
             and pending.get("method") == FILE_CHANGE_METHOD
             else []
         )
         rejection = self._validate_pending_approval(
             pending,
             belongs=watcher.belongs(request_thread(pending), thread_id),
-            request_id=request_id,
-            decision=decision,
-            cwd_root=cwd_root,
+            request_id=answer.request_id,
+            decision=answer.decision,
+            cwd_root=answer.cwd_root,
             changes=changes,
-            human_override=human_override,
+            human_override=answer.human_override,
         )
         if rejection is not None:
             return rejection
         try:
             resolved = watcher.respond_approval(
                 target_id,
-                decision,
+                answer.decision,
                 timeout=self.post_approval_timeout,
-                bound=thread_id,
-                occurrence=pending["occurrence"],
-                capture_followup=not human_override,
+                target=ApprovalTarget(
+                    bound=thread_id, occurrence=pending["occurrence"]
+                ),
+                capture_followup=not answer.human_override,
             )
         except (CodexRpcError, OSError) as exc:
-            return _watched_approval_error(exc, human_override=human_override)
+            return _watched_approval_error(exc, human_override=answer.human_override)
         return AdapterResult(
             ok=True,
             status="resolved",
             payload={
-                "request_id": request_id,
+                "request_id": answer.request_id,
                 "vendor_request_id": resolved["vendor_request_id"],
                 "thread_id": resolved["thread_id"],
-                "decision": decision,
+                "decision": answer.decision,
                 "post_approval_message": resolved["post_approval_message"],
             },
         )
@@ -736,12 +745,8 @@ class CodexApprovals:
         self,
         presence: dict[str, Any],
         *,
-        request_id: str,
-        decision: str,
         vendor_request_id: str | None,
-        cwd_root: str,
-        human_override: bool,
-        occurrence: str | None,
+        answer: _ApprovalDecision,
     ) -> AdapterResult:
         try:
             endpoint, thread_id = endpoint_and_thread(presence)
@@ -753,23 +758,16 @@ class CodexApprovals:
                 message=str(exc),
             )
         target_id = parse_vendor_request_id(
-            vendor_request_id if vendor_request_id is not None else request_id
+            vendor_request_id if vendor_request_id is not None else answer.request_id
         )
         watcher = self.get_live_watcher(endpoint)
         if watcher is not None:
             watcher_res = self._approve_via_watcher(
-                watcher,
-                thread_id=thread_id,
-                request_id=request_id,
-                target_id=target_id,
-                decision=decision,
-                cwd_root=cwd_root,
-                human_override=human_override,
-                occurrence=occurrence,
+                watcher, thread_id=thread_id, target_id=target_id, answer=answer
             )
             if watcher_res is not None:
                 return watcher_res
-        if human_override:
+        if answer.human_override:
             return AdapterResult(
                 ok=False,
                 status="unavailable",
@@ -777,12 +775,7 @@ class CodexApprovals:
                 message="approval watcher is unavailable",
             )
         return self._approve_on_new_connection(
-            endpoint,
-            thread_id=thread_id,
-            request_id=request_id,
-            target_id=target_id,
-            decision=decision,
-            cwd_root=cwd_root,
+            endpoint, thread_id=thread_id, target_id=target_id, answer=answer
         )
 
     def _approve_on_new_connection(
@@ -790,10 +783,8 @@ class CodexApprovals:
         endpoint: str,
         *,
         thread_id: str,
-        request_id: str,
         target_id: str | int,
-        decision: str,
-        cwd_root: str,
+        answer: _ApprovalDecision,
     ) -> AdapterResult:
         try:
             sock, client = connect(self.rpc_timeout, endpoint)
@@ -812,7 +803,7 @@ class CodexApprovals:
             changes = (
                 file_change_events(client.events, pending["params"])
                 if pending is not None
-                and decision == "accept"
+                and answer.decision == "accept"
                 and pending.get("method") == FILE_CHANGE_METHOD
                 else []
             )
@@ -822,9 +813,9 @@ class CodexApprovals:
                 and belongs_on_connection(
                     client, ThreadLineage(), request_thread(pending), thread_id
                 ),
-                request_id=request_id,
-                decision=decision,
-                cwd_root=cwd_root,
+                request_id=answer.request_id,
+                decision=answer.decision,
+                cwd_root=answer.cwd_root,
                 changes=changes,
             )
             if rejection is not None or pending is None:
@@ -837,10 +828,10 @@ class CodexApprovals:
             return self._send_approval_and_capture(
                 client,
                 thread_id=thread_id,
-                request_id=request_id,
+                request_id=answer.request_id,
                 pending=pending,
                 key=key,
-                decision=decision,
+                decision=answer.decision,
             )
         except CodexRpcError as exc:
             return AdapterResult(

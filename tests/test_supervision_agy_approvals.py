@@ -80,3 +80,34 @@ def test_guard_refusal_releases_the_input_reservation() -> None:
         coordinator.send_to_current(call, refuse)
     assert coordinator.send_to_current(call, lambda: None) == "sent"
     assert coordinator.send_to_current(call, refuse) == "reserved"
+
+
+@pytest.mark.parametrize(
+    ("worker", "human", "reason"),
+    [
+        ("other", False, "active presence"),
+        ("worker", False, "human answer"),
+        ("worker", True, "missing tmux_pane"),
+    ],
+)
+def test_open_call_requires_current_worker_and_pane(worker, human, reason):
+    from denubis_supervision.adapters.agy import AgyAdapter
+    from denubis_supervision.build import EphemeralSecretStore
+
+    coordinator = AgyApprovalCoordinator()
+    call = _open(coordinator, "one", "worker")
+    call.pane_id = ""
+    if human:
+        assert coordinator.mark_escalated("one")
+    adapter = AgyAdapter(
+        secret_store=EphemeralSecretStore(), approval_coordinator=coordinator
+    )
+    result = adapter.approve(
+        {"presence_id": worker},
+        request_id="one",
+        decision="accept",
+        human_override=human,
+    )
+    assert result.status == "refused"
+    assert result.message is not None
+    assert reason in result.message

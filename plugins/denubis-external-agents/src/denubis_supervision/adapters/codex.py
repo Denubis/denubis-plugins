@@ -6,6 +6,7 @@ import contextlib
 import threading
 import time
 from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -28,6 +29,7 @@ from denubis_supervision.adapters.codex_connection import (
 )
 from denubis_supervision.adapters.codex_launch import (
     CodexLaunch,
+    CodexOptions,
     default_runtime_dir,
     ensure_private_socket_dir,
     load_cli_catalogue,
@@ -68,6 +70,17 @@ CODEX_CAPABILITIES: frozenset[Capability] = frozenset(
 _TERMINAL_TURN_STATUSES = frozenset({"completed", "failed", "interrupted"})
 
 
+_RESERVED_TOKENS = 12000
+_FULL_PERCENT = 100
+
+
+@dataclass(frozen=True, kw_only=True)
+class _Dispatch:
+    dispatch_id: str
+    prompt_text: str
+    mandate: str
+
+
 def _find_active_turn_id(thread: Mapping[str, Any]) -> str | None:
     status = thread.get("status", {})
     if not isinstance(status, Mapping) or status.get("type") != "active":
@@ -90,10 +103,10 @@ def _context_percent_left(usage: Mapping[str, Any] | None) -> int | str:
     window = usage.get("modelContextWindow")
     if type(used) is not int or type(window) is not int or used < 0 or window <= 0:
         return "unknown"
-    if window <= 12000:
+    if window <= _RESERVED_TOKENS:
         return 0
-    effective = window - 12000
-    remaining = max(0, effective - max(0, used - 12000))
+    effective = window - _RESERVED_TOKENS
+    remaining = max(0, effective - max(0, used - _RESERVED_TOKENS))
     return (200 * remaining + effective) // (2 * effective)
 
 
@@ -333,17 +346,15 @@ class CodexAdapter:
         client: CodexRpcClient,
         *,
         thread_id: str,
-        dispatch_id: str,
-        prompt_text: str,
-        mandate: str,
         endpoint: str,
+        dispatch: _Dispatch,
     ) -> AdapterResult:
         try:
             start_res = client.call(
                 "turn/start",
                 {
                     "threadId": thread_id,
-                    "input": [{"type": "text", "text": prompt_text}],
+                    "input": [{"type": "text", "text": dispatch.prompt_text}],
                 },
             )
         except CodexRpcError as exc:
@@ -363,8 +374,8 @@ class CodexAdapter:
         turn = start_res.get("turn", {})
         subscribed = self._ensure_watcher(endpoint, thread_id) is not None
         payload: dict[str, Any] = {
-            "dispatch_id": dispatch_id,
-            "mandate": mandate,
+            "dispatch_id": dispatch.dispatch_id,
+            "mandate": dispatch.mandate,
             "thread_id": thread_id,
             "turn_id": turn.get("id"),
             "subscribed": subscribed,
@@ -419,10 +430,10 @@ class CodexAdapter:
             return self._dispatch_turn_start(
                 client,
                 thread_id=thread_id,
-                dispatch_id=dispatch_id,
-                prompt_text=prompt_text,
-                mandate=mandate,
                 endpoint=endpoint,
+                dispatch=_Dispatch(
+                    dispatch_id=dispatch_id, prompt_text=prompt_text, mandate=mandate
+                ),
             )
         except (CodexAdapterError, CodexRpcError) as exc:
             return AdapterResult(
@@ -511,7 +522,9 @@ class CodexAdapter:
             path = Path(endpoint)
             argv, resolved_model, resolved_effort, cat_path = (
                 self._launch.build_codex_argv(
-                    socket_path=path, cwd=cwd, model=model, effort=effort
+                    socket_path=path,
+                    cwd=cwd,
+                    options=CodexOptions(model=model, effort=effort),
                 )
             )
             if not path.parent.exists():
@@ -851,7 +864,9 @@ class CodexAdapter:
                 )
             used = weekly.get("usedPercent")
             left: int | str = (
-                100 - used if type(used) is int and 0 <= used <= 100 else "unknown"
+                _FULL_PERCENT - used
+                if type(used) is int and 0 <= used <= _FULL_PERCENT
+                else "unknown"
             )
             return AdapterResult(
                 ok=True,

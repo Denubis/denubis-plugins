@@ -164,31 +164,6 @@ class Sessions:
         """Register or refresh a live pane-backed participant presence."""
         # Older clients also supplied window and pane PID. Always observe both.
         del tmux_window, pid
-        return self.register_observed_presence(
-            expected_server=tmux_server_pid,
-            harness=harness,
-            project_realpath=project_realpath,
-            tmux_pane=tmux_pane,
-            endpoint_kind=endpoint_kind,
-            endpoint_addr=endpoint_addr,
-            vendor_session_id=vendor_session_id,
-            address=address,
-            capabilities=capabilities,
-        )
-
-    def register_observed_presence(
-        self,
-        *,
-        expected_server: int | None = None,
-        harness: str,
-        project_realpath: str,
-        tmux_pane: str,
-        endpoint_kind: str = "none",
-        endpoint_addr: str | None = None,
-        vendor_session_id: str | None = None,
-        address: str | None = None,
-        capabilities: list[str] | None = None,
-    ) -> dict[str, Any]:
         if harness not in schema.HARNESSES:
             raise ProtocolError(
                 ErrorCode.INVALID_REQUEST, f"invalid harness: {harness}"
@@ -198,7 +173,7 @@ class Sessions:
                 ErrorCode.INVALID_REQUEST, f"invalid endpoint_kind: {endpoint_kind}"
             )
         membership = self.require_tmux_pane(tmux_pane)
-        if expected_server and membership.server_pid != expected_server:
+        if tmux_server_pid and membership.server_pid != tmux_server_pid:
             raise ProtocolError(ErrorCode.SERVICE_UNAVAILABLE, "tmux server mismatch")
         record = {
             "presence_id": str(uuid.uuid7()),

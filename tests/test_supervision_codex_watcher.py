@@ -294,3 +294,16 @@ def test_failed_subscription_retries_until_reporter_releases():
     assert w.report_due()
     assert not w.retry_after_report(True)
     assert not w.report_due()
+
+
+def test_file_approval_visibility():
+    w = reader()
+    req = request()
+    req["method"] = "item/fileChange/requestApproval"
+    w._record_request(req)
+    assert w.list_pending(view="inspect")[0]["changes"] == []
+    human = w.list_pending(view="human")[0]
+    assert not human["can_answer"]
+    assert human["not_visible"]
+    w._record_request(dict(request("unknown"), id=2))
+    assert w.list_pending(view="human")[-1]["escalate_to_human"]

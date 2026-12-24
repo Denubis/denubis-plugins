@@ -10,6 +10,7 @@ import sys
 import tempfile
 import threading
 import time
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -45,6 +46,14 @@ _CODEX_CAPABILITIES: list[str] = [
 ]
 
 
+@dataclass(frozen=True, kw_only=True)
+class _PaneSession:
+    hub_socket: Path
+    codex_socket: Path
+    cwd: str
+    pane_id: str
+
+
 def _wait_for_socket(
     sock_path: Path, stop_event: threading.Event, timeout: float = 5.0
 ) -> bool:
@@ -64,28 +73,25 @@ def _wait_for_socket(
 
 def _register_presence(
     *,
-    hub_socket: Path,
-    codex_socket: Path,
-    cwd: str,
-    pane_id: str,
+    session: _PaneSession,
     thread_id: str | None = None,
 ) -> str | None:
     try:
-        membership = query_pane(pane_id)
+        membership = query_pane(session.pane_id)
     except TmuxError:
         return None
     reply = call_fail_open(
-        hub_socket,
+        session.hub_socket,
         "register_presence",
         {
             "harness": "codex",
-            "project_realpath": os.path.realpath(cwd),
+            "project_realpath": os.path.realpath(session.cwd),
             "tmux_server_pid": membership.server_pid,
             "tmux_window": membership.window_id,
             "tmux_pane": membership.pane_id,
             "pid": membership.pane_pid,
             "endpoint_kind": "codex_rpc",
-            "endpoint_addr": str(codex_socket),
+            "endpoint_addr": str(session.codex_socket),
             "vendor_session_id": thread_id,
             "capabilities": list(_CODEX_CAPABILITIES),
         },
@@ -98,19 +104,13 @@ def _register_presence(
 
 def _poll_and_register_thread(
     *,
-    hub_socket: Path,
-    codex_socket: Path,
-    cwd: str,
-    pane_id: str,
+    session: _PaneSession,
     stop_event: threading.Event,
     server: OwnedProcess,
     timeout: float = 20.0,
 ) -> None:
     presence_id = _register_presence(
-        hub_socket=hub_socket,
-        codex_socket=codex_socket,
-        cwd=cwd,
-        pane_id=pane_id,
+        session=session,
     )
     if presence_id is not None:
         server.set_presence(presence_id)
@@ -119,7 +119,7 @@ def _poll_and_register_thread(
         try:
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as raw:
                 wire = CodexRpcWire(raw, deadline=time.monotonic() + 1.5)
-                raw.connect(str(codex_socket))
+                raw.connect(str(session.codex_socket))
                 wire.handshake()
                 client = CodexRpcClient(wire)
                 client.initialize()
@@ -127,10 +127,7 @@ def _poll_and_register_thread(
                 wire.close()
             if threads:
                 presence_id = _register_presence(
-                    hub_socket=hub_socket,
-                    codex_socket=codex_socket,
-                    cwd=cwd,
-                    pane_id=pane_id,
+                    session=session,
                     thread_id=threads[-1],
                 )
                 if presence_id is not None:
@@ -167,10 +164,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         return _launch_in_pane(
             owner,
-            codex_socket,
-            hub_socket,
-            pane_id=pane_id,
-            cwd=cwd,
+            _PaneSession(
+                hub_socket=hub_socket,
+                codex_socket=codex_socket,
+                pane_id=pane_id,
+                cwd=cwd,
+            ),
             user_args=user_args,
         )
     except ProcessCleanupError as exc:
@@ -180,11 +179,8 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 def _launch_in_pane(
     owner: ProcessOwner,
-    codex_socket: Path,
-    hub_socket: Path,
+    session: _PaneSession,
     *,
-    pane_id: str,
-    cwd: str,
     user_args: list[str],
 ) -> int:
     tui_proc: subprocess.Popen[bytes] | None = None
@@ -201,7 +197,7 @@ def _launch_in_pane(
     signals = (signal.SIGTERM, signal.SIGHUP)
     handlers = {signum: signal.signal(signum, _forward_signal) for signum in signals}
     try:
-        server_proc = _start_server(owner, codex_socket, stop_event)
+        server_proc = _start_server(owner, session.codex_socket, stop_event)
         if exit_signal is not None:
             return 128 + exit_signal
         if server_proc is None:
@@ -209,10 +205,7 @@ def _launch_in_pane(
         watcher = threading.Thread(
             target=_poll_and_register_thread,
             kwargs={
-                "hub_socket": hub_socket,
-                "codex_socket": codex_socket,
-                "cwd": cwd,
-                "pane_id": pane_id,
+                "session": session,
                 "stop_event": stop_event,
                 "server": server_proc,
             },
@@ -220,8 +213,8 @@ def _launch_in_pane(
         )
         watcher.start()
         env = dict(os.environ)
-        env["DENUBIS_CODEX_SOCKET"] = str(codex_socket)
-        tui_cmd = ["codex", "--remote", f"unix://{codex_socket}", *user_args]
+        env["DENUBIS_CODEX_SOCKET"] = str(session.codex_socket)
+        tui_cmd = ["codex", "--remote", f"unix://{session.codex_socket}", *user_args]
         tui_proc = subprocess.Popen(tui_cmd, env=env)
         if exit_signal is not None:
             tui_proc.send_signal(exit_signal)

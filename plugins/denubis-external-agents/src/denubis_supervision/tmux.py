@@ -23,6 +23,15 @@ HOOK_PANE_TIMEOUT = 0.4
 pane_timeout: ContextVar[float] = ContextVar("pane_timeout", default=PANE_TIMEOUT)
 
 
+_TMUX_FIELDS = 3
+
+
+@dataclass(frozen=True, kw_only=True)
+class RespawnOptions:
+    env: Mapping[str, str] | None = None
+    allow_agy_auto: bool = False
+
+
 class TmuxError(RuntimeError):
     """Operational error invoking tmux."""
 
@@ -103,7 +112,7 @@ def registration_target(
     target: dict[str, str | int] = {"tmux_pane": pane or own}
     # TMUX is socket path, server PID and session number. Paths can contain commas.
     tmux = env.get("TMUX", "").rsplit(",", 2)
-    if len(tmux) == 3 and tmux[1].isdecimal():
+    if len(tmux) == _TMUX_FIELDS and tmux[1].isdecimal():
         target["tmux_server_pid"] = int(tmux[1])
     return target
 
@@ -163,6 +172,11 @@ def default_runner(cmd: tuple[str, ...], *, timeout: float | None = None) -> str
         msg = completed.stderr.strip() or f"tmux exited {completed.returncode}"
         raise TmuxError(msg)
     return completed.stdout
+
+
+def adapter_runner(cmd: tuple[str, ...]) -> str:
+    """Keep adapter calls independent of the daemon's pane query deadline."""
+    return default_runner(cmd)
 
 
 def query_pane(pane_id: str, *, runner: CommandRunner | None = None) -> PaneMembership:
@@ -311,12 +325,11 @@ class TmuxController:
         command: Sequence[str],
         *,
         harness: str,
-        env: Mapping[str, str] | None = None,
-        allow_agy_auto: bool = False,
+        options: RespawnOptions = RespawnOptions(),
     ) -> None:
         """Respawn an existing pane with a fresh session after spawn policy check."""
-        validate_spawn_args(harness, command, allow_agy_auto=allow_agy_auto)
-        shell_cmd = shlex.join(_env_command(command, env))
+        validate_spawn_args(harness, command, allow_agy_auto=options.allow_agy_auto)
+        shell_cmd = shlex.join(_env_command(command, options.env))
         self.run(("tmux", "respawn-pane", "-k", "-t", pane_id, "-c", cwd, shell_cmd))
 
     def kill_pane(self, pane_id: str) -> None:

@@ -39,6 +39,9 @@ _SIGN_IN_RE = re.compile(
 )
 
 
+_GUARD_FIELDS = 6
+
+
 @dataclass(frozen=True)
 class PaneGuardSnapshot:
     """Six-field tmux + /proc foreground identity snapshot."""
@@ -107,7 +110,7 @@ def capture_pane_guard_snapshot(
     )
     raw = run(("tmux", "display-message", "-p", "-t", pane_id, fmt)).strip()
     parts = raw.split("\t")
-    if len(parts) != 6:
+    if len(parts) != _GUARD_FIELDS:
         raise InputGuardError(f"unexpected tmux guard metadata for {pane_id}: {raw!r}")
     pane_pid = int(parts[3])
     fg = foreground_identity(pane_pid, proc_root=proc_root)

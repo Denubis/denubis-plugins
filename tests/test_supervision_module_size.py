@@ -1,4 +1,4 @@
-"""Ratchet down the exceptions as the package is split."""
+"""Keep every supervision module within the line limit."""
 
 from pathlib import Path
 

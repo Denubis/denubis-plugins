@@ -59,6 +59,7 @@ class Approvals:
     sessions: Sessions
     adapters: Mapping[str, Any]
     events: Events
+    get_coordinator: Callable[[], Any]
     pending: PendingRequests
     answer_agy: Callable[[str, str, str], dict[str, Any]]
 
@@ -89,8 +90,8 @@ class Approvals:
             return self._codex_decision_edge(edge["supervisee_presence_id"], vendor_id)
         if harness == "claude":
             held = (
-                self.events.permission_coordinator.get(request_id)
-                if self.events.permission_coordinator
+                self.get_coordinator().get(request_id)
+                if self.get_coordinator()
                 else None
             )
             return held.edge_id if held else None
@@ -467,12 +468,10 @@ class Approvals:
             )
         elif not edge_ids:
             return []
-        elif harness == "claude" and self.events.permission_coordinator is not None:
+        elif harness == "claude" and self.get_coordinator() is not None:
             rows = [
                 row
-                for row in self.events.permission_coordinator.list_pending(
-                    presence_id=pid
-                )
+                for row in self.get_coordinator().list_pending(presence_id=pid)
                 if not self.pending.has_covering_approval_mandate(
                     row["edge_id"],
                     row.get("target_path") or extract_target_path(row["tool_args"]),
@@ -539,7 +538,7 @@ class Approvals:
         decision: str,
         reason: str | None,
     ) -> dict[str, Any]:
-        holds = self.events.permission_coordinator
+        holds = self.get_coordinator()
         if holds is None:
             raise ProtocolError(ErrorCode.REFUSED, "Claude holds unavailable")
         entry = holds.get(request_id)

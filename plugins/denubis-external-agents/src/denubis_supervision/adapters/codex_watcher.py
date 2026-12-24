@@ -22,12 +22,12 @@ from uuid import uuid4
 from denubis_supervision.adapters.codex_approvals import (
     FILE_CHANGE_METHOD,
     NOT_VISIBLE,
+    ApprovalTarget,
     PendingView,
+    RequestLineage,
     format_pending_approval,
     inspect_post_approval_event,
-    offer_identity,
     pending_entry,
-    permission_event,
     request_thread,
 )
 from denubis_supervision.adapters.codex_connection import (
@@ -53,9 +53,31 @@ _WATCH_IDLE_TIMEOUT = 0.2
 _WATCH_RESUME_INTERVAL = 1.0
 WATCH_FRAME_TIMEOUT = 10.0
 _WATCH_RECONNECT_DELAY = 0.25
+_CURRENT_WORKER = ApprovalTarget()
 _FILE_CHANGE_ITEM_EVENTS = frozenset(
     {"item/started", "item/completed", "item/fileChange/patchUpdated"}
 )
+
+
+def _permission_event(
+    msg: Mapping[str, Any], socket_path: str, thread_id: str
+) -> dict[str, Any]:
+    return {
+        "socket_path": socket_path,
+        "thread_id": thread_id,
+        "kind": "permission_request",
+        "vendor_request_id": str(msg["id"]),
+        "payload": format_pending_approval(msg),
+    }
+
+
+def _offer_identity(row: Mapping[str, Any]) -> tuple[Any, ...]:
+    return (
+        row.get("thread_id"),
+        row["request_id"],
+        row.get("item_id"),
+        row.get("turn_id"),
+    )
 
 
 def _event_from_server_message(
@@ -66,7 +88,7 @@ def _event_from_server_message(
     params: Mapping[str, Any] = raw_params if isinstance(raw_params, Mapping) else {}
     tid = str(params.get("threadId") or default_thread_id)
     if "id" in msg and isinstance(method, str):
-        return permission_event(msg, socket_path, tid)
+        return _permission_event(msg, socket_path, tid)
     if method == "turn/completed":
         raw_turn = params.get("turn", {})
         turn: Mapping[str, Any] = raw_turn if isinstance(raw_turn, Mapping) else {}
@@ -299,7 +321,7 @@ class CodexSocketWatcher:
 
     def _request_event(self, request: Mapping[str, Any]) -> dict[str, Any]:
         # A held request wakes the bound worker's offer, whichever thread raised it.
-        return permission_event(request, self.socket_path, self.thread_id)
+        return _permission_event(request, self.socket_path, self.thread_id)
 
     def belongs(self, thread_id: Any, bound: str) -> bool:
         """True only when Codex's records show `thread_id` is `bound` or its helper."""
@@ -309,7 +331,7 @@ class CodexSocketWatcher:
     @staticmethod
     def _replay_record(req: Mapping[str, Any]) -> _RequestReplay:
         return (
-            offer_identity(format_pending_approval(req)),
+            _offer_identity(format_pending_approval(req)),
             req["occurrence"],
             bool(req.get("uncertain")),
         )
@@ -317,7 +339,7 @@ class CodexSocketWatcher:
     def _record_request(self, msg: dict[str, Any]) -> None:
         changes = self._file_changes_seen(msg)
         key = id_key(msg["id"])
-        identity = offer_identity(format_pending_approval(msg))
+        identity = _offer_identity(format_pending_approval(msg))
         with self._state_lock:
             previous = self._pending.get(key)
             unseen = self._unseen.pop(key, None)
@@ -532,11 +554,10 @@ class CodexSocketWatcher:
             entries.append(
                 pending_entry(
                     req,
-                    belongs=bool(belongs),
-                    bound=target,
                     changes=req.get("changes", []),
                     view=view,
                     visible=visible,
+                    lineage=RequestLineage(belongs=bool(belongs), bound=target),
                 )
             )
         return entries
@@ -604,17 +625,16 @@ class CodexSocketWatcher:
         decision: str,
         *,
         timeout: float = 15.0,
-        bound: str | None = None,
-        occurrence: str | None = None,
         capture_followup: bool = True,
+        target: ApprovalTarget = _CURRENT_WORKER,
     ) -> dict[str, Any]:
         """Answer a pending approval on the persistent socket and await resolution."""
         emitted: list[dict[str, Any]] = []
         key = id_key(request_id)
         try:
             with self._lock:
-                worker = bound or self.thread_id
-                pending = self.answerable_request(key, worker, occurrence)
+                worker = target.bound or self.thread_id
+                pending = self.answerable_request(key, worker, target.occurrence)
                 client = self._client
                 if client is None:
                     raise CodexRpcError(
@@ -772,13 +792,13 @@ class CodexSocketWatcher:
     def offer_state(
         self, thread: str | None, row: Mapping[str, Any]
     ) -> Literal["hidden", "visible", "ended"] | None:
-        identity = offer_identity(row)
+        identity = _offer_identity(row)
         with self._state_lock:
             if self.thread_id != thread:
                 return None
             key = id_key(row["request_id"])
             req = self._unseen.get(key) or self._pending.get(key)
-            if req and offer_identity(format_pending_approval(req)) == identity:
+            if req and _offer_identity(format_pending_approval(req)) == identity:
                 return "hidden" if key in self._unseen else "visible"
             return "ended" if identity in self._ended else None
 

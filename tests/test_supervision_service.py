@@ -1097,3 +1097,32 @@ def test_return_survives_project_lookup_loss(dispatch_pair, missing):
     )
     assert result["escalated"]
     assert "open_question_path" not in result
+
+
+@pytest.mark.parametrize(
+    ("server", "kind", "message"),
+    [
+        (999, "none", "tmux server mismatch"),
+        (1000, "invalid", "invalid endpoint_kind"),
+        (1000, "codex_rpc", "could not record process owner"),
+    ],
+)
+def test_failed_registration_leaves_no_active_worker(server, kind, message):
+    class FailingAdapter:
+        def record_presence_owner(self, endpoint, presence):
+            raise OSError("record unavailable")
+
+    store = InMemoryStore()
+    service = SupervisionService(
+        store, tmux=_pair_tmux(), adapters={"codex": FailingAdapter()}
+    )
+    with pytest.raises(ProtocolError, match=message):
+        service.register_presence(
+            harness="codex",
+            project_realpath="/repo",
+            tmux_server_pid=server,
+            tmux_pane="%1",
+            endpoint_kind=kind,
+            endpoint_addr="socket",
+        )
+    assert not store.list_active_presences()

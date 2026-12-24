@@ -1,4 +1,4 @@
-"""Count private accesses by expression so relocating lines preserves the baseline."""
+"""Report every private reach outside self and cls."""
 
 import ast
 from collections import Counter
@@ -7,7 +7,6 @@ from pathlib import Path
 import denubis_supervision
 
 PACKAGE = Path(denubis_supervision.__file__).parent
-ALLOWED = {}
 
 
 def private(name: object) -> bool:
@@ -39,4 +38,4 @@ def test_private_accesses():
         counts = Counter(private_accesses(ast.parse(path.read_text())))
         if counts:
             actual[path.relative_to(PACKAGE).as_posix()] = counts
-    assert actual == ALLOWED
+    assert not actual, actual

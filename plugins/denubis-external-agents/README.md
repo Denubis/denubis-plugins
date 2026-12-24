@@ -349,14 +349,33 @@ carrier until the messaging record exists; it writes nothing of its own.
 
 ## Supervision daemon
 
-[The service builder](src/denubis_supervision/build.py) takes the socket path and store.
-It gives the service and its adapters the same process owner, Claude permission
-coordinator and Antigravity secret store. When embedding the daemon, use
-`build_service(socket_path, store)` for the standard adapters or supply a configured
-`SupervisionService`. The daemon checks any repeated settings against the service
-and leaves its configuration intact. The service owns the event queue. It
-connects adapter callbacks once the sessions, bindings and workers are ready.
-Sessions and bindings use the same review results and lock when restarting.
+Use `build_service(socket_path, store)` for the standard adapters or supply a
+configured `SupervisionService`. The builder gives Codex and the service one
+process owner. Both review runs and review results use that owner and the
+service’s tmux controller. Claude shares its permission coordinator with the
+service. Antigravity shares its in-memory secret store with the daemon.
+
+The daemon checks repeated settings against the service. The service connects
+adapter callbacks after sessions, bindings and workers are ready.
+
+### Where to look in the supervision package
+
+| Question | Modules in `src/denubis_supervision` |
+|---|---|
+| Where does a socket request go? | [`daemon`](src/denubis_supervision/daemon.py) accepts connections. [`protocol`](src/denubis_supervision/protocol.py) decodes requests and encodes replies. [`service`](src/denubis_supervision/service.py) assembles the components and routes each request. [`callers`](src/denubis_supervision/callers.py) identifies the session. |
+| Which operations and timeouts do clients share? | [`requests`](src/denubis_supervision/requests.py) defines the operation table. [`cli`](src/denubis_supervision/cli.py) parses commands. [`mcp_server`](src/denubis_supervision/mcp_server.py) exposes tools. [`client`](src/denubis_supervision/client.py) calls the daemon. [`inspection`](src/denubis_supervision/inspection.py) renders terminal output. |
+| Who owns a process? | [`build`](src/denubis_supervision/build.py) creates the daemon’s shared resources. [`process_owner`](src/denubis_supervision/process_owner.py) tracks process groups and cleans them up. [`health`](src/denubis_supervision/health.py) checks the installation and sweeps stale groups. |
+| Which session and worker does a pane represent? | [`tmux`](src/denubis_supervision/tmux.py) checks pane identity and launch policy. [`sessions`](src/denubis_supervision/sessions.py) registers and expires presences. [`binding`](src/denubis_supervision/binding.py) manages links, grants and restarts. [`workers`](src/denubis_supervision/workers.py) launches, controls and retires workers. |
+| What can a supervisor see or send? | [`listing`](src/denubis_supervision/listing.py) assembles worker lists, inspections and tails. [`session_messages`](src/denubis_supervision/session_messages.py) handles voice messages and replies. [`agy_transcript`](src/denubis_supervision/agy_transcript.py) reads Antigravity history. |
+| What creates a wake? | [`event_keys`](src/denubis_supervision/event_keys.py) defines stored keys and routes. [`events`](src/denubis_supervision/events.py) records events and notifies waiters. [`delivery`](src/denubis_supervision/delivery.py) serialises retries and acknowledgements. [`wake`](src/denubis_supervision/wake.py) formats messages. |
+| Who can answer a request? | [`pending_requests`](src/denubis_supervision/pending_requests.py) checks ownership and evidence. [`grants`](src/denubis_supervision/grants.py) validates authority and paths. [`approvals`](src/denubis_supervision/approvals.py) routes answers and records decisions. [`permission_holds`](src/denubis_supervision/permission_holds.py) waits for Claude answers. [`agy_dialogs`](src/denubis_supervision/agy_dialogs.py) watches Antigravity dialogs. |
+| How does a review finish? | [`dispatches`](src/denubis_supervision/dispatches.py) records dispatches, returns and decisions. [`review_gate`](src/denubis_supervision/review_gate.py) verifies manifests and writes escalation tickets. [`review_runs`](src/denubis_supervision/review_runs.py) manages runs and results. [`review_pass`](src/denubis_supervision/review_pass.py) executes reviewers and verifies quotations. [`review_staging`](src/denubis_supervision/review_staging.py) selects and copies files. |
+| Where do records live? | [`store`](src/denubis_supervision/store.py) defines the storage protocol. [`store_memory`](src/denubis_supervision/store_memory.py) and [`store_postgres`](src/denubis_supervision/store_postgres.py) implement it. [`schema`](src/denubis_supervision/schema.py) owns the database definitions. [`migrate`](src/denubis_supervision/migrate.py) applies migrations. [`retention`](src/denubis_supervision/retention.py) prunes events. |
+| How do the harnesses connect? | [`adapters/base`](src/denubis_supervision/adapters/base.py) defines capabilities and results. [`adapters/claude`](src/denubis_supervision/adapters/claude.py) sends socket messages and coordinates held permissions. [`adapters/agy`](src/denubis_supervision/adapters/agy.py) talks to the language server. [`adapters/agy_approvals`](src/denubis_supervision/adapters/agy_approvals.py) tracks calls. [`adapters/agy_input_guard`](src/denubis_supervision/adapters/agy_input_guard.py) checks the pane before input. |
+| How does a Codex worker start? | [`codexw`](src/denubis_supervision/codexw.py) opens a Codex session by hand. [`codex_defaults`](src/denubis_supervision/codex_defaults.py) selects model and effort. [`adapters/codex_launch`](src/denubis_supervision/adapters/codex_launch.py) starts the server and worker. [`adapters/codex`](src/denubis_supervision/adapters/codex.py) handles turns, control and quota. [`legacy_classifier`](src/denubis_supervision/legacy_classifier.py) recognises legacy screens. |
+| How does Codex report and answer requests? | [`adapters/codex_connection`](src/denubis_supervision/adapters/codex_connection.py) implements WebSocket and RPC. [`adapters/codex_watcher`](src/denubis_supervision/adapters/codex_watcher.py) follows the socket across reconnects. [`adapters/codex_threads`](src/denubis_supervision/adapters/codex_threads.py) checks ancestry. [`adapters/codex_approvals`](src/denubis_supervision/adapters/codex_approvals.py) handles decisions and replies. [`adapters/codex_paths`](src/denubis_supervision/adapters/codex_paths.py) resolves command and file targets. |
+
+### How the components work together
 
 [AgyApprovalCoordinator](src/denubis_supervision/adapters/agy_approvals.py)
 tracks pending Antigravity tool calls. Each occurrence has its own key so a
@@ -391,7 +410,8 @@ and their audit rows. It also lists requests for people and routes their answers
 Claude hook’s request thread. [AgyDialogs](src/denubis_supervision/agy_dialogs.py)
 shares one background poller across Antigravity dialogs until the last watch ends.
 
-[Review runs](src/denubis_supervision/review_runs.py) starts reviewers and reads results.
+In [review_runs](src/denubis_supervision/review_runs.py), `ReviewRuns` starts reviewers.
+`ReviewResults` records outcomes and coordinates restarts with sessions and bindings.
 A bound review records its outcome before closing the pane and removing the
 folders recognised by [review staging](src/denubis_supervision/review_staging.py).
 

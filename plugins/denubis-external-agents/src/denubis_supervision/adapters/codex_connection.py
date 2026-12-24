@@ -19,6 +19,16 @@ _MAX_MESSAGE = 64 * 1024 * 1024
 _MAX_PAGES = 100
 
 
+_MAX_UPGRADE_BYTES = 16384
+_STATUS_FIELDS = 2
+_LENGTH_16 = 126
+_LENGTH_64 = 127
+_LENGTH_16_LIMIT = 65536
+_PING = 9
+_PONG = 10
+_CLOSE = 8
+
+
 class CodexAdapterError(RuntimeError):
     """Domain or policy error raised by Codex adapter helpers."""
 
@@ -101,7 +111,7 @@ class CodexRpcWire:
         self._send_all(req)
         raw = bytearray()
         while not raw.endswith(b"\r\n\r\n"):
-            if len(raw) >= 16384:
+            if len(raw) >= _MAX_UPGRADE_BYTES:
                 raise CodexRpcError("protocol_error", "oversized WebSocket upgrade")
             raw.extend(self._read_exact(1))
         self._validate_upgrade(raw.decode("ascii"), key)
@@ -110,7 +120,10 @@ class CodexRpcWire:
     def _validate_upgrade(self, text: str, key: str) -> None:
         lines = text.split("\r\n")
         status = lines[0].split()
-        if len(status) < 2 or status[:2] != ["HTTP/1.1", "101"]:
+        if len(status) < _STATUS_FIELDS or status[:_STATUS_FIELDS] != [
+            "HTTP/1.1",
+            "101",
+        ]:
             raise CodexRpcError("protocol_error", "WebSocket upgrade requires 101")
         headers: dict[str, str] = {}
         for line in lines[1:-2]:
@@ -132,9 +145,9 @@ class CodexRpcWire:
             raise CodexRpcError("refused", "outgoing WebSocket frame exceeds limit")
         first = bytes([0x80 | opcode])
         length = len(payload)
-        if length < 126:
+        if length < _LENGTH_16:
             header = first + bytes([0x80 | length])
-        elif length < 65536:
+        elif length < _LENGTH_16_LIMIT:
             header = first + b"\xfe" + struct.pack(">H", length)
         else:
             header = first + b"\xff" + struct.pack(">Q", length)
@@ -165,9 +178,9 @@ class CodexRpcWire:
         if length_byte & 0x80:
             raise CodexRpcError("protocol_error", "masked server frame is invalid")
         length = length_byte
-        if length == 126:
+        if length == _LENGTH_16:
             length = struct.unpack(">H", self._read_exact(2, deadline))[0]
-        elif length == 127:
+        elif length == _LENGTH_64:
             length = struct.unpack(">Q", self._read_exact(8, deadline))[0]
         if length > _MAX_FRAME:
             raise CodexRpcError("protocol_error", "incoming frame exceeds limit")
@@ -185,12 +198,12 @@ class CodexRpcWire:
             except CodexRpcError as exc:
                 exc.incomplete |= fragmented
                 raise
-            if opcode == 9:
-                self.send_frame(payload, opcode=10)
+            if opcode == _PING:
+                self.send_frame(payload, opcode=_PONG)
                 continue
-            if opcode == 10:
+            if opcode == _PONG:
                 continue
-            if opcode == 8:
+            if opcode == _CLOSE:
                 self.upgraded = False
                 raise CodexRpcError("disconnected", "server closed WebSocket")
             chunks.extend(payload)

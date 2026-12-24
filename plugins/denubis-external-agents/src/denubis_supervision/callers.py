@@ -16,6 +16,8 @@ if TYPE_CHECKING:
 
     from denubis_supervision.requests import Operation
     from denubis_supervision.sessions import Sessions
+    from denubis_supervision.store import SupervisionStore
+    from denubis_supervision.tmux import TmuxController
 
 
 @dataclass
@@ -32,6 +34,8 @@ class CallerContext:
 @dataclass
 class Callers:
     sessions: Sessions
+    store: SupervisionStore
+    tmux: TmuxController
 
     def resolve(
         self,
@@ -66,9 +70,7 @@ class Callers:
 
     def _best_effort(self, session: str | None, pane: str | None) -> str | None:
         if session:
-            presence = self.sessions.store.find_active_presence(
-                vendor_session_id=session
-            )
+            presence = self.store.find_active_presence(vendor_session_id=session)
             if presence:
                 return str(presence["presence_id"])
         if not pane:
@@ -85,20 +87,18 @@ class Callers:
     ) -> str | None:
         presence = None
         if caller:
-            presence = self.sessions.store.get_presence(caller)
+            presence = self.store.get_presence(caller)
         elif session:
-            presence = self.sessions.store.find_active_presence(
-                vendor_session_id=str(session)
-            )
+            presence = self.store.find_active_presence(vendor_session_id=str(session))
         if not caller and presence is None and pane:
             observed = self.sessions.require_tmux_pane(str(pane))
-            presence = self.sessions.store.find_active_presence(
+            presence = self.store.find_active_presence(
                 tmux_pane=str(pane), tmux_server_pid=observed.server_pid
             )
         if (
             presence
             and not presence["ended_at"]
-            and self.sessions.presence_confirmed(presence, self.sessions.tmux)
+            and self.sessions.presence_confirmed(presence, self.tmux)
         ):
             return str(presence["presence_id"])
         return None
@@ -122,7 +122,7 @@ class Callers:
         )
         cwd = str(params.get("caller_cwd") or ".")
         try:
-            upserted = self.sessions.register_observed_presence(
+            upserted = self.sessions.register_presence(
                 harness=harness,
                 project_realpath=os.path.realpath(cwd) if cwd != "." else ".",
                 tmux_pane=pane if isinstance(pane, str) else "",
@@ -150,7 +150,7 @@ class Callers:
             )
             return str(presence["presence_id"])
         if vendor_session_id:
-            session = self.sessions.store.find_active_presence(
+            session = self.store.find_active_presence(
                 vendor_session_id=vendor_session_id
             )
             if session is not None:
@@ -160,7 +160,7 @@ class Callers:
                 return str(row["presence_id"]) if row is not None else None
         try:
             membership = (
-                self.sessions.observe_tmux_pane(tmux_pane, self.sessions.tmux)
+                self.sessions.observe_tmux_pane(tmux_pane, self.tmux)
                 if tmux_pane
                 else None
             )
@@ -170,13 +170,13 @@ class Callers:
             membership = None
         if membership is None:
             return None
-        found = self.sessions.store.find_active_presence(
+        found = self.store.find_active_presence(
             tmux_pane=membership.pane_id, tmux_server_pid=membership.server_pid
         )
         if found is None:
             return None
         if not membership.matches_presence(found):
-            self.sessions.expire_presence(found, self.sessions.tmux)
+            self.sessions.expire_presence(found, self.tmux)
             return None
         return str(found["presence_id"])
 
@@ -200,7 +200,7 @@ class Callers:
             return None
         raw_harness = str(params.get("caller_harness") or "agy")
         harness = raw_harness if raw_harness in schema.HARNESSES else "agy"
-        return self.sessions.register_observed_presence(
+        return self.sessions.register_presence(
             harness=harness,
             project_realpath=default_cwd,
             tmux_pane=str(tmux_pane),

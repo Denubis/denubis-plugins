@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import subprocess
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -12,6 +13,18 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
 
 _MIN_GAP_LENGTH = 10
+
+
+_MIN_GAP_WORDS = 2
+
+
+@dataclass(frozen=True, kw_only=True)
+class ReviewHalt:
+    edge_id: str
+    dispatch_id: str
+    return_id: str
+    rejection_count: int
+    demonstrated_gap: str
 
 
 def compute_artifact_manifest_sha256(
@@ -55,7 +68,7 @@ def is_concrete_demonstrated_gap(gap_text: str | None) -> bool:
     if len(stripped) < _MIN_GAP_LENGTH:
         return False
     words = [w for w in stripped.split() if len(w) > 1]
-    return len(words) >= 2
+    return len(words) >= _MIN_GAP_WORDS
 
 
 def resolve_open_questions_path(project_root: Path | str) -> Path | None:
@@ -84,13 +97,7 @@ def resolve_open_questions_path(project_root: Path | str) -> Path | None:
 
 
 def append_ac13_open_question(
-    project_root: Path | str,
-    *,
-    edge_id: str,
-    dispatch_id: str,
-    return_id: str,
-    rejection_count: int,
-    demonstrated_gap: str,
+    project_root: Path | str, *, halt: ReviewHalt
 ) -> Path | None:
     """Append one actionable AC-13 ticket to .notes/project_open-questions.md."""
     notes_file = resolve_open_questions_path(project_root)
@@ -100,10 +107,10 @@ def append_ac13_open_question(
     ts = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     ticket = (
         f"\n## AC-13 Supervision Review Cap Halted ({ts})\n\n"
-        f"- **Edge:** `{edge_id}`\n"
-        f"- **Dispatch:** `{dispatch_id}` (return `{return_id}`)\n"
-        f"- **Consecutive valid rejections:** {rejection_count}\n"
-        f"- **Latest demonstrated gap:** {demonstrated_gap.strip()}\n"
+        f"- **Edge:** `{halt.edge_id}`\n"
+        f"- **Dispatch:** `{halt.dispatch_id}` (return `{halt.return_id}`)\n"
+        f"- **Consecutive valid rejections:** {halt.rejection_count}\n"
+        f"- **Latest demonstrated gap:** {halt.demonstrated_gap.strip()}\n"
         "- **Decision needed:** Confirm whether to narrow/revise the specification, "
         "accept the current revision, or reset the worker before further retries. "
         "Record the settled ruling in an ADR before closing this ticket.\n"

@@ -102,6 +102,32 @@ _BOUND_REVIEW_LAUNCH = (
 )
 
 
+_LOCATION_FIELDS = 2
+_EXEC_REFUSED = 126
+
+
+@dataclass(frozen=True, kw_only=True)
+class _ReviewResources:
+    edge_id: str | None
+    pane_id: str | None
+    staging_dir: Path | None
+
+
+@dataclass(frozen=True, kw_only=True)
+class _ReviewModel:
+    model: str | None = None
+    effort: str | None = None
+
+
+@dataclass(frozen=True, kw_only=True)
+class _QuoteSearch:
+    target: Path
+    root: Path
+    full_quote: str
+    claimed_line: int | None = None
+    locator_map: Mapping[str, str] | None = None
+
+
 def parse_review_timeout(value: object) -> float:
     """Return a positive, finite timeout in seconds."""
     message = "review-pass timeout must be a positive finite number of seconds"
@@ -246,15 +272,15 @@ def _grep_literal_quote(
     proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
     if proc.returncode != 0 or not proc.stdout.strip():
         return None
+    search = _QuoteSearch(
+        target=target,
+        root=root,
+        full_quote=quote,
+        claimed_line=claimed_line,
+        locator_map=locator_map,
+    )
     for raw_line in proc.stdout.splitlines():
-        match = _parse_grep_match(
-            raw_line,
-            target=target,
-            root=root,
-            full_quote=quote,
-            claimed_line=claimed_line,
-            locator_map=locator_map,
-        )
+        match = _parse_grep_match(raw_line, search=search)
         if match is not None:
             return match
     return None
@@ -269,18 +295,10 @@ def _verify_multiline_at_line(file_path: Path, line_no: int, full_quote: str) ->
     return lines[start : start + len(quote_lines)] == quote_lines
 
 
-def _parse_grep_match(
-    raw_line: str,
-    *,
-    target: Path,
-    root: Path,
-    full_quote: str,
-    claimed_line: int | None = None,
-    locator_map: Mapping[str, str] | None = None,
-) -> VerifiedQuote | None:
-    if target.is_dir():
+def _parse_grep_match(raw_line: str, *, search: _QuoteSearch) -> VerifiedQuote | None:
+    if search.target.is_dir():
         parts = raw_line.split(":", 2)
-        if len(parts) < 2 or not parts[1].isdigit():
+        if len(parts) < _LOCATION_FIELDS or not parts[1].isdigit():
             return None
         file_path = Path(parts[0])
         line_no = int(parts[1])
@@ -288,19 +306,21 @@ def _parse_grep_match(
         parts = raw_line.split(":", 1)
         if not parts or not parts[0].isdigit():
             return None
-        file_path = target
+        file_path = search.target
         line_no = int(parts[0])
-    if claimed_line is not None and line_no != claimed_line:
+    if search.claimed_line is not None and line_no != search.claimed_line:
         return None
-    if not _verify_multiline_at_line(file_path, line_no, full_quote):
+    if not _verify_multiline_at_line(file_path, line_no, search.full_quote):
         return None
     try:
-        display_path = file_path.resolve().relative_to(root).as_posix()
+        display_path = file_path.resolve().relative_to(search.root).as_posix()
     except ValueError:
         display_path = str(file_path)
-    source_path = locator_map.get(display_path) if locator_map is not None else None
+    source_path = (
+        search.locator_map.get(display_path) if search.locator_map is not None else None
+    )
     return VerifiedQuote(
-        quote=full_quote,
+        quote=search.full_quote,
         path=display_path,
         line=line_no,
         source_path=source_path,
@@ -376,15 +396,16 @@ def _build_review_exec_argv(
     staging_dir: Path,
     prompt: str,
     *,
-    model: str | None = None,
-    effort: str | None = None,
     out_file: Path | None = None,
+    settings: _ReviewModel = _ReviewModel(),
 ) -> list[str]:
     if reviewer_harness == "codex":
-        return _codex_exec_argv(staging_dir, prompt, model, effort, out_file)
-    options = ["--model", model] if model else []
-    if effort:
-        options.extend(["--effort", effort])
+        return _codex_exec_argv(
+            staging_dir, prompt, settings.model, settings.effort, out_file
+        )
+    options = ["--model", settings.model] if settings.model else []
+    if settings.effort:
+        options.extend(["--effort", settings.effort])
     if reviewer_harness == "claude":
         return _claude_exec_argv(prompt, options)
     if reviewer_harness == "agy":
@@ -407,16 +428,15 @@ def execute_review_process(
     out_dir = Path(tempfile.mkdtemp(prefix="denubis-review-out-"))
     owner = process_owner if process_owner is not None else ProcessOwner()
     try:
-        output = _execute_owned_review(
+        argv = _build_review_exec_argv(
             reviewer_harness,
             staging_dir,
             prompt,
-            out_dir,
-            model=model,
-            effort=effort,
-            timeout=timeout,
-            owner=owner,
+            settings=_ReviewModel(model=model, effort=effort),
+            out_file=out_dir / "output.txt",
         )
+        cwd = staging_dir if reviewer_harness in {"claude", "agy"} else None
+        output = _run_review_group(argv, cwd, out_dir, owner, timeout=timeout)
     except ProcessCleanupError as exc:
         raise ReviewPassError(f"reviewer cleanup failed: {exc}") from exc
     except BaseException:
@@ -424,36 +444,6 @@ def execute_review_process(
         raise
     shutil.rmtree(out_dir)
     return output
-
-
-def _execute_owned_review(
-    harness: str,
-    staging: Path,
-    prompt: str,
-    output: Path,
-    *,
-    model: str | None,
-    effort: str | None,
-    timeout: float,
-    owner: ProcessOwner,
-) -> dict[str, Any]:
-    out_file = output / "output.txt"
-    argv = _build_review_exec_argv(
-        harness,
-        staging,
-        prompt,
-        model=model,
-        effort=effort,
-        out_file=out_file,
-    )
-    cwd = staging if harness in {"claude", "agy"} else None
-    return _run_review_group(
-        argv,
-        cwd,
-        output,
-        owner,
-        timeout=timeout,
-    )
 
 
 def _run_review_group(
@@ -551,7 +541,7 @@ class BoundReviewer:
         code = int(status.read_text())
         result: dict[str, Any] = {"returncode": code, "text": text, "stderr": stderr}
         if code:
-            result["failure"] = "refused" if code == 126 else "crash"
+            result["failure"] = "refused" if code == _EXEC_REFUSED else "crash"
             return result
         return result | _parse_bound_review_return(text)
 
@@ -601,9 +591,8 @@ def spawn_bound_reviewer(
             harness,
             staging_dir,
             prompt,
-            model=model,
-            effort=effort,
             out_file=output / "output.txt",
+            settings=_ReviewModel(model=model, effort=effort),
         )
         if harness == "claude":
             argv[1:1] = [
@@ -723,19 +712,17 @@ def evaluate_review_output(
 
 def _teardown_review_pass(
     *,
-    edge_id: str | None,
-    pane_id: str | None,
-    staging_dir: Path | None,
     tmux: TmuxController,
     retire_edge: Callable[[str, str], None] | None,
     keep_staging: bool,
+    resources: _ReviewResources,
 ) -> None:
-    if edge_id is not None and retire_edge is not None:
-        retire_edge(edge_id, "review_pass_complete")
-    if pane_id is not None:
-        tmux.kill_pane(pane_id)
-    if staging_dir is not None and not keep_staging:
-        shutil.rmtree(staging_dir, ignore_errors=True)
+    if resources.edge_id is not None and retire_edge is not None:
+        retire_edge(resources.edge_id, "review_pass_complete")
+    if resources.pane_id is not None:
+        tmux.kill_pane(resources.pane_id)
+    if resources.staging_dir is not None and not keep_staging:
+        shutil.rmtree(resources.staging_dir, ignore_errors=True)
 
 
 def run_review_pass(
@@ -824,10 +811,10 @@ def run_review_pass(
         )
     finally:
         _teardown_review_pass(
-            edge_id=edge_id,
-            pane_id=pane_id,
-            staging_dir=staging_dir,
             tmux=controller,
             retire_edge=retire_edge,
             keep_staging=keep_staging,
+            resources=_ReviewResources(
+                edge_id=edge_id, pane_id=pane_id, staging_dir=staging_dir
+            ),
         )

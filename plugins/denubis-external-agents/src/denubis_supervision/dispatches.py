@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any
 from denubis_supervision import schema
 from denubis_supervision.protocol import ErrorCode, ProtocolError
 from denubis_supervision.review_gate import (
+    ReviewHalt,
     append_ac13_open_question,
     compute_artifact_manifest_sha256,
     is_concrete_demonstrated_gap,
@@ -293,11 +294,13 @@ class Dispatches:
         if root and Path(root).is_dir():
             ticket_path = append_ac13_open_question(
                 root,
-                edge_id=edge_id,
-                dispatch_id=dispatch_id,
-                return_id=str(ret["return_id"]),
-                rejection_count=rejection_count,
-                demonstrated_gap=gap_text,
+                halt=ReviewHalt(
+                    edge_id=edge_id,
+                    dispatch_id=dispatch_id,
+                    return_id=str(ret["return_id"]),
+                    rejection_count=rejection_count,
+                    demonstrated_gap=gap_text,
+                ),
             )
             if ticket_path is not None:
                 written_path = str(ticket_path)

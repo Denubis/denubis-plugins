@@ -768,3 +768,36 @@ def test_claude_hook_compact_nag_suppression_and_permission_request(
     finally:
         stop_evt.set()
         thread.join(timeout=2.0)
+
+
+@pytest.mark.parametrize("harness", ["claude", "agy"])
+def test_interrupt_reports_missing_and_failed_panes(harness, monkeypatch):
+    from subprocess import CompletedProcess
+    from unittest.mock import Mock
+
+    from denubis_supervision.adapters.agy import AgyAdapter
+    from denubis_supervision.build import EphemeralSecretStore
+
+    run = Mock(
+        side_effect=[
+            CompletedProcess([], 1, "", "gone"),
+            CompletedProcess([], 1, "", ""),
+            CompletedProcess([], 0, "", ""),
+        ]
+    )
+    monkeypatch.setattr("subprocess.run", run)
+    adapter = (
+        ClaudeAdapter()
+        if harness == "claude"
+        else AgyAdapter(secret_store=EphemeralSecretStore())
+    )
+    assert adapter.interrupt({}).error_code == ErrorCode.INVALID_REQUEST.value
+    run.assert_not_called()
+    presence = {"tmux_pane": "%3"}
+    for message in ("gone", "tmux exited 1"):
+        error = adapter.interrupt(presence)
+        assert error.status == "error"
+        assert error.message == message
+    assert adapter.interrupt(presence).status == "interrupted"
+    assert run.call_args.args[0][-2:] == ("%3", "Escape")
+    assert run.call_args.kwargs.get("timeout") is None

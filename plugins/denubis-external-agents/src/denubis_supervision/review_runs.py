@@ -385,6 +385,8 @@ def _review_outcome(
 class ReviewRuns:
     store: SupervisionStore
     results: ReviewResults
+    tmux: TmuxController
+    process_owner: ProcessOwner
     sessions: Sessions
     callers: Callers
     binding: Binding
@@ -401,7 +403,7 @@ class ReviewRuns:
         staging = Path(initial["staging_dir"])
         try:
             reviewer.release()
-            raw = reviewer.wait(self.results.tmux, timeout=timeout)
+            raw = reviewer.wait(self.tmux, timeout=timeout)
             outcome = _review_outcome(raw, initial, staging, reviewer.pane_id)
             if not outcome["ok"]:
                 outcome["failure"] = outcome["review_output"].get(
@@ -423,7 +425,7 @@ class ReviewRuns:
             )
         if not request.prompt.strip():
             raise ReviewPassError("review-pass requires a non-empty prompt")
-        tmux = self.results.tmux
+        tmux = self.tmux
         try:
             owner = tmux.query_pane(str(caller["tmux_pane"]))
         except (TmuxError, OSError) as exc:
@@ -468,7 +470,7 @@ class ReviewRuns:
                 review_prompt,
                 model=model,
                 effort=effort,
-                process_owner=self.results.process_owner,
+                process_owner=self.process_owner,
             )
             member = tmux.query_pane(reviewer.pane_id)
             instance = self.sessions.ensure_supervisor_instance(
@@ -483,7 +485,7 @@ class ReviewRuns:
                 pid=member.pane_pid,
             )
             if reviewer.owner_record is not None:
-                self.results.process_owner.set_external_presence(
+                self.process_owner.set_external_presence(
                     reviewer.owner_record,
                     str(worker["presence_id"]),
                     pid=member.pane_pid,
@@ -551,9 +553,9 @@ class ReviewRuns:
         if reviewer is not None:
             try:
                 if reviewer.owner_record is not None:
-                    stop_bound_reviewer(self.results.process_owner, reviewer.output_dir)
+                    stop_bound_reviewer(self.process_owner, reviewer.output_dir)
                 else:
-                    self.results.tmux.kill_pane(reviewer.pane_id)
+                    self.tmux.kill_pane(reviewer.pane_id)
             except (ProcessCleanupError, TmuxError, OSError) as exc:
                 _LOGGER.warning("bound review %s cleanup: %s", reviewer.pane_id, exc)
                 return
@@ -594,7 +596,7 @@ class ReviewRuns:
                 model=request.model,
                 effort=request.effort,
                 timeout=request.timeout,
-                process_owner=self.results.process_owner,
+                process_owner=self.process_owner,
             )
             serialized = initial | _review_outcome(output, initial, staging_dir, None)
         except Exception as exc:
@@ -708,7 +710,7 @@ class ReviewRuns:
             runner = self.review_pass_runner or partial(
                 run_review_pass,
                 staging_parent=self.staging_root,
-                process_owner=self.results.process_owner,
+                process_owner=self.process_owner,
             )
             result = runner(
                 supervisor_harness=supervisor_harness,

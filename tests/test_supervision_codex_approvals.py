@@ -233,3 +233,47 @@ def test_expired_followup_returns_no_message():
     adapter = CodexAdapter()
     client = Mock(spec=CodexRpcClient, wire=Mock(deadline=0), events=[])
     assert adapter._approvals._capture_post_approval_message(client, "t", 0) is None
+
+
+def test_lost_approval_does_not_fall_back_to_new_connection():
+    adapter = CodexAdapter()
+    watcher = Mock()
+    watcher.get_pending.return_value = None
+    watcher.unavailable_approval.return_value = "lost"
+    adapter._watchers["s"] = watcher
+    result = adapter.approve(
+        {"endpoint_addr": "s", "vendor_session_id": "t"},
+        request_id="1",
+        decision="decline",
+        approval_mandate={
+            "task_statement": "check",
+            "cwd_root": "/repo",
+            "supervisor_harness": "agy",
+            "supervisee_harness": "codex",
+            "expires_at": "2099-01-01T00:00:00Z",
+        },
+    )
+    assert result.status == "refused"
+    assert result.message == "lost"
+
+
+def test_rejected_turn_is_not_uncertain(monkeypatch):
+    from denubis_supervision.adapters.codex_connection import CodexRpcError
+
+    client = Mock()
+    client.call.side_effect = [
+        {"thread": {"status": {"type": "idle"}, "turns": []}},
+        CodexRpcError("refused", "bad input"),
+    ]
+    monkeypatch.setattr(
+        "denubis_supervision.adapters.codex.connect", lambda *_: (Mock(), client)
+    )
+    result = CodexAdapter().send(
+        {"endpoint_addr": "s", "vendor_session_id": "t"},
+        dispatch_id="d",
+        prompt_text="check",
+        mandate="execute",
+    )
+    assert client.call.call_args.args[0] == "turn/start"
+    assert result.status == "refused"
+    assert result.message == "bad input"

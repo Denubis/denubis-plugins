@@ -18,6 +18,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
     from denubis_supervision.events import Events
+    from denubis_supervision.store import SupervisionStore
 
 _LOG = logging.getLogger(__name__)
 
@@ -29,6 +30,9 @@ _STOP_RESERVE = min(STOP_HOOK_TIMEOUTS) / 4
 caller_gone: ContextVar[Callable[[], bool]] = ContextVar(
     "caller_gone", default=lambda: False
 )
+
+
+_UNCERTAIN_CHECKS = 3
 
 
 def stop_deadline() -> float:
@@ -63,9 +67,19 @@ class _Receiver:
 class WakeDelivery:
     """One serial consumer per supervisor, shared by push and Stop."""
 
-    def __init__(self, events: Events, synchronous: bool) -> None:
+    def __init__(
+        self,
+        events: Events,
+        synchronous: bool,
+        *,
+        store: SupervisionStore,
+        adapters: dict[str, Any],
+        live_presence: Callable[[str], dict[str, Any] | None],
+    ) -> None:
         self.events = events
-        self.store = events.store
+        self.store = store
+        self.adapters = adapters
+        self.live_presence = live_presence
         self.synchronous = synchronous
         self._lock = threading.Lock()
         self._receivers: dict[str | None, _Receiver] = {}
@@ -205,7 +219,7 @@ class WakeDelivery:
     def _confirmed(self, presence: dict[str, Any], eid: str) -> bool:
         """Look for positive evidence before replaying a lost turn/start."""
         self._uncertain[eid]["checks"] += 1
-        history = self.events.adapters[presence["harness"]].tail(presence)
+        history = self.adapters[presence["harness"]].tail(presence)
         return history.ok and any(
             item["type"] == "userMessage"
             and item["text"].startswith(f"[supervision] event={eid} ")
@@ -236,9 +250,7 @@ class WakeDelivery:
             return "defer" if relevant is None else "skip"
         if eid in self._uncertain:
             return "sent" if self._confirmed(presence, eid) else "uncertain"
-        result = self.events.adapters[presence["harness"]].wake(
-            presence, pointer=pointer
-        )
+        result = self.adapters[presence["harness"]].wake(presence, pointer=pointer)
         if getattr(result, "busy", False):
             return "busy"
         if getattr(result, "status", None) == "uncertain":
@@ -258,7 +270,7 @@ class WakeDelivery:
         return "sent"
 
     def _attempt(self, owner: str, receiver: _Receiver, event: dict[str, Any]) -> str:
-        presence = self.events.context.sessions.live_presence(owner)
+        presence = self.live_presence(owner)
         if not presence or not self.events.has_push_wake_endpoint(presence):
             return "park"
         try:
@@ -282,7 +294,10 @@ class WakeDelivery:
         eid = event["event_id"]
         _, previous = receiver.retries.pop(eid, (0, 0))
         outcome = self._attempt(owner, receiver, event)
-        if outcome == "uncertain" and self._uncertain[eid]["checks"] >= 3:
+        if (
+            outcome == "uncertain"
+            and self._uncertain[eid]["checks"] >= _UNCERTAIN_CHECKS
+        ):
             with self._lock:
                 self._uncertain.pop(eid)
             outcome = self._attempt(owner, receiver, event)

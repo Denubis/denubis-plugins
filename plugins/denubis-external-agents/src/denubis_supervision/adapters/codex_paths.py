@@ -24,6 +24,9 @@ _SHELL_SPLIT_RE = re.compile(
 _BENIGN_DEVICE_PATHS = frozenset({"/dev/null"})
 
 
+_MAX_SHELL_DEPTH = 3
+
+
 def _unwrap_shell_script(tokens: list[str]) -> str | None:
     if not tokens or Path(tokens[0]).name not in _SHELL_WRAPPERS:
         return None
@@ -61,7 +64,7 @@ def _collect_tokens_from_subcommand(sub: str, depth: int) -> list[str]:
     tokens = shlex.split(sub)
     if not tokens:
         return []
-    inner = _unwrap_shell_script(tokens) if depth < 3 else None
+    inner = _unwrap_shell_script(tokens) if depth < _MAX_SHELL_DEPTH else None
     if inner is not None:
         return _extract_command_path_tokens(inner, _depth=depth + 1)
     candidates: list[str] = []
@@ -73,7 +76,7 @@ def _collect_tokens_from_subcommand(sub: str, depth: int) -> list[str]:
 def _extract_command_path_tokens(command: str, *, _depth: int = 0) -> list[str]:
     """Paths named in a command; ValueError when the shell text cannot be split."""
     top_tokens = shlex.split(command)
-    inner = _unwrap_shell_script(top_tokens) if _depth < 3 else None
+    inner = _unwrap_shell_script(top_tokens) if _depth < _MAX_SHELL_DEPTH else None
     if inner is not None:
         return _extract_command_path_tokens(inner, _depth=_depth + 1)
     candidates: list[str] = []

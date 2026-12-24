@@ -13,6 +13,8 @@ sources, and `plugins/<name>/README.md`; the plugin catalogue is in the
 - [`plugins/denubis-hook-branch-bg/0-context.md`](plugins/denubis-hook-branch-bg/0-context.md)
   — how the terminal colours reach tmux and the terminal, and the command that generates
   the colour table.
+- [Supervision package guide](../../plugins/denubis-external-agents/README.md#where-to-look-in-the-supervision-package)
+  — how the daemon, clients, stores and harness adapters share request and process ownership.
 - [`constraints.md`](constraints.md) — limits that apply across the repository or between
   plugins, and how each is verified.
 - [`decisions/README.md`](decisions/README.md) — the decision records and how to write one.

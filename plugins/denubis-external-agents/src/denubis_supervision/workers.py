@@ -97,7 +97,7 @@ class Workers:
         capabilities = sorted(
             c.value if hasattr(c, "value") else str(c) for c in raw_caps
         )
-        return self.sessions.register_observed_presence(
+        return self.sessions.register_presence(
             harness=harness,
             project_realpath=cwd,
             tmux_pane=pane_id,

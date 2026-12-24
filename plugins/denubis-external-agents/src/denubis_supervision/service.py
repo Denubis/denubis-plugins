@@ -1,4 +1,4 @@
-"""Supervision domain service."""
+"""Assemble the supervision components and route socket requests."""
 
 from __future__ import annotations
 
@@ -67,7 +67,7 @@ _CALLER_METADATA_KEYS = _AUTO_CALLER_KEYS | {
 
 
 class SupervisionService:
-    """Domain service governing presence, edges, mandates, dispatches, and reviews."""
+    """Resolve callers and dispatch requests to the components sharing this store."""
 
     def __init__(
         self,
@@ -95,7 +95,11 @@ class SupervisionService:
 
         # Sessions and binding publish events. Delivery uses their completed context.
         self.events = Events(
-            store=store, sync_push_wake=sync_push_wake, get_context=lambda: context
+            store=store,
+            sync_push_wake=sync_push_wake,
+            get_context=lambda: context,
+            adapters=self.adapters,
+            get_coordinator=self._get_coordinator,
         )
 
         self.review_results = ReviewResults(
@@ -124,8 +128,9 @@ class SupervisionService:
         self.start_supervisor_instance = self.sessions.start_supervisor_instance
         self.restart_supervisor = self.sessions.restart_supervisor
         self.reconcile_live_panes = self.sessions.reconcile_live_panes
-        self.callers = Callers(self.sessions)
+        self.callers = Callers(sessions=self.sessions, store=store, tmux=self._tmux)
         self.binding = Binding(
+            tmux=self._tmux,
             callers=self.callers,
             store=store,
             sessions=self.sessions,
@@ -170,6 +175,8 @@ class SupervisionService:
         self.review_runs = ReviewRuns(
             store=store,
             results=self.review_results,
+            tmux=self._tmux,
+            process_owner=self.process_owner,
             sessions=self.sessions,
             callers=self.callers,
             binding=self.binding,
@@ -185,9 +192,10 @@ class SupervisionService:
             binding=self.binding,
             outages=self.events.outages,
             watch_result=self.events.watch_result,
-            get_coordinator=lambda: self.permission_coordinator,
+            get_coordinator=self._get_coordinator,
         )
         self.permission_holds = PermissionHolds(
+            get_coordinator=self._get_coordinator,
             callers=self.callers,
             binding=self.binding,
             sessions=self.sessions,
@@ -205,6 +213,7 @@ class SupervisionService:
         self.report_agy_pre_tool_use = self.agy_dialogs.report_agy_pre_tool_use
         self.report_agy_post_tool_use = self.agy_dialogs.report_agy_post_tool_use
         self.approvals = Approvals(
+            get_coordinator=self._get_coordinator,
             store=store,
             binding=self.binding,
             sessions=self.sessions,
@@ -237,8 +246,6 @@ class SupervisionService:
         )
         self.list_workers = self.listing.list_workers
         context = EventContext(
-            adapters=self.adapters,
-            get_coordinator=self.pending.get_coordinator,
             approvals=lambda pid: self.list_human_approvals(presence_id=pid),
             audit_ids=normalize_audit_request_ids,
             pending=self.pending,
@@ -252,6 +259,9 @@ class SupervisionService:
         self.events.connect()
         self.record_event = self.events.record_event
         self.wait_event = self.events.wait_event
+
+    def _get_coordinator(self) -> Any:
+        return self.permission_coordinator
 
     @property
     def daemon_epoch(self) -> int:

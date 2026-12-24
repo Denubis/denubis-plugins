@@ -67,6 +67,14 @@ _STARTUP_MESSAGES = {
 }
 
 
+@dataclass(frozen=True, kw_only=True)
+class CodexOptions:
+    model: str | None
+    effort: str | None
+    sandbox: str = "workspace-write"
+    extra_args: Sequence[str] = ()
+
+
 def _startup_rpc_blocker(client: CodexRpcClient, cwd: str | None) -> str:
     with contextlib.suppress(CodexRpcError, OSError):
         account = client.call("account/read", {"refreshToken": False})
@@ -345,19 +353,12 @@ class CodexLaunch:
             time.sleep(min(0.25, remaining))
 
     def build_codex_argv(
-        self,
-        *,
-        socket_path: Path,
-        cwd: str | None = None,
-        model: str | None,
-        effort: str | None,
-        sandbox: str = "workspace-write",
-        extra_args: Sequence[str] = (),
+        self, *, socket_path: Path, cwd: str | None = None, options: CodexOptions
     ) -> tuple[list[str], str, str, Path]:
-        resolved_effort = resolve_effort(model, effort)
+        resolved_effort = resolve_effort(options.model, options.effort)
         raw_cat = self.catalogue_loader()
         stripped_cat, _changed, _total = strip_question_tools(raw_cat)
-        resolved_model = model or resolve_default_model(stripped_cat)[0]
+        resolved_model = options.model or resolve_default_model(stripped_cat)[0]
         cat_path = pin_model_catalogue(stripped_cat, self.runtime_dir)
         argv = [
             "codex",
@@ -365,7 +366,7 @@ class CodexLaunch:
             f"unix://{socket_path.resolve()}",
             *(["-C", cwd] if cwd else []),
             "-s",
-            sandbox,
+            options.sandbox,
             "-a",
             "on-request",
             "-c",
@@ -376,7 +377,7 @@ class CodexLaunch:
             resolved_model,
             "-c",
             f"model_reasoning_effort={json.dumps(resolved_effort)}",
-            *extra_args,
+            *options.extra_args,
         ]
         validate_spawn_args("codex", argv)
         return argv, resolved_model, resolved_effort, cat_path
@@ -417,10 +418,9 @@ class CodexLaunch:
             argv, resolved_model, resolved_effort, cat_path = self.build_codex_argv(
                 socket_path=sock_path,
                 cwd=cwd,
-                model=model,
-                effort=effort,
-                sandbox=sandbox,
-                extra_args=extra_args,
+                options=CodexOptions(
+                    model=model, effort=effort, sandbox=sandbox, extra_args=extra_args
+                ),
             )
             proc = self.ensure_app_server(sock_path, cwd=cwd)
             pane_id = self.tmux.split_window(

@@ -37,7 +37,7 @@ same but the conversation has gone, so a reply would reach a session that never 
 
 The supervision service already works this way when a session registers itself. A new session id in
 the same pane ends the old registration and creates another with a new address
-(`_upsert_observed_presence` and `register_observed_presence` in
+(`_upsert_observed_presence` and `register_presence` in
 `plugins/denubis-external-agents/src/denubis_supervision/sessions.py`).
 
 ## Decision
@@ -74,7 +74,9 @@ sed -n '1598p;1784p' /home/brian/.codex/sessions/2026/08/09/rollout-2026-08-09T0
 
 - Mail needs no way of tying a Codex pane to its earlier address across `/clear`.
 - A supervisor's `new` puts a fresh session into a worker's pane and keeps the registration, with
-  its address (`_handle_new_session` in the same file). That session remembers nothing either, so
+  its address (`Workers.handle_new_session` in
+  [workers.py](../../../plugins/denubis-external-agents/src/denubis_supervision/workers.py)).
+  That session remembers nothing either, so
   the reason for this ruling applies to it, and the mail design gives it a fresh address too.
 - The service looks for an existing registration by tmux window, pane and the pane's own process, as
   well as by session id. A session resumed in another pane, or whose pane moves to another window,

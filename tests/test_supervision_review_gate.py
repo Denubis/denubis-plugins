@@ -425,3 +425,33 @@ def test_temporary_scope_resolves_links(tmp_path, monkeypatch):
     link = tmp_path / "link"
     link.symlink_to("/elsewhere", target_is_directory=True)
     assert not is_within_cwd_root(str(link / "file"), "/repo")
+
+
+def test_cap_ticket_identifies_return(tmp_path):
+    service, _, _, edge = _setup_pair(project_root=str(tmp_path))
+    dispatch = service.create_dispatch(
+        edge["edge_id"], mandate="execute", subject="repair", prompt_text="repair"
+    )
+    for attempt in range(3):
+        row = service.record_return(
+            dispatch["dispatch_id"],
+            summary="done",
+            artifact_manifest_sha256=hashlib.sha256(str(attempt).encode()).hexdigest(),
+        )
+        result = service.review_return(
+            row["return_id"],
+            artifact_manifest_sha256=row["artifact_manifest_sha256"],
+            disposition="changes_requested",
+            demonstrated_gap="missing output file",
+        )
+    ticket = tmp_path / ".notes/project_open-questions.md"
+    assert result["open_question_path"] == str(ticket)
+    text = ticket.read_text()
+    for part in (
+        edge["edge_id"],
+        dispatch["dispatch_id"],
+        row["return_id"],
+        "missing output file",
+        "rejections:** 3",
+    ):
+        assert part in text
