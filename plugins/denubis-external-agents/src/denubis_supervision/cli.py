@@ -177,6 +177,8 @@ def _build_bind_params(args: argparse.Namespace) -> dict[str, Any]:
         "mandate": args.mandate,
         "allowed_scope": args.allowed_scope,
     }
+    if args.allow_cross_window:
+        params["allow_cross_window"] = True
     for key in (
         "approval_task_statement",
         "approval_cwd_root",

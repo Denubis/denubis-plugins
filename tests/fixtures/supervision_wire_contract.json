@@ -192,6 +192,15 @@
             "--approval-granted-by"
           ],
           "required": false
+        },
+        {
+          "choices": null,
+          "default": false,
+          "dest": "allow_cross_window",
+          "option_strings": [
+            "--allow-cross-window"
+          ],
+          "required": false
         }
       ],
       "parameter_keys": [
@@ -984,6 +993,10 @@
     "supervision_bind": {
       "input_schema": {
         "properties": {
+          "allow_cross_window": {
+            "description": "Explicit opt-in for human-requested cross-window meta-supervision on the same tmux server (default false).",
+            "type": "boolean"
+          },
           "allowed_scope": {
             "type": "string"
           },
@@ -1512,6 +1525,11 @@
     ],
     "verbs": {
       "bind_edge": [
+        {
+          "default": false,
+          "name": "allow_cross_window",
+          "required": false
+        },
         {
           "default": null,
           "name": "allowed_scope",

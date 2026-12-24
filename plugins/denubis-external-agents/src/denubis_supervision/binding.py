@@ -216,10 +216,15 @@ class Binding:
         *,
         mandate: str,
         allowed_scope: str | None = None,
+        allow_cross_window: bool = False,
     ) -> dict[str, Any]:
         with self.binding_lock(supervisee_presence_id):
             edge, _ = self._bind_or_reuse(
-                instance_id, supervisee_presence_id, mandate, allowed_scope
+                instance_id,
+                supervisee_presence_id,
+                mandate,
+                allowed_scope,
+                allow_cross_window=allow_cross_window,
             )
         self.watch_binding(edge)
         return edge
@@ -245,6 +250,8 @@ class Binding:
         supervisee_presence_id: str,
         mandate: str,
         allowed_scope: str | None,
+        *,
+        allow_cross_window: bool,
     ) -> tuple[dict[str, Any], bool]:
         """Return the active binding and whether this call created it."""
         inst = self.sessions.require_active_instance(instance_id)
@@ -255,13 +262,18 @@ class Binding:
         worker = self.sessions.require_live_presence(supervisee_presence_id)
         if inst["supervisor_presence_id"] == supervisee_presence_id:
             raise ProtocolError(ErrorCode.REFUSED, "self-supervision is prohibited")
-        if (
-            inst["tmux_server_pid"] != worker["tmux_server_pid"]
-            or inst["tmux_window"] != worker["tmux_window"]
-        ):
+        if inst["tmux_server_pid"] != worker["tmux_server_pid"]:
+            raise ProtocolError(
+                ErrorCode.REFUSED, "cross-server supervision is prohibited"
+            )
+        if not isinstance(allow_cross_window, bool):
+            raise ProtocolError(
+                ErrorCode.INVALID_REQUEST, "allow_cross_window must be a boolean"
+            )
+        if inst["tmux_window"] != worker["tmux_window"] and not allow_cross_window:
             raise ProtocolError(
                 ErrorCode.REFUSED,
-                "cross-window or cross-server supervision is prohibited",
+                "cross-window supervision requires explicit allow_cross_window opt-in",
             )
         for existing in self.store.list_active_edges_for_supervisee(
             supervisee_presence_id
@@ -282,7 +294,7 @@ class Binding:
             "tmux_server_pid": inst["tmux_server_pid"],
             "tmux_window": inst["tmux_window"],
             "supervisee_tmux_window": worker["tmux_window"],
-            "allow_cross_window": False,
+            "allow_cross_window": allow_cross_window,
             "mandate": mandate,
             "allowed_scope": allowed_scope,
             "created_at": now_iso(),
@@ -432,6 +444,7 @@ class Binding:
                 str(supervisee_id),
                 str(params["mandate"]),
                 params.get("allowed_scope"),
+                allow_cross_window=params.get("allow_cross_window", False),
             )
             if mandate_spec is not None:
                 self._attach_grant(edge, created, mandate_spec)

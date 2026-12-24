@@ -213,6 +213,15 @@ OPERATIONS = {
                 option("--approval-cwd-root", default=None),
                 option("--approval-expires-at", default=None),
                 option("--approval-granted-by", default=None),
+                option(
+                    "--allow-cross-window",
+                    action="store_true",
+                    default=False,
+                    help=(
+                        "Bind an existing pane in another window on this tmux server "
+                        "only on explicit human request for meta-supervision"
+                    ),
+                ),
             ),
             builder="binding",
         ),
@@ -227,6 +236,13 @@ OPERATIONS = {
                     "supervisee_pane": {"type": "string"},
                     "mandate": {"type": "string"},
                     "allowed_scope": {"type": "string"},
+                    "allow_cross_window": {
+                        "type": "boolean",
+                        "description": (
+                            "Explicit opt-in for human-requested cross-window "
+                            "meta-supervision on the same tmux server (default false)."
+                        ),
+                    },
                     "approval_mandate": {
                         "type": "object",
                         "properties": {

@@ -106,6 +106,27 @@ def test_edge_requires_window_and_opt_in(store, edge):
     assert saved["allow_cross_window"] is False
 
 
+def test_cross_window_link_round_trip(store):
+    service = SupervisionService(
+        store, tmux=FakeTmux(100, {"%1": ("@1", 201), "%2": ("@2", 202)})
+    )
+    supervisor = _presence(service, 1, harness="claude")
+    worker = _presence(service, 2)
+    instance = service.start_supervisor_instance(
+        supervisor["presence_id"], granted_by="human"
+    )
+    edge = service.bind_edge(
+        instance["instance_id"],
+        worker["presence_id"],
+        mandate="execute",
+        allow_cross_window=True,
+    )
+    saved = store.get_edge(edge["edge_id"])
+    assert saved and saved["tmux_window"] == "@1"
+    assert saved["supervisee_tmux_window"] == "@2"
+    assert saved["allow_cross_window"] is True
+
+
 def test_presence_lifecycle(
     store: SupervisionStore, service: SupervisionService
 ) -> None:
