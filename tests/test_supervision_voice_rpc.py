@@ -1730,3 +1730,16 @@ def test_codex_only_uncovered_requests_reach_human(
             request_id=pending[0]["request_id"],
             decision="decline",
         )["settled"]
+
+
+@pytest.mark.parametrize(
+    ("method", "params"),
+    [("send_presence_message", {"content": "Hello"}), ("read_presence_replies", {})],
+)
+def test_voice_requires_registered_conversation(agy_voice, method, params):
+    target = agy_voice.register("agy", 3)
+    response = agy_voice.client.call(method, {"presence_id": target, **params})
+    assert response.error is not None
+    assert response.error.code == ErrorCode.REFUSED
+    assert response.error.message == "no registered agy conversation"
+    assert not agy_voice.sent

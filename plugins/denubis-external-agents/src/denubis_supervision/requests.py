@@ -757,10 +757,10 @@ OPERATIONS = {
         "_handle_human_answer_agy_approval", arguments="mapping"
     ),
     "send_presence_message": Operation(
-        "send_presence_message", caller=Caller.EXISTING_TARGET
+        "session_messages.send_presence_message", caller=Caller.EXISTING_TARGET
     ),
     "read_presence_replies": Operation(
-        "read_presence_replies",
+        "session_messages.read_presence_replies",
         caller=Caller.EXISTING_TARGET,
         read_only=True,
         large_reply=True,

@@ -137,6 +137,16 @@ class Sessions:
             raise ProtocolError(ErrorCode.NOT_FOUND, f"no live presence: {presence_id}")
         return presence
 
+    def require_agy_presence(
+        self, presence_id: str, pane_id: str | None
+    ) -> dict[str, Any]:
+        presence = self.require_live_presence(presence_id)
+        if presence["harness"] != "agy" or (
+            pane_id and presence["tmux_pane"] != pane_id
+        ):
+            raise ProtocolError(ErrorCode.REFUSED, "agy approval presence changed")
+        return presence
+
     def register_presence(
         self,
         *,

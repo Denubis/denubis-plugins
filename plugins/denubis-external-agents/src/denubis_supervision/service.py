@@ -23,11 +23,14 @@ from functools import partial
 from operator import attrgetter
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
-from weakref import WeakValueDictionary
 
 import denubis_supervision
 from denubis_supervision import schema
-from denubis_supervision.adapters.base import Capability, is_within_cwd_root
+from denubis_supervision.adapters.base import (
+    Capability,
+    is_within_cwd_root,
+    require_adapter,
+)
 from denubis_supervision.adapters.claude import _approval_mandate_error_reason
 from denubis_supervision.adapters.codex import (
     _FILE_CHANGE_METHOD,
@@ -35,7 +38,6 @@ from denubis_supervision.adapters.codex import (
     _parse_vendor_request_id,
     command_outside_paths,
 )
-from denubis_supervision.agy_transcript import read_transcript
 from denubis_supervision.binding import Binding, inactive_reason
 from denubis_supervision.callers import CallerContext, Callers
 from denubis_supervision.codex_defaults import LaunchSettingsError
@@ -62,6 +64,7 @@ from denubis_supervision.review_pass import (
     stage_review_tree_with_map,
     stop_bound_reviewer,
 )
+from denubis_supervision.session_messages import SessionMessages
 from denubis_supervision.sessions import (
     HARNESS_ENDPOINT_KIND,
     PaneChanges,
@@ -414,11 +417,6 @@ class SupervisionService:
         brain_root: Path | None = None,
     ) -> None:
         self.store = store
-        self._brain_root = brain_root
-        self._send_guard = threading.Lock()
-        self._send_locks: WeakValueDictionary[str, threading.Lock] = (
-            WeakValueDictionary()
-        )
         self.adapters: dict[str, Any] = dict(adapters) if adapters is not None else {}
         self.review_pass_runner = review_pass_runner
         self.permission_coordinator = permission_coordinator
@@ -468,6 +466,12 @@ class SupervisionService:
         self.restart_daemon = self.binding.restart_daemon
         self.bind_edge = self.binding.bind_edge
         self.grant_approval_mandate = self.binding.grant_approval_mandate
+        self.session_messages = SessionMessages(
+            store=store,
+            sessions=self.sessions,
+            adapters=self.adapters,
+            brain_root=brain_root,
+        )
         self.dispatches = Dispatches(
             store=store,
             binding=self.binding,
@@ -1149,7 +1153,7 @@ class SupervisionService:
                 )
             if harness != "codex" or not edge_ids:
                 raise ProtocolError(ErrorCode.REFUSED, "expected a bound Codex worker")
-            result = self._require_adapter("codex").human_answer_approval(
+            result = require_adapter(self.adapters, "codex").human_answer_approval(
                 presence,
                 edge_id=edge_ids,
                 request_id=request_id,
@@ -1169,67 +1173,6 @@ class SupervisionService:
             "message": result.message or result.status,
         }
 
-    def _agy_conversation(self, presence_id: str) -> tuple[dict[str, Any], str]:
-        presence = self._require_agy_presence(presence_id, None)
-        conversation_id = presence.get("vendor_session_id")
-        if not isinstance(conversation_id, str) or not conversation_id.strip():
-            raise ProtocolError(ErrorCode.REFUSED, "no registered agy conversation")
-        return presence, conversation_id
-
-    def send_presence_message(
-        self, *, presence_id: str, content: str
-    ) -> dict[str, Any]:
-        """Capture both cursors before delivery, including when Stop races the CLI."""
-        if not isinstance(content, str) or not content.strip() or "\x00" in content:
-            raise ProtocolError(ErrorCode.INVALID_REQUEST, "invalid message content")
-        with self._send_guard:
-            lock = self._send_locks.setdefault(presence_id, threading.Lock())
-        with lock:
-            presence, conversation_id = self._agy_conversation(presence_id)
-            baseline = read_transcript(
-                conversation_id, brain_root=self._brain_root, limit=0
-            )
-            events = self.store.list_events_for_presence(
-                presence_id, wake_only=True, limit=1
-            )
-            result = self._require_adapter("agy").send_voice_message(
-                presence, content=content
-            )
-            if not result.ok:
-                raise ProtocolError(
-                    ErrorCode.SERVICE_UNAVAILABLE, "agy voice delivery unconfirmed"
-                )
-            return {
-                "ok": True,
-                "presence_id": presence_id,
-                "conversation_id": conversation_id,
-                "baseline_step_index": baseline["latest_step_index"],
-                "baseline_event_id": events[0]["event_id"] if events else None,
-                "delivery_mode": "title_human_voice",
-            }
-
-    def read_presence_replies(
-        self, *, presence_id: str, after_step_index: int | None = None, limit: int = 10
-    ) -> dict[str, Any]:
-        """Read replies and pending questions from the registered conversation."""
-        _, conversation_id = self._agy_conversation(presence_id)
-        # A Stop racing the file read must still wake the next event wait.
-        events = self.store.list_events_for_presence(
-            presence_id, wake_only=True, limit=1
-        )
-        transcript = read_transcript(
-            conversation_id,
-            brain_root=self._brain_root,
-            after_step_index=after_step_index,
-            limit=limit,
-        )
-        return {
-            "presence_id": presence_id,
-            "conversation_id": conversation_id,
-            "latest_event_id": events[0]["event_id"] if events else None,
-            **transcript,
-        }
-
     def check_mcp_permission(
         self, caller_presence_id: str | None, tool_name: str
     ) -> None:
@@ -1246,15 +1189,6 @@ class SupervisionService:
                 f"not {tool_name}",
             )
 
-    def _require_adapter(self, harness: str) -> Any:
-        adapter = self.adapters.get(harness)
-        if adapter is None:
-            raise ProtocolError(
-                ErrorCode.UNSUPPORTED_CAPABILITY,
-                f"no live adapter registered for harness: {harness}",
-            )
-        return adapter
-
     def _require_edge_and_supervisee(
         self, edge_id: str
     ) -> tuple[dict[str, Any], dict[str, Any], Any]:
@@ -1262,7 +1196,7 @@ class SupervisionService:
         presence = self.sessions.require_live_presence(
             str(edge["supervisee_presence_id"])
         )
-        adapter = self._require_adapter(str(presence["harness"]))
+        adapter = require_adapter(self.adapters, str(presence["harness"]))
         return edge, presence, adapter
 
     def _register_spawned_worker(
@@ -1330,7 +1264,7 @@ class SupervisionService:
         harness = str(params["harness"])
         cwd = str(params["cwd"])
         allow_agy_auto = bool(params.get("allow_agy_auto", False))
-        adapter = self._require_adapter(harness)
+        adapter = require_adapter(self.adapters, harness)
         caller = self.callers.ensure_supervisor_presence(
             caller_presence_id=caller_presence_id, params=params, default_cwd=cwd
         )
@@ -1881,7 +1815,7 @@ class SupervisionService:
         coordinator = getattr(agy_adapter, "approval_coordinator", None)
         if resolved_presence is None or agy_adapter is None or coordinator is None:
             return {"bound": False, "action": "noop"}
-        presence = self._require_agy_presence(resolved_presence, tmux_pane)
+        presence = self.sessions.require_agy_presence(resolved_presence, tmux_pane)
         args_map = dict(tool_args or {})
         target_path = _extract_target_path(
             rewritten_args if rewritten_args is not None else args_map
@@ -1997,7 +1931,7 @@ class SupervisionService:
     def _handle_human_answer_agy_approval(
         self, params: dict[str, Any]
     ) -> dict[str, Any]:
-        agy_adapter = self._require_adapter("agy")
+        agy_adapter = require_adapter(self.adapters, "agy")
         coordinator = getattr(agy_adapter, "approval_coordinator", None)
         tool_call_id = str(params["tool_call_id"])
         call = coordinator.get(tool_call_id) if coordinator is not None else None
@@ -2025,21 +1959,11 @@ class SupervisionService:
                 raise ProtocolError(ErrorCode.REFUSED, "agy approval binding changed")
             yield
 
-    def _require_agy_presence(
-        self, presence_id: str, pane_id: str | None
-    ) -> dict[str, Any]:
-        presence = self.sessions.require_live_presence(presence_id)
-        if presence["harness"] != "agy" or (
-            pane_id and presence["tmux_pane"] != pane_id
-        ):
-            raise ProtocolError(ErrorCode.REFUSED, "agy approval presence changed")
-        return presence
-
     def _approve_agy_for_human(
         self, call: AgyPendingToolCall, decision: str
     ) -> AdapterResult:
-        presence = self._require_agy_presence(call.presence_id, call.pane_id)
-        return self._require_adapter("agy").approve(
+        presence = self.sessions.require_agy_presence(call.presence_id, call.pane_id)
+        return require_adapter(self.adapters, "agy").approve(
             presence,
             request_id=call.tool_call_id,
             decision=decision,
@@ -2052,7 +1976,7 @@ class SupervisionService:
     def _human_answer_agy_approval(
         self, presence_id: str, request_id: str, decision: str
     ) -> dict[str, Any]:
-        coordinator = self._require_adapter("agy").approval_coordinator
+        coordinator = require_adapter(self.adapters, "agy").approval_coordinator
         occurrence = coordinator.human_occurrence(request_id)
         if occurrence is None:
             raise ProtocolError(ErrorCode.NOT_FOUND, "unknown agy approval occurrence")
@@ -2666,7 +2590,7 @@ class SupervisionService:
         reviewer_harness = str(
             params.get("target_harness") or params["reviewer_harness"]
         )
-        adapter = self._require_adapter(reviewer_harness)
+        adapter = require_adapter(self.adapters, reviewer_harness)
         caller = self.callers.caller_presence(caller_presence_id)
         supervisor_harness, source_root, target_window = _review_origin(params, caller)
         wait_sync = bool(params.get("wait", False))

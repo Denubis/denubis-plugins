@@ -8,10 +8,20 @@ from enum import StrEnum
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
-from denubis_supervision.protocol import ErrorCode
+from denubis_supervision.protocol import ErrorCode, ProtocolError
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Iterable, Mapping
+
+
+def require_adapter(adapters: Mapping[str, Any], harness: str) -> Any:
+    adapter = adapters.get(harness)
+    if adapter is None:
+        raise ProtocolError(
+            ErrorCode.UNSUPPORTED_CAPABILITY,
+            f"no live adapter registered for harness: {harness}",
+        )
+    return adapter
 
 
 def is_within_cwd_root(target_path: str, cwd_root: str) -> bool:

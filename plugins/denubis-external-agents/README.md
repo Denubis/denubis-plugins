@@ -361,7 +361,8 @@ returns and review decisions. It tracks verified files between return and review
 
 ### Presence messages and human approvals over `hub.sock`
 
-Use `SupervisionClient.call(method, params)` on the private Unix socket. These
+[SessionMessages](src/denubis_supervision/session_messages.py) handles voice
+messages and replies. Use `SupervisionClient.call(method, params)` on the private Unix socket. These
 five RPCs have no CLI or MCP commands. The socket trusts the local OS user and
 cannot authenticate a human speaker. An identified review worker receives
 `mandate_violation`. The target `presence_id` is separate from the optional
