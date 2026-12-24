@@ -13,7 +13,7 @@ from pathlib import Path
 from .core import ThreadState, check_thread
 from .reviewer import TerraReviewer
 from .store import StateStore
-from .transport import CodexBackend, ProtocolError, Proxy
+from .transport import CodexBackend, ProtocolError, Proxy, RequestRefused
 
 EVENTS = (
     "SessionStart",
@@ -67,16 +67,16 @@ def spawn_watch(store: StateStore, socket: str) -> None:
         )
 
 
-def check_sessions(
+def _check_session(
     store: StateStore,
-    sessions: dict[str, ThreadState],
+    state: ThreadState,
     backend: CodexBackend,
     reviewer: TerraReviewer,
-) -> None:
-    for state in sessions.values():
-        if state.ended or (store.root / "disabled").exists():
-            continue
-        outcome = check_thread(
+) -> str:
+    """Check one session; one that the daemon will not read leaves the rest alone."""
+    state.read_error = ""
+    try:
+        return check_thread(
             state,
             backend,
             reviewer,
@@ -86,6 +86,21 @@ def check_sessions(
             ),
             reserve=store.reserve,
         )
+    except RequestRefused as error:
+        state.read_error = str(error)
+        return "unreadable"
+
+
+def check_sessions(
+    store: StateStore,
+    sessions: dict[str, ThreadState],
+    backend: CodexBackend,
+    reviewer: TerraReviewer,
+) -> None:
+    for state in sessions.values():
+        if state.ended or (store.root / "disabled").exists():
+            continue
+        outcome = _check_session(store, state, backend, reviewer)
         if outcome != state.last_outcome and outcome not in {
             "inactive",
             "unchanged",
@@ -97,7 +112,7 @@ def check_sessions(
                     {
                         "thread": state.thread_id,
                         "outcome": outcome,
-                        "error": state.last_error,
+                        "error": state.read_error or state.last_error,
                     }
                 ),
                 flush=True,

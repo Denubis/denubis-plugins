@@ -28,7 +28,12 @@ from carry_on.reviewer import (  # noqa: E402
 )
 from carry_on.runtime import hook, main  # noqa: E402
 from carry_on.store import StateStore  # noqa: E402
-from carry_on.transport import CodexBackend, ProtocolError, Proxy  # noqa: E402
+from carry_on.transport import (  # noqa: E402
+    CodexBackend,
+    ProtocolError,
+    Proxy,
+    RequestRefused,
+)
 
 
 class Codex:
@@ -754,6 +759,25 @@ def test_unusable_review_is_a_protocol_error(
         collect_review(monkeypatch, messages)
 
 
+def test_an_error_answer_refuses_one_request_and_the_connection_goes_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    answers = [
+        {"id": 2, "error": {"code": -32600, "message": "thread not found"}},
+        {"id": 3, "result": {"thread": {"id": "parent"}}},
+    ]
+    monkeypatch.setattr(
+        transport, "unix_connect", lambda *args, **kwargs: Socket(answers)
+    )
+    proxy = Proxy("socket")
+
+    with pytest.raises(RequestRefused, match="thread not found"):
+        proxy.request("thread/read", {"threadId": "gone"})
+    assert proxy.request("thread/read", {"threadId": "parent"}) == {
+        "thread": {"id": "parent"}
+    }
+
+
 class ReviewDaemon(Native):
     """Answers a review. `pages` is what `model/list` returns; None fails it."""
 
@@ -1178,6 +1202,72 @@ def test_watcher_reconnects_after_a_failure_and_stops_at_the_third_in_a_row(
     assert (daemon.opened, daemon.closed) == (connections, connections)
     assert daemon.sleeps == sleeps
     assert not (store.root / "watcher.pid").exists()
+
+
+def test_a_session_the_daemon_refuses_to_read_does_not_stop_the_others(
+    tmp_path: Path,
+) -> None:
+    store = StateStore(tmp_path, "socket")
+    store.signal("gone", "/project", "SessionStart")
+    store.signal("parent", "/project", "SessionStart")
+    refusing = {"gone"}
+
+    class Daemon(Native):
+        def request(self, method, params, *, timeout=20):
+            if params.get("threadId") in refusing:
+                raise RequestRefused(f"{method}: thread not found")
+            return super().request(method, params, timeout=timeout)
+
+    def check() -> dict[str, ThreadState]:
+        backend = CodexBackend(Daemon(parent_status="active"))
+        reviewer = TerraReviewer(backend.proxy)
+        runtime.check_sessions(store, store.sessions(), backend, reviewer)
+        return store.sessions()
+
+    sessions = check()
+    assert sessions["gone"].last_outcome == "unreadable"
+    assert "thread not found" in sessions["gone"].read_error
+    assert sessions["parent"].last_outcome == "inactive"
+
+    refusing.clear()
+    sessions = check()
+    assert sessions["gone"].last_outcome == "inactive"
+    assert sessions["gone"].read_error == ""
+
+
+def test_a_refused_read_keeps_the_reason_of_a_failed_review(tmp_path: Path) -> None:
+    store = StateStore(tmp_path, "socket")
+    store.signal("parent", "/project", "SessionStart")
+    refusing: set[str] = set()
+
+    class Daemon(ReviewDaemon):
+        def request(self, method, params, *, timeout=20):
+            if method in refusing:
+                raise RequestRefused(f"{method}: thread not found")
+            if method.startswith("thread/"):
+                return Native.request(self, method, params, timeout=timeout)
+            return super().request(method, params, timeout=timeout)
+
+    def check() -> ThreadState:
+        backend = CodexBackend(Daemon(pages=None))
+        reviewer = TerraReviewer(backend.proxy)
+        runtime.check_sessions(store, store.sessions(), backend, reviewer)
+        return store.sessions()["parent"]
+
+    assert check().last_outcome == "review_failed"
+    refusing.add("thread/read")
+    refused = check()
+    refusing.clear()
+    read_again = check()
+
+    assert (refused.last_outcome, read_again.last_outcome) == (
+        "unreadable",
+        "retry_limited",
+    )
+    assert "thread not found" in refused.read_error
+    assert read_again.read_error == ""
+    for state in (refused, read_again):
+        assert "catalogue unavailable" in state.last_error
 
 
 def test_second_watcher_of_an_endpoint_leaves_the_first_alone(

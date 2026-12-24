@@ -15,6 +15,10 @@ class ProtocolError(RuntimeError):
     """The daemon connection or its response did not satisfy the protocol."""
 
 
+class RequestRefused(ProtocolError):
+    """The daemon answered one request with an error; the connection still works."""
+
+
 class Proxy:
     def __init__(self, endpoint: str):
         try:
@@ -75,7 +79,7 @@ class Proxy:
                 self._route(message)
                 continue
             if "error" in message:
-                raise ProtocolError(f"{method}: {message['error']}")
+                raise RequestRefused(f"{method}: {message['error']}")
             result = message.get("result")
             if not isinstance(result, dict):
                 raise ProtocolError(f"{method}: missing object result")

@@ -47,6 +47,7 @@ class ThreadState:
     active_workers: bool = False
     failure_snapshot: str = ""
     last_error: str = ""
+    read_error: str = ""
     last_outcome: str = ""
     pending_wake: str = ""
     last_decision: str = ""
