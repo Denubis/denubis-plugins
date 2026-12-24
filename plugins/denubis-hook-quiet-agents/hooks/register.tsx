@@ -199,12 +199,12 @@ const LEFTOVER: readonly AgentStatus[] = ['idle', 'completed', 'failed']
 // An agent a plugin started (`spawnedBy`) is the plugin's to manage, not the
 // model's: question-zone's finished checkers were named in the reminder, and
 // TaskStop on them answered "is not running (status: completed)" (live,
-// 2026-11-08). The reminder and /tidy go by it; the status line counts by status
-// on its own.
-const isLeftover = (agent: AgentInfo): boolean =>
-  LEFTOVER.includes(agent.status) && agent.spawnedBy === undefined
+// 2026-11-08). The reminder and /tidy leave such an agent out; the status line
+// counts by status on its own.
+const isPersonsOrModels = (agent: AgentInfo): boolean => agent.spawnedBy === undefined
 
-const leftovers = (agents: readonly AgentInfo[]): AgentInfo[] => agents.filter(isLeftover)
+const leftovers = (agents: readonly AgentInfo[]): AgentInfo[] =>
+  agents.filter(agent => LEFTOVER.includes(agent.status) && isPersonsOrModels(agent))
 
 // Ended, by AgentStatus: "Ended is `completed`, `failed` or `killed`
 // (stopped)". TaskStop cannot act on such an agent: it answers "Task <id> is
@@ -233,16 +233,18 @@ const nameOf = (agent: AgentInfo): string =>
 const waitingNames = (agents: readonly AgentInfo[]): Set<string> =>
   new Set(agents.filter(agent => agent.status === 'waiting').map(nameOf))
 
-// An agent the reminder names: one not ended, idle by its roster word or by
-// its consumed notice (one of `idle`) and not `waiting`. An ended agent is
-// never named, whatever its notice: TaskStop cannot act on it (ruled
-// 2026-12-07). A turn end goes by it, and so does the reminder as it rides.
-// So at ride time an agent now `waiting` or ended, or no longer idle by its
-// roster word, waits for its next stop, unless its consumed notice stands:
+// An agent the reminder names: one no plugin started, not ended, idle by its
+// roster word or by its consumed notice (one of `idle`) and not `waiting`. An
+// ended agent is never named, whatever its notice: TaskStop cannot act on it
+// (ruled 2026-12-07). A turn end goes by it, and so does the reminder as it
+// rides. So at ride time an agent now `waiting` or ended, or no longer idle by
+// its roster word, waits for its next stop, unless its consumed notice stands:
 // one woken on its own after that notice and listed `running` is still named,
 // as at a turn end, since the roster can lag the notice.
 const isToName = (agent: AgentInfo, idle: readonly string[]): boolean =>
-  !hasEnded(agent) && (isLeftover(agent) || (agent.status !== 'waiting' && idle.includes(nameOf(agent))))
+  isPersonsOrModels(agent) &&
+  !hasEnded(agent) &&
+  (agent.status === 'idle' || (agent.status !== 'waiting' && idle.includes(nameOf(agent))))
 
 // The names of the listed agents the person muted.
 const mutedNames = (agents: readonly AgentInfo[], ids: MutedAgents): Set<string> =>

@@ -24,20 +24,22 @@ the reminder tells the model to ask you questions through its `ask` tool.
 
 | Command | What it does |
 |---|---|
-| `/tidy` | Stops every idle, completed or failed agent, one at a time, each through the usual permission check. It then says which were stopped, refused or failed. Running agents, muted agents and agents that a plugin started are left alone. |
+| `/tidy` | Stops every idle, completed or failed agent, one at a time, each through the usual permission check. It then says which were stopped, refused or failed. Running or waiting agents, muted agents and agents that a plugin started are left alone. |
 | `/quiet-agents mute <agent>` | Stops the naming of an agent that you keep, such as one that wakes and goes idle on its own. Give its name or id. |
-| `/quiet-agents unmute <agent>` | Ends the mute. |
+| `/quiet-agents unmute <agent>` | Ends the mute. The agent can then be named like any other. |
 | `/quiet-agents mute` | Lists the muted agents. |
 
 Claude Code cannot stop an agent that has already ended, so expect `/tidy` to list completed
 and failed agents as failed. The model has no tool for muting. `/quiet-agents` works while a
-turn is running.
+turn is running; `/tidy` waits for the turn to end.
 
 ## When an idle notice is hidden
 
 - **The agent has sent the main conversation a message since the main conversation last
   messaged it.** Its idle notice is taken out: the model never sees it and no turn starts.
-  The next prompt names the agent as idle, once.
+  The next prompt tells the model, once, that the agent went idle, unless the reminder below
+  names it first or the agent is by then waiting or muted. Every later idle notice from that
+  agent is taken out too, until the main conversation messages it.
 - **It has not.** The notice reaches the model, because the agent's answer may be only in
   that notice. It has this line in front:
 
@@ -49,16 +51,20 @@ A message from the main conversation to the agent starts this again, because the
 has something new to work on.
 
 Another session's message, or an unlabelled notice from Claude Code, can arrive as a prompt.
-The model is then told that an agent started the turn and not you. The same notice arriving
-again is dropped. The notice of a background task, such as a monitor's event or the end of a
-shell command, always passes as it came.
+The model is then told that an agent started the turn and not you. If the same words arrive
+again in this way, they are dropped, however much later that is. The notice of a background
+task, such as a monitor's event or the end of a shell command, is never changed or dropped.
 
 ## When the model is reminded to stop an agent
 
-At the end of each turn that the model answered, the plugin notes the agents that are idle.
-The reminder waits for the next prompt, or the next message from an agent, and goes in with
-it. It never starts a turn, and it is not put into a message that you send from a Remote
-Control client or Slack.
+At the end of each turn that the model answered in the main conversation, the plugin notes
+the agents that are idle. The reminder waits for whichever comes first:
+
+- the next prompt, whether you typed it or a background task's notice started it. The
+  reminder goes beside the prompt and leaves its words as they are;
+- the next message from an agent or another session. The reminder is put in front of it.
+
+It never starts a turn.
 
 ```text
 quiet-agents: idle agents: <names>. Stop each with TaskStop, unless its work is unfinished: then continue it instead. Ask the person any question through the question zone's mcp__denubis-hook-question-zone__ask tool, never in chat.
@@ -72,27 +78,37 @@ conversation next sends it a message. The reminder also leaves out:
 - an agent that has already ended;
 - an agent that a plugin started;
 - a muted agent;
-- any agent that is no longer idle when the reminder goes in.
+- an agent that is no longer idle when the reminder goes in. It is named after it next
+  stops.
 
 A turn that you interrupted, or that ended in a refusal or an API error, names no agent.
 
-Each system prompt also ends with a short section on agents: stop a finished agent, give no
-reply to a notice with nothing new, and tell you only what changed or what you must decide.
+## What is added to the system prompt
+
+The main conversation's system prompt ends with one more paragraph. It tells the model to:
+
+- stop a finished agent in the turn that acknowledges its report, and return faulty work to
+  the agent that did it;
+- give no reply to a notice with nothing new, and tell you only about changed results,
+  important corrections and decisions you must make;
+- answer you directly when you ask for a status;
+- when you come back after a long break, set out the open decisions in full and ask the first.
 
 ## What a mute changes
 
 A muted agent is left out of the names beside the next prompt, the reminder and `/tidy`. Its
 messages and idle notices are handled as before, so its answers still arrive. A notice that
 does reach the model has the line above without its last sentence. The mute belongs to that
-one agent: a new agent with the same name is not muted. It ends when you unmute the agent, or
-at the next turn end after the agent is stopped.
+one agent: a new agent with the same name is not muted, except as "Limits" says. It ends when
+you unmute the agent, or at the next turn end after the agent is stopped.
 
 ## The status line
 
-The status line names each idle agent whose notice was hidden or that a reminder has named,
-names the muted agents, and counts those that finished or failed, for example
+The status line names each idle agent whose notice was hidden or that has been noted for a
+reminder, names the muted agents, and counts those that finished or failed, for example
 `agents idle: helper; muted: shepherd; 1 done, 1 failed`. So an agent that the model keeps
-stays in view. The counts include agents that a plugin started.
+stays in view, until the main conversation messages it or it is stopped. The counts include
+agents that a plugin started. With nothing to show, there is no line.
 
 ## Limits
 
@@ -101,16 +117,18 @@ stays in view. The counts include agents that a plugin started.
   that its shells or monitors still run. It can be named as idle.
 - An agent that wakes by itself after its hidden notice can still be named, because Claude
   Code's list of agents can lag behind the notice.
-- A teammate in its own terminal pane that is started again under the same name may not be
-  named again until the main conversation messages it.
+- A teammate in its own terminal pane is known by its name and team. If it is started again
+  under the same name, it may not be named again until the main conversation messages it, and
+  it may still be muted. If its pane closes while it is idle, it can still be listed as idle.
 - A teammate in its own terminal pane writes to a file that Claude Code cannot verify.
-  Anything that can write that file can use the name of a listed agent. The most that does
-  is hide that agent's next idle notice.
+  Anything that can write that file can use the name of a listed agent, and so hide that
+  agent's idle notices until the main conversation next messages it.
 - The end of a background agent arrives in the same form as the end of any background task,
   so it also passes as it came.
 - When a muted agent's notice arrives as a prompt, it names no agent. The model is still told
   there to stop a finished agent.
-- What the plugin remembers, mutes included, survives a reload and is gone in a new session.
+- What the plugin remembers, mutes included, survives a plugin reload and is gone in a new
+  session.
 
 ## Repair
 

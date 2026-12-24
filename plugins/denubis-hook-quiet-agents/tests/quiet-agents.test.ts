@@ -1173,6 +1173,17 @@ test('an idle agent a plugin started is not named in the reminder', async ($, on
   expect(reminders.map(r => named(r.text))).toEqual([['scout']])
 })
 
+test('a plugin’s agent whose idle notice was taken out is not named in the reminder either', async ($, on) => {
+  const agents = [{ ...pluginAgent('a-check-1', 'running'), name: 'helper' }, agent('a3', 'scout', 'idle')]
+  const { reminders, endTurn } = turnEngine(on, agents)
+
+  await $.session.receive(fromTeammate('helper', REPORT))
+  await $.session.receive(fromTeammate('helper', idleNotice('helper', 'done')))
+  await endTurn($, 't1')
+
+  expect(reminders.map(r => named(r.text))).toEqual([['scout']])
+})
+
 test('a turn end with only working agents names no one', async ($, on) => {
   const { reminders, endTurn } = turnEngine(on, [agent('a5', 'builder', 'running')])
 
