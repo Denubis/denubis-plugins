@@ -1,5 +1,6 @@
 """Continuation behavior through fake Codex and reviewer I/O boundaries."""
 
+import fcntl
 import io
 import json
 import sys
@@ -12,6 +13,7 @@ from codex_model_list import CHOICES, NO_TERRA, OBSERVED, Pages, answer
 HOOKS = Path(__file__).resolve().parents[1] / "plugins/denubis-hook-carry-on/hooks"
 sys.path.insert(0, str(HOOKS))
 
+from carry_on import runtime, transport  # noqa: E402
 from carry_on.core import (  # noqa: E402
     Review,
     ReviewError,
@@ -401,8 +403,16 @@ def test_wake_attempt_is_persisted_before_delivery_and_survives_restart(
 
 
 class Native(Proxy):
-    def __init__(self, *, parent_status="idle", turn_status="completed", children=None):
+    def __init__(
+        self,
+        *,
+        parent_status="idle",
+        turn_status="completed",
+        children=None,
+        root=None,
+    ):
         self.calls = []
+        self.root = root or {}
         self.parent_status = parent_status
         self.turn_status = turn_status
         self.children = children or []
@@ -419,6 +429,7 @@ class Native(Proxy):
                     "cwd": "/project",
                     "updatedAt": 1,
                     "status": {"type": self.parent_status},
+                    **self.root,
                 }
             }
         if method == "thread/turns/list":
@@ -474,6 +485,91 @@ def test_native_child_status_never_replaces_idle_parent_status(
 
     assert view.status == "idle"
     assert view.workers == {"child": expected}
+
+
+@pytest.mark.parametrize(
+    "root",
+    [
+        {"parentThreadId": "other"},
+        {"source": {"subAgent": {"thread_spawn": {"parent_thread_id": "other"}}}},
+        {"sessionId": "other"},
+        {"id": "other"},
+    ],
+)
+def test_thread_that_is_not_its_own_root_is_closed(root) -> None:
+    native = Native(root=root)
+
+    view = CodexBackend(native).snapshot("parent")
+
+    assert view.status == "closed"
+    assert (view.history, view.complete) == ([], False)
+    assert [method for method, _ in native.calls] == [
+        "thread/read",
+        "thread/turns/list",
+    ]
+
+
+def test_parent_that_turns_busy_keeps_the_history_already_read() -> None:
+    native = Native()
+    backend = CodexBackend(native)
+    idle = backend.snapshot("parent")
+    native.parent_status = "active"
+
+    busy = backend.snapshot("parent")
+
+    assert busy.status == "active"
+    assert idle.history
+    assert (busy.history, busy.history_key) == (idle.history, idle.history_key)
+    assert busy.complete
+
+
+class OneWorker(Native):
+    """An idle parent with one unloaded worker; `items` is what its history returns."""
+
+    def __init__(self, *, worker_turn: str = "completed", items: Any = ()):
+        child = {
+            "id": "child",
+            "sessionId": "child",
+            "parentThreadId": "parent",
+            "status": {"type": "notLoaded"},
+        }
+        super().__init__(children=[child])
+        self.worker_turn = worker_turn
+        self.items = items
+
+    def request(self, method, params, *, timeout=20):
+        if params.get("threadId") == "child":
+            self.calls.append((method, params))
+            if method == "thread/turns/list":
+                return {"data": [{"id": "child-turn", "status": self.worker_turn}]}
+            if method == "thread/items/list":
+                return {"data": self.items}
+        return super().request(method, params, timeout=timeout)
+
+
+def test_worker_of_unknown_status_is_not_done_until_its_last_turn_ended() -> None:
+    native = OneWorker(worker_turn="inProgress")
+
+    view = CodexBackend(native).snapshot("parent")
+
+    assert view.workers == {"child": "unknown"}
+    assert view.worker_evidence == {}
+
+
+@pytest.mark.parametrize("turn", ["completed", "failed", "interrupted"])
+def test_finished_worker_gives_its_latest_items_oldest_first(turn) -> None:
+    newest_first = [{"item": {"text": "report"}}, {"item": {"text": "task"}}]
+    native = OneWorker(worker_turn=turn, items=newest_first)
+
+    view = CodexBackend(native).snapshot("parent")
+
+    assert view.workers == {"child": "done"}
+    assert view.worker_evidence == {"child": [{"text": "task"}, {"text": "report"}]}
+
+
+def test_missing_worker_history_fails_the_snapshot() -> None:
+    with pytest.raises(ProtocolError, match="worker history unavailable"):
+        CodexBackend(OneWorker(items=None)).snapshot("parent")
 
 
 def test_native_descendant_results_cannot_include_unrelated_session() -> None:
@@ -576,6 +672,86 @@ def test_native_wake_is_tool_output_and_never_impersonates_a_human() -> None:
         "namespace": "carry_on",
         "output": "Run the build",
     }
+
+
+class Socket:
+    """A daemon that accepts the connection, then sends `messages` in order."""
+
+    def __init__(self, messages: list[dict[str, Any]]):
+        self.pending = [{"id": 1, "result": {}}, *messages]
+
+    def send(self, text: str) -> None:
+        pass
+
+    def recv(self, *, timeout: float) -> str:
+        if not self.pending:
+            raise TimeoutError("nothing more to read")
+        return json.dumps(self.pending.pop(0))
+
+
+def message_event(text: Any = "verdict", **changes: Any) -> dict[str, Any]:
+    return {
+        "method": "item/completed",
+        "params": {
+            "threadId": "review",
+            "turnId": "turn",
+            "item": {"type": "agentMessage", "text": text},
+            **changes,
+        },
+    }
+
+
+def turn_event(thread="review", turn="turn", status="completed") -> dict[str, Any]:
+    return {
+        "method": "turn/completed",
+        "params": {"threadId": thread, "turn": {"id": turn, "status": status}},
+    }
+
+
+def collect_review(
+    monkeypatch: pytest.MonkeyPatch, messages: list[dict[str, Any]]
+) -> str:
+    monkeypatch.setattr(
+        transport, "unix_connect", lambda *args, **kwargs: Socket(messages)
+    )
+    proxy = Proxy("socket")
+    proxy.watched.update({"review", "other"})
+    return proxy.collect_review("review", "turn", 10)
+
+
+def test_review_is_the_last_message_of_its_own_thread_and_turn(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    messages = [
+        message_event("draft"),
+        message_event("verdict"),
+        message_event("another thread", threadId="other"),
+        message_event("another turn", turnId="earlier"),
+        message_event(item={"type": "reasoning", "text": "thinking"}),
+        turn_event(thread="other"),
+        turn_event(turn="earlier"),
+        turn_event(),
+    ]
+
+    assert collect_review(monkeypatch, messages) == "verdict"
+
+
+@pytest.mark.parametrize(
+    ("messages", "error"),
+    [
+        ([message_event("x" * 8193), turn_event()], "oversized"),
+        ([message_event(None), turn_event()], "invalid"),
+        ([message_event(), turn_event(status="failed")], "did not complete"),
+        ([turn_event()], "did not complete"),
+        ([message_event()], "connection failed"),
+    ],
+    ids=["oversized", "no text", "failed turn", "no message", "no end of turn"],
+)
+def test_unusable_review_is_a_protocol_error(
+    monkeypatch: pytest.MonkeyPatch, messages, error
+) -> None:
+    with pytest.raises(ProtocolError, match=error):
+        collect_review(monkeypatch, messages)
 
 
 class ReviewDaemon(Native):
@@ -759,8 +935,6 @@ def test_native_hook_event_payload_enrolls_parent_without_launcher_arguments(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from carry_on import runtime
-
     launches = []
     monkeypatch.setenv("PLUGIN_DATA", str(tmp_path))
     monkeypatch.setenv("CARRY_ON_SOCKET", "socket")
@@ -917,8 +1091,6 @@ def test_cleanup_hook_persists_before_any_daemon_discovery(
     event,
     flag,
 ) -> None:
-    from carry_on import runtime
-
     stores = [StateStore(tmp_path, "socket-a"), StateStore(tmp_path, "socket-b")]
     stores[0].signal("parent", "/project", "SessionStart")
     stores[1].signal("stranger", "/other", "SessionStart")
@@ -946,3 +1118,163 @@ def test_cleanup_hook_persists_before_any_daemon_discovery(
     assert main() == 0
     assert getattr(stores[0].sessions()["parent"], flag)
     assert not getattr(stores[1].sessions()["stranger"], flag)
+
+
+class WatchedDaemon:
+    """Answers each check of the watcher in turn: True succeeds, False fails."""
+
+    def __init__(self, store: StateStore, answers: list[bool]):
+        self.store = store
+        self.answers = answers
+        self.opened = 0
+        self.closed = 0
+        self.sleeps = 0
+
+    def connect(self, socket: str) -> Native:
+        daemon = self
+        daemon.opened += 1
+
+        class Connection(Native):
+            def request(self, method, params, *, timeout=20):
+                if method == "thread/read" and not daemon.answers.pop(0):
+                    raise ProtocolError("daemon went away")
+                return super().request(method, params, timeout=timeout)
+
+            def close(self):
+                daemon.closed += 1
+
+        return Connection(parent_status="active")
+
+    def sleep(self, seconds: float) -> None:
+        self.sleeps += 1
+        if not self.answers:
+            (self.store.root / "disabled").touch()
+
+
+@pytest.mark.parametrize(
+    ("answers", "connections", "sleeps"),
+    [
+        pytest.param([False] * 4, 3, 2, id="three failures in a row"),
+        pytest.param(
+            [False, False, True, False, False, False, True],
+            5,
+            5,
+            id="a success starts the count again",
+        ),
+        pytest.param([True, True], 1, 2, id="disabled while healthy"),
+    ],
+)
+def test_watcher_reconnects_after_a_failure_and_stops_at_the_third_in_a_row(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, answers, connections, sleeps
+) -> None:
+    store = StateStore(tmp_path, "socket")
+    store.signal("parent", "/project", "SessionStart")
+    daemon = WatchedDaemon(store, answers)
+    monkeypatch.setattr(runtime, "Proxy", daemon.connect)
+    monkeypatch.setattr(runtime.time, "sleep", daemon.sleep)
+
+    runtime.watch(store, "socket")
+
+    assert (daemon.opened, daemon.closed) == (connections, connections)
+    assert daemon.sleeps == sleeps
+    assert not (store.root / "watcher.pid").exists()
+
+
+def test_second_watcher_of_an_endpoint_leaves_the_first_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = StateStore(tmp_path, "socket")
+    store.signal("parent", "/project", "SessionStart")
+    pid = store.root / "watcher.pid"
+    pid.write_text("4242")
+    daemon = WatchedDaemon(store, [])
+    monkeypatch.setattr(runtime, "Proxy", daemon.connect)
+
+    with (store.root / "watcher.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        runtime.watch(store, "socket")
+
+    assert daemon.opened == 0
+    assert pid.read_text() == "4242"
+
+
+def test_watcher_does_not_connect_when_every_session_has_ended(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = StateStore(tmp_path, "socket")
+    store.signal("parent", "/project", "SessionStart")
+    store.signal("parent", "/project", "SessionEnd")
+    daemon = WatchedDaemon(store, [])
+    monkeypatch.setattr(runtime, "Proxy", daemon.connect)
+
+    runtime.watch(store, "socket")
+
+    assert daemon.opened == 0
+
+
+@pytest.mark.parametrize(
+    ("arguments", "exit_code"),
+    [
+        ([], 0),
+        (["--event", "SessionStart"], 0),
+        (["--event", "Interrupt"], 0),
+        (["--status"], 1),
+        (["--stop"], 1),
+        (["--start"], 1),
+        (["--watch"], 1),
+    ],
+)
+def test_an_error_fails_a_control_but_never_a_hook(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    arguments,
+    exit_code,
+) -> None:
+    monkeypatch.delenv("PLUGIN_DATA", raising=False)
+    monkeypatch.setattr(sys, "argv", ["carry-on.py", "--socket", "socket", *arguments])
+    monkeypatch.setattr(sys, "stdin", io.StringIO('{"hook_event_name":"Stop"}'))
+
+    assert main() == exit_code
+    assert "PLUGIN_DATA is required" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "payload",
+    ['{"hook_event_name":"PreToolUse"}', '{"hook_event_name":[]}', "{}", "[]"],
+)
+def test_hook_input_without_a_known_event_is_reported_before_any_discovery(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], payload
+) -> None:
+    def discovery_must_not_run():
+        raise AssertionError("an unusable event must not reach the daemon")
+
+    monkeypatch.setattr(runtime, "endpoint", discovery_must_not_run)
+    monkeypatch.setattr(sys, "argv", ["carry-on.py"])
+    monkeypatch.setattr(sys, "stdin", io.StringIO(payload))
+
+    assert main() == 0
+    assert "hook input" in capsys.readouterr().err
+
+
+def test_start_lifts_the_stop_and_launches_a_watcher_that_status_reports(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    store = StateStore(tmp_path, "socket")
+    store.signal("parent", "/project", "SessionStart")
+    (store.root / "disabled").touch()
+    (store.root / "watcher.pid").write_text("4242\n")
+    launches = []
+    monkeypatch.setenv("PLUGIN_DATA", str(tmp_path))
+    monkeypatch.setattr(
+        runtime.subprocess, "Popen", lambda command, **kwargs: launches.append(command)
+    )
+
+    for control in ("--start", "--status"):
+        monkeypatch.setattr(sys, "argv", ["carry-on.py", "--socket", "socket", control])
+        assert main() == 0
+
+    status = json.loads(capsys.readouterr().out)
+    assert not status["disabled"]
+    assert status["watcher_pid"] == "4242"
+    assert set(status["sessions"]) == {"parent"}
+    assert [command[2:] for command in launches] == [["--watch", "--socket", "socket"]]

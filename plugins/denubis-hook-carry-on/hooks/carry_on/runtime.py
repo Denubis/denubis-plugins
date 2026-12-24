@@ -15,6 +15,15 @@ from .reviewer import TerraReviewer
 from .store import StateStore
 from .transport import CodexBackend, ProtocolError, Proxy
 
+EVENTS = (
+    "SessionStart",
+    "Stop",
+    "SubagentStop",
+    "Interrupt",
+    "SessionEnd",
+    "UserPromptSubmit",
+)
+
 
 def endpoint() -> str:
     override = os.environ.get("CARRY_ON_SOCKET")
@@ -97,41 +106,52 @@ def check_sessions(
         store.save_if_current(state)
 
 
+class _Connection:
+    """The watcher's daemon connection: opened by a check, reopened after a close."""
+
+    def __init__(self, socket: str):
+        self.socket = socket
+        self.backend: CodexBackend | None = None
+
+    def check(self, store: StateStore, sessions: dict[str, ThreadState]) -> None:
+        if self.backend is None:
+            self.backend = CodexBackend(Proxy(self.socket))
+        reviewer = TerraReviewer(self.backend.proxy)
+        check_sessions(store, sessions, self.backend, reviewer)
+
+    def close(self) -> None:
+        if self.backend is not None:
+            self.backend.proxy.close()
+            self.backend = None
+
+
 def watch(store: StateStore, socket: str) -> None:
+    """Check the enrolled sessions until none is left or the daemon stays away."""
     with (store.root / "watcher.lock").open("a") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             return
         (store.root / "watcher.pid").write_text(str(os.getpid()))
-        proxy = None
-        backend = None
+        connection = _Connection(socket)
         failures = 0
         try:
             while not (store.root / "disabled").exists():
                 sessions = store.sessions()
-                if not any(not state.ended for state in sessions.values()):
+                if all(state.ended for state in sessions.values()):
                     return
                 try:
-                    if proxy is None:
-                        proxy = Proxy(socket)
-                        backend = CodexBackend(proxy)
-                    if backend is None:
-                        raise ProtocolError("daemon backend was not initialized")
-                    check_sessions(store, sessions, backend, TerraReviewer(proxy))
+                    connection.check(store, sessions)
                     failures = 0
                 except (ProtocolError, OSError) as error:
                     failures += 1
                     print(f"carry-on: daemon error ({failures}/3): {error}", flush=True)
-                    if proxy is not None:
-                        proxy.close()
-                        proxy = None
+                    connection.close()
                     if failures >= 3:
                         return
                 time.sleep(5)
         finally:
-            if proxy is not None:
-                proxy.close()
+            connection.close()
             (store.root / "watcher.pid").unlink(missing_ok=True)
 
 
@@ -184,80 +204,73 @@ def cleanup_hook(root: Path, event: str, payload: dict) -> None:
             store.signal(thread_id, cwd, event)
 
 
-def main() -> int:
+def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Codex continuation watcher controls")
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument(
-        "--event",
-        choices=[
-            "SessionStart",
-            "Stop",
-            "SubagentStop",
-            "Interrupt",
-            "SessionEnd",
-            "UserPromptSubmit",
-        ],
-    )
+    mode.add_argument("--event", choices=EVENTS)
     mode.add_argument("--watch", action="store_true")
     mode.add_argument("--status", action="store_true")
     mode.add_argument("--stop", action="store_true")
     mode.add_argument("--start", action="store_true")
     parser.add_argument("--socket")
-    args = parser.parse_args()
-    hook_mode = args.event is not None or not any(
-        [args.watch, args.status, args.stop, args.start]
-    )
+    return parser
+
+
+def _open_store(args: argparse.Namespace) -> tuple[StateStore, str]:
+    socket = args.socket or endpoint()
+    return StateStore(data_root(), socket), socket
+
+
+def _run_hook(args: argparse.Namespace) -> None:
+    """Handle the event named by ``--event``, or else by the input on stdin."""
+    event, payload = args.event, None
+    if event is None:
+        payload = read_hook_payload()
+        event = payload.get("hook_event_name")
+        if event not in EVENTS:
+            raise ValueError("hook input has an unsupported hook_event_name")
+    if event in {"Interrupt", "SessionEnd"}:
+        cleanup_hook(data_root(), event, read_hook_payload(payload))
+        return
+    store, socket = _open_store(args)
+    hook(store, event, payload)
+    spawn_watch(store, socket)
+
+
+def print_status(store: StateStore) -> None:
+    pid = store.root / "watcher.pid"
+    status = {
+        "disabled": (store.root / "disabled").exists(),
+        "watcher_pid": pid.read_text().strip() if pid.exists() else None,
+        "state_directory": str(store.root),
+        "sessions": {key: asdict(value) for key, value in store.sessions().items()},
+    }
+    print(json.dumps(status, indent=2))
+
+
+def _run_control(args: argparse.Namespace) -> None:
+    store, socket = _open_store(args)
+    if args.watch:
+        watch(store, socket)
+    elif args.status:
+        print_status(store)
+    elif args.stop:
+        (store.root / "disabled").touch()
+        print("carry-on disabled; watcher exits after its current bounded check")
+    else:
+        (store.root / "disabled").unlink(missing_ok=True)
+        spawn_watch(store, socket)
+
+
+def main() -> int:
+    args = _build_parser().parse_args()
+    control = args.watch or args.status or args.stop or args.start
     try:
-        payload = None
-        if hook_mode and args.event is None:
-            payload = json.load(sys.stdin)
-            if not isinstance(payload, dict):
-                raise ValueError("hook input must be a JSON object")
-            args.event = payload.get("hook_event_name")
-            if args.event not in {
-                "SessionStart",
-                "Stop",
-                "SubagentStop",
-                "Interrupt",
-                "SessionEnd",
-                "UserPromptSubmit",
-            }:
-                raise ValueError("hook input has an unsupported hook_event_name")
-        if hook_mode and args.event in {"Interrupt", "SessionEnd"}:
-            cleanup_hook(data_root(), args.event, read_hook_payload(payload))
-            return 0
-        socket = args.socket or endpoint()
-        store = StateStore(data_root(), socket)
-        if args.watch:
-            watch(store, socket)
-        elif args.stop:
-            (store.root / "disabled").touch()
-            print("carry-on disabled; watcher exits after its current bounded check")
-        elif args.status:
-            pid = store.root / "watcher.pid"
-            print(
-                json.dumps(
-                    {
-                        "disabled": (store.root / "disabled").exists(),
-                        "watcher_pid": pid.read_text().strip()
-                        if pid.exists()
-                        else None,
-                        "state_directory": str(store.root),
-                        "sessions": {
-                            key: asdict(value)
-                            for key, value in store.sessions().items()
-                        },
-                    },
-                    indent=2,
-                )
-            )
+        if control:
+            _run_control(args)
         else:
-            if args.start:
-                (store.root / "disabled").unlink(missing_ok=True)
-            else:
-                hook(store, args.event, payload)
-            spawn_watch(store, socket)
+            _run_hook(args)
     except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as error:
         print(f"carry-on: {error}", file=sys.stderr)
-        return 0 if hook_mode else 1
+        return 1 if control else 0
     return 0

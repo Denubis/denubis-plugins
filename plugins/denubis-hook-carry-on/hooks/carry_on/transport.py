@@ -92,30 +92,30 @@ class Proxy:
         if message.get("method") in {"item/completed", "turn/completed"}:
             self.events.append(message)
 
+    def _next_event(self, thread_id: str, deadline: float) -> dict[str, Any]:
+        """The thread's next completion event; those of other threads are dropped."""
+        while True:
+            while not self.events:
+                self._route(self._message(deadline))
+            event = self.events.popleft()
+            if event["params"].get("threadId") == thread_id:
+                return event
+
     def collect_review(self, thread_id: str, turn_id: str, timeout: float) -> str:
+        """The last agent message of the turn, once the turn has completed."""
         deadline = time.monotonic() + timeout
         response = None
         while True:
-            if not self.events:
-                self._route(self._message(deadline))
-                continue
-            event = self.events.popleft()
+            event = self._next_event(thread_id, deadline)
             params = event["params"]
-            if params.get("threadId") != thread_id:
+            if event["method"] == "item/completed":
+                item = params.get("item", {})
+                own_turn = params.get("turnId") == turn_id
+                if own_turn and item.get("type") == "agentMessage":
+                    response = _review_text(item)
                 continue
-            item = params.get("item", {})
-            if (
-                event["method"] == "item/completed"
-                and params.get("turnId") == turn_id
-                and item.get("type") == "agentMessage"
-            ):
-                response = item.get("text")
-                if not isinstance(response, str) or len(response) > 8192:
-                    raise ProtocolError(
-                        "reviewer returned an invalid or oversized message"
-                    )
             turn = params.get("turn", {})
-            if event["method"] == "turn/completed" and turn.get("id") == turn_id:
+            if turn.get("id") == turn_id:
                 if turn.get("status") != "completed" or response is None:
                     raise ProtocolError(
                         "reviewer turn did not complete with a response"
@@ -124,6 +124,13 @@ class Proxy:
 
     def close(self) -> None:
         self.socket.close()
+
+
+def _review_text(message: dict[str, Any]) -> str:
+    text = message.get("text")
+    if not isinstance(text, str) or len(text) > 8192:
+        raise ProtocolError("reviewer returned an invalid or oversized message")
+    return text
 
 
 def runtime_status(thread: dict[str, Any]) -> str:
@@ -139,6 +146,17 @@ def runtime_status(thread: dict[str, Any]) -> str:
     if turns and turns[-1].get("status") == "inProgress":
         return "active"
     return "idle"
+
+
+def _root_status(thread_id: str, thread: dict[str, Any], latest: dict[str, Any]) -> str:
+    """The status of an enrolled parent; closed if the thread is not its own root."""
+    source = thread.get("source")
+    child = thread.get("parentThreadId") or (
+        isinstance(source, dict) and "subAgent" in source
+    )
+    if child or not thread.get("id") == thread.get("sessionId") == thread_id:
+        return "closed"
+    return runtime_status({**thread, "turns": [latest] if latest else []})
 
 
 def _parent_thread(child: dict[str, Any]) -> str:
@@ -274,72 +292,52 @@ class CodexBackend:
                 _validate_descendants(thread_id, result)
                 return result
 
+    def _worker_status(self, child: dict[str, Any]) -> str:
+        status = runtime_status(child)
+        if status == "unknown":
+            # An unloaded worker has no live status; its last turn says if it ended.
+            turn = self.latest_turn(child["id"])
+            if turn.get("status") in {"completed", "failed", "interrupted"}:
+                return "done"
+        return "done" if status == "idle" else status
+
+    def _worker_evidence(self, child_id: str) -> list[dict[str, Any]]:
+        """The worker's ten latest history items, oldest first."""
+        response = self.proxy.request(
+            "thread/items/list",
+            {"threadId": child_id, "limit": 10, "sortDirection": "desc"},
+        )
+        entries = response.get("data")
+        if not isinstance(entries, list):
+            raise ProtocolError("worker history unavailable")
+        return [entry["item"] for entry in reversed(entries)]
+
     def snapshot(self, thread_id: str) -> Snapshot:
         thread = self.read(thread_id)
         latest = self.latest_turn(thread_id)
-        thread["turns"] = [latest] if latest else []
-        status = runtime_status(thread)
-        source = thread.get("source")
-        parent = thread.get("parentThreadId") or (
-            isinstance(source, dict) and "subAgent" in source
-        )
-        root_identity = thread.get("id") == thread.get("sessionId") == thread_id
-        if parent or not root_identity:
-            status = "closed"
-        if status != "idle":
-            previous = self.history_cache.get(thread_id)
-            history = previous[1] if previous else []
-            key = previous[2] if previous else ""
-            return Snapshot(
-                thread_id,
-                str(thread.get("cwd", "")),
-                status,
-                history,
-                complete=bool(history),
-                latest_turn_id=str(latest.get("id", "")),
-                history_key=key,
-            )
-        history, history_key = self.history(thread, latest)
+        status = _root_status(thread_id, thread, latest)
         workers = {}
         worker_evidence = {}
-        for child in self.descendants(thread_id):
-            child_id = child.get("id")
-            if isinstance(child_id, str):
-                child_status = runtime_status(child)
-                if child_status == "unknown":
-                    child_turn = self.latest_turn(child_id)
-                    if child_turn.get("status") in {
-                        "completed",
-                        "failed",
-                        "interrupted",
-                    }:
-                        child_status = "idle"
-                workers[child_id] = "done" if child_status == "idle" else child_status
-                if child_status == "idle":
-                    response = self.proxy.request(
-                        "thread/items/list",
-                        {
-                            "threadId": child_id,
-                            "limit": 10,
-                            "sortDirection": "desc",
-                        },
-                    )
-                    entries = response.get("data")
-                    if not isinstance(entries, list):
-                        raise ProtocolError("worker history unavailable")
-                    worker_evidence[child_id] = [
-                        entry["item"] for entry in reversed(entries)
-                    ]
+        if status == "idle":
+            history, history_key = self.history(thread, latest)
+            for child in self.descendants(thread_id):
+                child_id = child["id"]
+                workers[child_id] = self._worker_status(child)
+                if workers[child_id] == "done":
+                    worker_evidence[child_id] = self._worker_evidence(child_id)
+        else:
+            # Nobody reviews a busy or closed parent, so its history is not read.
+            _, history, history_key = self.history_cache.get(thread_id, ((), [], ""))
         return Snapshot(
             thread_id,
             str(thread.get("cwd", "")),
             status,
             history,
             workers,
-            bool(history),
-            str(latest.get("id", "")),
-            history_key,
-            worker_evidence,
+            complete=bool(history),
+            latest_turn_id=str(latest.get("id", "")),
+            history_key=history_key,
+            worker_evidence=worker_evidence,
         )
 
     def wake(self, thread_id: str, message: str) -> None:
