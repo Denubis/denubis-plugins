@@ -14,7 +14,7 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from denubis_supervision.adapters.codex import (
+from denubis_supervision.adapters.codex_connection import (
     CodexRpcClient,
     CodexRpcError,
     CodexRpcWire,

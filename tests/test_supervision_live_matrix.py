@@ -2860,7 +2860,7 @@ def _ready(hub, supervisor, goal):
 @contextlib.contextmanager
 def _codex_thread_traffic(hub):
     """Timestamp the daemon's Codex thread calls and notifications for reports."""
-    from denubis_supervision.adapters.codex import CodexRpcClient
+    from denubis_supervision.adapters.codex_connection import CodexRpcClient
 
     log: list[tuple[float, int, str, Any, Any]] = []
     call, ingest = CodexRpcClient.call, CodexRpcClient.ingest

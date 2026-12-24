@@ -30,13 +30,15 @@ if TYPE_CHECKING:
 from denubis_supervision.adapters.base import Adapter, AdapterResult, Capability
 from denubis_supervision.adapters.codex import (
     CodexAdapter,
-    CodexAdapterError,
-    CodexRpcClient,
     CodexSocketWatcher,
     _default_launch_app_server,
     ensure_private_socket_dir,
     pin_model_catalogue,
     strip_question_tools,
+)
+from denubis_supervision.adapters.codex_connection import (
+    CodexAdapterError,
+    CodexRpcClient,
 )
 from denubis_supervision.client import SupervisionClient
 from denubis_supervision.daemon import SupervisionDaemon
@@ -794,6 +796,7 @@ def test_compact_may_outlast_the_ordinary_rpc_limit_once_acknowledged(
 
     clock = SimpleNamespace(monotonic=lambda: time.monotonic() + skipped)
     monkeypatch.setattr("denubis_supervision.adapters.codex.time", clock)
+    monkeypatch.setattr("denubis_supervision.adapters.codex_connection.time", clock)
     monkeypatch.setattr(CodexRpcClient, "call", call_then_wait)
     result = _compact(fake_server, CodexAdapter())
     assert result.ok, result

@@ -680,7 +680,10 @@ def test_exchange_diagnostics_only_reads_supervisor_transcript(tmp_path):
 
 
 def test_thread_diagnostics_preserve_rpc_validation():
-    from denubis_supervision.adapters.codex import CodexRpcClient, CodexRpcError
+    from denubis_supervision.adapters.codex_connection import (
+        CodexRpcClient,
+        CodexRpcError,
+    )
 
     client = CodexRpcClient(Mock())
     with matrix._codex_thread_traffic(Mock()) as traffic:

@@ -15,12 +15,11 @@ from typing import Any
 
 import pytest
 from denubis_supervision.adapters.base import AdapterResult
-from denubis_supervision.adapters.codex import (
+from denubis_supervision.adapters.codex import _check_affirmable, command_outside_paths
+from denubis_supervision.adapters.codex_connection import (
     _MAX_FRAME,
     _MAX_MESSAGE,
     CodexRpcWire,
-    _check_affirmable,
-    command_outside_paths,
 )
 from denubis_supervision.protocol import ErrorCode, ProtocolError, Request
 from denubis_supervision.review_gate import compute_artifact_manifest_sha256
