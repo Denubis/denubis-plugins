@@ -354,7 +354,9 @@ It gives the service and its adapters the same process owner, Claude permission
 coordinator and Antigravity secret store. When embedding the daemon, use
 `build_service(socket_path, store)` for the standard adapters or supply a configured
 `SupervisionService`. The daemon checks any repeated settings against the service
-and leaves its configuration intact.
+and leaves its configuration intact. The service owns the event queue. It
+connects adapter callbacks once the sessions, bindings and workers are ready.
+Sessions and bindings use the same review results and lock when restarting.
 
 [AgyApprovalCoordinator](src/denubis_supervision/adapters/agy_approvals.py)
 tracks pending Antigravity tool calls. Each occurrence has its own key so a

@@ -73,7 +73,6 @@ class SupervisionService:
         self,
         store: SupervisionStore,
         *,
-        events: Events | None = None,
         process_owner: ProcessOwner | None = None,
         socket_path: Path | None = None,
         daemon_epoch: int = 1,
@@ -81,7 +80,6 @@ class SupervisionService:
         adapters: Mapping[str, Any] | None = None,
         review_pass_runner: Callable[..., Any] | None = None,
         permission_coordinator: Any | None = None,
-        claude_state_checker: Callable[[Mapping[str, Any]], str | None] | None = None,
         sync_push_wake: bool = False,
         tmux: TmuxController | None = None,
         bound_reviewer_spawner: Callable[..., BoundReviewer] = spawn_bound_reviewer,
@@ -91,12 +89,14 @@ class SupervisionService:
         self.store = store
         self.adapters: dict[str, Any] = dict(adapters) if adapters is not None else {}
         self.permission_coordinator = permission_coordinator
-        self.claude_state_checker = claude_state_checker
         self._tmux = tmux if tmux is not None else TmuxController()
         self.process_owner = process_owner or ProcessOwner()
         self.socket_path = socket_path
 
-        self.events = events or Events(store=store, sync_push_wake=sync_push_wake)
+        # Sessions and binding publish events. Delivery uses their completed context.
+        self.events = Events(
+            store=store, sync_push_wake=sync_push_wake, get_context=lambda: context
+        )
 
         self.review_results = ReviewResults(
             store=store,
@@ -117,8 +117,7 @@ class SupervisionService:
             events=self.events,
             adapters=self.adapters,
             process_owner=self.process_owner,
-            bound_review_lock=self.review_results.lock,
-            expire_bound_reviews=self.review_results.expire_bound_reviews,
+            review_results=self.review_results,
             retire_vanished=retire_vanished,
         )
         self.register_presence = self.sessions.register_presence
@@ -132,9 +131,7 @@ class SupervisionService:
             sessions=self.sessions,
             events=self.events,
             adapters=self.adapters,
-            bound_review_lock=self.review_results.lock,
-            expire_bound_reviews=self.review_results.expire_bound_reviews,
-            get_review_result=self.get_review_result,
+            review_results=self.review_results,
         )
         self.workers = workers = Workers(
             store=store,
@@ -239,21 +236,20 @@ class SupervisionService:
             tmux=self._tmux,
         )
         self.list_workers = self.listing.list_workers
-        self.events.connect(
-            EventContext(
-                adapters=self.adapters,
-                get_coordinator=self.pending.get_coordinator,
-                approvals=lambda pid: self.list_human_approvals(presence_id=pid),
-                audit_ids=normalize_audit_request_ids,
-                pending=self.pending,
-                callers=self.callers,
-                siblings_waiting=self.listing.siblings_waiting,
-                sessions=self.sessions,
-                binding=self.binding,
-                event_decision=self.approvals.event_decision,
-                validate_presence_filter=self.approvals.validate_presence_filter,
-            )
+        context = EventContext(
+            adapters=self.adapters,
+            get_coordinator=self.pending.get_coordinator,
+            approvals=lambda pid: self.list_human_approvals(presence_id=pid),
+            audit_ids=normalize_audit_request_ids,
+            pending=self.pending,
+            callers=self.callers,
+            siblings_waiting=self.listing.siblings_waiting,
+            sessions=self.sessions,
+            binding=self.binding,
+            event_decision=self.approvals.event_decision,
+            validate_presence_filter=self.approvals.validate_presence_filter,
         )
+        self.events.connect()
         self.record_event = self.events.record_event
         self.wait_event = self.events.wait_event
 

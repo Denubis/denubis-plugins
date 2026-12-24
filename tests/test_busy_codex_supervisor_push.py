@@ -192,7 +192,7 @@ def test_retry_without_new_event(reason, panes, tmp_path, monkeypatch):
     owner, worker, eid = pair(svc, tmp_path)
     if reason == "answered":
         coord.register_pending("r", presence_id=worker, edge_id=eid, tool_name="Write")
-    monkeypatch.setattr(svc, "check_environment", lambda: {"failures": []})
+    monkeypatch.setattr(svc.health, "check_environment", lambda: {"failures": []})
 
     _pause_retry(
         svc, owner, monkeypatch, reason=reason, delays=delays, retry=retry, tick=tick
@@ -522,7 +522,7 @@ def test_doctor_only_reports_blocked_wakes(end, panes, tmp_path, monkeypatch):
     svc = SupervisionService(
         InMemoryStore(), tmux=panes, adapters={"codex": Endpoint()}, sync_push_wake=True
     )
-    monkeypatch.setattr(svc, "check_environment", lambda: {"failures": []})
+    monkeypatch.setattr(svc.health, "check_environment", lambda: {"failures": []})
     owner, worker, edge = pair(svc, tmp_path)
     stop(svc, worker, 1)
     assert svc.doctor()["wake_failures"]

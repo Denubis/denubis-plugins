@@ -83,7 +83,7 @@ class Events:
 
     store: SupervisionStore
     sync_push_wake: InitVar[bool]
-    context: EventContext = field(init=False)
+    get_context: Callable[[], EventContext]
     delivery: WakeDelivery = field(init=False)
     condition: threading.Condition = field(
         init=False, default_factory=threading.Condition
@@ -109,8 +109,12 @@ class Events:
     def permission_coordinator(self) -> Any:
         return self.context.get_coordinator()
 
-    def connect(self, context: EventContext) -> None:
-        self.context = context
+    @property
+    def context(self) -> EventContext:
+        return self.get_context()
+
+    def connect(self) -> None:
+        """Subscribe after all consumers of adapter events are ready."""
         for adapter in (*self.adapters.values(), self.permission_coordinator):
             on_change = getattr(adapter, "set_approval_change_callback", None)
             if callable(on_change):

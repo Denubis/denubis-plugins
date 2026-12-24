@@ -18,10 +18,9 @@ from denubis_supervision.protocol import ErrorCode, ProtocolError
 from denubis_supervision.store import now_iso
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
-
     from denubis_supervision.callers import Callers
     from denubis_supervision.events import Events
+    from denubis_supervision.review_runs import ReviewResults
     from denubis_supervision.sessions import Sessions
     from denubis_supervision.store import SupervisionStore
 
@@ -95,9 +94,7 @@ class Binding:
     callers: Callers
     events: Events
     adapters: dict[str, Any]
-    bound_review_lock: threading.RLock
-    expire_bound_reviews: Callable[[], list[str]]
-    get_review_result: Callable[..., dict[str, Any]]
+    review_results: ReviewResults
     _binding_guard: threading.Lock = field(init=False, default_factory=threading.Lock)
     _binding_locks: WeakValueDictionary[str, threading.RLock] = field(
         init=False, default_factory=WeakValueDictionary
@@ -105,12 +102,12 @@ class Binding:
 
     def start_daemon_epoch(self) -> int:
         """Advance daemon_epoch past stored max and expire pre-restart edges."""
-        with self.bound_review_lock:
+        with self.review_results.lock:
             self.sessions.advance_epoch(self.store.get_max_daemon_epoch())
             groups: dict[str, list[dict[str, Any]]] = {}
             for edge in self.store.list_active_edges():
                 groups.setdefault(edge["supervisor_presence_id"], []).append(edge)
-            reviews = set(self.expire_bound_reviews())
+            reviews = set(self.review_results.expire_bound_reviews())
             self.store.retire_all_instances_and_edges(now_iso(), "daemon_restart")
         self.sessions.reconcile_live_panes(skip_unavailable=True)
         for supervisor, links in groups.items():
@@ -138,7 +135,7 @@ class Binding:
         harness = edge["supervisee_harness"]
         action = "bind again"
         if eid in reviews:
-            review = self.get_review_result(edge_id=eid)
+            review = self.review_results.get_review_result(edge_id=eid)
             action = f"review failed ({review['dispatch_id']}) — rerun review"
         elif worker.get("ended_at"):
             action = self._ended_registration_advice(pane, worker)
@@ -165,11 +162,11 @@ class Binding:
 
     def restart_daemon(self) -> int:
         """Increment daemon_epoch and expire ALL active instances and edges (AC-11)."""
-        with self.bound_review_lock:
+        with self.review_results.lock:
             self.sessions.advance_epoch(
                 max(self.sessions.daemon_epoch, self.store.get_max_daemon_epoch())
             )
-            self.expire_bound_reviews()
+            self.review_results.expire_bound_reviews()
             self.store.retire_all_instances_and_edges(now_iso(), "daemon_restarted")
         self.events.notify_change()
         return self.sessions.daemon_epoch

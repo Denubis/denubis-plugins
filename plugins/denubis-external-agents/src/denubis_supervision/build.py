@@ -11,7 +11,6 @@ from denubis_supervision.adapters.agy import AgyAdapter
 from denubis_supervision.adapters.claude import ClaudeAdapter
 from denubis_supervision.adapters.codex import CodexAdapter
 from denubis_supervision.client import default_socket_path
-from denubis_supervision.events import Events
 from denubis_supervision.process_owner import ProcessOwner
 from denubis_supervision.service import SupervisionService
 
@@ -57,7 +56,6 @@ def build_service(
 ) -> SupervisionService:
     """Share one coordinator, secret store and process inventory across the daemon."""
     path = Path(socket_path)
-    events = Events(store=store, sync_push_wake=False)
     codex = CodexAdapter()
     agy = AgyAdapter(secret_store=secret_store or EphemeralSecretStore())
     claude = ClaudeAdapter(state_checker=claude_state_checker)
@@ -71,11 +69,9 @@ def build_service(
     codex.set_process_owner(owner)
     return SupervisionService(
         store,
-        events=events,
         socket_path=path,
         adapters={"codex": codex, "agy": agy, "claude": claude},
         permission_coordinator=coordinator,
         process_owner=owner,
-        claude_state_checker=claude_state_checker,
         tmux=tmux,
     )

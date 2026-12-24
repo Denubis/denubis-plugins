@@ -53,7 +53,6 @@ def _service(store, h, tmp_path, sent):
         tmux=FakeTmux(100, {"%1": ("@1", 201), "%2": ("@1", 202)}),
         adapters={h: adapter},
         permission_coordinator=coord,
-        claude_state_checker=lambda p: "blocked",
         sync_push_wake=True,
     )
 

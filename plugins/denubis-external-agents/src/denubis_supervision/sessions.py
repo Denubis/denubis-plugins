@@ -21,6 +21,7 @@ if TYPE_CHECKING:
 
     from denubis_supervision.events import Events
     from denubis_supervision.process_owner import ProcessOwner
+    from denubis_supervision.review_runs import ReviewResults
     from denubis_supervision.store import SupervisionStore
     from denubis_supervision.tmux import PaneMembership, TmuxController
 
@@ -78,8 +79,7 @@ class Sessions:
     events: Events
     adapters: dict[str, Any]
     process_owner: ProcessOwner
-    bound_review_lock: threading.RLock
-    expire_bound_reviews: Callable[[str], list[str]]
+    review_results: ReviewResults
     retire_vanished: Callable[[str], None]
     _presence_lock: threading.Lock = field(init=False, default_factory=threading.Lock)
 
@@ -309,14 +309,14 @@ class Sessions:
         return self._restart_supervisor(supervisor_presence_id)
 
     def _restart_supervisor(self, supervisor_presence_id: str) -> dict[str, Any]:
-        with self.bound_review_lock:
+        with self.review_results.lock:
             affected = {
                 edge["supervisee_presence_id"]
                 for edge in self.store.list_active_edges()
                 if edge["supervisor_presence_id"] == supervisor_presence_id
                 and edge["supervisee_harness"] == "codex"
             }
-            reviewed = self.expire_bound_reviews(supervisor_presence_id)
+            reviewed = self.review_results.expire_bound_reviews(supervisor_presence_id)
             retired_instances, retired_edges = self.store.retire_supervisor_and_edges(
                 supervisor_presence_id, now_iso(), "supervisor_restarted"
             )
