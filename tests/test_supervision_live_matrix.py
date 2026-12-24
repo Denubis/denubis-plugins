@@ -943,11 +943,11 @@ def test_live_app_server_start_timeout_closes_group(
 def test_live_review_timeout_closes_group(
     hub: LiveHub, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from denubis_supervision.review_pass import _default_execute_review
+    from denubis_supervision.review_pass import execute_review_process
 
     monkeypatch.setenv("CODEX_HOME", hub.env["CODEX_HOME"])
     owner = _RecordingOwner(hub.scratch / "review-timeout")
-    result = _default_execute_review(
+    result = execute_review_process(
         "codex",
         hub.repo,
         "Review fixture.txt",

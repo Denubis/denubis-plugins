@@ -909,7 +909,7 @@ class PostgresStore(SupervisionStore):
                     + PENDING_WAKE_SQL
                     + "ORDER BY e.received_at, e.event_id"
                 ),
-                (list(WAIT_EVENT_KINDS), owner, owner, owner),
+                (list(WAIT_EVENT_KINDS), owner, owner),
             )
             return [normalize_row(row) for row in cur.fetchall()]
 
@@ -943,7 +943,7 @@ class PostgresStore(SupervisionStore):
                     "AND event_id IN (SELECT e.event_id {pending}"
                     " AND e.event_id = ANY(%s::uuid[])) RETURNING event_id"
                 ).format(s=self._schema_id, pending=self._q(PENDING_WAKE_SQL)),
-                (delivered_at, list(WAIT_EVENT_KINDS), owner, owner, owner, event_ids),
+                (delivered_at, list(WAIT_EVENT_KINDS), owner, owner, event_ids),
             )
             claimed = {str(row["event_id"]) for row in cur.fetchall()}
             if time.monotonic() >= deadline:

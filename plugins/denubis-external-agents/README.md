@@ -389,6 +389,10 @@ and their audit rows. It also lists requests for people and routes their answers
 Claude hook’s request thread. [AgyDialogs](src/denubis_supervision/agy_dialogs.py)
 shares one background poller across Antigravity dialogs until the last watch ends.
 
+[Review runs](src/denubis_supervision/review_runs.py) starts reviewers and reads results.
+A bound review records its outcome before closing the pane and removing the
+folders recognised by [review staging](src/denubis_supervision/review_staging.py).
+
 ### Presence messages and human approvals over `hub.sock`
 
 [SessionMessages](src/denubis_supervision/session_messages.py) handles voice

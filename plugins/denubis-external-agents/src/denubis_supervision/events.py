@@ -19,7 +19,6 @@ from denubis_supervision.delivery import WakeDelivery, stop_deadline
 from denubis_supervision.event_keys import (
     Key,
     hook_evidence_key,
-    is_direct,
     offer_key,
     pointer_kind,
     reserved,
@@ -558,12 +557,6 @@ class Events:
         return stored
 
     def event_wake(self, event: Mapping[str, Any], *, siblings: bool = True) -> str:
-        if is_direct(event):
-            return format_wake_pointer(
-                event_id=event["event_id"],
-                edge_id=event["payload_json"]["edge_id"],
-                kind=event["kind"],
-            )
         edge_id = str(event["edge_id"])
         kind = pointer_kind(event)
         render = partial(

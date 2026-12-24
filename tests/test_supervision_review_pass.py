@@ -8,14 +8,12 @@ import subprocess
 import sys
 import threading
 import time
-import uuid
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import pytest
-from denubis_supervision.adapters.base import AdapterResult
 from denubis_supervision.process_owner import (
     OwnedProcess,
     ProcessOwner,
@@ -28,7 +26,7 @@ from denubis_supervision.review_pass import (
     BoundReviewer,
     ReviewPassError,
     _build_review_exec_argv,
-    _default_execute_review,
+    execute_review_process,
     readonly_spawn_args,
     run_review_pass,
     verify_quote_provenance,
@@ -39,9 +37,6 @@ from denubis_supervision.sessions import PaneChanges, pane_changes
 from denubis_supervision.tmux import PaneMembership, TmuxController, TmuxPaneGone
 from supervision_fake_codex import codex_reviewer_adapter
 from supervision_fake_tmux import FakeTmux, ReviewPane
-from test_supervision_store_contract import store as contract_store
-
-__all__ = ["contract_store"]
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -365,7 +360,7 @@ def test_bound_review_has_one_durable_terminal_transition(
         tmux_pane="%1",
         pid=201,
     )
-    initial = service._handle_review_pass(
+    initial = service.review_runs.review_pass(
         {"target_harness": "codex", "prompt": "Review", "timeout": 12.5},
         caller_presence_id=caller["presence_id"],
     )
@@ -463,8 +458,8 @@ def test_bound_reviewer_runs_in_the_recorded_pane_group(
         adapters={"claude": object()},
         tmux=tmux,
         review_staging_root=tmp_path,
+        process_owner=owner,
     )
-    service.set_process_owner(owner)
     caller = _registered_review_caller(service, source, "codex")
     try:
         initial = service.handle_request(
@@ -564,69 +559,6 @@ def _assert_bound_review_reports_cleanup_failure(
     assert review.result["cleanup_errors"] == errors
 
 
-def test_unbound_review_retries_completion_when_supervisor_was_busy(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, contract_store
-) -> None:
-    attempts: list[str] = []
-
-    class Supervisor:
-        def wake(self, presence: dict[str, Any], *, pointer: str) -> AdapterResult:
-            attempts.append(pointer)
-            if len(attempts) == 1:
-                return AdapterResult(ok=False, status="refused", busy=True)
-            return AdapterResult(ok=True, status="confirmed")
-
-    store = contract_store
-    pass_id = str(uuid.uuid7())
-    service = SupervisionService(
-        store,
-        adapters={"codex": Supervisor()},
-        tmux=FakeTmux(123, {"%1": ("@1", 201)}),
-        sync_push_wake=True,
-    )
-    caller = service.register_presence(
-        harness="codex",
-        project_realpath=str(tmp_path),
-        tmux_server_pid=123,
-        tmux_window="@1",
-        tmux_pane="%1",
-        pid=201,
-        endpoint_kind="codex_rpc",
-        endpoint_addr=str(tmp_path / "supervisor.sock"),
-        vendor_session_id="thread",
-    )["presence_id"]
-    monkeypatch.setattr(
-        "denubis_supervision.service._default_execute_review",
-        lambda *args, **kwargs: {"summary": "Reviewed", "findings": []},
-    )
-    staging = tmp_path / "staging"
-    staging.mkdir()
-    service._run_async_review_worker(
-        pass_id=pass_id,
-        edge_id="review-edge",
-        dispatch_id="review-dispatch",
-        supervisor_harness="codex",
-        reviewer_harness="claude",
-        staging_dir=staging,
-        locator_map={},
-        prompt="Review",
-        model=None,
-        effort=None,
-        supervisor_presence_id=caller,
-        timeout=1,
-    )
-    assert service.get_review_result(pass_id=pass_id)["status"] == "completed"
-    [pointer] = attempts
-    assert "kind=completion" in pointer
-    [event] = store.pending_wakes(caller)
-    assert event["event_id"] == pass_id
-    assert store.wake_pending(event["event_id"])
-    service.events.delivery.drain(caller)
-    service.events.delivery.drain(caller)
-    assert attempts == [pointer, pointer]
-    assert not store.wake_pending(event["event_id"])
-
-
 def test_startup_sweep_stops_unbound_review_with_live_caller(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -647,9 +579,11 @@ def test_startup_sweep_stops_unbound_review_with_live_caller(
     store = InMemoryStore()
     tmux = TmuxController(lambda _argv: "123\t$0\t@1\t%1\t201\n")
     service = SupervisionService(
-        store, adapters={"codex": codex_reviewer_adapter()}, tmux=tmux
+        store,
+        adapters={"codex": codex_reviewer_adapter()},
+        tmux=tmux,
+        process_owner=old_owner,
     )
-    service.set_process_owner(old_owner)
     caller = _registered_review_caller(service, source, "claude")
     request = Request(
         method="review_pass",
@@ -702,9 +636,10 @@ def test_review_pass_timeout_reaches_reviewer_process(
             return super().wait(child, timeout)
 
     service = SupervisionService(
-        InMemoryStore(), adapters={"codex": codex_reviewer_adapter()}
+        InMemoryStore(),
+        adapters={"codex": codex_reviewer_adapter()},
+        process_owner=ObservedOwner(),
     )
-    service.set_process_owner(ObservedOwner())
     params: dict[str, Any] = {
         "target_harness": "codex",
         "supervisor_harness": "claude",
@@ -714,7 +649,7 @@ def test_review_pass_timeout_reaches_reviewer_process(
     }
     if timeout is not None:
         params["timeout"] = timeout
-    result = service._handle_review_pass(params)
+    result = service.review_runs.review_pass(params)
     deadline = time.monotonic() + 5
     while result["status"] == "running":
         assert time.monotonic() < deadline
@@ -735,7 +670,7 @@ def test_review_pass_rejects_invalid_rpc_timeout(timeout: float) -> None:
         review_pass_runner=unexpected_review,
     )
     with pytest.raises(ProtocolError, match="timeout") as exc:
-        service._handle_review_pass(
+        service.review_runs.review_pass(
             {
                 "target_harness": "codex",
                 "supervisor_harness": "claude",
@@ -759,7 +694,7 @@ def _codex_review(
     service = SupervisionService(
         InMemoryStore(), adapters={"codex": adapter}, review_pass_runner=runner
     )
-    service._handle_review_pass(
+    service.review_runs.review_pass(
         {
             "target_harness": "codex",
             "supervisor_harness": "claude",
@@ -827,10 +762,11 @@ def test_codex_review_process_is_started_on_the_default(
             return super().start(argv, **kwargs)
 
     service = SupervisionService(
-        InMemoryStore(), adapters={"codex": codex_reviewer_adapter("gpt-6.4-astra")}
+        InMemoryStore(),
+        adapters={"codex": codex_reviewer_adapter("gpt-6.4-astra")},
+        process_owner=RecordingOwner(),
     )
-    service.set_process_owner(RecordingOwner())
-    result = service._handle_review_pass(
+    result = service.review_runs.review_pass(
         {
             "target_harness": "codex",
             "supervisor_harness": "claude",
@@ -867,7 +803,7 @@ def test_codex_reviewer_pane_is_started_on_the_default(tmp_path: Path) -> None:
     )
     caller = _registered_review_caller(service, source, "claude")
     with pytest.raises(ProtocolError, match="stopped before launch"):
-        service._handle_review_pass(
+        service.review_runs.review_pass(
             {"target_harness": "codex", "prompt": "Review"}, caller_presence_id=caller
         )
     assert (seen["model"], seen["effort"]) == ("gpt-6.4-astra", "medium")
@@ -1154,7 +1090,7 @@ def test_run_review_pass_never_returns_ok_on_empty_or_nonzero_output(
     assert result.review_output["error"]
 
 
-def test_default_execute_review_builds_exact_argv_and_scrubs_env(
+def test_execute_review_process_builds_exact_argv_and_scrubs_env(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1191,7 +1127,7 @@ def test_default_execute_review_builds_exact_argv_and_scrubs_env(
     codex.chmod(0o700)
 
     # 1. codex
-    codex_out = _default_execute_review(
+    codex_out = execute_review_process(
         "codex",
         staging,
         "Audit security",
@@ -1225,7 +1161,7 @@ def test_default_execute_review_builds_exact_argv_and_scrubs_env(
     assert not any(k.startswith("ANTIGRAVITY_") for k in recorded[0]["kwargs"]["env"])
 
     # 2. claude
-    claude_out = _default_execute_review(
+    claude_out = execute_review_process(
         "claude",
         staging,
         "Audit invariants",
@@ -1253,7 +1189,7 @@ def test_default_execute_review_builds_exact_argv_and_scrubs_env(
     assert not any(k.startswith("ANTIGRAVITY_") for k in recorded[1]["kwargs"]["env"])
 
     # 3. agy
-    agy_out = _default_execute_review(
+    agy_out = execute_review_process(
         "agy",
         staging,
         "Audit design",
@@ -1344,7 +1280,9 @@ def test_cleanup_without_reviewer_has_no_side_effects() -> None:
     store = InMemoryStore()
     service = SupervisionService(store)
     with pane_changes.set(changes := PaneChanges()):
-        assert service._cleanup_bound_review({"presence_id": "gone"}) == []
+        assert (
+            service.review_results._cleanup_bound_review({"presence_id": "gone"}) == []
+        )
     assert changes == PaneChanges()
     assert not store.events
 
@@ -1371,7 +1309,7 @@ def test_cleanup_preserves_unowned_directories(tmp_path: Path, *, ended: bool) -
         },
     }
     with pane_changes.set(changes := PaneChanges()):
-        assert service._cleanup_bound_review(start) == []
+        assert service.review_results._cleanup_bound_review(start) == []
     assert changes.ended == ({} if ended else {worker: None})
     assert changes.retired == {"review": None}
     assert staging.is_dir() and output.is_dir()
@@ -1395,7 +1333,7 @@ def test_invalid_owned_output_records_cleanup_error_and_ends_presence(
             "owns_pane_group": True,
         },
     }
-    errors = service._cleanup_bound_review(start)
+    errors = service.review_results._cleanup_bound_review(start)
     assert errors == [f"invalid bound reviewer output: {tmp_path}"]
     [event] = [row for row in store.events.values() if row["kind"] == "error"]
     assert event["payload_json"] == {"cleanup_errors": errors}

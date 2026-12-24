@@ -7,12 +7,7 @@ from pathlib import Path
 import denubis_supervision
 
 PACKAGE = Path(denubis_supervision.__file__).parent
-ALLOWED = {
-    "service.py": {
-        "from denubis_supervision.review_pass import _default_execute_review": 1,
-        "from denubis_supervision.review_pass import _evaluate_review_output": 1,
-    },
-}
+ALLOWED = {}
 
 
 def private(name: object) -> bool:

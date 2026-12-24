@@ -628,7 +628,7 @@ OPERATIONS = {
         },
     ),
     "review_pass": Operation(
-        "_handle_review_pass",
+        "review_runs.review_pass",
         arguments="mapping",
         pass_caller=True,
         harness_field="supervisor_harness",

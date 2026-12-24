@@ -392,7 +392,7 @@ def _build_review_exec_argv(
     raise ReviewPassError(f"unsupported reviewer harness: {reviewer_harness!r}")
 
 
-def _default_execute_review(
+def execute_review_process(
     reviewer_harness: str,
     staging_dir: Path,
     prompt: str,
@@ -594,9 +594,7 @@ def spawn_bound_reviewer(
     process_owner: ProcessOwner,
 ) -> BoundReviewer:
     # Keep the control files outside the reviewer's staged workspace.
-    output = Path(
-        tempfile.mkdtemp(prefix="denubis-review-output-", dir=staging_dir.parent)
-    )
+    output = review_staging.ReviewFolder.OUTPUT.create(staging_dir.parent)
     pane: str | None = None
     try:
         argv = _build_review_exec_argv(
@@ -673,7 +671,7 @@ def _is_non_empty_content(value: Any) -> bool:
     return bool(value)
 
 
-def _evaluate_review_output(
+def evaluate_review_output(
     output: Any,
     staging_dir: Path,
     *,
@@ -800,7 +798,7 @@ def run_review_pass(
         if execute_review is not None and pane_id is not None:
             output = execute_review(pane_id, staging_dir, edge_id)
         else:
-            output = _default_execute_review(
+            output = execute_review_process(
                 reviewer_harness,
                 staging_dir,
                 prompt,
@@ -809,7 +807,7 @@ def run_review_pass(
                 timeout=timeout,
                 process_owner=process_owner,
             )
-        ok, review_output, provenance = _evaluate_review_output(
+        ok, review_output, provenance = evaluate_review_output(
             output, staging_dir, locator_map=locator_map
         )
         return ReviewPassResult(

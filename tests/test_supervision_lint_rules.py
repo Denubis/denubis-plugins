@@ -27,7 +27,7 @@ KEYWORD_INTERFACES = {
     "CodexApprovals.approve",
     "call_fail_open",
     "ProcessOwner.start",
-    "_default_execute_review",
+    "execute_review_process",
     "spawn_bound_reviewer",
     "run_review_pass",
     "SupervisionStore.update_presence",
@@ -47,7 +47,6 @@ KEYWORD_INTERFACES = {
     "Events.record_resolved_event",
     "PermissionHolds.hold_permission_request",
     "AgyDialogs.report_agy_pre_tool_use",
-    "SupervisionService._run_async_review_worker",
     "TmuxController.split_window",
     "format_wake_pointer",
 }

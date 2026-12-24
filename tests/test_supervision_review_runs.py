@@ -1,0 +1,149 @@
+"""Review failure paths and the lifetime of their files."""
+
+import threading
+
+import pytest
+from denubis_supervision.protocol import ProtocolError
+from denubis_supervision.review_pass import BoundReviewer
+from denubis_supervision.review_staging import ReviewPassError
+from denubis_supervision.service import InMemoryStore, SupervisionService
+from denubis_supervision.tmux import TmuxError
+from supervision_fake_tmux import FakeTmux
+
+
+@pytest.fixture
+def reviewer(tmp_path):
+    source = tmp_path / "source"
+    source.mkdir()
+    panes = FakeTmux(123, {"%1": ("@1", 201), "%2": ("@1", 202)})
+    output = tmp_path / "denubis-review-output-test"
+    output.mkdir()
+
+    class Missing(BoundReviewer):
+        def wait(self, tmux, *, timeout=1):
+            raise ReviewPassError("no return")
+
+    service = SupervisionService(
+        InMemoryStore(),
+        tmux=panes,
+        adapters={"claude": object(), "agy": object()},
+        review_staging_root=tmp_path,
+        bound_reviewer_spawner=lambda *a, **kw: Missing("%2", output),
+    )
+    caller = service.register_presence(
+        harness="agy",
+        project_realpath=str(source),
+        tmux_server_pid=123,
+        tmux_window="@1",
+        tmux_pane="%1",
+        pid=201,
+    )
+    return service, caller["presence_id"], panes
+
+
+@pytest.mark.parametrize(
+    ("target", "prompt", "registered", "message"),
+    [
+        ("agy", "check", True, "same-harness"),
+        ("claude", " ", True, "non-empty"),
+        ("claude", " ", False, "non-empty"),
+    ],
+)
+def test_review_refusal(reviewer, target, prompt, registered, message):
+    service, caller, _ = reviewer
+    with pytest.raises(ProtocolError, match=message):
+        service.review_runs.review_pass(
+            {"target_harness": target, "prompt": prompt, "supervisor_harness": "agy"},
+            caller_presence_id=caller if registered else None,
+        )
+
+
+@pytest.mark.parametrize("missing", [True, False])
+def test_review_rechecks_pane(reviewer, missing, monkeypatch):
+    service, caller, panes = reviewer
+    query = panes.query_pane
+
+    def changed(pane):
+        if missing:
+            raise TmuxError("lost pane")
+        return query("%2")
+
+    row = service.store.get_presence(caller)
+    monkeypatch.setattr(service.callers, "caller_presence", lambda _: row)
+    monkeypatch.setattr(panes, "query_pane", changed)
+    with pytest.raises(
+        ProtocolError, match="unavailable" if missing else "identity changed"
+    ):
+        service.review_runs.review_pass(
+            {"target_harness": "claude", "prompt": "check"}, caller_presence_id=caller
+        )
+
+
+def test_bound_dispatch_failure(reviewer, tmp_path, monkeypatch):
+    service, caller, panes = reviewer
+    external = tmp_path / "external"
+    external.write_text("check")
+
+    def fail(*args, **kwargs):
+        assert "Staged external files" in kwargs["prompt_text"]
+        raise RuntimeError("dispatch failed")
+
+    monkeypatch.setattr(service.dispatches, "create_dispatch", fail)
+    with pytest.raises(RuntimeError, match="dispatch failed"):
+        service.review_runs.review_pass(
+            {
+                "target_harness": "claude",
+                "prompt": "check",
+                "paths": [str(external)],
+                "include_confirmed": True,
+            },
+            caller_presence_id=caller,
+        )
+    assert panes.pane_exited("%2")
+    assert not list(tmp_path.glob("denubis-review-*"))
+    assert not service.store.list_active_edges()
+    assert [r["presence_id"] for r in service.store.list_active_presences()] == [caller]
+
+
+@pytest.mark.parametrize("registered", [True, False])
+def test_review_failure_record(reviewer, registered, tmp_path, monkeypatch):
+    service, caller, panes = reviewer
+    threads = []
+    start = threading.Thread.start
+
+    def track(thread):
+        threads.append(thread)
+        start(thread)
+
+    def fail(*args, **kwargs):
+        raise OSError("review unavailable")
+
+    monkeypatch.setattr(threading.Thread, "start", track)
+    monkeypatch.setattr("denubis_supervision.review_runs.execute_review_process", fail)
+
+    def busy(_):
+        raise TmuxError("busy")
+
+    monkeypatch.setattr(panes, "kill_pane", busy)
+    initial = service.review_runs.review_pass(
+        {
+            "target_harness": "claude",
+            "prompt": "check",
+            "supervisor_harness": "agy",
+            "cwd": str(tmp_path / "source"),
+        },
+        caller_presence_id=caller if registered else None,
+    )
+    threads[0].join(5)
+    assert not threads[0].is_alive()
+    result = service.get_review_result(pass_id=initial["pass_id"])
+    assert result["status"] == "failed"
+    if registered:
+        assert result["failure"] == "missing_return"
+        assert result["cleanup_errors"] == ["busy"]
+        assert (tmp_path / "denubis-review-output-test").exists()
+    else:
+        assert result["review_output"] == {"error": "review unavailable"}
+        assert "failure" not in result
+    with pytest.raises(ProtocolError, match="not found"):
+        service.get_review_result(pass_id="other")

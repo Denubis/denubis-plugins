@@ -89,7 +89,7 @@ def test_restart_groups_three_edges_and_failed_review(
     )
     # Persist the real running review, stopping before the background thread starts.
     monkeypatch.setattr(
-        old,
+        old.review_runs,
         "_launch_bound_review",
         lambda start, reviewer, *, timeout: start["payload_json"]["review"],
     )
@@ -106,7 +106,7 @@ def test_restart_groups_three_edges_and_failed_review(
         vendor_session_id="private worker text",
     )
     first = bind(old, owner, worker)
-    review = old._handle_review_pass(
+    review = old.review_runs.review_pass(
         {"target_harness": "codex", "prompt": "private worker text"},
         caller_presence_id=owner,
     )

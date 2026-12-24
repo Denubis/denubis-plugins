@@ -339,8 +339,6 @@ _WAKE_CASES = {
     "bound-review:start:{edge}": ("session_start", None, None),
     "bound-review:cleanup:{edge}": ("error", None, None),
     "bound-review:end:{edge}": ("completion", "supervisor", "supervisor"),
-    "unbound-review:{event}": ("completion", "worker", "worker"),
-    "unbound-review:other": ("completion", None, None),
     "daemon_restart:other": ("error", "supervisor", None),
     "pane_gone:other": ("crash", "supervisor", None),
     "bound-review:end:other": ("completion", "supervisor", None),
@@ -366,11 +364,27 @@ def test_every_producer_has_a_wake_case() -> None:
         "bound-review:start:",
         "bound-review:cleanup:",
         "bound-review:end:",
-        "unbound-review:",
     }
     for prefix in prefixes:
         assert any(template.startswith(prefix) for template in _WAKE_CASES), prefix
     assert {case[0] for case in _WAKE_CASES.values()} == set(schema.EVENT_KINDS)
+
+
+def test_completion_without_edge_wakes_nobody(
+    store: SupervisionStore, edge: dict
+) -> None:
+    row = _event(edge, "unlinked")
+    row["edge_id"] = None
+    _, created = store.create_event_or_get(row)
+    assert created
+    for owner in (edge["supervisor_presence_id"], edge["supervisee_presence_id"]):
+        assert store.pending_wakes(owner) == []
+        assert (
+            store.claim_stop_batch(
+                owner, [row["event_id"]], LATER, deadline=time.monotonic() + 5
+            )
+            == set()
+        )
 
 
 def test_wake_recipients_by_key(store: SupervisionStore, edge: dict) -> None:
@@ -381,10 +395,8 @@ def test_wake_recipients_by_key(store: SupervisionStore, edge: dict) -> None:
     expected = {}
     for template, (kind, active, retired) in _WAKE_CASES.items():
         row = _event(edge, template)
-        key = template.format(edge=edge["edge_id"], event=row["event_id"], **people)
+        key = template.format(edge=edge["edge_id"], **people)
         row.update(kind=kind, producer_key=key)
-        if template.startswith("unbound-review:"):
-            row["edge_id"] = None
         if template.startswith("bound-review:cleanup:"):
             row["delivered_to_supervisor_at"] = EARLIER
         if template == "self":
@@ -3967,3 +3979,33 @@ def test_disconnected_offer_is_not_an_answer(offer_case, monkeypatch):
     case.svc.events.delivery.drain(case.sup)
     case.wait_for_permission_push()
     assert len(case.sent) == 1
+
+
+def test_busy_supervisor_retries_completion_once(service, store, edge):
+    attempts = []
+
+    class Supervisor:
+        def wake(self, presence, *, pointer):
+            attempts.append(pointer)
+            if len(attempts) == 1:
+                return AdapterResult(ok=False, status="refused", busy=True)
+            return AdapterResult(ok=True, status="confirmed")
+
+    service.adapters["claude"] = Supervisor()
+    caller = edge["supervisor_presence_id"]
+    store.update_presence(caller, endpoint_kind="claude_inbox", endpoint_addr="inbox")
+    event = service.record_event(
+        producer_key="finished",
+        kind="completion",
+        presence_id=edge["supervisee_presence_id"],
+        edge_id=edge["edge_id"],
+    )
+    [pointer] = attempts
+    assert "kind=completion" in pointer
+    [pending] = store.pending_wakes(caller)
+    assert pending["event_id"] == event["event_id"]
+    assert store.wake_pending(event["event_id"])
+    service.events.delivery.drain(caller)
+    service.events.delivery.drain(caller)
+    assert attempts == [pointer, pointer]
+    assert not store.wake_pending(event["event_id"])

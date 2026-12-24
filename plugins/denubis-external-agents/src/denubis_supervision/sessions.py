@@ -77,7 +77,7 @@ class Sessions:
     daemon_epoch: int
     events: Events
     adapters: dict[str, Any]
-    get_process_owner: Callable[[], ProcessOwner]
+    process_owner: ProcessOwner
     bound_review_lock: threading.RLock
     expire_bound_reviews: Callable[[str], list[str]]
     retire_edge: Callable[..., dict[str, Any]]
@@ -280,7 +280,7 @@ class Sessions:
             self.store.retire_edge(str(edge["edge_id"]), now_iso(), "pane_gone")
         self.events.notify_change()
         try:
-            self.get_process_owner().stop_presence(presence_id)
+            self.process_owner.stop_presence(presence_id)
         except ProcessCleanupError as exc:
             raise ProtocolError(ErrorCode.SERVICE_UNAVAILABLE, str(exc)) from exc
 

@@ -7,11 +7,25 @@ import shutil
 import stat
 import subprocess
 import tempfile
+from enum import Enum
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
+
+
+class ReviewFolder(Enum):
+    """Creation and recognition of directories beside the staged workspace."""
+
+    STAGING = "denubis-review-"
+    OUTPUT = "denubis-review-output-"
+
+    def create(self, parent: Path) -> Path:
+        return Path(tempfile.mkdtemp(prefix=self.value, dir=parent))
+
+    def matches(self, path: Path, parent: Path) -> bool:
+        return path.parent == parent and path.name.startswith(self.value)
 
 
 class ReviewPassError(ValueError):
@@ -234,7 +248,7 @@ def stage_review_tree_with_map(
         if staging_parent is not None
         else Path(tempfile.gettempdir())
     )
-    staging_dir = Path(tempfile.mkdtemp(prefix="denubis-review-", dir=str(parent)))
+    staging_dir = ReviewFolder.STAGING.create(parent)
     staging_dir.chmod(0o700)
     locator_map: dict[str, str] = {}
     try:

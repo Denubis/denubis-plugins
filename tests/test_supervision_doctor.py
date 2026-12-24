@@ -64,8 +64,7 @@ def test_healthy_and_shell_stderr(tools):
 @pytest.mark.parametrize("repair", [False, True])
 def test_in_progress(tools, kind, repair):
     owner = ProcessOwner(tools / "records")
-    svc = SupervisionService(InMemoryStore())
-    svc.set_process_owner(owner)
+    svc = SupervisionService(InMemoryStore(), process_owner=owner)
     socket = tools / "records" / "worker.sock"
     child = owner.start(["/bin/sleep", "60"], kind=kind, sockets=(socket,))
     socket.touch()
@@ -84,8 +83,7 @@ def test_in_progress(tools, kind, repair):
 
 def test_bound_reviewer_registration(tools):
     owner = ProcessOwner(tools / "records")
-    svc = SupervisionService(InMemoryStore())
-    svc.set_process_owner(owner)
+    svc = SupervisionService(InMemoryStore(), process_owner=owner)
     with subprocess.Popen(["/bin/sleep", "60"], start_new_session=True) as proc:
         try:
             path = owner.record_external_group(
@@ -104,8 +102,7 @@ def test_bound_reviewer_registration(tools):
 
 def test_failed_stop_with_unreaped_leader(tools, monkeypatch):
     owner = ProcessOwner(tools / "records")
-    svc = SupervisionService(InMemoryStore())
-    svc.set_process_owner(owner)
+    svc = SupervisionService(InMemoryStore(), process_owner=owner)
     child = owner.start(["/bin/true"], kind="reviewer")
     try:
         os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOWAIT)
@@ -131,8 +128,9 @@ def test_failed_stop_with_unreaped_leader(tools, monkeypatch):
 
 def test_orphan_and_refused_record(tools):
     owner = ProcessOwner(tools / "records")
-    svc = SupervisionService(InMemoryStore())
-    svc.set_process_owner(ProcessOwner(owner.directory))
+    svc = SupervisionService(
+        InMemoryStore(), process_owner=ProcessOwner(owner.directory)
+    )
     socket = tools / "worker.sock"
     socket.touch()
     child = owner.start(["/bin/sleep", "60"], kind="test", sockets=(socket,))
@@ -255,8 +253,7 @@ def test_legacy_scope_and_unclaimed_socket(tools):
     socket = legacy / "codex-old.sock"
     socket.touch()
     owner = ProcessOwner(tools / "records", legacy_directory=legacy)
-    svc = SupervisionService(InMemoryStore())
-    svc.set_process_owner(owner)
+    svc = SupervisionService(InMemoryStore(), process_owner=owner)
     result = report(svc)
     assert not result["ok"] and result["leftover_sockets"] == [str(socket)]
     with subprocess.Popen(["/bin/true"], start_new_session=True) as child:
@@ -272,9 +269,6 @@ def test_legacy_scope_and_unclaimed_socket(tools):
 
 @pytest.mark.parametrize("repair", [False, True])
 def test_registration_during_doctor(tools, repair):
-    svc = SupervisionService(
-        InMemoryStore(), tmux=TmuxController(lambda _: "12\t$1\t@1\t%1\t99")
-    )
 
     class RegisterOnInventory(ProcessOwner):
         def records(self, legacy=()):
@@ -291,7 +285,11 @@ def test_registration_during_doctor(tools, repair):
             return super().records(legacy)
 
     owner = RegisterOnInventory(tools / "records")
-    svc.set_process_owner(owner)
+    svc = SupervisionService(
+        InMemoryStore(),
+        tmux=TmuxController(lambda _: "12\t$1\t@1\t%1\t99"),
+        process_owner=owner,
+    )
     with subprocess.Popen(["/bin/sleep", "60"], start_new_session=True) as proc:
         try:
             path = owner.record_external_group(
@@ -322,8 +320,9 @@ def test_abandoned_server(tools, monkeypatch, case):
             assert endpoint == str(socket)
             child.set_presence(presence_id)
 
-    svc = SupervisionService(InMemoryStore(), tmux=panes, adapters={"codex": Adapter()})
-    svc.set_process_owner(owner)
+    svc = SupervisionService(
+        InMemoryStore(), tmux=panes, adapters={"codex": Adapter()}, process_owner=owner
+    )
     try:
         if case == "pane_before_registration":
             panes.kill_pane("%1")
@@ -382,8 +381,9 @@ def test_server_registration_during_repair(tools):
             return super().get_presence(presence_id)
 
     owner = ProcessOwner(tools / "records")
-    svc = SupervisionService(RegisterOnLookup(), tmux=FakeTmux(12, {"%1": ("@1", 99)}))
-    svc.set_process_owner(owner)
+    svc = SupervisionService(
+        RegisterOnLookup(), tmux=FakeTmux(12, {"%1": ("@1", 99)}), process_owner=owner
+    )
     active = svc.register_presence(
         harness="codex",
         project_realpath=str(tools),
