@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from functools import cached_property
 from operator import attrgetter
 from typing import TYPE_CHECKING, Any
 
@@ -17,7 +16,7 @@ from denubis_supervision.dispatches import Dispatches
 from denubis_supervision.events import EventContext, Events, hook_deadline
 from denubis_supervision.health import Health
 from denubis_supervision.listing import Listing
-from denubis_supervision.mail import Mail
+from denubis_supervision.mail import Mail, MailSource
 from denubis_supervision.pending_requests import PendingRequests
 from denubis_supervision.permission_holds import PermissionHolds
 from denubis_supervision.process_owner import ProcessOwner
@@ -40,7 +39,7 @@ from denubis_supervision.tmux import TmuxController, pane_timeout
 from denubis_supervision.workers import Workers
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Sequence
     from pathlib import Path
 
 
@@ -67,6 +66,23 @@ _CALLER_METADATA_KEYS = _AUTO_CALLER_KEYS | {
     "tmux_pane",
     "caller_harness",
 }
+
+
+def _open_mail(
+    store: SupervisionStore, adapters: dict[str, Any], events: Events
+) -> Mail | None:
+    """Return mail, whose pings join the delivery of events, if there is a record."""
+    if not isinstance(store, PostgresStore):
+        return None
+    source = MailSource(
+        store=store.mail,
+        adapters=adapters,
+        can_wake=events.has_push_wake_endpoint,
+        notify=events.delivery.notify,
+        read_errors=store.read_errors,
+    )
+    events.delivery.sources.append(source)
+    return Mail(store=store.mail, adapters=adapters, source=source)
 
 
 class SupervisionService:
@@ -106,6 +122,8 @@ class SupervisionService:
             permission_coordinator=permission_coordinator,
         )
 
+        self._mail = _open_mail(store, self.adapters, self.events)
+
         self.review_results = ReviewResults(
             store=store,
             events=self.events,
@@ -113,10 +131,6 @@ class SupervisionService:
             process_owner=self.process_owner,
         )
         self.get_review_result = self.review_results.get_review_result
-
-        # Pane loss can trigger retirement only after the workers are built.
-        def retire_vanished(edge_id: str) -> None:
-            workers.retire_vanished(edge_id)
 
         self.sessions = Sessions(
             store=store,
@@ -126,7 +140,8 @@ class SupervisionService:
             adapters=self.adapters,
             process_owner=self.process_owner,
             review_results=self.review_results,
-            retire_vanished=retire_vanished,
+            retire_vanished=self._retire_vanished,
+            tell_of_mail=self._tell_of_mail,
         )
         self.start_supervisor_instance = self.sessions.start_supervisor_instance
         self.restart_supervisor = self.sessions.restart_supervisor
@@ -149,7 +164,7 @@ class SupervisionService:
             adapters=self.adapters,
             review_results=self.review_results,
         )
-        self.workers = workers = Workers(
+        self.workers = Workers(
             store=store,
             sessions=self.sessions,
             binding=self.binding,
@@ -271,20 +286,24 @@ class SupervisionService:
         self.record_event = self.events.record_event
         self.wait_event = self.events.wait_event
 
+    def _retire_vanished(self, edge_id: str) -> None:
+        # Pane loss can trigger retirement only after the workers are built.
+        self.workers.retire_vanished(edge_id)
+
+    def _tell_of_mail(self, addresses: Sequence[str]) -> None:
+        if self._mail is not None:
+            self._mail.source.ping(addresses)
+
     @property
     def daemon_epoch(self) -> int:
         return self.sessions.daemon_epoch
 
-    @cached_property
+    @property
     def mail(self) -> Mail:
         """Mail, or the refusal of its requests where there is no PostgreSQL record."""
-        if not isinstance(self.store, PostgresStore):
+        if self._mail is None:
             raise ProtocolError(ErrorCode.REFUSED, mail_text.NO_RECORD)
-        return Mail(
-            store=self.store.mail,
-            adapters=self.adapters,
-            can_wake=self.events.has_push_wake_endpoint,
-        )
+        return self._mail
 
     def doctor(self, *, repair: bool = False) -> dict[str, Any]:
         """Keep the RPC signature used in invalid-parameter replies."""

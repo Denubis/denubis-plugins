@@ -17,9 +17,10 @@ most 31 messages come in one read, and one message always fits.
 |---|---|
 | `address_of` | `participants_conversation_key` |
 | `lock_addresses` | `participants_pkey` |
-| `running_at` | `idx_participant_presence_active_address` |
+| `running_at` | `idx_participant_presence_active_pane`, which holds only the running sessions |
 | `stored`, `question`, `one_message`, `confirm_read` | `mail_messages_pkey`, `mail_deliveries_pkey` |
-| `waiting`, `unread_bodies` | `idx_mail_deliveries_open`, `mail_messages_pkey` |
+| `waiting` | `idx_mail_deliveries_open`, `mail_messages_pkey`, `participants_pkey`, and `idx_participant_presence_address` for the latest registration of each sender |
+| `unread_bodies` | `idx_mail_deliveries_open`, `mail_messages_pkey` |
 | `ended_questions`, `awaiting_answer` | `idx_mail_messages_sender`, `mail_deliveries_pkey` |
 | `close_question` | `idx_mail_deliveries_open`, `mail_messages_pkey` |
 | `announce_again` | `idx_mail_deliveries_open`, `mail_deliveries_pkey` |
@@ -100,7 +101,7 @@ table says that it does not wait.
 | Reply, and `forget_closed` deletes the message answered * (both orders) | They meet at the row in `mail_messages`. Reply first: it is stored, and the deletion then empties its `reply_to`. Deletion first: the reply is refused as one to an unknown message |
 | Two registrations of one conversation *, in `tests/test_mail_addresses.py` | They meet at the key. Both get the address that the first made |
 | Send, and a registration at its recipient's address, in the same file | The registration does not wait when that address is open and its conversation's *. When it names, takes back or ends the address, it waits for the send's commit |
-| Two panes with one conversation, each told at the same time | Each registration has its own receiver, so both may be told once. Nothing is lost |
+| Push to one of two panes with a conversation, and the other becomes the one to be told | Each registration has its own receiver, so both may be told once. Nothing is lost |
 | Push, and a stop or start of the same session | The hook does not wait for the receiver's lock. It says nothing of mail, and the push says it |
 | Push, and the message is read or withdrawn | One needless ping at worst |
 | Mail arrives while a ping is on its way | The ping marks only the ids it counted. The send asks for another look after its commit |

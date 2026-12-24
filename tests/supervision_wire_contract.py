@@ -16,7 +16,7 @@ from unittest.mock import create_autospec, patch
 
 from denubis_supervision import requests
 from denubis_supervision.cli import build_parser, command_to_rpc
-from denubis_supervision.mail import Mail
+from denubis_supervision.mail import Mail, MailSource
 from denubis_supervision.mail_store import MailStore
 from denubis_supervision.mcp_server import TOOL_TO_RPC, SupervisionMCPServer
 from denubis_supervision.protocol import Request
@@ -341,7 +341,14 @@ class _RouterProbe(SupervisionService):
     def mail(self) -> Mail:
         """Describe mail without the PostgreSQL that keeps it."""
         store = create_autospec(MailStore, instance=True)
-        return Mail(store=store, adapters={}, can_wake=bool)
+        source = MailSource(
+            store=store,
+            adapters={},
+            can_wake=bool,
+            notify=lambda _owner: None,
+            read_errors=(),
+        )
+        return Mail(store=store, adapters={}, source=source)
 
     def _dispatch_rpc(
         self,

@@ -1,4 +1,4 @@
-"""Mail for the session that asks: whom to write to, send, read, confirm, withdraw.
+"""Mail for the session that asks, and the pings that tell a session of its mail.
 
 What a sender wrote reaches its reader in fields of its own, unchanged. The service's
 own words stand beside it, in fields that no sender can fill.
@@ -8,14 +8,16 @@ from __future__ import annotations
 
 import threading
 from concurrent.futures import Future, wait
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from itertools import chain, groupby
 from operator import itemgetter
-from typing import TYPE_CHECKING, Any
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Literal
 
 from denubis_supervision import mail_text
 from denubis_supervision.adapters.base import reported_state, safe_adapter_query
-from denubis_supervision.mail_store import NewMessage, Refusal, RefusedError
+from denubis_supervision.delivery import Telling
+from denubis_supervision.mail_store import NewMessage, Refusal, RefusedError, Untold
 from denubis_supervision.processes import programs_below
 from denubis_supervision.protocol import ErrorCode, ProtocolError
 
@@ -37,22 +39,158 @@ _REFUSED = {
 }
 
 
+@dataclass(frozen=True)
+class _Ping:
+    """What one registration is to be told, as the record held it a moment ago."""
+
+    session: dict[str, Any]
+    # Exactly what the text counts and names, and so what is marked.
+    told: Untold
+    first: dict[str, Any] | None = field(repr=False)
+
+    @property
+    def key(self) -> str:
+        if self.first is not None:
+            return self.first["message_id"]
+        return self.told.ended_questions[0]
+
+    @property
+    def text(self) -> str:
+        lines = [mail_text.no_answer(asked) for asked in self.told.ended_questions]
+        if self.first is not None:
+            unread, reader = len(self.told.mail), self.session["harness"]
+            new = mail_text.new_mail(unread, _notice(self.first), reader=reader)
+            lines.insert(0, new)
+        return "\n".join(lines)
+
+
 @dataclass(kw_only=True, eq=False)
-class Mail:
-    """Answer the five requests of mail. `can_wake` asks about a registration."""
+class MailSource:
+    """Tell an idle session of its mail, and that no answer will come to a question.
+
+    Mail belongs to an address and a push goes to a pane, so of the panes that have
+    one conversation open only one is told. `can_wake` asks about a registration, and
+    `notify` has its receiver look for what waits, or every receiver for None.
+    """
 
     store: MailStore
     adapters: Mapping[str, Any]
     can_wake: Callable[[Mapping[str, Any]], bool]
+    notify: Callable[[str | None], None]
+    read_errors: tuple[type[Exception], ...]
+
+    def panes(self, registrations: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Of the panes with one conversation, choose the one that a ping goes to.
+
+        That is the one seen last that can be woken, or just the one seen last.
+        """
+        by_address = groupby(_still_running(registrations), key=itemgetter("address"))
+        same = [list(rows) for _address, rows in by_address]
+        return [next(filter(self.can_wake, rows), rows[0]) for rows in same]
+
+    def ping(self, addresses: Sequence[str]) -> set[str]:
+        """Have these told of what waits. Return the ones that a ping can reach.
+
+        What there is to tell is stored already, so whoever stored it gets no error
+        from here. If the look for a pane fails, every session is looked at later.
+        """
+        try:
+            reached = self._reached(addresses)
+        except self.read_errors:
+            self.notify(None)
+            return set()
+        for pane in reached.values():
+            self.notify(pane["presence_id"])
+        return set(reached)
+
+    def waiting(self, owner: str) -> dict[str, _Ping]:
+        ping = self._mine(owner)
+        return {} if ping is None else {ping.key: ping}
+
+    def outstanding(self, owner: str) -> set[str]:
+        ping = self._look(owner)
+        return set() if ping is None else {ping.key}
+
+    def prepare(self, owner: str, item: _Ping) -> Telling | Literal["skip"]:
+        """Word what waits now: `item` may have been read, or more have come."""
+        del item
+        ping = self._mine(owner)
+        return "skip" if ping is None else Telling(ping.text, ping.text, ping)
+
+    def push(self, presence: dict[str, Any], telling: Telling) -> Any:
+        """Push to the conversation whose mail this is, whatever its pane shows now."""
+        del presence
+        session = telling.told.session
+        adapter = self.adapters[session["harness"]]
+        # Only Codex has `wake_alone`: one of its servers can hold two conversations.
+        wake = getattr(adapter, "wake_alone", adapter.wake)
+        return wake(session, pointer=telling.text)
+
+    def taken(self, owner: str, told: _Ping) -> None:
+        del owner
+        self.store.mark_told(told.session["address"], told.told)
+
+    def _look(self, owner: str) -> _Ping | None:
+        """Return what a push would tell. Quiet mail waits until something else does."""
+        try:
+            session = self.store.session(owner)
+        except RefusedError:
+            return None
+        if session is None:
+            return None
+        untold = self.store.untold(session["address"])
+        unread = [row for row in untold.mail if row["read_at"] is None]
+        new = [row for row in unread if row["announced_at"] is None]
+        if not untold.ended_questions and not any(row["wakes"] for row in new):
+            return None
+        return _Ping(
+            session,
+            Untold(unread if new else [], untold.ended_questions),
+            new[0] if new else None,
+        )
+
+    def _mine(self, owner: str) -> _Ping | None:
+        """Look, and leave it to the pane that is told for this address."""
+        ping = self._look(owner)
+        if ping is None:
+            return None
+        pane = self._reached([ping.session["address"]]).get(ping.session["address"])
+        if pane is None:
+            return None
+        if pane["presence_id"] != owner:
+            self.notify(pane["presence_id"])
+            return None
+        return ping
+
+    def _reached(self, addresses: Sequence[str]) -> dict[str, dict[str, Any]]:
+        found = chain.from_iterable(self.store.running_at(addresses).values())
+        return {row["address"]: row for row in self.panes(found) if self.can_wake(row)}
+
+
+def _notice(row: Mapping[str, Any]) -> mail_text.Notice:
+    project = row["sender_project"]
+    sender = mail_text.Sender(
+        row["sender_address"],
+        row["sender_harness"],
+        None if project is None else Path(project).name,
+    )
+    return mail_text.Notice(
+        row["message_id"], sender, row["subject"], row["wants_answer"]
+    )
+
+
+@dataclass(kw_only=True, eq=False)
+class Mail:
+    """Answer the five requests of mail."""
+
+    store: MailStore
+    adapters: Mapping[str, Any]
+    source: MailSource
 
     def sessions(self, caller_presence_id: str | None) -> dict[str, Any]:
         """List the sessions that take mail and whose program still runs."""
         me = self._caller(caller_presence_id)
-        running = _still_running(self.store.sessions())
-        listed = [
-            self._to_ping(list(rows))
-            for _address, rows in groupby(running, key=itemgetter("address"))
-        ]
+        listed = self.source.panes(self.store.sessions())
         return {
             "address": me["address"],
             "sessions": [
@@ -61,7 +199,7 @@ class Mail:
                     "program": row["harness"],
                     "project": row["project_realpath"],
                     "window": row["tmux_window"],
-                    "can_wake": self.can_wake(row),
+                    "can_wake": self.source.can_wake(row),
                     "state": state,
                 }
                 for row, state in zip(listed, self._states(listed), strict=True)
@@ -89,7 +227,7 @@ class Mail:
             sent = self.store.send(message)
         except RefusedError as refused:
             raise _refused(refused, to or reply_to) from None
-        waking = self._can_be_pinged(sent.recipients) if sent.wakes else set()
+        waking = self.source.ping(sent.recipients) if sent.wakes else set()
         return {
             "message_id": message.message_id,
             "recipients": {
@@ -150,17 +288,6 @@ class Mail:
         if inbox.left:
             found["more"] = mail_text.more_unread(inbox.left, reader=me["harness"])
         return found
-
-    def _to_ping(self, registrations: Sequence[dict[str, Any]]) -> dict[str, Any]:
-        """Of the panes with one conversation, choose the one that a ping goes to.
-
-        That is the one seen last that can be woken, or just the one seen last.
-        """
-        return next(filter(self.can_wake, registrations), registrations[0])
-
-    def _can_be_pinged(self, addresses: Sequence[str]) -> set[str]:
-        found = chain.from_iterable(self.store.running_at(addresses).values())
-        return {row["address"] for row in _still_running(found) if self.can_wake(row)}
 
     def _states(self, sessions: Sequence[dict[str, Any]]) -> list[str]:
         """Ask all sessions at once what they are doing.

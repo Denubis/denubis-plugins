@@ -107,6 +107,7 @@ class Sessions:
     process_owner: ProcessOwner
     review_results: ReviewResults
     retire_vanished: Callable[[str], None]
+    tell_of_mail: Callable[[Sequence[str]], None]
     _presence_lock: threading.Lock = field(init=False, default_factory=threading.Lock)
 
     def advance_epoch(self, previous: int) -> None:
@@ -295,14 +296,15 @@ class Sessions:
             self.store.addresses.create(spare, record["harness"])
         return spare
 
-    def _leave_address(self, left: Mapping[str, Any], address: str | None) -> list[str]:
+    def _leave_address(self, left: Mapping[str, Any], address: str | None) -> None:
         """End the address that a registration had, unless it is still the same one.
 
-        Return who waited for an answer from it.
+        Whoever waited for an answer from it is told.
         """
         if left["address"] == address:
-            return []
-        return self.store.addresses.end(str(left["address"]))
+            return
+        if askers := self.store.addresses.end(str(left["address"])):
+            self.tell_of_mail(askers)
 
     def _forget_server(self, presence: Mapping[str, Any]) -> None:
         """Drop what an adapter keeps in memory of a server that has ended."""
@@ -350,6 +352,7 @@ class Sessions:
             self._leave_address(presence, address)
 
     def _retire_replaced_presence(self, previous: Mapping[str, Any]) -> None:
+        self._pass_on_mail(previous)
         presence_id = str(previous["presence_id"])
         self._restart_supervisor(presence_id)
         for edge in self.store.list_active_edges_for_supervisee(presence_id):
@@ -496,6 +499,7 @@ class Sessions:
                 and presence_id
                 in (edge["supervisee_presence_id"], edge["supervisor_presence_id"])
             ]
+        self._pass_on_mail(current)
         for edge in edges:
             self._retire_vanished_pane(edge, presence_id, tmux)
         if changes := pane_changes.get():
@@ -503,6 +507,11 @@ class Sessions:
             changes.retired.update(
                 dict.fromkeys(str(edge["edge_id"]) for edge in edges)
             )
+
+    def _pass_on_mail(self, ended: Mapping[str, Any]) -> None:
+        """Have the mail that a registration was to be told of told to whoever has its
+        conversation open now."""
+        self.tell_of_mail([str(ended["address"])])
 
     def _retire_vanished_pane(
         self, edge: Mapping[str, Any], presence_id: str, tmux: TmuxController

@@ -390,6 +390,16 @@ class CodexAdapter:
         mandate: str,
     ) -> AdapterResult:
         """Start a turn on an idle Codex thread; refuse if busy (zero mutation)."""
+        return self._start_turn(
+            presence,
+            _Dispatch(
+                dispatch_id=dispatch_id, prompt_text=prompt_text, mandate=mandate
+            ),
+        )
+
+    def _start_turn(
+        self, presence: dict[str, Any], dispatch: _Dispatch, *, alone: bool = False
+    ) -> AdapterResult:
         try:
             endpoint = endpoint_address(presence)
             sock, client = connect(self._rpc_timeout, endpoint)
@@ -421,16 +431,18 @@ class CodexAdapter:
                     error_code=ErrorCode.REFUSED.value,
                     message="thread is busy; use steer or wait for Stop",
                 )
+            if alone and client.user_conversations() != [thread_id]:
+                return AdapterResult(
+                    ok=False,
+                    status="refused",
+                    error_code=ErrorCode.REFUSED.value,
+                    message="the app server does not show this conversation alone",
+                )
             empty = is_empty_thread(thread)
             if not empty:
                 client.call("thread/resume", {"threadId": thread_id})
             return self._dispatch_turn_start(
-                client,
-                thread_id=thread_id,
-                endpoint=endpoint,
-                dispatch=_Dispatch(
-                    dispatch_id=dispatch_id, prompt_text=prompt_text, mandate=mandate
-                ),
+                client, thread_id=thread_id, endpoint=endpoint, dispatch=dispatch
             )
         except (CodexAdapterError, CodexRpcError) as exc:
             return AdapterResult(
@@ -451,6 +463,17 @@ class CodexAdapter:
             prompt_text=pointer,
             mandate="investigate",
         )
+
+    def wake_alone(self, presence: dict[str, Any], *, pointer: str) -> AdapterResult:
+        """Wake an idle conversation, unless a person has another one loaded.
+
+        After a clear the server shows the cleared conversation and the new one, until
+        it unloads the first a minute later.
+        """
+        dispatch = _Dispatch(
+            dispatch_id="wake", prompt_text=pointer, mandate="investigate"
+        )
+        return self._start_turn(presence, dispatch, alone=True)
 
     def tail(self, presence: dict[str, Any], *, limit: int = 20) -> AdapterResult:
         """Read recent conversation items via `thread/items/list`."""

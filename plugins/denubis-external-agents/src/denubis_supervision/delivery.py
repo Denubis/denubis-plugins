@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING, Any, Literal, Protocol
 from denubis_supervision.wake import MAX_STOP_BLOCK_BYTES
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Collection, Mapping
+    from collections.abc import Callable, Collection, Iterator, Mapping
 
     from denubis_supervision.store import SupervisionStore
 
@@ -144,8 +144,8 @@ class _Receiver:
 class WakeDelivery:
     """One serial consumer per session, shared by push and Stop.
 
-    An attempt asks every one of `sources` in turn. `supervision`, the first, also
-    tells at a stop.
+    An attempt asks one of `sources` after another, each when everything of the one
+    before it was tried. `supervision`, the first, also tells at a stop.
     """
 
     supervision: StopSource
@@ -221,9 +221,7 @@ class WakeDelivery:
 
     def resume(self, owner: str) -> None:
         """Push what waited until this session could be reached."""
-        if self.can_wake(self.store.get_presence(owner)) and any(
-            source.waiting(owner) for source in self.sources
-        ):
+        if self.can_wake(self.store.get_presence(owner)):
             self.notify(owner, route_changed=True)
 
     def _run(self, owner: str | None, receiver: _Receiver) -> None:
@@ -299,7 +297,9 @@ class WakeDelivery:
             receiver.acknowledged = None
             receiver.backoff = 1
 
-    def _confirmed(self, presence: dict[str, Any], lost: _Lost) -> Telling | None:
+    def _confirmed(
+        self, receiver: _Receiver, presence: dict[str, Any], lost: _Lost
+    ) -> Telling | Literal["uncertain"]:
         """Look for positive evidence of the text that was pushed before a replay."""
         lost.report["checks"] += 1
         pushed = lost.telling
@@ -308,8 +308,10 @@ class WakeDelivery:
             item["type"] == "userMessage" and item["text"].startswith(pushed.evidence)
             for item in history.payload["items"]
         ):
+            # More may have come since that text was made, so look again at once.
+            receiver.ready.set()
             return pushed
-        return None
+        return "uncertain"
 
     def _push(
         self,
@@ -319,13 +321,20 @@ class WakeDelivery:
         presence: dict[str, Any],
     ) -> Telling | str:
         """Return what the program took, or why it took nothing."""
-        key = waiting.key
         telling = waiting.source.prepare(owner, waiting.item)
         if isinstance(telling, str):
             return telling
-        if lost := receiver.uncertain.get(key):
-            return self._confirmed(presence, lost) or "uncertain"
+        if lost := receiver.uncertain.get(waiting.key):
+            return self._confirmed(receiver, presence, lost)
+        if self.closed.is_set():
+            return "park"
         result = waiting.source.push(presence, telling)
+        return self._refusal(owner, receiver, waiting.key, telling, result) or telling
+
+    def _refusal(
+        self, owner: str, receiver: _Receiver, key: str, telling: Telling, result: Any
+    ) -> str | None:
+        """Read an adapter's result, and keep what a later attempt has to know."""
         if getattr(result, "busy", False):
             return "busy"
         if getattr(result, "status", None) == "uncertain":
@@ -343,7 +352,7 @@ class WakeDelivery:
         if not getattr(result, "ok", True):
             self._failed(owner, key, result.message or "wake refused")
             return "failed"
-        return telling
+        return None
 
     def _attempt(self, owner: str, receiver: _Receiver, waiting: _Waiting) -> str:
         presence = self.live_presence(owner)
@@ -393,39 +402,50 @@ class WakeDelivery:
         receiver.retries[key] = (monotonic() + delay, delay)
         return delay
 
+    def _waiting(self, owner: str) -> Iterator[_Waiting]:
+        """Ask a source only when everything of the one before it was tried."""
+        for source in self.sources:
+            for key, item in source.waiting(owner).items():
+                yield _Waiting(source, key, item)
+
+    def _forget_settled(self, receiver: _Receiver, found: set[str]) -> None:
+        """Drop the retries of what no source has waiting any more."""
+        with self._lock:
+            for settled in receiver.retries.keys() - found:
+                receiver.retries.pop(settled)
+                receiver.forget(settled)
+
     def drain(self, owner: str) -> float | None:
         """Return the next retry interval, or park until a producer signals."""
         receiver = self._receiver(owner)
         with receiver.delivery:
             key = receiver.acknowledged and receiver.acknowledged[0].key
             delays = []
+            found = set()
             try:
                 self._ack(owner, receiver)
-                rows = [
-                    _Waiting(source, key, item)
-                    for source in self.sources
-                    for key, item in source.waiting(owner).items()
-                ]
-                with self._lock:
-                    for stale in receiver.retries.keys() - {row.key for row in rows}:
-                        receiver.retries.pop(stale)
-                        receiver.forget(stale)
-                for waiting in rows:
+                key = None
+                for waiting in self._waiting(owner):
                     if self.closed.is_set():
                         return None
-                    key = waiting.key
-                    due = receiver.retries.get(key, (0, 0))[0]
+                    found.add(waiting.key)
+                    due = receiver.retries.get(waiting.key, (0, 0))[0]
                     remaining = due - monotonic()
                     if remaining > 0 and not self.synchronous:
                         delays.append(remaining)
                         continue
+                    key = waiting.key
                     delay = self._deliver(owner, receiver, waiting)
+                    # What fails between two texts is the look for the next one.
+                    key = None
                     if delay is None:
                         return None
                     if delay:
                         delays.append(delay)
                     if receiver.busy:
                         break
+                else:
+                    self._forget_settled(receiver, found)
             except Exception as exc:
                 self._failed(owner, key, str(exc), traceback=True)
                 return receiver.retry_delay()

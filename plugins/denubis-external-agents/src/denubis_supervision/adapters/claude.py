@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
 import socket
 import threading
 import time
@@ -337,15 +336,13 @@ class ClaudeAdapter:
         return self._permissions
 
     def _resolve_socket_path(self, presence: dict[str, Any]) -> str | AdapterResult:
-        addr = presence.get("endpoint_addr") or os.environ.get(
-            "CLAUDE_CODE_MESSAGING_SOCKET"
-        )
+        addr = presence.get("endpoint_addr")
         if not isinstance(addr, str) or not addr:
             return AdapterResult(
                 ok=False,
                 status="refused",
                 error_code=ErrorCode.SERVICE_UNAVAILABLE.value,
-                message="missing CLAUDE_CODE_MESSAGING_SOCKET endpoint_addr",
+                message="presence missing Claude messaging socket endpoint_addr",
             )
         return addr
 
@@ -461,10 +458,8 @@ class ClaudeAdapter:
         return self._post_message(presence, content=content, priority="later")
 
     def wake(self, presence: dict[str, Any], *, pointer: str) -> AdapterResult:
-        """Post a queued wake pointer with unique [dispatch=<uuid>] prefix."""
-        dispatch_id = str(uuid.uuid7())
-        content = f"[dispatch={dispatch_id}] {pointer}"
-        return self._post_message(presence, content=content, priority="later")
+        """Post the text as it is. A running turn ends before it is read."""
+        return self._post_message(presence, content=pointer, priority="later")
 
     def tail(self, presence: dict[str, Any], *, limit: int = 20) -> AdapterResult:
         """Return structured presence summary without terminal scraping."""

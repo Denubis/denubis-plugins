@@ -41,10 +41,10 @@ _LINE_BREAKING = frozenset({"Cc", "Zl", "Zp"})
 class Sender:
     address: str
     harness: str
-    project: str
+    project: str | None
 
 
-HUMAN = Sender("human", "human", "")
+HUMAN = Sender("human", "human", None)
 
 
 @dataclass(frozen=True)
@@ -166,6 +166,8 @@ def _reading(reader: str) -> str:
 def _name(sender: Sender) -> str:
     if sender == HUMAN:
         return sender.address
+    if not sender.project:
+        return f"{sender.address} ({sender.harness})"
     return f"{sender.address} ({sender.harness}, {_harmless(sender.project)})"
 
 

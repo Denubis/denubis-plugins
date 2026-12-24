@@ -251,22 +251,19 @@ def test_claude_send_wake_and_steer_socket_protocol(tmp_path: Path) -> None:
         assert send_res.ok is True
         assert send_res.status == "confirmed"
 
-        wake1 = adapter.wake(presence, pointer="Read codex-prompts/01.md")
-        wake2 = adapter.wake(presence, pointer="Read codex-prompts/01.md")
-        assert wake1.ok is True
-        assert wake2.ok is True
+        assert adapter.wake(presence, pointer="Read codex-prompts/01.md").ok is True
 
         steer_res = adapter.steer(presence, message="Focus on line 42 only")
         assert steer_res.ok is True
         assert steer_res.status == "confirmed"
 
-        # Wait briefly for collector thread to finish decoding all 4 frames.
+        # Wait briefly for collector thread to finish decoding all 3 frames.
         deadline = time.monotonic() + 2.0
-        while len(received) < 4 and time.monotonic() < deadline:
+        while len(received) < 3 and time.monotonic() < deadline:
             time.sleep(0.01)
 
-        assert len(received) == 4
-        msg_send, msg_wake1, msg_wake2, msg_steer = received
+        assert len(received) == 3
+        msg_send, msg_wake, msg_steer = received
 
         assert msg_send["type"] == "user"
         assert msg_send["message"]["role"] == "user"
@@ -274,11 +271,8 @@ def test_claude_send_wake_and_steer_socket_protocol(tmp_path: Path) -> None:
         assert msg_send["message"]["content"].startswith("[dispatch=disp-123]")
         assert "Inspect module foo.py" in msg_send["message"]["content"]
 
-        assert msg_wake1["priority"] == "later"
-        assert msg_wake2["priority"] == "later"
-        assert msg_wake1["message"]["content"].startswith("[dispatch=")
-        assert msg_wake2["message"]["content"].startswith("[dispatch=")
-        assert msg_wake1["message"]["content"] != msg_wake2["message"]["content"]
+        assert msg_wake["priority"] == "later"
+        assert msg_wake["message"]["content"] == "Read codex-prompts/01.md"
 
         assert msg_steer["type"] == "user"
         assert msg_steer["message"]["role"] == "user"
@@ -792,3 +786,25 @@ def test_interrupt_reports_missing_and_failed_panes(harness, monkeypatch):
     assert adapter.interrupt(presence).status == "interrupted"
     assert run.call_args.args[0][-2:] == ("%3", "Escape")
     assert run.call_args.kwargs.get("timeout") is None
+
+
+def test_a_session_without_a_socket_gets_nothing_from_the_services_own(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sock_path = tmp_path / "service.sock"
+    received, stop, thread = _start_unix_collector(sock_path)
+    monkeypatch.setenv("CLAUDE_CODE_MESSAGING_SOCKET", str(sock_path))
+    try:
+        adapter = ClaudeAdapter()
+        presence = _make_presence(socket_path="")
+        results = [
+            adapter.wake(presence, pointer="p"),
+            adapter.steer(presence, message="m"),
+            adapter.send(presence, dispatch_id="d", prompt_text="p", mandate="m"),
+            adapter.check_presence(presence),
+        ]
+        assert {result.status for result in results} == {"refused"}
+    finally:
+        stop.set()
+        thread.join(timeout=2.0)
+    assert received == []

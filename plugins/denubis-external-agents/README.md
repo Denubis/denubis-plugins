@@ -55,6 +55,10 @@ to use mail, and when its own program's messages or the supervision tools.
 - **Open Codex with `codexw`.** Windows opened with plain `codex` share one server, so the
   service cannot tell them apart and refuses them mail. `codexw resume` opens the same
   conversation with mail.
+- **One line says that mail has come.** It starts a turn in an idle session that `mail_sessions`
+  shows with `can_wake`, and it counts everything unread. A question whose recipient is cleared or
+  replaced will get no answer, and its sender is told so in the same way. Mail sent with
+  `--no-wake`, and a reply that nobody asked for, start no turn.
 - **Mail never approves anything.** Every message says beside its text whether an agent
   session or a human wrote it. A worker on a read-only review can neither send nor read mail.
 - **Nothing is sent twice.** When the service does not answer, the client asks once more
@@ -399,8 +403,8 @@ adapter callbacks after sessions, bindings and workers are ready.
 | Who owns a process? | [`build`](src/denubis_supervision/build.py) creates the daemon’s shared resources. [`process_owner`](src/denubis_supervision/process_owner.py) tracks process groups and cleans them up. [`processes`](src/denubis_supervision/processes.py) reads processes from `/proc` and finds the agent program in a pane. [`health`](src/denubis_supervision/health.py) checks the installation and sweeps stale groups. |
 | Which session and worker does a pane represent? | [`tmux`](src/denubis_supervision/tmux.py) checks pane identity and launch policy. [`sessions`](src/denubis_supervision/sessions.py) registers and expires presences. [`binding`](src/denubis_supervision/binding.py) manages links, grants and restarts. [`workers`](src/denubis_supervision/workers.py) launches, controls and retires workers. |
 | What can a supervisor see or send? | [`listing`](src/denubis_supervision/listing.py) assembles worker lists, inspections and tails. [`session_messages`](src/denubis_supervision/session_messages.py) handles voice messages and replies. [`agy_transcript`](src/denubis_supervision/agy_transcript.py) reads Antigravity history and tells a sub-agent's conversation from a session's. |
-| What creates a wake? | [`event_keys`](src/denubis_supervision/event_keys.py) defines stored keys and routes. [`events`](src/denubis_supervision/events.py) records events and notifies waiters. [`delivery`](src/denubis_supervision/delivery.py) serialises retries and acknowledgements. [`wake`](src/denubis_supervision/wake.py) formats messages. |
-| How does one session write to another? | [`mail`](src/denubis_supervision/mail.py) answers the requests of mail. [`mail_store`](src/denubis_supervision/mail_store.py) keeps messages, answers and what each session was told. [`mail_text`](src/denubis_supervision/mail_text.py) words the notices of mail and checks what a sender may write. |
+| What creates a wake? | [`event_keys`](src/denubis_supervision/event_keys.py) defines stored keys and routes. [`events`](src/denubis_supervision/events.py) records events and notifies waiters. [`delivery`](src/denubis_supervision/delivery.py) tells each session what its sources, events and mail, have waiting, one text at a time, and serialises retries and acknowledgements. [`wake`](src/denubis_supervision/wake.py) formats messages. |
+| How does one session write to another? | [`mail`](src/denubis_supervision/mail.py) answers the requests of mail and is the source of its pings. [`mail_store`](src/denubis_supervision/mail_store.py) keeps messages, answers and what each session was told. [`mail_text`](src/denubis_supervision/mail_text.py) words the notices of mail and checks what a sender may write. |
 | Who can answer a request? | [`pending_requests`](src/denubis_supervision/pending_requests.py) checks ownership and evidence. [`grants`](src/denubis_supervision/grants.py) validates authority and paths. [`approvals`](src/denubis_supervision/approvals.py) routes answers and records decisions. [`permission_holds`](src/denubis_supervision/permission_holds.py) waits for Claude answers. [`agy_dialogs`](src/denubis_supervision/agy_dialogs.py) watches Antigravity dialogs. |
 | How does a review finish? | [`dispatches`](src/denubis_supervision/dispatches.py) records dispatches, returns and decisions. [`review_gate`](src/denubis_supervision/review_gate.py) verifies manifests and writes escalation tickets. [`review_runs`](src/denubis_supervision/review_runs.py) manages runs and results. [`review_pass`](src/denubis_supervision/review_pass.py) executes reviewers and verifies quotations. [`review_staging`](src/denubis_supervision/review_staging.py) selects and copies files. |
 | Where do records live? | [`store`](src/denubis_supervision/store.py) defines the storage protocol. [`store_memory`](src/denubis_supervision/store_memory.py) and [`store_postgres`](src/denubis_supervision/store_postgres.py) implement it. [`postgres_addresses`](src/denubis_supervision/postgres_addresses.py) gives each conversation its address in PostgreSQL. [`schema`](src/denubis_supervision/schema.py) owns the database definitions. [`migrate`](src/denubis_supervision/migrate.py) applies migrations. [`retention`](src/denubis_supervision/retention.py) prunes events. |
@@ -592,8 +596,9 @@ daemon no way to ask, or Claude does not say.
 ### Wake delivery
 
 The daemon drains each supervisor’s recorded events oldest first, including
-unbound review completions. A Stop outside compaction can return several
-wakes together. Read each line and check which requests still need an answer.
+unbound review completions. A session’s mail comes after them, through the same
+queue. A Stop outside compaction can return several wakes together. Read each
+line and check which requests still need an answer.
 A busy Codex thread keeps its push route. Retries start at half a second
 and double up to four seconds. The supervisor’s Stop speeds them up again.
 
@@ -602,9 +607,13 @@ New events and changed routes get a prompt attempt. `doctor` lists failures
 in `wake_failures` only while they block a relevant wake. Use `wait --once`
 when `send` reports `manual_wait_required` or `approve` reports no push route.
 
+Mail waits while a Codex server shows a second conversation that a person began, as it
+does for about a minute after `/clear`: the ping could otherwise reach the cleared one.
+It is retried like a failed push, and `doctor` lists it under the message's id.
+
 A crash or a lost Codex reply can repeat a wake. If a turn start goes
 unconfirmed, the daemon checks recent messages three times over about eight
-seconds before sending again. Use the event ID to recognise a repeat.
+seconds before sending again. Use the event or message ID to recognise a repeat.
 
 ### Permission wakes
 

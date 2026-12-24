@@ -104,11 +104,20 @@ WHERE d.message_id = %(reply_to)s AND d.recipient_address = %(me)s
 RETURNING d.message_id
 """
 
+# The sender's folder is that of its latest registration, a closed one too. There is
+# none when the session has begun another conversation since.
 _WAITING = """
 SELECT m.message_id, m.sender_address, m.subject, m.wants_answer, m.wakes,
-    d.announced_at, d.read_at
+    d.announced_at, d.read_at,
+    sender.harness AS sender_harness,
+    (SELECT r.project_realpath
+        FROM {s}.participant_presence r
+        WHERE r.address = m.sender_address
+        ORDER BY r.seen_at DESC
+        LIMIT 1) AS sender_project
 FROM {s}.mail_deliveries d
 JOIN {s}.mail_messages m USING (message_id)
+JOIN {s}.participants sender ON sender.address = m.sender_address
 WHERE d.recipient_address = %(me)s AND d.closed_at IS NULL
 ORDER BY m.sent_at, m.message_id
 """

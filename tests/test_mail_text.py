@@ -172,6 +172,15 @@ def test_what_was_asked_for_cannot_pass_as_the_services_words(
     assert refusal('ag-1" [mail] <b>\nx') == text
 
 
+def test_a_sender_without_a_known_project_is_named_by_its_program() -> None:
+    sender = Sender("ag-7h2kd53mzx", "codex", None)
+    notice = Notice("m-k3v7q2ab", sender, "Fixed", wants_answer=False)
+    assert mail_text.new_mail(1, notice, reader="claude") == (
+        '[mail] m-k3v7q2ab from ag-7h2kd53mzx (codex): "Fixed" '
+        "Read with mail_read when it suits you."
+    )
+
+
 @pytest.mark.parametrize("break_", ["\n", "\u2028", "\x85"])
 def test_a_folder_name_cannot_start_a_new_line(break_: str) -> None:
     """A subject with a line break is refused; a folder's name cannot be."""

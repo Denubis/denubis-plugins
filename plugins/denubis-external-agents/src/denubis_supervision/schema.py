@@ -385,9 +385,8 @@ FROM {s}.participants p
 WHERE r.ended_at IS NULL AND r.address <> p.address
     AND (r.harness, r.vendor_session_id) = (p.harness, p.conversation_id);
 
-CREATE INDEX idx_participant_presence_active_address
-    ON {s}.participant_presence (address)
-    WHERE ended_at IS NULL;
+CREATE INDEX idx_participant_presence_address
+    ON {s}.participant_presence (address, seen_at DESC);
 
 CREATE TABLE {s}.mail_messages (
     message_id TEXT PRIMARY KEY CHECK (message_id ~ '^m-[a-z2-7]{{8}}$'),

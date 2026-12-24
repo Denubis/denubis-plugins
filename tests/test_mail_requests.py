@@ -49,7 +49,7 @@ class Program:
         return AdapterResult(ok=True, status="ok", payload=self.check())
 
     def wake(self, _presence: dict[str, Any], *, pointer: str) -> AdapterResult:
-        raise AssertionError(f"nothing pings yet: {pointer}")
+        return AdapterResult(ok=True, status="confirmed", payload={"told": pointer})
 
 
 @dataclass

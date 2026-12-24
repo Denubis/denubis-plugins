@@ -610,6 +610,22 @@ def test_a_withdrawal_closes_what_is_open(record, mail):
     assert REPLY not in record.message_ids()
 
 
+def test_waiting_mail_names_the_senders_latest_registration(record, mail):
+    old, new = timedelta(days=2), timedelta(minutes=-1)
+    for age, folder in ((new, "/latest"), (old, "/earlier")):
+        presence = record.register(A, f"conversation of {A}", age=age, ended=True)
+        record.rows(
+            "UPDATE {s}.participant_presence SET project_realpath = %(folder)s "
+            "WHERE presence_id = %(id)s",
+            folder=folder,
+            id=presence,
+        )
+    mail.send(message())
+    [waiting] = mail.untold(B).mail
+    assert waiting["sender_harness"] == "claude"
+    assert waiting["sender_project"] == "/latest"
+
+
 def test_an_ended_address_takes_its_mail_with_it(record, mail):
     mail.send(message())
     mail.confirm_read(B, [QUESTION])

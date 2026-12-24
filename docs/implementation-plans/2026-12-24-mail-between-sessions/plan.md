@@ -363,28 +363,48 @@ than 32 KiB unread, and 70 messages without a body; a read that is never confirm
 ## Piece 6: pings to idle sessions
 
 **For:** AC8, and what AC1 needs.
-**Files:** `delivery.py`, `events.py`, `mail.py`, `adapters/claude.py`, `adapters/codex.py`; new
-`tests/test_mail_delivery.py`.
+**Files:** `delivery.py`, `events.py`, `mail.py`, `mail_store.py`, `schema.py`, `sessions.py`, `service.py`,
+`adapters/claude.py`, `adapters/codex.py`; new `tests/test_mail_delivery.py`.
 
-1. `WakeDelivery` takes a list of sources. A source says what waits for a session, the text, and what to do once
-   the text was taken. Its present knowledge of events moves into the first source, in `events.py`; mail is the
-   second, in `mail.py`. Queue, threads, retries, busy handling and lock stay single. One attempt for a session
-   (`drain`) asks every source, supervision first.
+1. `WakeDelivery` has a list of sources and knows neither events nor mail. Queue, threads, retries, busy handling
+   and lock are single, for each registration. One attempt for a session (`drain`) asks a source only when
+   everything of the one before it was tried, so a fault in mail holds back no supervision. `EventSource` in
+   `events.py` is the first and holds what the queue knew of events; `MailSource` in `mail.py` is the second.
+   Without PostgreSQL there is no second. Once the service is stopping no push begins.
+
+   | `Source` in `delivery.py` | Does |
+   |---|---|
+   | `waiting(owner)` | What a push would tell this registration now, oldest first, each under an id for retries, logs and `doctor` |
+   | `prepare(owner, item)` | Looks again at the moment of the push. Gives a `Telling`, or `skip` or `defer` |
+   | `push(presence, telling)` | Gives the text to the program |
+   | `taken(owner, told)` | Records that exactly `telling.told` was told, after the program took it |
+   | `outstanding(owner)` | The ids for which a failure is still worth reporting. Changes nothing |
+
+   A `Telling` is the `text`, how it begins in the conversation's history (`evidence`), and what is marked (`told`).
+   At a stop only supervision tells, through `prepare_for_stop` and `claim_at_stop`; mail comes with piece 7.
 2. Mail pushes when `waiting` has a message that wakes and has not been announced, **or** `ended_questions`
    returns a row. The text names the oldest unannounced message and counts all unread ones, and all those
-   counted are marked. So a ping that a waking message causes also tells of the quiet ones, which are then
-   not told again at the next stop. For `ended_questions` the text is `no_answer`, one line for each.
-   `MailStore.untold` returns both, and `mark_told` takes back what was told. The text also names the sender's
-   program and project, which stand in the sender's latest registration: `waiting` has to bring them.
-3. `notify` is called after the commit of a send that wakes, and for each asker that `Sessions._leave_address`
-   returns.
-4. After an uncertain Codex push, `_confirmed` looks for the source's own text in place of `[supervision] event=`.
-5. Before a Codex ping, `user_conversations()` must show no conversation but the recorded one. Otherwise there is
-   no ping, and the next hook settles it.
-6. Claude's `wake` puts `[dispatch=<uuid>] ` before every text. Nothing in the package reads it there, so mail's
-   ping goes without it and stays as the design has it.
-7. Remove the fallback in `ClaudeAdapter._resolve_socket_path` to the service's own environment, which could
-   send one session's mail to another.
+   counted are marked. So a ping also tells of the quiet ones, which are then not told again at the next stop. For
+   `ended_questions` the text is `no_answer`, one line for each. `MailStore.untold` returns both, and `mark_told`
+   takes back what was told. The sender's program stands in `participants`. The project is that of the sender's
+   latest registration, and is left out of the text when the session has begun another conversation since.
+3. Mail belongs to an address and a push to a pane. Of the panes with one conversation, the one that `waking` was
+   said of is told. The source has nothing for another pane, and has the receiver of the right one look instead.
+4. `MailSource.ping` asks for a look after the commit of a send that wakes. `Sessions` has the same callable, as
+   `tell_of_mail`, for each asker of an address that ended, and for the address of a registration that ended while
+   its address goes on: another pane may have the conversation, or the session moved to another window. If the look
+   for a pane fails, nobody gets an error, since what there is to tell is stored: the sender sees `later`, and
+   every session is looked at as soon as it can be.
+5. After an uncertain Codex push, `_confirmed` looks for the evidence of the text that was pushed, and what that
+   text told is marked. More may have come since the text was made, so the queue then looks again at once.
+6. Mail reaches Codex through `CodexAdapter.wake_alone`: `user_conversations()` must show the recorded
+   conversation and no other. Otherwise there is no ping, and it is tried again with the delays of a refusal, up to
+   30 seconds. The next hook alone would not do: Codex keeps a cleared conversation loaded for 60 seconds after its
+   window let go of it, and an idle session has no next hook. A supervision wake is not held back by this.
+7. Claude's `wake` puts nothing before a text. Nothing read the `[dispatch=<uuid>] ` that stood there; `send` and
+   `steer` keep theirs.
+8. `ClaudeAdapter` writes only to the socket of the registration. The fallback to the service's own environment
+   could have sent one session's mail to another.
 
 First tests: a stop between push and mark (one ping repeated); a busy Codex; two messages during one push; a
 withdrawn question (no ping); an asker with no other mail whose question's recipient ends (one ping); a second
@@ -408,7 +428,8 @@ user conversation in the app server.
    without it.
 4. An Antigravity start runs `announce_again` instead, and so does the service's own `compact` of an
    Antigravity session. A later look that finds a message read but not announced uses `waiting_mail`.
-5. `Events.resume_wakes` asks both sources, so a start of the service looks at mail as it does at events.
+5. `WakeDelivery.resume`, which `Events.resume_wakes` calls, has the queue of a session look, and that asks every
+   source since piece 6. So a start of the service looks at mail as it does at events.
    `start_daemon_epoch` leaves out the supervisors to which it sends a restart event; the attempt that
    delivers that event asks about their mail.
 
