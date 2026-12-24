@@ -31,15 +31,15 @@ behaviour are described by each plugin's own README, where it has one.
 | Plugin | Shared behaviour |
 |---|---|
 | `denubis-plan-and-execute` | Design through implementation, verification, UAT, and Git lifecycle ([README](plugins/denubis-plan-and-execute/README.md)) |
-| `denubis-00-getting-started` | Package-install safety policy and onboarding |
+| `denubis-00-getting-started` | Onboarding, package-install safety policy, and `/denubis-00-getting-started:setup`, which [checks and repairs](#check-an-installation) a Claude Code installation |
 | `denubis-basic-agents` | Provider-native delegation by functional role, and the brief every worker gets |
 | `denubis-research-agents` | Codebase, internet, combined, remote-code, and academic research routing |
 | `denubis-extending-agents` | Plugin, agent, skill, directive, and project-context maintenance |
 | `denubis-academic` | Academic revision, manuscript review, and Zotero-backed source work ([README](plugins/denubis-academic/README.md)) |
-| `denubis-git-commit` | Intentional local commits and durable-record checks |
+| `denubis-git-commit` | Intentional local commits and durable-record checks ([README](plugins/denubis-git-commit/README.md)) |
 | `denubis-crash-recovery` | Deterministic Claude session-state triage ([README](plugins/denubis-crash-recovery/README.md)) |
 | `denubis-external-agents` | Any-to-any tmux supervision, Codex review, and Fable consultation ([README](plugins/denubis-external-agents/README.md)) |
-| `denubis-project-notes` | Project-owned notes inventory and relevant prior-chat retrieval |
+| `denubis-project-notes` | Project-owned notes inventory and relevant prior-chat retrieval ([README](plugins/denubis-project-notes/README.md)) |
 | `denubis-token-estimator` | Reproducible Claude Code and Codex usage measures ([README](plugins/denubis-token-estimator/README.md)) |
 
 ### Hook and continuation plugins (Claude Code and Codex)
@@ -78,10 +78,10 @@ skill-bearing plugin, or a hook plugin marked "Yes" for Codex above.
 Codex applies its normal hook-trust boundary: start `codex`, inspect `/hooks`, and trust
 an installed hook only after verifying its source and command.
 
-Per-skill `agents/openai.yaml` files provide discovery metadata. Commit, pull-request
-creation, local main merges, upstream synchronisation, crash triage, and external-agent
-operations are explicit-only; ordinary planning, coding, review, and research procedures
-may be selected when the task matches.
+Per-skill `agents/openai.yaml` files provide discovery metadata. Pull-request creation,
+local main merges, upstream synchronisation, crash triage, usage measures, session naming,
+and external-agent operations are explicit-only. Every other procedure, committing
+included, may be selected when the task matches.
 
 ## Install for Claude Code
 
@@ -122,9 +122,8 @@ scripts/install_antigravity_plugins.sh
 The installer projects each bundle to a temporary Antigravity copy, validates every copy
 before installing any, and installs those copies. Agent model tiers are set to `inherit`
 in the copy and Claude tool names are translated to Antigravity tool names while keeping
-shared skills intact. Antigravity does not load the `commands/` files. Open `agy`
-sessions run updated hook scripts at once. Start a new session if a plugin is new or its
-`hooks.json` changed, and run `agy plugin list` to inspect the imported set.
+shared skills intact. Antigravity does not load the `commands/` files. Start a new `agy`
+session to use the plugins, and run `agy plugin list` to inspect the imported set.
 
 The installer does not remove renamed plugins. If an older install still has
 `denubis-extending-claude`, run `agy plugin uninstall denubis-extending-claude`.
@@ -133,6 +132,80 @@ The installer does not remove renamed plugins. If an older install still has
 `supervision-ctl` over `/tmp/denubis-supervision-<uid>/hub.sock` instead. See
 [plugins/denubis-external-agents/README.md](plugins/denubis-external-agents/README.md)
 for setting up `supervision-ctl`, `agent_record` PostgreSQL, and `supervision-daemon`.
+
+## Check an installation
+
+Inside Claude Code, type:
+
+```text
+/denubis-00-getting-started:setup
+```
+
+It checks the marketplace, which plugins are enabled, their versions, the status line, the
+shell-command dispatcher, and the Python environments of the plugins' scripts, and repairs
+what it finds wrong. Run it after installing, and when a plugin's hook reports an error.
+
+## Updating
+
+Nothing here updates by itself unless you turn that on. Each section says how to update and
+what a session that is already open then needs. The command-line tools of
+`denubis-external-agents` are installed apart from the plugin, so
+[install them again](plugins/denubis-external-agents/README.md#2-install-the-denubis-supervision-cli-tools-non-editable)
+after you update it.
+
+### Claude Code
+
+Inside a session, run `/plugin`, go to **Marketplaces**, select `denubis-plugins`, and
+choose **Update marketplace**. That updates every plugin you installed from it. The same
+menu turns on automatic updates, which are off at first.
+
+From a shell, refresh the marketplace, then update each plugin by name:
+
+```bash
+claude plugin marketplace update denubis-plugins
+claude plugin update denubis-git-commit@denubis-plugins
+```
+
+Closing the `/plugin` menu reloads the plugins in that session. In every other open session,
+type `/reload-plugins`; until you do, the hooks of an updated plugin fail there. If Claude
+Code refuses because the reload changes the tools it has sent, either type
+`/reload-plugins --force`, which makes the next message read the whole conversation again at
+full price, or start a new session.
+
+To have open sessions reload without typing in each, install
+`denubis-hook-reload-plugins`. It acts when your own update script writes
+[a request file](plugins/denubis-hook-reload-plugins/README.md#for-the-script).
+
+### Codex
+
+From the checkout you added as the marketplace, fetch the new version and install each
+plugin again:
+
+```bash
+git pull
+codex plugin add denubis-git-commit@denubis-plugins
+```
+
+When any file of a plugin changes, Codex withdraws its trust from that plugin's hooks. Every
+new window then stops at "Hooks need review" and starts no conversation until you answer. Look
+at what changed, then trust the hooks there, or continue without them and approve them later
+in `/hooks`.
+
+An open session keeps failing on those hooks, even after you approve them elsewhere. Quit it
+and continue the conversation with `codex resume`.
+
+### Antigravity
+
+From the checkout, fetch the new version and run the installer again:
+
+```bash
+git pull
+uv sync
+scripts/install_antigravity_plugins.sh
+```
+
+Open `agy` sessions run updated hook scripts at once. Start a new session if a plugin is
+new or its `hooks.json` changed.
 
 ## CLI wrappers and standalone approver
 
