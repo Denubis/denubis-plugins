@@ -185,7 +185,9 @@ and the approval log stay.
 
 ### 5. Run `agy` inside `tmux` with `codex` on `PATH`
 
-Supervision binds panes in the **same tmux window** (`tmux split-window -h`), so start `agy` inside `tmux` (`TMUX_PANE` set) with `codex` installed and authenticated on `PATH`.
+Start `agy` inside `tmux` (`TMUX_PANE` set) with `codex` installed and authenticated
+on `PATH`. For workers in other windows, see
+[Binding across windows](skills/supervising-codex/SKILL.md#binding-across-windows).
 
 - **Spawned Codex workers** need only `codex` on `PATH` — the daemon launches a private `codex app-server` automatically. Install `denubis-external-agents@denubis-plugins` in Codex only if you also want Codex hooks/MCP or hand-opened Codex supervisors (`codexw`).
 - **CLI wrappers (`claudew`, `codexw`, `agyw`):** `codexw` is installed by Step 2 above. For `claudew` and `agyw`, see [denubis-plan-and-execute/README.md](https://github.com/Denubis/denubis-plugins/blob/main/plugins/denubis-plan-and-execute/README.md#runtime-wrappers-and-statusline).

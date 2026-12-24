@@ -1,6 +1,6 @@
 ---
 name: supervising-codex
-description: Use when supervising Codex, Claude Code, or Antigravity workers in a joined tmux pane
+description: Use when supervising Codex, Claude Code, or Antigravity workers in tmux panes
 user-invocable: true
 ---
 
@@ -9,7 +9,7 @@ user-invocable: true
 ## Overview
 
 Three roles, never merged. **The supervised worker** (Codex, Claude Code, or Antigravity
-`agy`) drafts or inspects in a joined side-by-side (`-h`) tmux pane. **The host agent
+`agy`) normally works in a side-by-side (`-h`) tmux pane. **The host agent
 supervises**: stages context, writes bounded prompts, inspects returns, and verifies
 outputs against the repository. **The human rules**: adjudicates decisions, grants
 approval mandates, and owns every push and every merge into main.
@@ -99,7 +99,7 @@ supervisor in `ended_presences` and its retired edges in `retired_edges`.
 | Register caller | *(auto)* | `supervision-ctl register` | Upsert live caller presence and push-wake endpoint |
 | All workers | `supervision_workers` | `supervision-ctl workers` | Check every active edge and waiting request for this instance |
 | Spawn worker | `supervision_spawn` | `supervision-ctl spawn` | Launch a sandboxed worker. In the supervisor’s window the daemon attempts a main pane with stacked workers |
-| Bind edge | `supervision_bind` | `supervision-ctl bind` | Bind a supervisee pane in the same tmux server and window |
+| Bind edge | `supervision_bind` | `supervision-ctl bind` | Bind on the same server and normally in the same window |
 | Fresh session | `supervision_new` | `supervision-ctl new` | Respawn an existing pane with a clean session |
 | Dispatch task | `supervision_send` | `supervision-ctl send` | Create a bounded dispatch under an explicit mandate |
 | Steer in-flight | `supervision_steer` | `supervision-ctl steer` | Send an in-flight steering note (where supported) |
@@ -114,12 +114,25 @@ supervisor in `ended_presences` and its retired edges in `retired_edges`.
 | Retire edge | `supervision_retire` | `supervision-ctl retire` | Retire edge, stop watcher/server, and clean up pane |
 | Manual fallback wait | *(fallback only)* | `supervision-ctl wait --once` | Only when `send` or `approve` reports no push route |
 
+## Binding across windows
+
+Use the supervisor’s own window by default. Only when the human specifically asks
+you to meta-supervise named windows may you bind workers already running there.
+Verify the server, window and pane for each worker. Stay on the same tmux server.
+For each such bind, pass `--allow-cross-window` to `supervision-ctl bind` or
+`allow_cross_window: true` to `supervision_bind`. Check each worker’s `window` and
+`pane` in `workers`. Keep new workers and reviewers in your own window.
+
+The exception changes only which panes you can bind. What you may answer, and
+what goes to the human, stays as below.
+
 ## Uniform single-wake-turn supervision loop
 
 A daemon restart ends every link and its approval authority. One
 `kind=daemon_restart` wake by push or at a Stop outside compaction lists the old edges, harnesses,
 panes and any failed bound review. Rerun a failed review if still needed.
 Run `bind` again for each surviving worker and renew any required grant.
+A worker in another window needs `--allow-cross-window` again.
 If the pane is open but registration ended, verify the worker in that pane.
 Have that worker run `supervision-ctl register` before you bind again.
 If its Codex server is gone, follow `bind` with `new` on the new edge and

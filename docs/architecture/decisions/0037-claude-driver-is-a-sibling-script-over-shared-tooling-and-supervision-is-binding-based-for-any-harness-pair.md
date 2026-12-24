@@ -10,7 +10,8 @@ Repointed on 2026-12-06 by
 (`denubis_supervision`)", an "any-to-any tmux hub", replaces clause 1's second driver script.
 `claude_supervisor.py` was never written. What clauses 2 and 3 ask of both drivers falls to that
 core, which keeps clause 3's binding as "synchronous, same-window, explicitly bound supervision
-edges". Clause 4 is unchanged.
+edges". [ADR 2026-12-22](2026-12-22-bbs-explicit-cross-window-meta-supervisor.md)
+adds an explicit exception for named windows. Clause 4 is unchanged.
 
 ## Authority evidence
 
