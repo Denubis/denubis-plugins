@@ -55,6 +55,8 @@ Before starting a supervision loop in a target repository:
 
 ## Control surface: `supervision-ctl` and MCP tools
 
+Tool calls sent together may finish in any order, so send a call that needs another one's result after that result has arrived.
+
 When asked about supervision health, run `supervision-ctl doctor` or call
 `supervision_doctor`. Report failed checks, including any pane the daemon could
 not observe. If the daemon does not answer, give the socket named in the error.

@@ -27,6 +27,8 @@ Fable consultation, and the Ponytail worktree launchers.
 | **Claude Code (`claude`)** | `.mcp.json` (`supervision-mcp --harness claude`) or `supervision-ctl` | `hooks/claude-hooks.json` (`hooks/supervision-claude.py`) | Held `PermissionRequest` hook supports single-action remote approval. |
 | **Codex (`codex`)** | `codex-mcp.json` (`supervision-mcp --harness codex`) or `supervision-ctl` | `hooks/codex-hooks.json` (`hooks/supervision-codex.py`) | Spawned Codex workers are driven via `codex app-server` over a private Unix socket; hand-opened Codex supervisors launch with `codexw` for idle wakes. |
 
+Tool calls sent together may finish in any order, so send a call that needs another one's result after that result has arrived.
+
 ## Which model Codex runs on
 
 When neither a model nor an effort is named, spawned workers, new sessions and Codex

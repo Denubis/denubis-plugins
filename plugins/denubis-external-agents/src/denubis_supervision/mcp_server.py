@@ -6,6 +6,8 @@ import argparse
 import json
 import os
 import sys
+import threading
+import traceback
 from pathlib import Path
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, TextIO
@@ -22,7 +24,7 @@ from denubis_supervision.requests import (
 from denubis_supervision.review_pass import DEFAULT_REVIEW_TIMEOUT, parse_review_timeout
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Callable, Iterator, Mapping, Sequence
 
 MCP_PROTOCOL_VERSION = "2025-03-26"
 SERVER_INFO = {"name": "denubis-supervision", "version": __version__}
@@ -76,6 +78,23 @@ def _infer_harness_from_env(env: Mapping[str, str] | None = None) -> str | None:
     if source.get("CODEX_THREAD_ID"):
         return "codex"
     return None
+
+
+def _messages(
+    stdin: TextIO, write: Callable[[dict[str, Any]], None]
+) -> Iterator[dict[str, Any]]:
+    for line in stdin:
+        if not line.strip():
+            continue
+        try:
+            message = json.loads(line)
+        except json.JSONDecodeError as exc:
+            write(_jsonrpc_error(None, -32700, f"parse error: {exc.msg}"))
+            continue
+        if isinstance(message, dict):
+            yield message
+        else:
+            write(_jsonrpc_error(None, -32600, "invalid request"))
 
 
 class SupervisionMCPServer:
@@ -226,29 +245,36 @@ class SupervisionMCPServer:
 
     def serve_stdio(self, stdin: TextIO, stdout: TextIO) -> None:
         """Serve newline-delimited JSON-RPC 2.0 requests until EOF."""
-        for raw_line in stdin:
-            line = raw_line.strip()
-            if not line:
-                continue
+        output_lock = threading.Lock()
+        calls: set[threading.Thread] = set()
+
+        def write(response: dict[str, Any]) -> None:
+            line = json.dumps(response, ensure_ascii=False, separators=(",", ":"))
+            with output_lock:
+                stdout.write(line + "\n")
+                stdout.flush()
+
+        def answer(message: dict[str, Any]) -> None:
             try:
-                parsed = json.loads(line)
-            except json.JSONDecodeError as exc:
-                err = _jsonrpc_error(None, -32700, f"parse error: {exc.msg}")
-                stdout.write(json.dumps(err, separators=(",", ":")) + "\n")
-                stdout.flush()
-                continue
-            if not isinstance(parsed, dict):
-                err = _jsonrpc_error(None, -32600, "invalid request")
-                stdout.write(json.dumps(err, separators=(",", ":")) + "\n")
-                stdout.flush()
-                continue
-            response = self.handle_message(parsed)
+                response = self.handle_message(message)
+            except Exception:
+                traceback.print_exc()
+                response = _jsonrpc_error(message["id"], -32603, "Internal error")
             if response is not None:
-                stdout.write(
-                    json.dumps(response, ensure_ascii=False, separators=(",", ":"))
-                    + "\n"
-                )
-                stdout.flush()
+                write(response)
+
+        try:
+            for parsed in _messages(stdin, write):
+                if parsed.get("method") == "tools/call" and "id" in parsed:
+                    calls = {call for call in calls if call.is_alive()}
+                    call = threading.Thread(target=answer, args=(parsed,))
+                    call.start()
+                    calls.add(call)
+                else:
+                    answer(parsed)
+        finally:
+            for call in calls:
+                call.join()
 
 
 def main(argv: Sequence[str] | None = None) -> int:

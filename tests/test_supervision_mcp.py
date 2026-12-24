@@ -56,7 +56,12 @@ def _run_mcp_exchange(
     stdout = io.StringIO()
     server.serve_stdio(stdin, stdout)
     lines = [line for line in stdout.getvalue().splitlines() if line.strip()]
-    return [json.loads(line) for line in lines]
+    replies = [json.loads(line) for line in lines]
+    if all(m["method"] == "tools/call" for m in messages):
+        ids = [m["id"] for m in messages if "id" in m]
+        replies.sort(key=lambda reply: ids.index(reply["id"]))
+        assert [reply["id"] for reply in replies] == ids
+    return replies
 
 
 def test_mcp_initialize_and_tools_list(tmp_path: Path) -> None:
@@ -340,10 +345,15 @@ def test_mcp_rpc_method_dispatch_and_unset_presence_fallback(
         ]
         resps = _run_mcp_exchange(server, messages)
         assert len(resps) == len(calls)
-        assert [req["method"] for req in captured] == [c[2] for c in calls]
-        assert captured[0]["params"]["caller_harness"] == "agy"
-        assert captured[-1]["params"]["mandate"] == "review"
-        assert captured[-1]["params"]["supervisor_harness"] == "agy"
+        assert sorted(req["method"] for req in captured) == sorted(c[2] for c in calls)
+        assert [
+            json.loads(reply["result"]["content"][0]["text"])["dispatched_method"]
+            for reply in resps
+        ] == [c[2] for c in calls]
+        by_method = {req["method"]: req for req in captured}
+        assert by_method["spawn_worker"]["params"]["caller_harness"] == "agy"
+        assert by_method["review_pass"]["params"]["mandate"] == "review"
+        assert by_method["review_pass"]["params"]["supervisor_harness"] == "agy"
         for req in captured:
             assert req["params"]["vendor_session_id"] == "conv-fallback-9"
             assert req["params"]["tmux_pane"] == "%91"
@@ -843,35 +853,34 @@ def test_mcp_spawn_bind_by_pane_and_send_without_manual_uuids(
         monkeypatch.setenv("TMUX_PANE", "%100")
         server = SupervisionMCPServer(socket_path=sock_path, caller_presence_id=None)
 
-        resps = _run_mcp_exchange(
-            server,
-            [
-                {
-                    "jsonrpc": "2.0",
-                    "id": 1,
-                    "method": "tools/call",
-                    "params": {
-                        "name": "supervision_spawn",
-                        "arguments": {"harness": "codex", "cwd": str(tmp_path)},
-                    },
+        messages: list[dict[str, Any]] = [
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {
+                    "name": "supervision_spawn",
+                    "arguments": {"harness": "codex", "cwd": str(tmp_path)},
                 },
-                {
-                    "jsonrpc": "2.0",
-                    "id": 2,
-                    "method": "tools/call",
-                    "params": {
-                        "name": "supervision_bind",
-                        "arguments": {"supervisee_pane": "%667", "mandate": "execute"},
-                    },
+            },
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {
+                    "name": "supervision_bind",
+                    "arguments": {"supervisee_pane": "%667", "mandate": "execute"},
                 },
-                {
-                    "jsonrpc": "2.0",
-                    "id": 3,
-                    "method": "tools/call",
-                    "params": {"name": "supervision_status", "arguments": {}},
-                },
-            ],
-        )
+            },
+            {
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": {"name": "supervision_status", "arguments": {}},
+            },
+        ]
+        # Each action depends on the preceding reply.
+        resps = [_run_mcp_exchange(server, [message])[0] for message in messages]
         assert resps[0]["result"]["isError"] is False, resps[0]
         spawn_out = json.loads(resps[0]["result"]["content"][0]["text"])
         assert spawn_out["supervisee_presence_id"]
@@ -1020,3 +1029,95 @@ def test_mcp_harness_flag_and_client_info_resolve_without_env_or_session_start(
     finally:
         daemon.shutdown()
         thread.join(timeout=2.0)
+
+
+def test_stdio_answers_second_call_while_first_waits_and_drains_at_eof(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "held.sock"
+    server = SupervisionMCPServer(socket_path=path)
+    answered = threading.Event()
+
+    class Output(io.StringIO):
+        def flush(self) -> None:
+            super().flush()
+            if any(
+                json.loads(line)["id"] == 2 for line in self.getvalue().splitlines()
+            ):
+                answered.set()
+
+    output = Output()
+    calls = [
+        {"id": i, "method": "tools/call", "params": {"name": name}}
+        for i, name in enumerate(("supervision_compact", "supervision_status"), 1)
+    ]
+
+    def answer(conn: socket.socket, method: str) -> None:
+        with conn.makefile("rb") as stream:
+            request = json.loads(stream.readline())
+        assert request["method"] == method
+        response = Response.success(request["request_id"], {"method": method})
+        conn.sendall((json.dumps(response.to_dict()) + "\n").encode())
+
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as daemon:
+        daemon.bind(str(path))
+        daemon.listen()
+        daemon.settimeout(2)
+        reader, writer = socket.socketpair()
+        with reader, writer, reader.makefile("r") as source:
+            thread = threading.Thread(target=server.serve_stdio, args=(source, output))
+            thread.start()
+            try:
+                writer.sendall((json.dumps(calls[0]) + "\n").encode())
+                with daemon.accept()[0] as first:
+                    writer.sendall((json.dumps(calls[1]) + "\n").encode())
+                    writer.shutdown(socket.SHUT_WR)
+                    try:
+                        with daemon.accept()[0] as second:
+                            answer(second, "status")
+                        assert answered.wait(2)
+                        assert thread.is_alive()
+                    finally:
+                        answer(first, "compact_edge")
+            finally:
+                writer.close()
+                thread.join(3)
+    assert not thread.is_alive()
+    replies = [json.loads(line) for line in output.getvalue().splitlines()]
+    assert [reply["id"] for reply in replies] == [2, 1]
+    assert all(not reply["result"]["isError"] for reply in replies)
+
+
+def test_stdio_answers_client_exception_and_next_call(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def call(
+        _client: SupervisionClient, method: str, _params: dict[str, Any], **_kwargs: Any
+    ) -> Response:
+        if method == "compact_edge":
+            raise RuntimeError("unexpected client failure")
+        return Response.success("status", {"method": method})
+
+    monkeypatch.setattr(SupervisionClient, "call", call)
+    failed, following = _run_mcp_exchange(
+        SupervisionMCPServer(),
+        [
+            {
+                "id": "broken",
+                "method": "tools/call",
+                "params": {"name": "supervision_compact"},
+            },
+            {
+                "id": "next",
+                "method": "tools/call",
+                "params": {"name": "supervision_status"},
+            },
+        ],
+    )
+    assert failed["id"] == "broken"
+    assert failed["error"]["code"] == -32603
+    assert following["id"] == "next"
+    assert json.loads(following["result"]["content"][0]["text"]) == {"method": "status"}
+    stderr = capsys.readouterr().err
+    assert "Traceback (most recent call last)" in stderr
+    assert "RuntimeError: unexpected client failure" in stderr
