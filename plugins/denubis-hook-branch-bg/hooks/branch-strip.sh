@@ -12,7 +12,7 @@ set -u
 path="${1:-}"
 title="${2:-}"
 pane="${3:-}"
-here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PLUGIN_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ttl="${BRANCH_BG_STRIP_TTL:-20}"
 
 cache_dir="${XDG_RUNTIME_DIR:-/tmp}/branch-bg-$(id -u)"
@@ -28,11 +28,10 @@ if [ -f "$cache" ]; then
   fi
 fi
 
-if command -v uv >/dev/null 2>&1; then
-  out="$(uv run --no-project --no-config python "$here/branch-bg.py" --strip "$path" "$title" 2>/dev/null)"
-else
-  out="$(python3 "$here/branch-bg.py" --strip "$path" "$title" 2>/dev/null)"
-fi
+# tmux shows only standard output, so a missing uv is reported in the strip itself.
+command -v uv >/dev/null 2>&1 || { echo "branch-bg: uv is not on tmux's PATH"; exit 0; }
+out="$(uv run --project "$PLUGIN_ROOT" --script --python '>=3.14' --no-project \
+  "$PLUGIN_ROOT/hooks/branch-bg.py" --strip "$path" "$title" 2>/dev/null)"
 [ -n "$out" ] || exit 0
 printf '%s\n' "$out" > "$cache.tmp" && mv -f "$cache.tmp" "$cache"
 field="$(printf '%s\n' "$out" | sed -n 2p)"

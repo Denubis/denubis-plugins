@@ -24,12 +24,12 @@ flowchart LR
     Hook -->|"git -C cwd rev-parse …"| Git
     Hook -->|"read /proc/<pid>/fd/0, /proc/<pid>/stat"| Proc
     Hook -->|"OSC 11 with the field colour"| TTY
-    Hook -->|"select-pane -P bg=<field>;\nset -g pane-border-status top and\npane-border-format → 0.1 (once)"| Tmux
+    Hook -->|"set-option -p window-style bg=<field>;\nset -g pane-border-status top and\npane-border-format → 0.1 (once)"| Tmux
     Hook <-->|"flock; assign slots"| Reg
     Tmux -->|"#(0.1 path title pane_id)\nevery status-interval, visible panes"| Strip
     Strip <-->|"20 s per (path,title)"| Cache
     Strip -->|"branch-bg.py --strip path title\n(on a cache miss)"| Hook
-    Strip -->|"strip format line;\nselect-pane -P bg=<field>"| Tmux
+    Strip -->|"strip format line;\nset-option -p window-style bg=<field>"| Tmux
 ```
 
 ## External Entities
@@ -37,7 +37,7 @@ flowchart LR
 | Entity | Description | Inputs to System | Outputs from System |
 |--------|-------------|------------------|---------------------|
 | Agent host | Claude Code or Codex emits `SessionStart`. | The event; the script reads nothing from its payload | No stdout on ordinary success (`branch-bg.py::apply_session_start`) |
-| tmux server | Draws the strip; receives pane and global option commands. | `show-options -gv pane-border-format`; `select-pane -t <pane> -P bg=…`; `set-option -g pane-border-status top`; `set-option -g pane-border-format '#(bash …/branch-strip.sh #{q:pane_current_path} #{q:pane_title} #{pane_id})'` (`branch-bg.py::ensure_tmux_strip`) | Runs `branch-strip.sh` per visible pane each `status-interval` and renders its one-line answer as the pane's title strip |
+| tmux server | Draws the strip; receives pane and global option commands. | `show-options -gv pane-border-format`; `set-option -p -t <pane> window-style bg=…`; `set-option -g pane-border-status top`; `set-option -g pane-border-format '#(bash …/branch-strip.sh #{q:pane_current_path} #{q:pane_title} #{pane_id})'` (`branch-bg.py::ensure_tmux_strip`) | Runs `branch-strip.sh` per visible pane each `status-interval` and renders its one-line answer as the pane's title strip |
 | git CLI | Repo identity and branch for a path. | `git -C <path> rev-parse --git-common-dir` / `--abbrev-ref HEAD` (`branch-bg.py::git_identity`) | Common dir (made absolute and real); branch |
 | `/proc` filesystem | Finds the controlling terminal for OSC 11. | `readlink /proc/<pid>/fd/0`; `/proc/<pid>/stat` (`branch-bg.py::find_terminal`) | FD target; parent PID |
 | Terminal device | Receives `\033]11;#RRGGBB\007` (`branch-bg.py::set_terminal_bg`). | The field colour | (none) |
@@ -52,7 +52,7 @@ flowchart LR
 - Pinned colours: `main` and `master` are always `#ff0000` with black text and take no registry slot (`branch-bg.py::PINNED`, `block_colour`).
 - Assigning colours: person, repo and branch through the registry (lowest free slot from a per-kind offset; least-recently-seen slot reused when the table is full; hash fallback when the registry is unusable); session and place by hash, a session stepping past any block already on its strip (`assign`).
 - Drawing: the strip format `#[bg=…,fg=…,bold] label ` per known block, `#` escaped (`strip_format`); the field as an 80% shade toward black of the repo colour, else person, else place (`field_for`, `shade`).
-- Installing the strip into the running tmux server once per server, and only when `pane-border-format` is unset or already names `branch-strip.sh` (`ensure_tmux_strip`).
+- Installing the strip into the running tmux server once per server, and only when `pane-border-format` is unset or still tmux's default (`ensure_tmux_strip`).
 
 **Out of scope:**
 - Restoring prior terminal colours or tmux options; a hand-set `pane-border-format` is left alone.
@@ -66,7 +66,7 @@ Claude Code: `plugins/denubis-hook-branch-bg/hooks/claude-hooks.json`, `SessionS
 
 Codex: `plugins/denubis-hook-branch-bg/hooks/codex-hooks.json`, the same `uv run --project "${PLUGIN_ROOT}" --script --python '>=3.14' --no-project` form without the failure probe.
 
-`branch-strip.sh` prefers `uv run --no-project --no-config python` and falls back to `python3`.
+`branch-strip.sh` is started by tmux, not by a host, and launches `branch-bg.py` with the same `uv run` options, taking the plugin's folder from its own path. When `uv` is not on the tmux server's `PATH`, the strip shows `branch-bg: uv is not on tmux's PATH` (`tests/test_branch_strip.py`).
 
 ## Cross-References
 
