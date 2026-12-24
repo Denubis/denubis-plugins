@@ -34,6 +34,7 @@ from denubis_supervision.protocol import (
     decode_request,
     encode_message,
 )
+from denubis_supervision.requests import OPERATIONS, UNKNOWN
 from denubis_supervision.retention import EventPruner
 from denubis_supervision.schema import DEFAULT_SCHEMA
 from denubis_supervision.service import SupervisionService
@@ -295,7 +296,11 @@ class SupervisionDaemon:
         response, resolved_presence_id = self.service.handle_request_with_context(
             clean_req
         )
-        if secrets_map and resolved_presence_id and request.method != "doctor":
+        if (
+            secrets_map
+            and resolved_presence_id
+            and not OPERATIONS.get(request.method, UNKNOWN).health_check
+        ):
             gained_token = secrets_map.get(
                 "antigravity_csrf_token"
             ) and not self.secret_store.get(

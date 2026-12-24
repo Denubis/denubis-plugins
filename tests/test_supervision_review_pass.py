@@ -986,10 +986,10 @@ def test_cli_review_pass_parses_and_dispatches() -> None:
 
 def test_cli_review_pass_wait_timeout() -> None:
     from denubis_supervision.cli import (
-        _io_timeout_for_method,
         build_parser,
         command_to_rpc,
     )
+    from denubis_supervision.requests import OPERATIONS
 
     parser = build_parser()
     command = [
@@ -1001,11 +1001,11 @@ def test_cli_review_pass_wait_timeout() -> None:
         "--wait",
     ]
     method, params = command_to_rpc(parser.parse_args(command))
-    assert _io_timeout_for_method(method, params) == 1860.0
+    assert OPERATIONS[method].timeout(params) == 1860.0
 
     method, params = command_to_rpc(parser.parse_args([*command, "--timeout", "12.5"]))
     assert params["timeout"] == 12.5
-    assert _io_timeout_for_method(method, params) == 72.5
+    assert OPERATIONS[method].timeout(params) == 72.5
     with pytest.raises(SystemExit, match="2"):
         parser.parse_args([*command, "--timeout", "0"])
 

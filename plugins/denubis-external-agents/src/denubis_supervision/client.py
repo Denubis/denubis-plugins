@@ -16,12 +16,12 @@ from denubis_supervision.protocol import (
     decode_response,
     encode_message,
 )
+from denubis_supervision.requests import DEFAULT_IO_TIMEOUT, OPERATIONS, UNKNOWN
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
 DEFAULT_CONNECT_TIMEOUT = 0.4
-DEFAULT_IO_TIMEOUT = 5.0
 MAX_RESPONSE_BYTES = 1024 * 1024
 MAX_LARGE_RESPONSE_BYTES = 64 * 1024 * 1024
 
@@ -92,13 +92,7 @@ class SupervisionClient:
         read_timeout = self.io_timeout if io_timeout is None else io_timeout
         response_limit = (
             MAX_LARGE_RESPONSE_BYTES
-            if method
-            in {
-                "tail_edge",
-                "inspect_edge",
-                "record_approval",
-                "read_presence_replies",
-            }
+            if OPERATIONS.get(method, UNKNOWN).large_reply
             else MAX_RESPONSE_BYTES
         )
         try:

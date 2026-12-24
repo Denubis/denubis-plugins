@@ -7,13 +7,16 @@ import ast
 import inspect
 import json
 import textwrap
+from operator import attrgetter
 from pathlib import Path
 from types import FunctionType, MethodType, ModuleType
 from typing import TYPE_CHECKING, Any
 
+from denubis_supervision import requests
 from denubis_supervision.cli import build_parser, command_to_rpc
 from denubis_supervision.mcp_server import TOOL_TO_RPC, SupervisionMCPServer
 from denubis_supervision.protocol import Request
+from denubis_supervision.requests import OPERATIONS
 from denubis_supervision.service import (
     InMemoryStore,
     SupervisionService,
@@ -322,58 +325,11 @@ def _keyword_parameters(function: _Function) -> list[_Parameter]:
     return parameters
 
 
-def _lambda_parameters(source: _Source, handler: ast.Lambda) -> list[_Parameter]:
-    args = handler.args
-    positional = args.posonlyargs + args.args
-    if (
-        len(positional) != 1
-        or args.vararg
-        or args.kwarg
-        or args.kwonlyargs
-        or args.defaults
-    ):
-        raise source.error(handler, "expected an RPC handler taking one mapping")
-    [mapping] = positional
-    body = handler.body
-    if isinstance(body, ast.Call):
-        expansions = [item for item in body.keywords if item.arg is None]
-        if len(expansions) == 1 and _is_name(expansions[0].value, mapping.arg):
-            if body.args or any(
-                item.arg != "caller_presence_id"
-                or not _is_name(item.value, "caller_presence_id")
-                for item in body.keywords
-                if item.arg is not None
-            ):
-                raise source.error(
-                    body, f"unsupported keyword forwarding {ast.unparse(body)}"
-                )
-            return _keyword_parameters(source.resolve_function(body.func))
-    return _mapping_reads(source, body, mapping.arg, frozenset())
-
-
 def _ordered(parameters: Iterable[_Parameter]) -> list[_Parameter]:
     distinct = {
         (item["name"], json.dumps(item, sort_keys=True)): item for item in parameters
     }
     return [distinct[key] for key in sorted(distinct)]
-
-
-def _table(source: _Source) -> dict[str, ast.expr]:
-    if len(source.definition.body) != 1:
-        raise source.error(source.definition, "expected one RPC dispatch table")
-    [returned] = source.definition.body
-    if not isinstance(returned, ast.Return) or not isinstance(returned.value, ast.Dict):
-        raise source.error(returned, "expected a literal RPC dispatch table")
-    handlers = {}
-    for key, handler in zip(returned.value.keys, returned.value.values, strict=True):
-        if (
-            not isinstance(key, ast.Constant)
-            or not isinstance(key.value, str)
-            or key.value in handlers
-        ):
-            raise source.error(handler, "expected a unique literal RPC verb")
-        handlers[key.value] = handler
-    return handlers
 
 
 class _RouterProbe(SupervisionService):
@@ -450,20 +406,34 @@ def _caller_parameter_routing(
 
 def _rpc_contract() -> dict[str, Any]:
     service = _RouterProbe(InMemoryStore())
-    source = _Source(service._rpc_handlers)
-    handlers = _table(source)
-    if tuple(handlers) != service.rpc_verbs:
-        raise source.error(
-            source.definition, "dispatch table differs from registered RPC verbs"
-        )
+    [table] = [
+        node.value
+        for node in ast.parse(inspect.getsource(requests)).body
+        if isinstance(node, ast.Assign)
+        and any(_is_name(target, "OPERATIONS") for target in node.targets)
+    ]
+    if not isinstance(table, ast.Dict):
+        raise WireContractError("expected a literal RPC dispatch table")
+    keys = tuple(ast.literal_eval(key) for key in table.keys if key is not None)
+    if len(keys) != len(table.keys) or len(set(keys)) != len(keys):
+        raise WireContractError("expected a unique literal RPC verb")
+    if keys != service.rpc_verbs:
+        raise WireContractError("dispatch table differs from registered RPC verbs")
     verbs = {}
-    for verb, handler in handlers.items():
-        if isinstance(handler, ast.Lambda):
-            parameters = _lambda_parameters(source, handler)
-        else:
-            function = source.resolve_function(handler)
-            mapping = next(iter(inspect.signature(function).parameters))
+    for verb, row in OPERATIONS.items():
+        function = attrgetter(row.handler)(service)
+        signature = inspect.signature(function)
+        injected = {"caller_presence_id": None} if row.pass_caller else {}
+        if row.arguments == "mapping":
+            signature.bind({}, **injected)
+            mapping = next(iter(signature.parameters))
             parameters = _handler_parameters(function, mapping, frozenset())
+        elif row.arguments == "keywords":
+            signature.bind_partial(**injected)
+            parameters = _keyword_parameters(function)
+        else:
+            signature.bind(*([None] if row.arguments == "caller" else []))
+            parameters = []
         verbs[verb] = _ordered(parameters)
     caller = _caller_parameters(service)
     routing = _caller_parameter_routing(

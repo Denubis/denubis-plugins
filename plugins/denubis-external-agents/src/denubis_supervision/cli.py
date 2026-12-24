@@ -11,8 +11,8 @@ from typing import TYPE_CHECKING, Any
 
 from denubis_supervision.client import SupervisionClient, default_socket_path
 from denubis_supervision.inspection import format_inspection
-from denubis_supervision.protocol import COMPACT_IO_TIMEOUT
-from denubis_supervision.review_pass import DEFAULT_REVIEW_TIMEOUT, parse_review_timeout
+from denubis_supervision.requests import OPERATIONS, Command
+from denubis_supervision.review_pass import parse_review_timeout
 from denubis_supervision.tmux import (
     in_headless_claude,
     is_codex_child,
@@ -23,161 +23,12 @@ if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
 
 
-def _add_session_parsers(sub: Any) -> None:
-    sub.add_parser("ping", help="Check daemon liveness and epoch")
-    doctor = sub.add_parser(
-        "doctor", help="Check daemon environment, presences and owned processes"
-    )
-    doctor.add_argument(
-        "--repair", action="store_true", help="Sweep dead presences and orphaned groups"
-    )
-    sub.add_parser("workers", help="List workers and waiting approvals")
-    sub.add_parser("status", help="Return daemon status")
-
-    reg_p = sub.add_parser("register", help="Register or upsert live caller presence")
-    reg_p.add_argument("--harness", choices=("agy", "claude", "codex"), default=None)
-    reg_p.add_argument("--cwd", default=None)
-    reg_p.add_argument("--pane", default=None)
-    reg_p.add_argument("--endpoint-kind", default=None)
-    reg_p.add_argument("--endpoint-addr", default=None)
-    reg_p.add_argument("--vendor-session-id", default=None)
-
-    spawn_p = sub.add_parser("spawn", help="Spawn a worker pane in current window")
-    spawn_p.add_argument("--harness", required=True, choices=("agy", "claude", "codex"))
-    spawn_p.add_argument("--cwd", required=True)
-    spawn_p.add_argument("--model", default=None)
-    spawn_p.add_argument("--effort", default=None)
-    spawn_p.add_argument("--sandbox", default=None)
-    spawn_p.add_argument("--target-window", default=None)
-    spawn_p.add_argument("--extra-arg", action="append", default=[])
-    spawn_p.add_argument("--allow-agy-auto", action="store_true", default=False)
-
-    bind_p = sub.add_parser("bind", help="Bind a supervisee pane to a supervisor")
-    bind_p.add_argument("--instance-id", default=None)
-    bind_p.add_argument("--supervisee-presence-id", default=None)
-    bind_p.add_argument("--supervisee-pane", default=None)
-    bind_p.add_argument("--mandate", required=True)
-    bind_p.add_argument("--allowed-scope", default=None)
-    bind_p.add_argument("--approval-task-statement", default=None)
-    bind_p.add_argument("--approval-cwd-root", default=None)
-    bind_p.add_argument("--approval-expires-at", default=None)
-    bind_p.add_argument("--approval-granted-by", default=None)
-
-
-def _add_control_parsers(sub: Any) -> None:
-    send_p = sub.add_parser("send", help="Create a bounded dispatch on an edge")
-    send_p.add_argument("--edge-id", required=True)
-    send_p.add_argument("--mandate", required=True)
-    send_p.add_argument("--subject", required=True)
-    send_p.add_argument("--prompt", required=True)
-
-    steer_p = sub.add_parser("steer", help="Send a mid-turn steering message")
-    steer_p.add_argument("--edge-id", required=True)
-    steer_p.add_argument("--message", required=True)
-
-    int_p = sub.add_parser("interrupt", help="Interrupt the active supervisee turn")
-    int_p.add_argument("--edge-id", required=True)
-
-    cmp_p = sub.add_parser("compact", help="Compact supervisee context if supported")
-    cmp_p.add_argument("--edge-id", required=True)
-
-    new_p = sub.add_parser("new", help="Start a fresh worker session in the same pane")
-    new_p.add_argument("--edge-id", required=True)
-    new_p.add_argument("--cwd", required=True)
-    new_p.add_argument("--model", default=None)
-    new_p.add_argument("--effort", default=None)
-
-    app_p = sub.add_parser("approve", help="Execute a single-action approval decision")
-    app_p.add_argument("--mandate-id", required=True)
-    app_p.add_argument("--edge-id", required=True)
-    app_p.add_argument(
-        "--event-id", help="Resolve the request from its permission wake"
-    )
-    app_p.add_argument("--request-id")
-    app_p.add_argument("--tool-name")
-    app_p.add_argument("--request-summary")
-    app_p.add_argument(
-        "--decision", required=True, choices=("accept", "decline", "escalate")
-    )
-    app_p.add_argument("--reason", required=True)
-    app_p.add_argument("--vendor-request-id", default=None)
-    app_p.add_argument(
-        "--json", action="store_true", help="Return the full JSON response (default)"
-    )
-
-    retire_p = sub.add_parser(
-        "retire", help="Retire an active supervision edge and clean up its worker"
-    )
-    retire_p.add_argument("--edge-id", required=True)
-    retire_p.add_argument("--no-kill-pane", action="store_true", default=False)
-    retire_p.add_argument("--reason", default="human_retired")
-
-    wait_p = sub.add_parser(
-        "wait", help="Block one-shot until the next wake-worthy event on an edge"
-    )
-    wait_p.add_argument("--edge-id", required=True)
-    wait_p.add_argument("--once", action="store_true", default=True)
-    wait_p.add_argument("--timeout", type=float, default=300.0)
-    wait_p.add_argument("--after-event-id", default=None)
-
-
-def _add_review_parsers(sub: Any) -> None:
-    ret_p = sub.add_parser("return", help="Record a structured worker return")
-    ret_p.add_argument("--dispatch-id", required=True)
-    ret_p.add_argument("--summary", required=True)
-    ret_p.add_argument("--artifact-manifest-sha256", required=True)
-    ret_p.add_argument("--artifact-ref", action="append", default=[])
-    ret_p.add_argument(
-        "--findings-json",
-        default=None,
-        help="Optional JSON list of {path, line, quote, ...} review findings",
-    )
-
-    rev_p = sub.add_parser("review", help="Record a supervisor review disposition")
-    rev_p.add_argument("--return-id", required=True)
-    rev_p.add_argument("--artifact-manifest-sha256", required=True)
-    rev_p.add_argument("--disposition", required=True)
-    rev_p.add_argument("--demonstrated-gap", default=None)
-
-    insp_p = sub.add_parser("inspect", help="Inspect an edge and recent events")
-    insp_p.add_argument("--edge-id", required=True)
-    insp_p.add_argument(
-        "--json", action="store_true", help="Return the full RPC response"
-    )
-    insp_p.add_argument("--limit", type=int, default=20)
-
-    tail_p = sub.add_parser("tail", help="Tail recent events for an edge")
-    tail_p.add_argument("--edge-id", required=True)
-    tail_p.add_argument("--limit", type=int, default=20)
-
-    rp_p = sub.add_parser(
-        "review-pass", help="Start an ephemeral cross-model review pass"
-    )
-    rp_p.add_argument("--target-harness", required=True)
-    rp_p.add_argument("--target-model", default=None)
-    rp_p.add_argument(
-        "--effort",
-        choices=("low", "medium", "high", "xhigh"),
-        default=None,
-    )
-    rp_p.add_argument("--prompt", required=True)
-    rp_p.add_argument("--cwd", default=None)
-    rp_p.add_argument("--path", "--include", dest="path", action="append", default=[])
-    rp_p.add_argument("--include-confirmed", action="store_true", default=False)
-    rp_p.add_argument("--wait", action="store_true", default=False)
-    rp_p.add_argument(
-        "--timeout",
-        type=parse_review_timeout,
-        default=DEFAULT_REVIEW_TIMEOUT,
-        help="Reviewer timeout in seconds (default: %(default)s)",
-    )
-
-    rr_p = sub.add_parser(
-        "review-result", help="Read durable review-pass result (even after teardown)"
-    )
-    rr_p.add_argument("--dispatch-id", default=None)
-    rr_p.add_argument("--edge-id", default=None)
-    rr_p.add_argument("--pass-id", default=None)
+def _commands() -> dict[str, tuple[str, Command]]:
+    return {
+        row.command.name: (method, row.command)
+        for method, row in OPERATIONS.items()
+        if row.command is not None
+    }
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -203,9 +54,14 @@ def build_parser() -> argparse.ArgumentParser:
         help="Disable automatic caller presence discovery from environment",
     )
     sub = parser.add_subparsers(dest="command", required=True)
-    _add_session_parsers(sub)
-    _add_control_parsers(sub)
-    _add_review_parsers(sub)
+    types = {"int": int, "float": float, "duration": parse_review_timeout}
+    for _, command in sorted(_commands().values(), key=lambda pair: pair[1].order):
+        child = sub.add_parser(command.name, help=command.help)
+        for flags, settings in command.options:
+            kwargs = settings.copy()
+            if "type" in kwargs:
+                kwargs["type"] = types[kwargs["type"]]
+            child.add_argument(*flags, **kwargs)
     return parser
 
 
@@ -349,168 +205,39 @@ def command_to_rpc(
     args: argparse.Namespace,
     env: Mapping[str, str] | None = None,
 ) -> tuple[str, dict[str, Any]]:
-    resolved_env = os.environ if env is None else env
-    cmd = args.command
-    if cmd == "register":
-        return "register_presence", _build_register_params(args, resolved_env)
-    if cmd == "bind":
-        return "bind_edge", _build_bind_params(args)
-    if cmd == "return":
-        return "record_return", _build_return_params(args)
-    mapping: dict[str, tuple[str, dict[str, Any]]] = {
-        "ping": ("ping", {}),
-        "doctor": ("doctor", {"repair": getattr(args, "repair", False)}),
-        "workers": ("list_workers", {}),
-        "status": ("status", {}),
-        "spawn": (
-            "spawn_worker",
-            {
-                "harness": getattr(args, "harness", None),
-                "cwd": getattr(args, "cwd", None),
-                "model": getattr(args, "model", None),
-                "effort": getattr(args, "effort", None),
-                "sandbox": getattr(args, "sandbox", None),
-                "target_window": getattr(args, "target_window", None),
-                "extra_args": getattr(args, "extra_arg", []),
-                "allow_agy_auto": getattr(args, "allow_agy_auto", False),
-            },
-        ),
-        "send": (
-            "create_dispatch",
-            {
-                "edge_id": getattr(args, "edge_id", None),
-                "mandate": getattr(args, "mandate", None),
-                "subject": getattr(args, "subject", None),
-                "prompt_text": getattr(args, "prompt", None),
-            },
-        ),
-        "steer": (
-            "steer_edge",
-            {
-                "edge_id": getattr(args, "edge_id", None),
-                "message": getattr(args, "message", None),
-            },
-        ),
-        "interrupt": ("interrupt_edge", {"edge_id": getattr(args, "edge_id", None)}),
-        "compact": ("compact_edge", {"edge_id": getattr(args, "edge_id", None)}),
-        "new": (
-            "new_session",
-            {
-                "edge_id": getattr(args, "edge_id", None),
-                "cwd": getattr(args, "cwd", None),
-                "model": getattr(args, "model", None),
-                "effort": getattr(args, "effort", None),
-            },
-        ),
-        "approve": (
-            "record_approval",
-            {
-                "event_id": getattr(args, "event_id", None),
-                "mandate_id": getattr(args, "mandate_id", None),
-                "edge_id": getattr(args, "edge_id", None),
-                "request_id": getattr(args, "request_id", None),
-                "tool_name": getattr(args, "tool_name", None),
-                "request_summary": getattr(args, "request_summary", None),
-                "decision": getattr(args, "decision", None),
-                "one_line_reason": getattr(args, "reason", None),
-                "vendor_request_id": getattr(args, "vendor_request_id", None),
-            },
-        ),
-        "review": (
-            "review_return",
-            {
-                "return_id": getattr(args, "return_id", None),
-                "artifact_manifest_sha256": getattr(
-                    args, "artifact_manifest_sha256", None
-                ),
-                "disposition": getattr(args, "disposition", None),
-                "demonstrated_gap": getattr(args, "demonstrated_gap", None),
-            },
-        ),
-        "inspect": (
-            "inspect_edge",
-            {
-                **({} if getattr(args, "json", False) else {"readable": True}),
-                "edge_id": getattr(args, "edge_id", None),
-                "limit": getattr(args, "limit", 20),
-            },
-        ),
-        "tail": (
-            "tail_edge",
-            {
-                "edge_id": getattr(args, "edge_id", None),
-                "limit": getattr(args, "limit", 20),
-            },
-        ),
-        "review-pass": (
-            "review_pass",
-            {
-                "target_harness": getattr(args, "target_harness", None),
-                "target_model": getattr(args, "target_model", None),
-                "effort": getattr(args, "effort", None),
-                "prompt": getattr(args, "prompt", None),
-                "cwd": getattr(args, "cwd", None),
-                "paths": getattr(args, "path", []),
-                "include_confirmed": getattr(args, "include_confirmed", False),
-                "wait": getattr(args, "wait", False),
-                "timeout": getattr(args, "timeout", DEFAULT_REVIEW_TIMEOUT),
-                "mandate": "review",
-            },
-        ),
-        "review-result": (
-            "review_result",
-            {
-                "dispatch_id": getattr(args, "dispatch_id", None),
-                "edge_id": getattr(args, "edge_id", None),
-                "pass_id": getattr(args, "pass_id", None),
-            },
-        ),
-        "retire": (
-            "retire_edge",
-            {
-                "edge_id": getattr(args, "edge_id", None),
-                "kill_pane": not getattr(args, "no_kill_pane", False),
-                "reason": getattr(args, "reason", "human_retired"),
-            },
-        ),
-        "wait": (
-            "wait_event",
-            {
-                "edge_id": getattr(args, "edge_id", None),
-                "timeout": getattr(args, "timeout", 300.0),
-                "after_event_id": getattr(args, "after_event_id", None),
-            },
-        ),
-    }
-    return mapping[cmd]
+    method, command = _commands()[args.command]
+    mode = command.parameters
+    if mode == "registration":
+        return method, _build_register_params(args, os.environ if env is None else env)
+    if mode == "binding":
+        return method, _build_bind_params(args)
+    if mode == "return":
+        return method, _build_return_params(args)
 
-
-def _io_timeout_for_method(method: str, params: dict[str, Any]) -> float | None:
-    if method in {"record_approval", "tail_edge"}:
-        return 25.0
-    if method == "wait_event":
-        return float(params["timeout"]) + 10.0
-    if method == "review_pass":
-        return float(params["timeout"]) + 60.0 if params.get("wait") else 60.0
-    if method in {
-        "doctor",
-        "spawn_worker",
-        "new_session",
-        "create_dispatch",
-    }:
-        return 30.0
-    if method == "compact_edge":
-        return COMPACT_IO_TIMEOUT
-    return None
+    names = dict(command.rename)
+    params = {}
+    for flags, settings in command.options:
+        dest = settings.get("dest", flags[0].removeprefix("--").replace("-", "_"))
+        params[names.get(dest, dest)] = getattr(args, dest, settings.get("default"))
+    if mode == "inspection":
+        if not params.pop("json"):
+            params["readable"] = True
+    elif mode == "approval":
+        params.pop("json")
+    elif mode == "wait":
+        params.pop("once")
+    elif mode == "retirement":
+        params["kill_pane"] = not params.pop("no_kill_pane")
+    elif mode == "review":
+        params["mandate"] = "review"
+    return method, params
 
 
 def _validate_approval(
     parser: argparse.ArgumentParser, args: argparse.Namespace
 ) -> None:
-    if (
-        args.command == "approve"
-        and not args.event_id
-        and not (args.request_id and args.tool_name and args.request_summary)
+    if not args.event_id and not (
+        args.request_id and args.tool_name and args.request_summary
     ):
         parser.error(
             "use --event-id or --request-id, --tool-name and --request-summary"
@@ -521,9 +248,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     """Run supervision-ctl and print the command result."""
     parser = build_parser()
     args = parser.parse_args(argv)
-    _validate_approval(parser, args)
-    method, params = command_to_rpc(args, os.environ)
-    if not args.no_auto_caller and method != "register_presence":
+    method, command = _commands()[args.command]
+    row = OPERATIONS[method]
+    if row.approval:
+        _validate_approval(parser, args)
+    _, params = command_to_rpc(args, os.environ)
+    if not args.no_auto_caller and command.parameters != "registration":
         discovered = _automatic_caller(os.environ)
         for key, value in discovered.items():
             params.setdefault(key, value)
@@ -532,12 +262,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         method,
         params,
         caller_presence_id=args.caller_presence_id,
-        io_timeout=_io_timeout_for_method(method, params),
+        io_timeout=row.timeout(params),
     )
-    if response.ok and method == "inspect_edge" and not args.json:
+    if response.ok and command.parameters == "inspection" and not args.json:
         sys.stdout.write(format_inspection(response.result or {}) + "\n")
         return 0
     sys.stdout.write(json.dumps(response.to_dict(), sort_keys=True) + "\n")
-    if response.ok and method == "doctor":
+    if response.ok and row.health_check:
         return 0 if (response.result or {}).get("ok") else 1
     return 0 if response.ok else 1

@@ -19,6 +19,7 @@ from collections.abc import Mapping
 from concurrent.futures import Future, wait
 from datetime import UTC, datetime
 from functools import partial
+from operator import attrgetter
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from weakref import WeakValueDictionary
@@ -44,6 +45,7 @@ from denubis_supervision.event_keys import (
 from denubis_supervision.events import Events, hook_deadline
 from denubis_supervision.process_owner import ProcessCleanupError, ProcessOwner
 from denubis_supervision.protocol import ErrorCode, ProtocolError, Request, Response
+from denubis_supervision.requests import OPERATIONS, UNKNOWN, Caller, reviewer_allowed
 from denubis_supervision.review_gate import (
     append_ac13_open_question,
     compute_artifact_manifest_sha256,
@@ -105,44 +107,6 @@ __all__ = [
 ]
 
 _LOGGER = logging.getLogger(__name__)
-_REVIEW_ONLY_TOOLS = frozenset(
-    {"supervision_return", "record_return", "record_event", "register_presence"}
-)
-_TARGET_SCOPED_RPCS = frozenset(
-    {
-        "send_presence_message",
-        "read_presence_replies",
-        "list_human_approvals",
-        "human_answer_approval",
-        "wait_presence_event",
-    }
-)
-_READ_ONLY_RPCS = frozenset(
-    {
-        "list_workers",
-        "read_presence_replies",
-        "inspect_edge",
-        "list_pending_agy_approvals",
-        "list_human_approvals",
-        "wait_presence_event",
-        "ping",
-        "review_result",
-        "status",
-        "tail_edge",
-        "wait_event",
-    }
-)
-_CALLER_METADATA_METHODS = frozenset(
-    {
-        "register_presence",
-        "record_event",
-        "spawn_worker",
-        "bind_edge",
-        "hold_permission_request",
-        "report_agy_pre_tool_use",
-        "report_agy_post_tool_use",
-    }
-)
 _CALLER_METADATA_KEYS = frozenset(
     {
         "vendor_session_id",
@@ -1634,7 +1598,7 @@ class SupervisionService:
             return
         active_edges = self.store.list_active_edges_for_supervisee(caller_presence_id)
         if any(edge["mandate"] == "review" for edge in active_edges) and (
-            tool_name not in _REVIEW_ONLY_TOOLS
+            not reviewer_allowed(tool_name)
         ):
             raise ProtocolError(
                 ErrorCode.MANDATE_VIOLATION,
@@ -3182,67 +3146,22 @@ class SupervisionService:
     @property
     def rpc_verbs(self) -> tuple[str, ...]:
         """Return the verbs accepted by the request dispatcher."""
-        return tuple(self._rpc_handlers(None))
+        return tuple(OPERATIONS)
 
-    def _rpc_handlers(
-        self, caller_presence_id: str | None
-    ) -> dict[str, Callable[[dict[str, Any]], dict[str, Any]]]:
+    def _handle_ping(self) -> dict[str, Any]:
+        return {"daemon_epoch": self.daemon_epoch, "status": "ok"}
+
+    def _handle_status(self) -> dict[str, Any]:
         return {
-            "ping": lambda _p: {"daemon_epoch": self.daemon_epoch, "status": "ok"},
-            "status": lambda _p: {
-                "daemon_epoch": self.daemon_epoch,
-                "presences": self.store.list_active_presences(),
-                "supervisor_instances": self.store.list_active_supervisor_instances(),
-                "active_edges": self.store.list_active_edges(),
-                "wake_failures": self.events.delivery.failures(),
-            },
-            "register_presence": lambda p: self.register_presence(**p),
-            "start_supervisor": lambda p: self.start_supervisor_instance(**p),
-            "restart_supervisor": lambda p: self.restart_supervisor(**p),
-            "restart_daemon": lambda _p: {"daemon_epoch": self.restart_daemon()},
-            "bind_edge": lambda p: self.binding.handle_bind_edge(
-                p, caller_presence_id=caller_presence_id
-            ),
-            "grant_approval_mandate": lambda p: self.grant_approval_mandate(**p),
-            "record_approval": lambda p: self.record_approval_decision(**p),
-            "create_dispatch": lambda p: self.create_dispatch(**p),
-            "settle_dispatch": lambda p: self.settle_dispatch(**p),
-            "replay_dispatch": lambda p: self.replay_dispatch(**p),
-            "record_return": lambda p: self.record_return(
-                **p, caller_presence_id=caller_presence_id
-            ),
-            "review_return": lambda p: self.review_return(**p),
-            "review_result": lambda p: self.get_review_result(**p),
-            "reconcile_live_panes": lambda _p: self.reconcile_live_panes(),
-            "record_event": lambda p: self.record_event(**p),
-            "hold_permission_request": lambda p: self.hold_permission_request(**p),
-            "retire_held_permission": self._handle_retire_held_permission,
-            "report_agy_pre_tool_use": lambda p: self.report_agy_pre_tool_use(**p),
-            "report_agy_post_tool_use": lambda p: self.report_agy_post_tool_use(**p),
-            "list_pending_agy_approvals": self._handle_list_pending_agy_approvals,
-            "human_answer_agy_approval": self._handle_human_answer_agy_approval,
-            "send_presence_message": lambda p: self.send_presence_message(**p),
-            "read_presence_replies": lambda p: self.read_presence_replies(**p),
-            "wait_presence_event": lambda p: self.wait_presence_event(**p),
-            "list_human_approvals": lambda p: self.list_human_approvals(**p),
-            "human_answer_approval": lambda p: self.human_answer_approval(**p),
-            "wait_event": lambda p: self.wait_event(**p),
-            "tail_edge": self._handle_tail_edge,
-            "doctor": lambda p: self.doctor(**p),
-            "list_workers": lambda _p: self.list_workers(caller_presence_id),
-            "inspect_edge": self._handle_inspect_edge,
-            "spawn_worker": lambda p: self._handle_spawn_worker(
-                p, caller_presence_id=caller_presence_id
-            ),
-            "new_session": self._handle_new_session,
-            "steer_edge": self._handle_steer_edge,
-            "interrupt_edge": self._handle_interrupt_edge,
-            "compact_edge": self._handle_compact_edge,
-            "retire_edge": self._handle_retire_edge,
-            "review_pass": lambda p: self._handle_review_pass(
-                p, caller_presence_id=caller_presence_id
-            ),
+            "daemon_epoch": self.daemon_epoch,
+            "presences": self.store.list_active_presences(),
+            "supervisor_instances": self.store.list_active_supervisor_instances(),
+            "active_edges": self.store.list_active_edges(),
+            "wake_failures": self.events.delivery.failures(),
         }
+
+    def _handle_restart_daemon(self) -> dict[str, Any]:
+        return {"daemon_epoch": self.restart_daemon()}
 
     def _dispatch_rpc(
         self,
@@ -3251,10 +3170,21 @@ class SupervisionService:
         *,
         caller_presence_id: str | None = None,
     ) -> dict[str, Any]:
-        handler = self._rpc_handlers(caller_presence_id).get(method)
-        if handler is None:
+        row = OPERATIONS.get(method)
+        if row is None:
             raise ProtocolError(ErrorCode.INVALID_REQUEST, f"unknown method: {method}")
-        return handler(params)
+        handler = attrgetter(row.handler)(self)
+        if row.arguments == "none":
+            return handler()
+        if row.arguments == "caller":
+            return handler(caller_presence_id)
+        if row.arguments == "mapping":
+            if row.pass_caller:
+                return handler(params, caller_presence_id=caller_presence_id)
+            return handler(params)
+        if row.pass_caller:
+            return handler(**params, caller_presence_id=caller_presence_id)
+        return handler(**params)
 
     def _live_supervisee(
         self,
@@ -3785,9 +3715,10 @@ class SupervisionService:
         caller_id: str | None = None
         token = hook_deadline.set(stop_deadline())
         try:
-            if request.method == "doctor":
+            row = OPERATIONS.get(request.method, UNKNOWN)
+            if row.caller is Caller.BEST_EFFORT:
                 caller_id = self._diagnostic_caller(request)
-            elif request.method in _TARGET_SCOPED_RPCS:
+            elif row.caller is Caller.EXISTING_TARGET:
                 # Target metadata must never register or replace the caller.
                 caller_id = self._resolve_presence_id(
                     request.caller_presence_id,
@@ -3795,9 +3726,9 @@ class SupervisionService:
                     or request.params.get("vendor_session_id"),
                     tmux_pane=request.params.get("caller_tmux_pane")
                     or request.params.get("tmux_pane"),
-                    allow_unverified=request.method in _READ_ONLY_RPCS,
+                    allow_unverified=row.read_only,
                 )
-            elif request.method == "list_workers":
+            elif row.caller is Caller.CONFIRMED:
                 caller_id = self._listing_caller(
                     request.caller_presence_id, request.params
                 )
@@ -3810,13 +3741,11 @@ class SupervisionService:
                     caller_id,
                     vendor_session_id=request.params.get("vendor_session_id"),
                     tmux_pane=request.params.get("tmux_pane"),
-                    allow_unverified=request.method in _READ_ONLY_RPCS,
+                    allow_unverified=row.read_only,
                 )
             self.check_mcp_permission(caller_id, request.method)
             excluded = (
-                _AUTO_CALLER_KEYS
-                if request.method in _CALLER_METADATA_METHODS
-                else _CALLER_METADATA_KEYS
+                _AUTO_CALLER_KEYS if row.forward_identity else _CALLER_METADATA_KEYS
             )
             dispatch_params = {
                 key: value
@@ -3824,11 +3753,7 @@ class SupervisionService:
                 if key not in excluded
             }
             pane = request.params.get("caller_tmux_pane")
-            if (
-                pane
-                and caller_id is None
-                and request.method in {"spawn_worker", "bind_edge"}
-            ):
+            if pane and caller_id is None and row.fallback_pane:
                 dispatch_params.setdefault("tmux_pane", pane)
             result = self._dispatch_rpc(
                 request.method,
@@ -3837,7 +3762,7 @@ class SupervisionService:
             )
             resolved_out = (
                 str(result["presence_id"])
-                if request.method not in _TARGET_SCOPED_RPCS
+                if row.caller is not Caller.EXISTING_TARGET
                 and isinstance(result, Mapping)
                 and isinstance(result.get("presence_id"), str)
                 else caller_id

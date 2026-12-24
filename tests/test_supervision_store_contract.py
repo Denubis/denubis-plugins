@@ -3362,11 +3362,11 @@ def test_claude_target(service, claude_hold, name, args):
 
 
 def test_approve_event_schema():
-    from denubis_supervision.mcp_server import _TOOL_DEFINITIONS
+    from denubis_supervision.requests import tool_definitions
 
     spec = next(
         t["inputSchema"]
-        for t in _TOOL_DEFINITIONS
+        for t in tool_definitions()
         if t["name"] == "supervision_approve"
     )
     assert "event_id" in spec["properties"] and "request_id" not in spec["required"]

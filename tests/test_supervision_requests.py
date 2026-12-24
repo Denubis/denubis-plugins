@@ -222,3 +222,29 @@ def test_router_errors():
     ]:
         response = service.handle_request(request)
         assert response.error and response.error.message == message
+
+
+def test_clients_leave_service_unloaded():
+    import subprocess
+    import sys
+
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            """
+import sys
+from denubis_supervision import requests, cli, mcp_server
+assert requests.OPERATIONS and cli.build_parser() and mcp_server.EXPECTED_TOOL_NAMES
+assert 'denubis_supervision.service' not in sys.modules
+""",
+        ],
+        check=True,
+    )
+
+
+def test_read_only_settings_match_observations():
+    from denubis_supervision.requests import OPERATIONS
+
+    for method, row in OPERATIONS.items():
+        assert row.read_only == EXPECTED[method][1], method
