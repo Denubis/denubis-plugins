@@ -22,10 +22,6 @@ listing. Do not fall back to a source-tree-relative command.
 | Skill command not found | Verify manifest name `denubis-academic` and skill directory/frontmatter `using-bibliography` | Invoke `/denubis-academic:using-bibliography` |
 | Helper file not found | Print the resolved plugin root and test for the file | Use `$BIB`, resolved from the provider plugin root and independent of cwd |
 
-Only use `~/.claude/bin/plugin-refresh denubis-plugins` for an intended full
-**user-scope** refresh after reviewing its destructive cache/marketplace effects
-and obtaining confirmation. Run it outside Claude Code, then restart.
-
 ## Resolver and Zotero failures
 
 | Symptom | Meaning | Next check |

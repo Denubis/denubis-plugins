@@ -138,8 +138,8 @@ This section governs wherever the older text below differs from it.
   - Design section 9 states the same: the plugin opens no pane.
 - The design's exclusions: the approver, `zz_go_snap_current.fish`, vendor behaviour,
   lint policy outside the package, and dependency upgrades.
-- The lint tools: they stay at their `uv.lock` versions (ruff 0.16.9, ty 0.0.84,
-  complexipy 8.0.1).
+- Upgrades of the lint tools. They are made on `main`. A piece of this plan takes the versions
+  in `main`'s `uv.lock` at its rebase, and repairs what they report in the files it touches.
 - Codex quota parsing stays where it is (ticket L5d in `.notes/project_open-questions.md`).
 
 ## Decisions taken in planning

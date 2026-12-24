@@ -3,7 +3,7 @@
 #
 # Usage (installed into the server by branch-bg.py, or by hand in tmux.conf):
 #   set -g pane-border-status top
-#   set -g pane-border-format '#(bash /path/to/branch-strip.sh "#{q:pane_current_path}" "#{q:pane_title}" "#{pane_id}")'
+#   set -g pane-border-format '#(bash "/path/to/branch-strip.sh" #{q:pane_current_path} #{q:pane_title} #{pane_id})'
 #
 # tmux runs this every status-interval for every visible pane, so the answer is
 # cached per (path, title) for a short while and Python runs only on a miss.

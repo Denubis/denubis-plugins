@@ -49,7 +49,15 @@ touch, and plan the clean-up those files owe.
 **Changed:** `exec-uat-gate` alone says how the human accepts finished work, and
 `executing-an-implementation-plan` uses it.
 
-**Removed:** the status line's fast-burn gate, which nothing called.
+**Fixed:** the weekly quota and its forecast come only from new readings, so idle sessions no longer
+lower them, and every session shows the account's figure. The forecast is the average rise over the
+last 12 hours, or since the last reset. The unused five-hour files are no longer written.
+
+**Fixed:** the status line package's own lock names Python 3.14, the oldest version it runs on.
+
+**Changed:** the README links one guide for the status line and one for the tmux quota cells.
+
+**Removed:** the status line's fast-burn gate and nine forecasting functions, which nothing calls.
 
 ## [denubis-extending-agents] 2.2.1
 
@@ -70,7 +78,11 @@ reads your messages only when its turn ends. It has workers leave their scratch 
 names the field. Before, the preview printed `None`, and `copy_item.py --from` searched every
 library.
 
-**Changed:** the README says how to turn on the Academic Writing output style.
+**Fixed:** the bibliography set-up steps work on any machine. The smoke test finds the installed plugin,
+and nothing relies on a private script.
+
+**Changed:** the README says how to turn on the Academic Writing output style. Three functions of the
+bibliography scripts are split; what they print is the same.
 
 ## [denubis-crash-recovery] 1.2.4
 
@@ -79,7 +91,14 @@ that folder.
 
 **Changed:** the README's commands work as typed, and `--help` describes each command in plain words.
 
+**Fixed:** the package's own lock names Python 3.14, so a fresh installation no longer resolves its
+packages again.
+
 ## [denubis-token-estimator] 0.4.3
+
+**Changed:** the design states the rules for months, timestamps and records that are left out, and two
+known miscounts of Codex output: a resumed thread counts twice, and output before a counter restart is
+lost.
 
 **Removed:** a record in `verify.py` that no result used. Counts and reports do not change.
 
@@ -95,17 +114,45 @@ the copies of the shell-command hooks that run. It leaves the choice of plugins 
 **Fixed:** a hook event whose name is not text is reported as an unknown event. Before, it ended in a
 traceback.
 
-**Changed:** the README's control commands find the installed version. The watcher, the controls and
-the daemon snapshot are split into smaller parts.
+**Fixed:** a session that the daemon refuses to read no longer stops the checks of the others. Its
+outcome is `unreadable`, with the reason. A watcher that still runs the old version stops at the new
+state file, so stop it and start it again after the update, as the README says.
 
-## [denubis-hook-branch-bg] 0.3.4 / [denubis-hook-code-quality-guard] 0.3.3
+**Changed:** the README's control commands find the installed version, and it explains each outcome,
+what is kept, and how to move a running watcher to a new version. The watcher, the controls and the
+daemon snapshot are split into smaller parts.
 
-**Changed:** the longest functions are split. Colours and refused writes are the same.
+## [denubis-hook-branch-bg] 0.3.4
 
-## [denubis-hook-question-zone] 0.4.3 / [denubis-hook-quiet-agents] 0.1.8 / [denubis-hook-agent-notice-log] 0.1.1
+**Fixed:** the tmux pane strip comes back after an update, at the next session start inside tmux.
+Until now it stayed empty once the update had removed the old version's folder.
 
-**Changed:** each README is a guide: what the plugin does, its commands and settings, its limits, and
+**Fixed:** the strip runs its Python through `uv` at 3.14 or newer, never a project's `.venv` or the
+system's `python3`, and says so when `uv` is missing.
+
+**Changed:** the longest functions are split. The colours are the same.
+
+## [denubis-hook-code-quality-guard] 0.3.3
+
+**Changed:** the longest functions are split. The refused writes are the same.
+
+## [denubis-hook-question-zone] 0.4.3
+
+**Fixed:** in Codex, an earlier answer that the search found, or the reason why it failed, is kept when
+the search's own clean-up fails. The warning says which of the two went wrong.
+
+**Changed:** the README is a guide: what the plugin does, its commands and settings, its limits, and
 how to repair it.
+
+## [denubis-hook-quiet-agents] 0.1.8
+
+**Fixed:** the reminder never tells the model to stop an agent that a plugin started.
+
+**Changed:** the README is a guide, as for the question zone.
+
+## [denubis-hook-agent-notice-log] 0.1.1
+
+**Changed:** the README is a guide, as for the question zone.
 
 ## [denubis-project-notes] 0.3.5 / [denubis-research-agents] 1.3.9 / [denubis-hook-agent-worktrees] 0.1.1 / [denubis-hook-compact-nag] 0.2.1
 
