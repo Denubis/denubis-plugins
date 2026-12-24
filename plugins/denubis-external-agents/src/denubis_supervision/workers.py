@@ -439,4 +439,8 @@ class Workers:
                 ErrorCode.UNSUPPORTED_CAPABILITY,
                 f"compact not supported for harness: {presence['harness']}",
             )
-        return adapter_result_to_dict(compact_fn(presence))
+        result = adapter_result_to_dict(compact_fn(presence))
+        if presence["harness"] == "agy" and result.get("ok", True):
+            # The others report a compaction with their start hook.
+            self.events.delivery.tell_again(str(presence["presence_id"]))
+        return result

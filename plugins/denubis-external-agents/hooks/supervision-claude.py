@@ -9,10 +9,10 @@
 
 Correlates events strictly by `session_id` from stdin JSON (never
 `$CLAUDE_CODE_SESSION_ID`). On `SessionStart`, registers live presence with
-`supervision-daemon`, and says why the session started. `Stop` describes the session
-again, so that the service finds a `/clear` that it missed. Suppresses `compact-nag`
-wake prompts during active compaction/handover so ~80 s compaction is not nudged
-prematurely.
+`supervision-daemon`, says why the session started, and tells it of its open mail.
+`Stop` describes the session again, so that the service finds a `/clear` that it
+missed. Suppresses `compact-nag` wake prompts during active compaction/handover so
+~80 s compaction is not nudged prematurely.
 """
 
 from __future__ import annotations
@@ -191,7 +191,12 @@ def _handle_permission_request(
 def _dispatch_event(payload: dict[str, Any], event_name: str, session_id: str) -> None:
     if event_name == "SessionStart":
         if registration := _registration(payload, session_id):
-            _call("register_presence", registration | {"source": payload.get("source")})
+            _client.print_waiting_mail(
+                _call(
+                    "register_presence",
+                    registration | {"source": payload.get("source")},
+                )
+            )
         return
     kind = _EVENT_KIND_MAP.get(event_name)
     if kind is None:

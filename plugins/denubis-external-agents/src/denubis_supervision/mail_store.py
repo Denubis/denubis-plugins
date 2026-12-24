@@ -399,12 +399,14 @@ class MailStore:
             reviewing = _reviewing(run)
             return [row for row in run(_SESSIONS) if row["address"] not in reviewing]
 
-    def session(self, presence_id: str) -> dict[str, Any] | None:
+    def session(
+        self, presence_id: str, *, deadline: float | None = None
+    ) -> dict[str, Any] | None:
         """Return a live registration, if its address can send and take mail.
 
         Raise RefusedError when its conversation is on a review.
         """
-        with self._transaction() as run:
+        with self._transaction(deadline) as run:
             found = run(_SESSION, presence=presence_id)
             if found and found[0]["address"] in _reviewing(run):
                 raise RefusedError(Refusal.ON_REVIEW)
@@ -426,22 +428,24 @@ class MailStore:
         except _StoredMeanwhileError:
             return self.send(message)
 
-    def untold(self, address: str) -> Untold:
+    def untold(self, address: str, *, deadline: float | None = None) -> Untold:
         """Return what this address may have to be told, oldest first."""
-        with self._transaction() as run:
+        with self._transaction(deadline) as run:
             return Untold(
                 run(_WAITING, me=address), _ids(run(_ENDED_QUESTIONS, me=address))
             )
 
-    def mark_told(self, address: str, told: Untold) -> None:
+    def mark_told(
+        self, address: str, told: Untold, *, deadline: float | None = None
+    ) -> None:
         """Record that the address has been told of exactly this."""
-        with self._transaction() as run:
+        with self._transaction(deadline) as run:
             run(_MARK_ANNOUNCED, me=address, ids=_ids(told.mail))
             run(_MARK_TOLD, ids=told.ended_questions)
 
-    def announce_again(self, address: str) -> None:
+    def announce_again(self, address: str, *, deadline: float | None = None) -> None:
         """Have open mail told once more, to a session whose context lost it."""
-        with self._transaction() as run:
+        with self._transaction(deadline) as run:
             run(_ANNOUNCE_AGAIN, me=address)
 
     def read(self, address: str, message_id: str | None = None) -> Inbox:

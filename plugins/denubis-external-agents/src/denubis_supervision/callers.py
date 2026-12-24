@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
+from functools import partial
+from time import monotonic
 from typing import TYPE_CHECKING, Any
 
 from denubis_supervision import mail_text, schema
-from denubis_supervision.delivery import caller_gone
+from denubis_supervision.delivery import caller_gone, stop_deadline
+from denubis_supervision.events import hook_deadline
 from denubis_supervision.mail_caller import (
     calling_process,
     find_caller,
@@ -16,6 +19,7 @@ from denubis_supervision.mail_caller import (
 from denubis_supervision.protocol import ErrorCode, ProtocolError
 from denubis_supervision.requests import OPERATIONS, UNKNOWN, Caller
 from denubis_supervision.sessions import HARNESS_ENDPOINT_KIND, Registration
+from denubis_supervision.tmux import pane_timeout
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
@@ -138,6 +142,25 @@ class Callers:
         # The number of a caller that has gone may by now be another process's.
         return None if caller_gone.get()() else found
 
+    def speaks_for(
+        self, named: Mapping[str, Any] | None, presence_id: str, deadline: float
+    ) -> bool:
+        """Whether a hook runs in the session that it names, which is this one.
+
+        `named` holds its pane and conversation, or is None when it names no session.
+        """
+        if named is None:
+            return False
+        left = max(0.001, deadline - monotonic())
+        with pane_timeout.set(min(left, pane_timeout.get())):
+            caller = self.calling_session()
+        return (
+            caller is not None
+            and caller["presence_id"] == presence_id
+            and caller["vendor_session_id"] == named["vendor_session_id"]
+            and named["tmux_pane"] in ("", caller["tmux_pane"])
+        )
+
     def _refuse_inside_a_session(self, told: Registration) -> None:
         """Refuse a pane to a program that runs inside the session of that pane.
 
@@ -214,6 +237,9 @@ class Callers:
         `source` is the program's reason for a start: `startup`, `resume`, `clear`,
         `compact` or `fork`. Antigravity gives none. A hook below a server that the
         service started knows no pane and sends an empty one.
+
+        `mail_waiting` in the answer is the text for a conversation that was begun
+        before and has open mail. A clear begins a new one, which has none.
         """
         # Older clients also supplied window and pane PID. Always observe both.
         del tmux_window, pid
@@ -238,15 +264,40 @@ class Callers:
         )
         self._refuse_inside_a_session(told)
         if harness == "agy" and source is None:
-            registered = self._register_unexplained(told)
-            if registered is None:
-                raise ProtocolError(ErrorCode.REFUSED, SUB_AGENT)
-            return registered
+            return self._start_antigravity(told)
         return self.sessions.register_presence(
             told,
             # A clear that comes from elsewhere ends no conversation of this pane.
             cleared=str(caller["presence_id"]) if clears and caller else None,
+            answer=None if source is None or clears else self._mail_at_start,
         )
+
+    def _start_antigravity(self, told: Registration) -> dict[str, Any]:
+        registered = self._register_unexplained(told)
+        if registered is None:
+            raise ProtocolError(ErrorCode.REFUSED, SUB_AGENT)
+        # A sub-agent's start returns its session, whose conversation goes on.
+        if registered["vendor_session_id"] == told.vendor_session_id:
+            # The hook adds no text to the conversation, so its next stop tells.
+            self.events.delivery.tell_again(
+                str(registered["presence_id"]), hook_deadline.get()
+            )
+        return registered
+
+    def _mail_at_start(
+        self, told: Registration, registered: Mapping[str, Any]
+    ) -> dict[str, str]:
+        """Return what the answer to a start hook holds beside the registration."""
+        named = {
+            "tmux_pane": told.tmux_pane,
+            "vendor_session_id": told.vendor_session_id,
+        }
+        text = self.events.delivery.collect_at_start(
+            str(registered["presence_id"]),
+            hook_deadline.get() or stop_deadline(),
+            partial(self.speaks_for, named),
+        )
+        return {"mail_waiting": text} if text else {}
 
     def _register_unexplained(
         self, told: Registration, *, by_command: bool = False
@@ -327,7 +378,10 @@ class Callers:
             self.events.release_pushes(str(caller["presence_id"]), conversation)
             raise ProtocolError(ErrorCode.REFUSED, SUB_AGENT)
         registered = self.register_presence(**registration, source="clear")
-        return str(registered["presence_id"])
+        presence_id = str(registered["presence_id"])
+        # Or it was resumed unseen, and nothing told it then of its open mail.
+        self.events.delivery.tell_again(presence_id, hook_deadline.get())
+        return presence_id
 
     def _best_effort(self, session: str | None, pane: str | None) -> str | None:
         if session:

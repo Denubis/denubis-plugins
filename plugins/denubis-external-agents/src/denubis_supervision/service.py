@@ -81,7 +81,7 @@ def _open_mail(
         notify=events.delivery.notify,
         read_errors=store.read_errors,
     )
-    events.delivery.sources.append(source)
+    events.delivery.also_tell(source)
     return Mail(store=store.mail, adapters=adapters, source=source)
 
 

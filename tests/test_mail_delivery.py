@@ -322,7 +322,7 @@ def test_a_ping_that_the_service_could_not_record_is_repeated_after_its_restart(
     server: CodexServer,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    def stopped(*_args: object) -> None:
+    def stopped(*_args: object, **_options: object) -> None:
         raise OSError("the service stops here")
 
     with monkeypatch.context() as patch:

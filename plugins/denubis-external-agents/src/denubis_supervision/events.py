@@ -404,15 +404,19 @@ class Events:
         self,
         stored: Row,
         resolved_presence: str,
-        producer_key: str,
-        payload_json: Row | None,
+        payload: Row,
+        registration: Row | None,
         deadline: float,
     ) -> None:
-        if _can_receive_wakes(producer_key, payload_json or {}):
-            pending = self.delivery.collect(resolved_presence, deadline=deadline)
-            if pending:
-                stored["pending_wake"] = pending
-        self.delivery.stopped(resolved_presence)
+        # A helper that has no conversation of its own stops under its session's.
+        named = None if payload.get("agent_id") else registration
+        pending = self.delivery.collect(
+            resolved_presence,
+            deadline=deadline,
+            speaks_for=partial(self.context.callers.speaks_for, named),
+        )
+        if pending:
+            stored["pending_wake"] = pending
 
     def record_event(
         self,
@@ -472,9 +476,12 @@ class Events:
         if kind != "stop":
             return stored
         if not continuing:
-            self._deliver_stop_wakes(
-                stored, resolved_presence, producer_key, payload_json, deadline
-            )
+            payload = payload_json or {}
+            if _can_receive_wakes(producer_key, payload):
+                self._deliver_stop_wakes(
+                    stored, resolved_presence, payload, registration, deadline
+                )
+            self.delivery.stopped(resolved_presence)
         self.release_pushes(resolved_presence)
         return stored
 
@@ -828,8 +835,8 @@ class EventSource:
         adapter = self.events.adapters[presence["harness"]]
         return adapter.wake(presence, pointer=telling.text)
 
-    def taken(self, owner: str, told: str) -> None:
-        _ = owner
+    def taken(self, owner: str, told: str, deadline: float | None) -> None:
+        _ = owner, deadline
         self.events.store.claim_event_for_supervisor(told, now_iso())
 
     def claim_at_stop(

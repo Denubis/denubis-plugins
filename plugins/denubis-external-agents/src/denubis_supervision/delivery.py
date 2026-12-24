@@ -13,6 +13,7 @@ import threading
 from contextvars import Context, ContextVar
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from functools import partial
 from time import monotonic
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 
@@ -33,9 +34,15 @@ _STOP_RESERVE = min(STOP_HOOK_TIMEOUTS) / 4
 caller_gone: ContextVar[Callable[[], bool]] = ContextVar(
     "caller_gone", default=lambda: False
 )
+# Called after a request with whether its caller was sent the result, in full and not
+# an error. None where nobody can say so.
+after_reply: ContextVar[list[Callable[[bool], None]] | None] = ContextVar(
+    "after_reply", default=None
+)
 
 
 _UNCERTAIN_CHECKS = 3
+_STOP_ANSWER_BYTES = len(json.dumps({"decision": "block", "reason": ""}))
 
 
 def stop_deadline() -> float:
@@ -74,13 +81,20 @@ class Source(Protocol):
         """Give the text to the program, and return its adapter's result."""
         ...
 
-    def taken(self, owner: str, told: Any) -> None:
-        """Record that the session was told exactly this."""
+    def taken(self, owner: str, told: Any, deadline: float | None) -> None:
+        """Record that the session was told exactly this.
+
+        Within a hook, what mail records has a deadline, and supervision has none.
+        """
         ...
 
 
 class StopSource(Source, Protocol):
-    """A source whose texts a stop hook can carry too."""
+    """A source whose texts a stop hook can carry too, claimed before it answers.
+
+    A claimed text is lost if the hook goes in that moment, so this is for texts that
+    the session can also find elsewhere. An `OfferSource` marks after the answer.
+    """
 
     def prepare_for_stop(
         self, owner: str, item: Any
@@ -95,11 +109,40 @@ class StopSource(Source, Protocol):
         ...
 
 
+class OfferSource(Source, Protocol):
+    """A source whose text a hook can carry, marked once the answer is written.
+
+    A session may hear such a text twice, if the service ends between the answer and
+    the mark, and never misses it.
+    """
+
+    def at_stop(self, owner: str, deadline: float) -> tuple[str, Telling] | None:
+        """Word all that this session was not told yet, under the id of a push."""
+        ...
+
+    def at_start(self, owner: str, deadline: float) -> tuple[str, Telling] | None:
+        """Word all that is open, for a session that may have lost what it was told."""
+        ...
+
+    def tell_again(self, owner: str, deadline: float | None) -> None:
+        """Count what is open as not told."""
+        ...
+
+
 @dataclass(frozen=True)
 class _Waiting:
     source: Source
     key: str
     item: Any
+
+
+@dataclass(frozen=True)
+class _Taken:
+    """What a session took, or may take, and its source is to record then."""
+
+    source: Source
+    key: str
+    telling: Telling
 
 
 @dataclass(frozen=True)
@@ -116,7 +159,13 @@ class _Receiver:
     ready: threading.Event = field(default_factory=threading.Event)
     thread: threading.Thread | None = None
     backoff: float = 1
-    acknowledged: tuple[_Waiting, Telling] | None = None
+    # What each source has still to record.
+    acknowledged: dict[Source, _Taken] = field(default_factory=dict)
+    # The source that has to record, in place of that, that its texts are to be told
+    # again: the conversation began again and may have lost them.
+    again: OfferSource | None = None
+    # The source whose text a hook's answer holds, until that is written or lost.
+    on_offer: Source | None = None
     retries: dict[str, tuple[float, float]] = field(default_factory=dict)
     busy: float = 0
     route_changed: bool = False
@@ -145,7 +194,8 @@ class WakeDelivery:
     """One serial consumer per session, shared by push and Stop.
 
     An attempt asks one of `sources` after another, each when everything of the one
-    before it was tried. `supervision`, the first, also tells at a stop.
+    before it was tried. `supervision`, the first, also tells at a stop, and below it
+    `offering`, which tells at a start too.
     """
 
     supervision: StopSource
@@ -155,12 +205,17 @@ class WakeDelivery:
     live_presence: Callable[[str], dict[str, Any] | None]
     can_wake: Callable[[Mapping[str, Any] | None], bool]
     sources: list[Source] = field(init=False)
+    offering: OfferSource | None = field(init=False, default=None)
     closed: threading.Event = field(init=False, default_factory=threading.Event)
     _lock: threading.Lock = field(init=False, default_factory=threading.Lock)
     _receivers: dict[str | None, _Receiver] = field(init=False, default_factory=dict)
 
     def __post_init__(self) -> None:
         self.sources = [self.supervision]
+
+    def also_tell(self, offering: OfferSource) -> None:
+        self.sources.append(offering)
+        self.offering = offering
 
     def failures(self) -> list[dict[str, Any]]:
         with self._lock:
@@ -287,15 +342,29 @@ class WakeDelivery:
                 exc_info=traceback,
             )
 
-    def _ack(self, owner: str, receiver: _Receiver) -> None:
-        if receiver.acknowledged:
-            waiting, telling = receiver.acknowledged
-            waiting.source.taken(owner, telling.told)
-            with self._lock:
-                receiver.forget(waiting.key)
-                receiver.failures.pop(None, None)
-            receiver.acknowledged = None
-            receiver.backoff = 1
+    def _ack(
+        self,
+        owner: str,
+        receiver: _Receiver,
+        source: Source,
+        deadline: float | None = None,
+    ) -> None:
+        """Have a source record what is still to record, before it is asked again."""
+        taken = receiver.acknowledged.get(source)
+        again = receiver.again
+        if again is not None and again is source:
+            again.tell_again(owner, deadline)
+            receiver.again = None
+        elif taken is not None:
+            source.taken(owner, taken.telling.told, deadline)
+        else:
+            return
+        receiver.acknowledged.pop(source, None)
+        with self._lock:
+            if taken is not None:
+                receiver.forget(taken.key)
+            receiver.failures.pop(None, None)
+        receiver.backoff = 1
 
     def _confirmed(
         self, receiver: _Receiver, presence: dict[str, Any], lost: _Lost
@@ -370,8 +439,9 @@ class WakeDelivery:
         if isinstance(result, str):
             return result
         # If writing the receipt fails, retry the receipt alone.
-        receiver.acknowledged = (waiting, result)
-        self._ack(owner, receiver)
+        taken = _Taken(waiting.source, waiting.key, result)
+        receiver.acknowledged[waiting.source] = taken
+        self._ack(owner, receiver, waiting.source)
         return "sent"
 
     def _deliver(
@@ -402,9 +472,13 @@ class WakeDelivery:
         receiver.retries[key] = (monotonic() + delay, delay)
         return delay
 
-    def _waiting(self, owner: str) -> Iterator[_Waiting]:
+    def _waiting(self, owner: str, receiver: _Receiver) -> Iterator[_Waiting]:
         """Ask a source only when everything of the one before it was tried."""
         for source in self.sources:
+            # In this order: an answer that was written becomes a receipt.
+            if receiver.on_offer is source:
+                continue
+            self._ack(owner, receiver, source)
             for key, item in source.waiting(owner).items():
                 yield _Waiting(source, key, item)
 
@@ -419,13 +493,11 @@ class WakeDelivery:
         """Return the next retry interval, or park until a producer signals."""
         receiver = self._receiver(owner)
         with receiver.delivery:
-            key = receiver.acknowledged and receiver.acknowledged[0].key
+            key = None
             delays = []
             found = set()
             try:
-                self._ack(owner, receiver)
-                key = None
-                for waiting in self._waiting(owner):
+                for waiting in self._waiting(owner, receiver):
                     if self.closed.is_set():
                         return None
                     found.add(waiting.key)
@@ -447,7 +519,9 @@ class WakeDelivery:
                 else:
                     self._forget_settled(receiver, found)
             except Exception as exc:
-                self._failed(owner, key, str(exc), traceback=True)
+                self._failed(
+                    owner, key or _unrecorded(receiver), str(exc), traceback=True
+                )
                 return receiver.retry_delay()
             return min(delays, default=None)
 
@@ -456,9 +530,10 @@ class WakeDelivery:
     ) -> dict[str, str]:
         """Prepare an ordered prefix without claiming anything we plan to send."""
         messages = {}
-        size = len(json.dumps({"decision": "block", "reason": ""}))
+        size = _STOP_ANSWER_BYTES
         key = None
         try:
+            self._ack(owner, receiver, self.supervision)
             for key, item in self.supervision.waiting(owner).items():
                 # Allow the oldest eligible row to use the full preparation window.
                 # Reserve another quarter for finishing the batch and writing receipts.
@@ -469,37 +544,173 @@ class WakeDelivery:
                 telling = self.supervision.prepare_for_stop(owner, item)
                 if isinstance(telling, str):
                     continue
-                # The two JSON string quotes cost the same as an escaped newline.
-                size += len(json.dumps(telling.text)) - (0 if messages else 2)
+                size += _size_in_answer(telling.text, first=not messages)
                 if messages and size > MAX_STOP_BLOCK_BYTES:
                     break
                 messages[key] = telling.text
         except Exception as exc:
-            self._failed(owner, key, str(exc), traceback=True)
+            self._failed(owner, key or _unrecorded(receiver), str(exc), traceback=True)
         return messages
 
-    def collect(self, owner: str, *, deadline: float | None = None) -> str | None:
-        """A Stop hook cannot wait behind a slow adapter or claim its in-flight row."""
+    def _claimed(self, owner: str, messages: dict[str, str], deadline: float) -> str:
+        """Claim what was prepared, as the last step before the answer."""
+        if not messages or monotonic() >= deadline or caller_gone.get()():
+            return ""
+        try:
+            claimed = self.supervision.claim_at_stop(
+                owner, list(messages), deadline=deadline
+            )
+        except Exception as exc:
+            self._failed(owner, None, str(exc), traceback=True)
+            return ""
+        return "\n".join(text for key, text in messages.items() if key in claimed)
+
+    def _look_for_offer(
+        self,
+        owner: str,
+        receiver: _Receiver,
+        deadline: float,
+        speaks_for: Callable[[str, float], bool],
+        *,
+        starts: bool = False,
+    ) -> _Taken | None:
+        """Word what a hook's answer can hold beside what supervision tells.
+
+        A failure here costs nothing else: what there is to tell waits for the next
+        ping or stop. So does what a push may have told, while that is being found out.
+        """
+        source = self.offering
+        # In this order: an answer that was sent becomes a receipt.
+        if source is None or receiver.on_offer or monotonic() >= deadline:
+            return None
+        try:
+            self._ack(owner, receiver, source, deadline)
+            look = source.at_start if starts else source.at_stop
+            found = look(owner, deadline)
+            if (
+                found is None
+                or found[0] in receiver.uncertain
+                or not speaks_for(owner, deadline)
+            ):
+                return None
+        except Exception as exc:
+            self._failed(owner, None, str(exc), traceback=True)
+            return None
+        return _Taken(source, *found)
+
+    def _put_on_offer(self, owner: str, receiver: _Receiver, offer: _Taken) -> str:
+        """Hold back the pushes of this source until the answer with its text is sent.
+
+        If nobody can say whether it is, there is no text.
+        """
+        replies = after_reply.get()
+        if replies is None:
+            return ""
+        receiver.on_offer = offer.source
+        replies.append(partial(self._answered, owner, receiver, offer))
+        return offer.telling.text
+
+    def _answered(
+        self, owner: str, receiver: _Receiver, offer: _Taken, sent: bool
+    ) -> None:
+        with self._lock:
+            if sent:
+                receiver.acknowledged[offer.source] = offer
+            receiver.on_offer = None
+        # Record it. More may have come since, and what was not sent is still to tell.
+        self.notify(owner)
+
+    def collect(
+        self,
+        owner: str,
+        *,
+        deadline: float | None = None,
+        speaks_for: Callable[[str, float], bool] = lambda _owner, _deadline: False,
+    ) -> str | None:
+        """A Stop hook cannot wait behind a slow adapter or claim its in-flight row.
+
+        Only supervision tells unless the caller `speaks_for` this session, which costs
+        time and is asked only when `offering` has something to tell.
+        """
         if deadline is None:
             deadline = stop_deadline()
         receiver = self._receiver(owner)
         if monotonic() >= deadline or not receiver.delivery.acquire(blocking=False):
             return None
         try:
-            self._ack(owner, receiver)
             messages = self._stop_messages(owner, receiver, deadline)
-            if not messages or monotonic() >= deadline or caller_gone.get()():
-                return None
-            claimed = self.supervision.claim_at_stop(
-                owner, list(messages), deadline=deadline
-            )
-            return (
-                "\n".join(msg for key, msg in messages.items() if key in claimed)
-                or None
-            )
-        except Exception as exc:
-            key = receiver.acknowledged and receiver.acknowledged[0].key
-            self._failed(owner, key, str(exc), traceback=True)
-            return None
+            # The time that supervision needs for its claim is kept for it.
+            until = deadline - _STOP_RESERVE if messages else deadline
+            offer = self._look_for_offer(owner, receiver, until, speaks_for)
+            texts = [self._claimed(owner, messages, deadline)]
+            if offer and _fits(texts[0], offer.telling.text):
+                texts.append(self._put_on_offer(owner, receiver, offer))
+            return "\n".join(filter(None, texts)) or None
         finally:
             receiver.delivery.release()
+
+    def tell_again(self, owner: str, deadline: float | None = None) -> None:
+        """Have the next stop or ping tell what is open, whatever was told before.
+
+        If this cannot be recorded now, it is before the next look for what to tell.
+        """
+        if self.offering is None:
+            return
+        receiver = self._receiver(owner)
+        receiver.again = self.offering
+        if not receiver.delivery.acquire(blocking=False):
+            return
+        try:
+            # The text of an answer on its way counts as not told too, so this waits
+            # for its end.
+            if not receiver.on_offer:
+                self._ack(owner, receiver, self.offering, deadline)
+        except Exception as exc:
+            self._failed(owner, None, str(exc), traceback=True)
+        finally:
+            receiver.delivery.release()
+
+    def collect_at_start(
+        self, owner: str, deadline: float, speaks_for: Callable[[str, float], bool]
+    ) -> str | None:
+        """Return what a start hook adds to a conversation that was begun before.
+
+        What it says may repeat what was told before. So that is first counted as not
+        told, whoever asks: if this answer does not arrive, the next stop or ping
+        tells it. Nobody can say whether the text of a push that is on its way reaches
+        the conversation before or after it began again. So that counts as not told
+        too, and the session may hear it twice.
+        """
+        if self.offering is None:
+            return None
+        receiver = self._receiver(owner)
+        receiver.again = self.offering
+        if not receiver.delivery.acquire(timeout=max(0, deadline - monotonic())):
+            return None
+        try:
+            offer = self._look_for_offer(
+                owner, receiver, deadline, speaks_for, starts=True
+            )
+            return self._put_on_offer(owner, receiver, offer) if offer else None
+        finally:
+            receiver.delivery.release()
+
+
+def _unrecorded(receiver: _Receiver) -> str | None:
+    """Return the id of what a session took and no source could record."""
+    return next((taken.key for taken in receiver.acknowledged.values()), None)
+
+
+def _size_in_answer(text: str, *, first: bool) -> int:
+    """Return the bytes that a text adds to the JSON of a stop's answer.
+
+    The two JSON string quotes cost the same as an escaped newline.
+    """
+    return len(json.dumps(text)) - (2 if first else 0)
+
+
+def _fits(claimed: str, text: str) -> bool:
+    size = _STOP_ANSWER_BYTES + _size_in_answer(claimed, first=True)
+    return (
+        not claimed or size + _size_in_answer(text, first=False) <= MAX_STOP_BLOCK_BYTES
+    )

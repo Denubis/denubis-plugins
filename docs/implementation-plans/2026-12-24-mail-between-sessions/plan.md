@@ -377,11 +377,11 @@ than 32 KiB unread, and 70 messages without a body; a read that is never confirm
    | `waiting(owner)` | What a push would tell this registration now, oldest first, each under an id for retries, logs and `doctor` |
    | `prepare(owner, item)` | Looks again at the moment of the push. Gives a `Telling`, or `skip` or `defer` |
    | `push(presence, telling)` | Gives the text to the program |
-   | `taken(owner, told)` | Records that exactly `telling.told` was told, after the program took it |
+   | `taken(owner, told, deadline)` | Records that exactly `telling.told` was told, after the program took it. Mail's record has the deadline of a hook that it is written in |
    | `outstanding(owner)` | The ids for which a failure is still worth reporting. Changes nothing |
 
    A `Telling` is the `text`, how it begins in the conversation's history (`evidence`), and what is marked (`told`).
-   At a stop only supervision tells, through `prepare_for_stop` and `claim_at_stop`; mail comes with piece 7.
+   At a stop supervision tells through `prepare_for_stop` and `claim_at_stop`; for mail see piece 7.
 2. Mail pushes when `waiting` has a message that wakes and has not been announced, **or** `ended_questions`
    returns a row. The text names the oldest unannounced message and counts all unread ones, and all those
    counted are marked. So a ping also tells of the quiet ones, which are then not told again at the next stop. For
@@ -413,22 +413,43 @@ user conversation in the app server.
 ## Piece 7: pings at a stop and a start
 
 **For:** AC3, AC7, and the second half of AC8.
-**Files:** `delivery.py`, `daemon.py`, `events.py`, `sessions.py`, `mail.py`, the hooks of Claude and Codex.
+**Files:** `delivery.py`, `daemon.py`, `events.py`, `callers.py`, `sessions.py`, `workers.py`, `mail.py`,
+`mail_store.py`, `store_postgres.py`, `service.py`, the hooks of Claude and Codex; new
+`tests/test_mail_stop_and_start.py`.
 
 1. `collect` adds mail's text below supervision's, within the same deadline and size. The hook's answer keeps
    its form: `{"decision": "block", "reason": …}`, for Antigravity `{"decision": "continue", "reason": …}`.
-   At a stop and at a start, mail is told and marked only when `calling_session()` finds the registration of
-   the pane and conversation that the hook names, at a start the one just made.
-2. A `ContextVar` `after_reply` beside `caller_gone` holds what the request handler calls once the reply is
-   written. Mail is marked there. Until then the receiver keeps the ids on offer, so no push repeats them. A
-   reply that cannot be written marks nothing.
-3. A registration that names a `source` returns `mail_waiting`, the text of `mail_text.waiting_mail`, when there
-   is any, and marks it in the same way. The start hooks of Claude and Codex print
-   `{"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": <mail_waiting>}}`, and nothing
-   without it.
-4. An Antigravity start runs `announce_again` instead, and so does the service's own `compact` of an
-   Antigravity session. A later look that finds a message read but not announced uses `waiting_mail`.
-5. `WakeDelivery.resume`, which `Events.resume_wakes` calls, has the queue of a session look, and that asks every
+   Supervision's texts are prepared first and claimed last, so that no wake is claimed and then lost while mail
+   is looked for. A quarter of the time is kept for that claim: PostgreSQL ends mail's statements before it, also
+   the one that records what was told before (`transaction(deadline)` gives each what is left when it begins), and
+   tmux gets no longer either.
+2. At a stop all mail is told that has not been announced, quiet mail too, and the questions that will get no
+   answer. It is marked, so the stop of the turn that it causes has nothing to tell. Neither one session nor two
+   can go round in circles, whatever a program does when a stop hook blocks twice. As for supervision, a stop
+   during a compaction and an Antigravity stop with `continuationActive` tell nothing.
+3. Mail is told and marked only when `Callers.speaks_for` says that the calling process runs in the session whose
+   pane and conversation the hook names. That is asked once there is something to tell, because it costs a question
+   to tmux. A stop whose input holds an `agent_id` is a helper's and is told no mail.
+4. A `ContextVar` `after_reply` beside `caller_gone` holds what the request handler calls once it knows whether the
+   reply was written. A reply that cannot be written, or that is an error, counts as not sent. Until then the
+   source is `on_offer` in the receiver, so the queue does not ask it. Then the queue looks: it first records what
+   was sent, and tries that again if it fails. A session never misses such a text. It may hear it twice when the
+   service ends between the reply and the record.
+5. A registration that names a `source` other than `clear` returns `mail_waiting`, the text of
+   `mail_text.waiting_mail`, when there is any, and marks it in the same way. The start hooks of Claude and Codex
+   print `{"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": <mail_waiting>}}`, and
+   nothing without it. A question that will get no answer is told at the next stop.
+6. A start makes worthless what the conversation was told before. So `announce_again` first counts all its open
+   mail as not told, whoever reports the start: if no answer arrives, or the caller cannot be looked up, the next
+   stop or ping tells it. The receiver holds this as `again` until it is recorded, within the hook's deadline or
+   before the next look for mail. It takes the place of any record of what was told before, by a push or an answer
+   on its way too. `Sessions` asks for the text before it lets any push begin, or a session resumed in the pane of
+   another one would be told twice.
+7. `announce_again` runs alone, and the next stop tells, in three cases: at an Antigravity start that names the
+   conversation of its pane's session, after the service's own `compact` of an Antigravity session, and when a stop
+   shows a conversation whose start the service missed. A later look that finds a question read but not announced
+   uses `waiting_mail`.
+8. `WakeDelivery.resume`, which `Events.resume_wakes` calls, has the queue of a session look, and that asks every
    source since piece 6. So a start of the service looks at mail as it does at events.
    `start_daemon_epoch` leaves out the supervisors to which it sends a restart event; the attempt that
    delivers that event asks about their mail.

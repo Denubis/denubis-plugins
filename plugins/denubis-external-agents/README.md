@@ -59,6 +59,11 @@ to use mail, and when its own program's messages or the supervision tools.
   shows with `can_wake`, and it counts everything unread. A question whose recipient is cleared or
   replaced, or has not run for 30 days, will get no answer, and its sender is told so in the same
   way. Mail sent with `--no-wake`, and a reply that nobody asked for, start no turn.
+- **A session that is working, or cannot be woken, hears of its mail when its turn ends.**
+  Claude Code and Codex are also reminded when a conversation is resumed or has been
+  compacted: how much is unread and how many questions wait for their answer.
+  Antigravity is reminded at its next stop. Mail goes only to a hook that runs in the pane
+  and conversation that it names.
 - **Mail never approves anything.** Every message says beside its text whether an agent
   session or a human wrote it. A worker on a read-only review can neither send nor read mail.
 - **Nothing is sent twice.** When the service does not answer, the client asks once more
@@ -606,8 +611,8 @@ daemon no way to ask, or Claude does not say.
 
 The daemon drains each supervisor’s recorded events oldest first, including
 unbound review completions. A session’s mail comes after them, through the same
-queue. A Stop outside compaction can return several wakes together. Read each
-line and check which requests still need an answer.
+queue. A Stop outside compaction can return several wakes together, and below them
+one text about mail. Read each line and check which requests still need an answer.
 A busy Codex thread keeps its push route. Retries start at half a second
 and double up to four seconds. The supervisor’s Stop speeds them up again.
 
@@ -619,6 +624,10 @@ when `send` reports `manual_wait_required` or `approve` reports no push route.
 Mail waits while a Codex server shows a second conversation that a person began, as it
 does for about a minute after `/clear`: the ping could otherwise reach the cleared one.
 It is retried like a failed push, and `doctor` lists it under the message's id.
+
+A wake that a Stop returns is claimed before the answer is written, so a hook that gives
+up at that moment loses it. Mail is marked after the answer is written: it can come twice
+and is not lost.
 
 A crash or a lost Codex reply can repeat a wake. If a turn start goes
 unconfirmed, the daemon checks recent messages three times over about eight

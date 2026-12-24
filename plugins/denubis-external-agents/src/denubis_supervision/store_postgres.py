@@ -61,12 +61,21 @@ class PostgresStore(SupervisionStore):
         )
 
     @contextmanager
-    def transaction(self) -> Generator[Run]:
-        """Commit all the statements run here, or none. `{s}` in one is the schema."""
+    def transaction(self, deadline: float | None = None) -> Generator[Run]:
+        """Commit all the statements run here, or none. `{s}` in one is the schema.
+
+        With a `deadline`, a moment of `time.monotonic`, PostgreSQL ends each statement
+        that has not finished in the time left when it began.
+        """
+        limit = "SELECT set_config('statement_timeout', %s, true)"
         with self._connect() as conn:
 
             def run(statement: LiteralString, **values: object) -> list[dict[str, Any]]:
                 try:
+                    if deadline is not None:
+                        # 0 would mean no limit.
+                        left = max(1, int((deadline - time.monotonic()) * 1000))
+                        conn.execute(limit, (str(left),))
                     cur = conn.execute(self._q(statement), values)
                 except self._psycopg.Error as error:
                     # PostgreSQL's detail quotes the refused row, message and all.

@@ -10,9 +10,9 @@
 Correlates Stop/PermissionRequest strictly by `session_id` (Codex thread ID)
 from stdin JSON; never trusts `TMUX_PANE` from hook environment for event
 correlation under a shared daemon. On `SessionStart`, asks the service to register
-the session of the pane in `TMUX_PANE`, and says why the session started. `Stop`
-describes the session again, so that the service finds a `/clear` that it missed. The
-service refuses both below a shared daemon.
+the session of the pane in `TMUX_PANE`, says why the session started, and tells it of
+its open mail. `Stop` describes the session again, so that the service finds a `/clear`
+that it missed. The service refuses both below a shared daemon.
 """
 
 from __future__ import annotations
@@ -95,7 +95,9 @@ def _handle_session_start(payload: dict[str, Any], session_id: str) -> None:
         return
     registration = _registration(payload, session_id)
     if registration["tmux_pane"] or session == "pane":
-        _call("register_presence", registration | {"source": payload.get("source")})
+        _client.print_waiting_mail(
+            _call("register_presence", registration | {"source": payload.get("source")})
+        )
 
 
 def _build_event_params(

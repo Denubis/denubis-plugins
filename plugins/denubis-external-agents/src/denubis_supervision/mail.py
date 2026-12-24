@@ -46,27 +46,42 @@ class _Ping:
     session: dict[str, Any]
     # Exactly what the text counts and names, and so what is marked.
     told: Untold
+    # The message to name. None has the open mail counted, as a reminder does.
     first: dict[str, Any] | None = field(repr=False)
 
     @property
     def key(self) -> str:
         if self.first is not None:
             return self.first["message_id"]
+        if self.told.mail:
+            return self.told.mail[0]["message_id"]
         return self.told.ended_questions[0]
 
     @property
     def text(self) -> str:
         lines = [mail_text.no_answer(asked) for asked in self.told.ended_questions]
-        if self.first is not None:
-            unread, reader = len(self.told.mail), self.session["harness"]
-            new = mail_text.new_mail(unread, _notice(self.first), reader=reader)
-            lines.insert(0, new)
+        if self.told.mail:
+            lines.insert(0, self._of_mail())
         return "\n".join(lines)
+
+    def _of_mail(self) -> str:
+        reader, unread = self.session["harness"], len(_unread(self.told.mail))
+        if self.first is not None:
+            return mail_text.new_mail(unread, _notice(self.first), reader=reader)
+        unanswered = len(self.told.mail) - unread
+        return mail_text.waiting_mail(unread, unanswered, reader=reader) or ""
+
+    @property
+    def telling(self) -> Telling:
+        return Telling(self.text, self.text, self)
 
 
 @dataclass(kw_only=True, eq=False)
 class MailSource:
-    """Tell an idle session of its mail, and that no answer will come to a question.
+    """Tell a session of its mail, and that no answer will come to a question.
+
+    At a stop it hears of quiet mail too. That turn's own stop then has nothing to tell,
+    since what was told is marked: so neither one session nor two go round in circles.
 
     Mail belongs to an address and a push goes to a pane, so of the panes that have
     one conversation open only one is told. `can_wake` asks about a registration, and
@@ -115,7 +130,7 @@ class MailSource:
         """Word what waits now: `item` may have been read, or more have come."""
         del item
         ping = self._mine(owner)
-        return "skip" if ping is None else Telling(ping.text, ping.text, ping)
+        return "skip" if ping is None else ping.telling
 
     def push(self, presence: dict[str, Any], telling: Telling) -> Any:
         """Push to the conversation whose mail this is, whatever its pane shows now."""
@@ -126,28 +141,64 @@ class MailSource:
         wake = getattr(adapter, "wake_alone", adapter.wake)
         return wake(session, pointer=telling.text)
 
-    def taken(self, owner: str, told: _Ping) -> None:
+    def taken(self, owner: str, told: _Ping, deadline: float | None) -> None:
         del owner
-        self.store.mark_told(told.session["address"], told.told)
+        self.store.mark_told(told.session["address"], told.told, deadline=deadline)
 
-    def _look(self, owner: str) -> _Ping | None:
-        """Return what a push would tell. Quiet mail waits until something else does."""
-        try:
-            session = self.store.session(owner)
-        except RefusedError:
+    def at_stop(self, owner: str, deadline: float) -> tuple[str, Telling] | None:
+        ping = self._look(owner, quiet=True, deadline=deadline)
+        return None if ping is None else (ping.key, ping.telling)
+
+    def at_start(self, owner: str, deadline: float) -> tuple[str, Telling] | None:
+        """Count the open mail. The next stop tells of questions that have ended."""
+        found = self._open(owner, deadline)
+        if found is None or not found[1].mail:
             return None
+        session, untold = found
+        ping = _Ping(session, Untold(untold.mail, []), None)
+        return ping.key, ping.telling
+
+    def tell_again(self, owner: str, deadline: float | None) -> None:
+        if session := self._session(owner, deadline):
+            self.store.announce_again(session["address"], deadline=deadline)
+
+    def _look(
+        self, owner: str, *, quiet: bool = False, deadline: float | None = None
+    ) -> _Ping | None:
+        """Return what there is to tell. A push leaves `quiet` mail for something else.
+
+        A message that was read and not announced is a question whose text the session
+        may have lost. It has no news to name, so the open mail is counted.
+        """
+        found = self._open(owner, deadline)
+        if found is None:
+            return None
+        session, untold = found
+        untold_mail = [row for row in untold.mail if row["announced_at"] is None]
+        new = _unread(untold_mail)
+        told = untold_mail if quiet else [row for row in new if row["wakes"]]
+        if not untold.ended_questions and not told:
+            return None
+        if len(new) < len(untold_mail):
+            return _Ping(session, untold, None)
+        unread = _unread(untold.mail) if new else []
+        return _Ping(
+            session, Untold(unread, untold.ended_questions), new[0] if new else None
+        )
+
+    def _open(
+        self, owner: str, deadline: float | None
+    ) -> tuple[dict[str, Any], Untold] | None:
+        session = self._session(owner, deadline)
         if session is None:
             return None
-        untold = self.store.untold(session["address"])
-        unread = [row for row in untold.mail if row["read_at"] is None]
-        new = [row for row in unread if row["announced_at"] is None]
-        if not untold.ended_questions and not any(row["wakes"] for row in new):
+        return session, self.store.untold(session["address"], deadline=deadline)
+
+    def _session(self, owner: str, deadline: float | None) -> dict[str, Any] | None:
+        try:
+            return self.store.session(owner, deadline=deadline)
+        except RefusedError:
             return None
-        return _Ping(
-            session,
-            Untold(unread if new else [], untold.ended_questions),
-            new[0] if new else None,
-        )
 
     def _mine(self, owner: str) -> _Ping | None:
         """Look, and leave it to the pane that is told for this address."""
@@ -165,6 +216,10 @@ class MailSource:
     def _reached(self, addresses: Sequence[str]) -> dict[str, dict[str, Any]]:
         found = chain.from_iterable(self.store.running_at(addresses).values())
         return {row["address"]: row for row in self.panes(found) if self.can_wake(row)}
+
+
+def _unread(rows: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [row for row in rows if row["read_at"] is None]
 
 
 def _notice(row: Mapping[str, Any]) -> mail_text.Notice:

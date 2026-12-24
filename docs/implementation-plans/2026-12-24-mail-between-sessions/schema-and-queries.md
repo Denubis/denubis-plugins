@@ -55,9 +55,9 @@ meet itself.
 | Method of `MailStore` | Statements, in one transaction for each method |
 |---|---|
 | `send` | For a reply, `question` names the recipient. `lock_addresses` for the sender and every recipient. `stored`, before any refusal: the caller's own message is answered from it, and another sender's id is refused. `on_review` refuses a recipient on a read-only review, and takes no lock; `session` and `sessions` use it too. With no recipient it stops here and stores nothing. For a reply, `close_question`; when that closes nothing, `question` again says whether it was withdrawn. `store_message`, `store_deliveries` |
-| `untold`, then the push, then `mark_told` | `waiting` and `ended_questions` take no lock. After the push, `mark_announced` and `mark_told` |
+| `untold`, then the push or the hook's answer, then `mark_told` | `waiting` and `ended_questions` take no lock. After the push or the answer, `mark_announced` and `mark_told` |
 | `read`, then `confirm_read` | `unread_bodies` or `one_message`, `waiting` and `awaiting_answer` take no lock. `confirm_read` passes over mail that has gone, which is no error |
-| `announce_again`, at an Antigravity start | `announce_again` |
+| `announce_again`, at a start, after the service's own `compact` of an Antigravity session, and at a stop that shows a missed start | `announce_again` |
 | `withdraw` | `stored`, which refuses an unknown message and another sender's. `withdraw_message`, `withdraw_deliveries`. `stored` again, for the answer |
 | `note_running`, before `long_unused` | `note_running` |
 | `end`, at a clear or after 30 days | `end_address`, `end_deliveries`, `leave_lists`, one transaction for each address |
@@ -112,7 +112,8 @@ table says that it does not wait.
 | Send, and a registration at its recipient's address, in the same file | The registration does not wait when that address is open and its conversation's *. When it names, takes back or ends the address, it waits for the send's commit |
 | The clean-up ends an address, and its conversation is resumed *, in `tests/test_mail_retention.py` | The registration waits for the service's registration lock, and then takes the address back. The mail that closed stays closed |
 | Push to one of two panes with a conversation, and the other becomes the one to be told | Each registration has its own receiver, so both may be told once. Nothing is lost |
-| Push, and a stop or start of the same session | The hook does not wait for the receiver's lock. It says nothing of mail, and the push says it |
+| Push, and a stop or start of the same session | A stop does not wait for the receiver's lock, and says nothing. The push says what waited when it was made. It starts a turn, whose stop tells the rest, quiet mail too. A start waits as long as its hook does. Nobody can say whether the text of the push reached the conversation before or after it began again, so it counts as not told, and the session may hear it twice |
+| A stop's or start's answer with mail is on its way, and more mail comes | The queue leaves mail alone until the answer is written or lost, and then looks again |
 | Push, and the message is read or withdrawn | One needless ping at worst |
 | Mail arrives while a ping is on its way | The ping marks only the ids it counted. The send asks for another look after its commit |
 

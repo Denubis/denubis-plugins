@@ -174,11 +174,17 @@ class Sessions:
         return presence
 
     def register_presence(
-        self, told: Registration, *, cleared: str | None = None
+        self,
+        told: Registration,
+        *,
+        cleared: str | None = None,
+        answer: Callable[[Registration, dict[str, Any]], dict[str, str]] | None = None,
     ) -> dict[str, Any]:
         """Register or refresh a live pane-backed participant presence.
 
         `cleared` is the registration whose conversation a clear has just ended.
+        `answer` returns what the session is told in the result. It is asked before
+        anything is pushed to the session, or that would be told twice.
         """
         if told.harness not in schema.HARNESSES:
             raise ProtocolError(
@@ -224,11 +230,12 @@ class Sessions:
                     ErrorCode.SERVICE_UNAVAILABLE,
                     f"could not record process owner: {exc}",
                 ) from exc
+        said = {} if answer is None else answer(told, registered)
         if previous is not None:
             self._retire_replaced_presence(previous)
         if told.endpoint_addr and route_changed:
             self.events.resume_wakes(registered["presence_id"])
-        return registered
+        return registered | said
 
     def _upsert_observed_presence(
         self, record: dict[str, Any], cleared: str | None, *, server_is_new: bool

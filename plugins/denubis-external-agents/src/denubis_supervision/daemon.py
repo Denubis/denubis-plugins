@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING, Any
 from denubis_supervision.adapters.codex import CodexAdapter
 from denubis_supervision.build import EphemeralSecretStore, build_service
 from denubis_supervision.client import default_socket_path
-from denubis_supervision.delivery import caller_gone
+from denubis_supervision.delivery import after_reply, caller_gone
 from denubis_supervision.mail_caller import calling_process
 from denubis_supervision.protocol import (
     ProtocolError,
@@ -37,7 +37,7 @@ from denubis_supervision.store_memory import InMemoryStore
 from denubis_supervision.store_postgres import PostgresStore
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Callable, Mapping, Sequence
 
     from denubis_supervision.adapters.claude import (
         HeldPermissionCoordinator,
@@ -175,14 +175,22 @@ class _RequestHandler(socketserver.StreamRequestHandler):
         raw_line = self.rfile.readline(1024 * 1024)
         if not raw_line:
             return
-        with (
-            caller_gone.set(partial(_has_gone, self.connection)),
-            calling_process.set(_process_of(self.connection)),
-        ):
-            response = self.server.daemon_ref.process_raw_line(raw_line)
-        with contextlib.suppress(BrokenPipeError, ConnectionResetError):
-            self.wfile.write(encode_message(response).encode("utf-8"))
-            self.wfile.flush()
+        told: list[Callable[[bool], None]] = []
+        sent = False
+        try:
+            with (
+                caller_gone.set(partial(_has_gone, self.connection)),
+                calling_process.set(_process_of(self.connection)),
+                after_reply.set(told),
+            ):
+                response = self.server.daemon_ref.process_raw_line(raw_line)
+            with contextlib.suppress(BrokenPipeError, ConnectionResetError):
+                self.wfile.write(encode_message(response).encode("utf-8"))
+                self.wfile.flush()
+                sent = response.ok
+        finally:
+            for tell in told:
+                tell(sent)
 
 
 class SupervisionDaemon:

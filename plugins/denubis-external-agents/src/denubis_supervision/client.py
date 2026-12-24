@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import socket
 import tempfile
@@ -226,3 +227,11 @@ def call_fail_open(
     if not response.ok:
         return None
     return response.result
+
+
+def print_waiting_mail(registered: Any) -> None:
+    """Print, as a start hook, what the answer to a registration says of open mail."""
+    waiting = registered.get("mail_waiting") if isinstance(registered, dict) else None
+    if isinstance(waiting, str) and waiting:
+        added = {"hookEventName": "SessionStart", "additionalContext": waiting}
+        print(json.dumps({"hookSpecificOutput": added}))

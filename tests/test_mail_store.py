@@ -569,6 +569,15 @@ def test_only_what_was_told_is_marked(mail):
     assert announced[QUESTION] is not None and announced[SECOND] is None
 
 
+def test_each_statement_gets_the_time_that_is_left_when_it_begins(record):
+    left = "SELECT setting::int FROM pg_settings WHERE name = 'statement_timeout'"
+    with record.store().transaction(time.monotonic() + 60) as run:
+        [first] = run(left)
+        run("SELECT pg_sleep(0.05)")
+        [second] = run(left)
+    assert 0 < second["setting"] <= first["setting"] - 50 < 60_000
+
+
 def test_open_mail_is_told_again_and_stays_read(mail):
     mail.send(message())
     mail.send(message(SECOND, wants_answer=False))
