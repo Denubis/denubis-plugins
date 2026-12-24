@@ -141,10 +141,6 @@ class EphemeralSecretStore:
         with self._lock:
             return self._secrets.get(presence_id, {}).get(key)
 
-    def clear_presence(self, presence_id: str) -> None:
-        with self._lock:
-            self._secrets.pop(presence_id, None)
-
     def clear_all(self) -> None:
         with self._lock:
             self._secrets.clear()

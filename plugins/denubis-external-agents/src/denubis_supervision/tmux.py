@@ -102,11 +102,6 @@ def registration_target(
     return target
 
 
-def same_window_and_server(left: PaneMembership, right: PaneMembership) -> bool:
-    """Return True iff both panes live in the same tmux server and window."""
-    return left.server_pid == right.server_pid and left.window_id == right.window_id
-
-
 def scrub_antigravity_env(env: Mapping[str, str]) -> dict[str, str]:
     """Return a copy of env with all ANTIGRAVITY_* variables removed."""
     return {

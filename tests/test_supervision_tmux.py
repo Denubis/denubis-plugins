@@ -4,31 +4,11 @@ from pathlib import Path
 
 import pytest
 from denubis_supervision.tmux import (
-    PaneMembership,
     SpawnPolicyError,
     TmuxController,
-    same_window_and_server,
     scrub_antigravity_env,
     validate_spawn_args,
 )
-
-
-def test_same_window_and_server_membership() -> None:
-    a = PaneMembership(
-        server_pid=100, session_id="$1", window_id="@1", pane_id="%1", pane_pid=200
-    )
-    b = PaneMembership(
-        server_pid=100, session_id="$1", window_id="@1", pane_id="%2", pane_pid=201
-    )
-    c_win = PaneMembership(
-        server_pid=100, session_id="$1", window_id="@2", pane_id="%3", pane_pid=202
-    )
-    c_srv = PaneMembership(
-        server_pid=999, session_id="$1", window_id="@1", pane_id="%4", pane_pid=203
-    )
-    assert same_window_and_server(a, b) is True
-    assert same_window_and_server(a, c_win) is False
-    assert same_window_and_server(a, c_srv) is False
 
 
 @pytest.mark.parametrize(
