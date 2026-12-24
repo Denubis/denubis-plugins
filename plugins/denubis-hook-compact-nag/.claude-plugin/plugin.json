@@ -1,6 +1,6 @@
 {
   "name": "denubis-hook-compact-nag",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Has the main session and subagents hand over shortly before Claude Code would compact them, and compacts a session with its own brief once it says it is ready",
   "author": {
     "name": "Brian Ballsun-Stanton",

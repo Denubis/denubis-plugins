@@ -1,6 +1,6 @@
 {
   "name": "denubis-hook-question-zone",
-  "version": "0.4.2",
+  "version": "0.4.3",
   "description": "Once Codex shows a native question, search in the background for an answer the person already gave.",
   "author": {"name": "Brian Ballsun-Stanton", "url": "https://github.com/denubis"},
   "repository": "https://github.com/denubis/denubis-plugins",

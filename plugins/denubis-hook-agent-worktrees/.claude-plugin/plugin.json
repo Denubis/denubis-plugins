@@ -1,6 +1,6 @@
 {
   "name": "denubis-hook-agent-worktrees",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Refuses Claude Code's own worktrees for agents (isolation: \"worktree\"), says how to make one at .worktrees/<branch> instead, and takes the offer out of the Agent tool's description",
   "author": {
     "name": "Brian Ballsun-Stanton",

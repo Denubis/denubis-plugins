@@ -1,6 +1,6 @@
 {
   "name": "denubis-hook-agent-notice-log",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Logs the first 300 characters of every submitted prompt and every inbound delivery, with its origin, to a JSONL file, changing nothing",
   "author": {
     "name": "Brian Ballsun-Stanton",

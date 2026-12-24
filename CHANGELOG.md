@@ -1,5 +1,119 @@
 # Changelog
 
+## [denubis-external-agents] 0.30.3
+
+**Fixed:** Codex sessions have the supervision tools. Codex gives a plugin's tool server no
+`PLUGIN_ROOT`, so the server ended as soon as it started.
+
+**Fixed:** `consulting-a-fable-advisor` gives a chat reference that resolves.
+
+The supervision service's own code is unchanged, so its package stays at 0.30.2 and the service
+needs no restart.
+
+## [denubis-hook-gh-fork-guard] 1.3.0
+
+**Fixed:** the guard reads a command as shell words. It now finds the repository after `gh api`
+options, in a `GH_REPO=` prefix, in hyphenated `gh repo` verbs, after redirections and joined
+options, and in the URL of a pull request or issue. Text in a title or body no longer blocks a
+command.
+
+**Fixed:** the guard runs in every project, whatever Python that project needs. In a project held to
+an older Python it failed and blocked nothing.
+
+**Changed:** the README lists where the guard looks and what it does not read, such as
+here-documents and `bash -c` text.
+
+## [denubis-hook-pretooluse-dispatcher] 1.1.7
+
+**Fixed:** when a shell-command hook fails or cannot start, you see its name and the command that
+repairs it. Before, the failure passed in silence.
+
+**Changed:** the README gives one set of steps for adding a hook, and says what a failure looks like.
+
+## [denubis-hook-instruction-budget] 0.1.4
+
+**Fixed:** the alarm counts `AGENTS.md` and its imports where Claude Code reads that file.
+
+## [denubis-git-commit] 1.7.1
+
+**Fixed:** in a linked worktree, a missing `../page.md` no longer blocks a commit as a citation of
+a worktree.
+
+**New:** a README covers committing, the durable-record check and its exceptions.
+
+## [denubis-plan-and-execute] 4.6.2
+
+**Changed:** `design-write` and `impl-plan-write` run the project's checks on the files a plan will
+touch, and plan the clean-up those files owe.
+
+**Changed:** `exec-uat-gate` alone says how the human accepts finished work, and
+`executing-an-implementation-plan` uses it.
+
+**Removed:** the status line's fast-burn gate, which nothing called.
+
+## [denubis-extending-agents] 2.2.1
+
+**Changed:** `maintaining-project-context` and `project-claude-librarian` keep one instruction file
+in a directory. They no longer add a `CLAUDE.md` that points at an `AGENTS.md`.
+
+**New:** the model notes cover Opus 5.6.
+
+## [denubis-basic-agents] 3.3.3
+
+**Changed:** `briefing-a-worker` has you name a worker that judges, so that Claude Code does not
+copy the human's latest message to it, and says what a name costs: with agent teams on, the worker
+reads your messages only when its turn ends. It has workers leave their scratch folder in place.
+
+## [denubis-academic] 0.22.1
+
+**Fixed:** a Zotero reply without the version or `libraryID` that a write needs is an error that
+names the field. Before, the preview printed `None`, and `copy_item.py --from` searched every
+library.
+
+**Changed:** the README says how to turn on the Academic Writing output style.
+
+## [denubis-crash-recovery] 1.2.4
+
+**Fixed:** when crash recovery refuses a folder, the message names the option or variable that set
+that folder.
+
+**Changed:** the README's commands work as typed, and `--help` describes each command in plain words.
+
+## [denubis-token-estimator] 0.4.3
+
+**Removed:** a record in `verify.py` that no result used. Counts and reports do not change.
+
+## [denubis-00-getting-started] 1.6.3
+
+**Fixed:** `/denubis-00-getting-started:getting-started` finds the marketplace's README.
+
+**Fixed:** `/denubis-00-getting-started:setup` sets the status line that the plugins ship, and checks
+the copies of the shell-command hooks that run. It leaves the choice of plugins to you.
+
+## [denubis-hook-carry-on] 0.1.3
+
+**Fixed:** a hook event whose name is not text is reported as an unknown event. Before, it ended in a
+traceback.
+
+**Changed:** the README's control commands find the installed version. The watcher, the controls and
+the daemon snapshot are split into smaller parts.
+
+## [denubis-hook-branch-bg] 0.3.4 / [denubis-hook-code-quality-guard] 0.3.3
+
+**Changed:** the longest functions are split. Colours and refused writes are the same.
+
+## [denubis-hook-question-zone] 0.4.3 / [denubis-hook-quiet-agents] 0.1.8 / [denubis-hook-agent-notice-log] 0.1.1
+
+**Changed:** each README is a guide: what the plugin does, its commands and settings, its limits, and
+how to repair it.
+
+## [denubis-project-notes] 0.3.5 / [denubis-research-agents] 1.3.9 / [denubis-hook-agent-worktrees] 0.1.1 / [denubis-hook-compact-nag] 0.2.1
+
+**Fixed:** links to decision records open from an installed plugin, and `cc-search-chats context`
+commands give the full locator that the command needs. The same repair is in the plugins above.
+
+**New:** `denubis-project-notes` has a README: what goes where, and how sessions use the notes.
+
 ## [denubis-hook-reload-plugins] 1.0.0
 
 **New:** when a refresh script asks, every open Claude Code session runs `/reload-plugins` once, and
