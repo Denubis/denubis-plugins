@@ -161,27 +161,6 @@ def test_bind_across_servers_refused_even_with_allow_cross_window() -> None:
     assert sup["tmux_server_pid"] == 1000
 
 
-def test_rpc_bind_edge_rejects_non_bool_allow_cross_window() -> None:
-    svc = SupervisionService(InMemoryStore(), tmux=_cross_window_tmux())
-    sup, _worker, inst = _register_cross_window_pair(svc)
-
-    resp = svc.handle_request(
-        Request(
-            method="bind_edge",
-            params={
-                "instance_id": inst["instance_id"],
-                "supervisee_pane": "%2",
-                "mandate": "execute",
-                "allow_cross_window": "yes",
-            },
-            caller_presence_id=sup["presence_id"],
-        )
-    )
-    assert resp.ok is False
-    assert resp.error is not None
-    assert resp.error.code == ErrorCode.INVALID_REQUEST.value
-
-
 def test_cross_window_unlinked_panes_uses_supervisee_window() -> None:
     svc = SupervisionService(InMemoryStore(), tmux=_cross_window_tmux())
     sup, worker, inst = _register_cross_window_pair(svc)

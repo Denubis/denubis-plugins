@@ -702,6 +702,21 @@ def test_voice_rpc_cannot_bind_caller_secret_to_the_target(
     )
 
 
+def test_doctor_keeps_the_callers_stored_token(agy_voice: AgyVoiceHarness) -> None:
+    caller = agy_voice.register_sender()
+    stored = agy_voice.daemon.secret_store
+    request = {
+        "caller_tmux_pane": "%1",
+        "caller_vendor_session_id": "conversation",
+        "antigravity_csrf_token": "newer-csrf",
+    }
+    agy_voice.rpc("doctor", **request)
+    assert stored.get(caller, "antigravity_csrf_token") == "target-csrf-1"
+    # The same details in another request do reach this caller's token.
+    agy_voice.rpc("list_workers", **request)
+    assert stored.get(caller, "antigravity_csrf_token") == "newer-csrf"
+
+
 @pytest.mark.parametrize(
     ("method", "params"),
     [("send_presence_message", {"content": "Hello"}), ("read_presence_replies", {})],

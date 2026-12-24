@@ -384,6 +384,34 @@ def test_spawn_requires_observation_of_both_panes(unobservable_pane: str) -> Non
     )
 
 
+@pytest.mark.parametrize(
+    ("method", "params"),
+    [
+        ("spawn_worker", {"harness": "codex", "cwd": "/tmp"}),
+        ("bind_edge", {"supervisee_pane": "%2", "mandate": "execute"}),
+    ],
+)
+def test_a_plain_shells_pane_becomes_the_supervisor(
+    method: str, params: dict[str, Any]
+) -> None:
+    # A person's shell names no program, so the request has only its pane.
+    store = InMemoryStore()
+    service = SupervisionService(
+        store,
+        adapters={"codex": SpawnAdapter()},
+        tmux=FakeTmux(100, {"%1": ("@1", 201), "%2": ("@1", 202)}),
+    )
+    if method == "bind_edge":
+        _register(service, "codex", "%2")
+    reply = _request(service, method, caller_tmux_pane="%1", **params)
+    assert reply.ok and reply.result, reply.error
+    supervisor = store.get_presence(reply.result["supervisor_presence_id"])
+    assert supervisor and supervisor["tmux_pane"] == "%1"
+    instance = store.get_supervisor_instance(reply.result["instance_id"])
+    assert instance
+    assert instance["supervisor_presence_id"] == supervisor["presence_id"]
+
+
 def _run_hook(
     tmp_path: Path,
     script: str,

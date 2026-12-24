@@ -137,6 +137,29 @@ def test_cross_window_link_round_trip(store):
     assert saved["allow_cross_window"] is True
 
 
+@pytest.mark.parametrize("window", ["@1", "@2"])
+def test_bind_refuses_an_opt_in_that_is_not_a_boolean(store, window):
+    service = SupervisionService(
+        store, tmux=FakeTmux(100, {"%1": ("@1", 201), "%2": (window, 202)})
+    )
+    supervisor = _presence(service, 1, harness="claude")["presence_id"]
+    worker = _presence(service, 2)["presence_id"]
+    reply = service.handle_request(
+        Request(
+            method="bind_edge",
+            caller_presence_id=supervisor,
+            params={
+                "supervisee_presence_id": worker,
+                "mandate": "execute",
+                "allow_cross_window": "yes",
+            },
+        )
+    )
+    assert reply.error and reply.error.code == ErrorCode.INVALID_REQUEST.value
+    assert reply.error.message == "allow_cross_window must be a boolean"
+    assert store.list_active_edges() == []
+
+
 def test_presence_lifecycle(
     store: SupervisionStore, service: SupervisionService
 ) -> None:
@@ -378,6 +401,35 @@ def test_every_producer_has_a_wake_case() -> None:
     for prefix in prefixes:
         assert any(template.startswith(prefix) for template in _WAKE_CASES), prefix
     assert {case[0] for case in _WAKE_CASES.values()} == set(schema.EVENT_KINDS)
+
+
+def test_a_caller_cannot_send_the_services_own_keys(service, store, edge):
+    for prefix in (
+        "offer:",
+        "lost_sight:",
+        "hold_ended:",
+        "daemon_restart:",
+        "pane_gone:",
+        "bound-review:",
+        "bound-review:start:",
+        "bound-review:end:",
+        "bound-review:cleanup:",
+    ):
+        key = f"{prefix}{edge['edge_id']}"
+        reply = service.handle_request(
+            Request(
+                method="record_event",
+                params={
+                    "producer_key": key,
+                    "kind": "error",
+                    "presence_id": edge["supervisee_presence_id"],
+                },
+            )
+        )
+        assert reply.error, prefix
+        assert reply.error.code == ErrorCode.REFUSED.value
+        assert reply.error.message == "reserved producer key"
+        assert store.get_event_by_producer_key(key) is None
 
 
 def test_completion_without_edge_wakes_nobody(
@@ -2921,22 +2973,6 @@ def test_claude_hold_outcome(service, store, claude_hold, monkeypatch, end):
         == count
     )
     assert not service.permission_coordinator.list_pending()
-
-
-def test_claude_reminder_prefix_is_reserved(service, claude_hold):
-    _, _, _, edge, _ = claude_hold
-    reply = service.handle_request(
-        Request(
-            method="record_event",
-            params={
-                "producer_key": "hold_ended:fake",
-                "kind": "error",
-                "edge_id": edge,
-                "presence_id": service.store.get_edge(edge)["supervisee_presence_id"],
-            },
-        )
-    )
-    assert not reply.ok and reply.error.code == ErrorCode.REFUSED.value
 
 
 def test_claude_reminder_not_sent_if_retired_during_render(

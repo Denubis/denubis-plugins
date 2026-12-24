@@ -302,7 +302,7 @@ class Events:
         tmux_pane: str | None,
     ) -> str:
         if reserved(producer_key):
-            raise ProtocolError(ErrorCode.REFUSED, "reserved review event producer key")
+            raise ProtocolError(ErrorCode.REFUSED, "reserved producer key")
         if kind not in schema.EVENT_KINDS:
             raise ProtocolError(
                 ErrorCode.INVALID_REQUEST, f"invalid event kind: {kind}"

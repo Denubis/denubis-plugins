@@ -23,10 +23,11 @@ class Key(Enum):
     HOLD_ENDED = "hold_ended:", False, True, True
     RESTART = "daemon_restart:", True, True, True
     PANE_GONE = "pane_gone:", True, True
+    # Reserves the three keys below it too.
     REVIEW = "bound-review:", False, True
-    REVIEW_START = "bound-review:start:", False, True
-    REVIEW_END = "bound-review:end:", True, True
-    REVIEW_CLEANUP = "bound-review:cleanup:", False, True
+    REVIEW_START = "bound-review:start:", False
+    REVIEW_END = "bound-review:end:", True
+    REVIEW_CLEANUP = "bound-review:cleanup:", False
 
     def __init__(
         self,
