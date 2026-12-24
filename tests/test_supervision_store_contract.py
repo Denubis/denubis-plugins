@@ -284,6 +284,67 @@ def _event(edge: dict, key: str) -> dict:
     }
 
 
+# Persisted producer keys are also read after an upgrade. Keep these examples
+# independent of the writers, including the exact IDs required after retirement.
+_WAKE_CASES = {
+    # key, stored kind, recipient before and after retirement
+    "adapter:{worker}:stop:turn": ("stop", "supervisor", None),
+    "claude:session:permission_request:req": ("permission_request", "supervisor", None),
+    "codex:session:permission_request:turn": ("permission_request", "supervisor", None),
+    "agy:session:stop:turn": ("stop", "supervisor", None),
+    "agy:pre_tool_use:req": ("permission_request", "supervisor", None),
+    'offer:["{worker}",null,null,1,null,"{edge}"]': (
+        "permission_request",
+        "supervisor",
+        None,
+    ),
+    "lost_sight:{worker}:attempt": ("error", "supervisor", None),
+    "hold_ended:claude:req": ("error", "supervisor", None),
+    "daemon_restart:{edge}": ("error", "supervisor", "supervisor"),
+    "pane_gone:{edge}": ("crash", "supervisor", "supervisor"),
+    "bound-review:start:{edge}": ("session_start", None, None),
+    "bound-review:cleanup:{edge}": ("error", None, None),
+    "bound-review:end:{edge}": ("completion", "supervisor", "supervisor"),
+    "unbound-review:{event}": ("completion", "worker", "worker"),
+    "unbound-review:other": ("completion", None, None),
+    "daemon_restart:other": ("error", "supervisor", None),
+    "pane_gone:other": ("crash", "supervisor", None),
+    "bound-review:end:other": ("completion", "supervisor", None),
+    "external": ("completion", "supervisor", None),
+    "self": ("error", None, None),
+}
+
+
+def test_wake_recipients_by_key(store: SupervisionStore, edge: dict) -> None:
+    people = {
+        "supervisor": edge["supervisor_presence_id"],
+        "worker": edge["supervisee_presence_id"],
+    }
+    expected = {}
+    for template, (kind, active, retired) in _WAKE_CASES.items():
+        row = _event(edge, template)
+        key = template.format(edge=edge["edge_id"], event=row["event_id"], **people)
+        row.update(kind=kind, producer_key=key)
+        if template.startswith("unbound-review:"):
+            row["edge_id"] = None
+        if template.startswith("bound-review:cleanup:"):
+            row["delivered_to_supervisor_at"] = EARLIER
+        if template == "self":
+            row["presence_id"] = people["supervisor"]
+        _, created = store.create_event_or_get(row)
+        assert created
+        expected[key] = (active, retired)
+
+    for phase in (0, 1):
+        if phase:
+            store.retire_edge(edge["edge_id"], LATER, "human_retired")
+        for role, pid in people.items():
+            actual = {row["producer_key"] for row in store.pending_wakes(pid)}
+            assert actual == {
+                key for key, owners in expected.items() if owners[phase] == role
+            }, (phase, role)
+
+
 def test_event_delivery_and_review_completion(
     store: SupervisionStore, service: SupervisionService, edge: dict
 ) -> None:
