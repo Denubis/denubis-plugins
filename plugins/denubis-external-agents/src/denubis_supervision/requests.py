@@ -7,10 +7,10 @@ from enum import Enum, auto
 from typing import Any, Literal
 
 from denubis_supervision.protocol import COMPACT_IO_TIMEOUT
-from denubis_supervision.review_pass import DEFAULT_REVIEW_TIMEOUT
 from denubis_supervision.tmux import HOOK_PANE_TIMEOUT, PANE_TIMEOUT
 
 DEFAULT_IO_TIMEOUT = 5.0
+DEFAULT_REVIEW_TIMEOUT = 1800.0
 APPROVAL_INPUT = "Supply either event_id or request_id, tool_name and request_summary."
 
 

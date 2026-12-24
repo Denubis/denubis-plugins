@@ -21,6 +21,7 @@ from denubis_supervision.process_owner import (
     read_owner_record,
     stop_recorded_group,
 )
+from denubis_supervision.requests import DEFAULT_REVIEW_TIMEOUT
 from denubis_supervision.tmux import (
     TmuxController,
     TmuxError,
@@ -51,7 +52,6 @@ AGY_READONLY_SETTINGS: str = json.dumps(
     separators=(",", ":"),
 )
 SUPPORTED_REVIEWER_HARNESSES: frozenset[str] = frozenset({"codex", "claude", "agy"})
-DEFAULT_REVIEW_TIMEOUT = 1800.0
 _BOUND_REVIEW_SCHEMA = json.dumps(
     {
         "type": "object",
