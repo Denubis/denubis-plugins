@@ -18,7 +18,7 @@ from denubis_supervision import mail_text
 from denubis_supervision.adapters.base import reported_state, safe_adapter_query
 from denubis_supervision.delivery import Telling
 from denubis_supervision.mail_store import NewMessage, Refusal, RefusedError, Untold
-from denubis_supervision.processes import programs_below
+from denubis_supervision.processes import still_running
 from denubis_supervision.protocol import ErrorCode, ProtocolError
 
 if TYPE_CHECKING:
@@ -84,7 +84,7 @@ class MailSource:
 
         That is the one seen last that can be woken, or just the one seen last.
         """
-        by_address = groupby(_still_running(registrations), key=itemgetter("address"))
+        by_address = groupby(still_running(registrations), key=itemgetter("address"))
         same = [list(rows) for _address, rows in by_address]
         return [next(filter(self.can_wake, rows), rows[0]) for rows in same]
 
@@ -315,13 +315,6 @@ class Mail:
         check = getattr(adapter, "check_presence", None)
         _ok, said, _error = safe_adapter_query(check, session)
         answer.set_result(reported_state(said))
-
-
-def _still_running(registrations: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Leave out the panes whose program was quit: they stay registered."""
-    rows = list(registrations)
-    programs = programs_below({row["pid"] for row in rows})
-    return [row for row in rows if row["harness"] in programs[row["pid"]]]
 
 
 def _check(message: NewMessage) -> None:

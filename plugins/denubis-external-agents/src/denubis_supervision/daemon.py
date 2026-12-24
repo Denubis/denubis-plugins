@@ -31,7 +31,7 @@ from denubis_supervision.protocol import (
     encode_message,
 )
 from denubis_supervision.requests import OPERATIONS, UNKNOWN
-from denubis_supervision.retention import EventPruner
+from denubis_supervision.retention import RecordCleaner
 from denubis_supervision.schema import DEFAULT_SCHEMA
 from denubis_supervision.store_memory import InMemoryStore
 from denubis_supervision.store_postgres import PostgresStore
@@ -199,7 +199,7 @@ class SupervisionDaemon:
     ) -> None:
         self.socket_path = Path(socket_path)
         self.service = service
-        self.pruner = EventPruner(service.store)
+        self.cleaner = RecordCleaner(service.store, service.sessions)
         if adapters is not None and (
             adapters.keys() != service.adapters.keys()
             or any(
@@ -302,12 +302,12 @@ class SupervisionDaemon:
                     print(
                         f"supervision-daemon startup cleanup: {error}", file=sys.stderr
                     )
-                self.pruner.start()
+                self.cleaner.start()
                 self._ready.set()
                 self._server.serve_forever(poll_interval=0.1)
             finally:
                 self._server.server_close()
-                self.pruner.close()
+                self.cleaner.close()
                 self.service.events.delivery.close()
                 for error in self.process_owner.shutdown():
                     print(

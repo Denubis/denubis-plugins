@@ -7,7 +7,8 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from denubis_supervision.processes import programs_below, read_process
+from denubis_supervision import processes
+from denubis_supervision.processes import Process, programs_below, read_process
 
 pytestmark = pytest.mark.skipif(
     not Path("/proc/self/stat").is_file(), reason="this platform has no /proc"
@@ -98,3 +99,27 @@ def test_the_agent_programs_of_each_pane(tmp_path: Path) -> None:
             process.communicate()
     expected = [{"claude"}, {"codex"}, {"claude"}, set(), set()]
     assert found == dict(zip(pids, expected, strict=True))
+
+
+def test_a_hidden_process_is_not_the_panes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A system may hide the processes of other users."""
+    codex = tmp_path / "codex"
+    codex.symlink_to("/bin/sh")
+
+    def read(pid: int, *, with_command: bool = False) -> Process | None:
+        if pid == 1:
+            raise PermissionError(pid)
+        return read_process(pid, with_command=with_command)
+
+    monkeypatch.setattr(processes, "read_process", read)
+    with subprocess.Popen(
+        [codex, "-c", "echo ready; read _"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+    ) as pane:
+        assert pane.stdout is not None
+        assert pane.stdout.readline() == b"ready\n"
+        assert programs_below([pane.pid]) == {pane.pid: {"codex"}}
+        pane.communicate()

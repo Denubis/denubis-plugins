@@ -249,7 +249,7 @@ accepts that trust. So mail from Brian can direct ordinary work and can never ap
 | Closed: read, answered, withdrawn or ended | 7 days after its last delivery closes, then the message and its deliveries are deleted |
 | Unread or unanswered | Until it closes. When a conversation has not run for 30 days its address ends, and that closes its mail |
 
-The service's hourly clean-up (`EventPruner`, `retention.py`) does this. Bodies stay on this machine, in the
+The service's hourly clean-up (`RecordCleaner`, `retention.py`) does this. Bodies stay on this machine, in the
 `agent_record` database and the transcripts of the sessions that wrote and read them. Logs hold only ids.
 
 ### A restart of the service

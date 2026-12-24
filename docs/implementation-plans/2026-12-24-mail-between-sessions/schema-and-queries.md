@@ -27,22 +27,30 @@ most 31 messages come in one read, and one message always fits.
 | `mark_announced`, `mark_told`, `withdraw_deliveries` | `mail_deliveries_pkey` |
 | `end_deliveries` | `idx_mail_deliveries_open`, `idx_mail_messages_sender`, both primary keys |
 | `leave_lists` | `idx_mail_list_members_address` |
+| `note_running` | `idx_participant_presence_active_pane`, which holds only the running sessions |
 
 `create`, `name_conversation`, `resume_address`, `end_address`, `store_*`, `withdraw_message` and `session` name
 their row by address, message id or registration. `sessions` reads the running sessions, and `on_review` the links
-that are not retired. `long_unused` and `forget_closed` read whole
-tables, once an hour; when `forget_closed` deletes a message, `idx_mail_messages_reply_to` finds its answers.
+that are not retired. `note_running` also reads the whole table of registrations to update them: of 11,000 it took
+2 ms for 20 addresses and 22 ms for 2,000. `long_unused` and `forget_closed` read whole tables. All three run once
+an hour. When `forget_closed` deletes a message, `idx_mail_messages_reply_to` finds its answers.
 
 ## The order of locks
 
-Every transaction but `forget_closed` takes row locks in this order, and rows of one table in the order of their keys:
-`participants`, then rows of `mail_messages` and `mail_deliveries` for one message after another. One lock comes
-earlier: `question` takes `FOR KEY SHARE` on the message that is answered. Only the delete in `forget_closed`
-conflicts with it, and that takes no lock on `participants`.
+Every transaction but `forget_closed` and `note_running` takes row locks in this order, and rows of one table in the
+order of their keys: `participants`, then rows of `mail_messages` and `mail_deliveries` for one message after another.
+One lock comes earlier: `question` takes `FOR KEY SHARE` on the message that is answered. Only the delete in
+`forget_closed` conflicts with it, and that takes no lock on `participants`.
 
 That delete also takes the deliveries of each message, by their foreign key and in no fixed order. So it can meet a
 `mark_told` for two or more questions that ended over seven days ago the other way round. PostgreSQL then ends one of
 the two: the clean-up runs again an hour later, or the asker may be told once more. Nothing is lost.
+
+`note_running` locks many rows of `participant_presence`, and no others, in no fixed order. Nothing can meet it the
+other way round. Every other transaction of the service updates at most one row of that table: `create_presence` the
+open one of its pane, `update_presence` and `end_review_presence` the one that they name. The locks of foreign keys on
+those rows let a change of `seen_at` through. One thread of the service runs the clean-up, so `note_running` does not
+meet itself.
 
 | Method of `MailStore` | Statements, in one transaction for each method |
 |---|---|
@@ -51,6 +59,7 @@ the two: the clean-up runs again an hour later, or the asker may be told once mo
 | `read`, then `confirm_read` | `unread_bodies` or `one_message`, `waiting` and `awaiting_answer` take no lock. `confirm_read` passes over mail that has gone, which is no error |
 | `announce_again`, at an Antigravity start | `announce_again` |
 | `withdraw` | `stored`, which refuses an unknown message and another sender's. `withdraw_message`, `withdraw_deliveries`. `stored` again, for the answer |
+| `note_running`, before `long_unused` | `note_running` |
 | `end`, at a clear or after 30 days | `end_address`, `end_deliveries`, `leave_lists`, one transaction for each address |
 
 A reply closes its question **before** it is stored, because `wakes` depends on whether it was the answer. A
@@ -101,6 +110,7 @@ table says that it does not wait.
 | Reply, and `forget_closed` deletes the message answered * (both orders) | They meet at the row in `mail_messages`. Reply first: it is stored, and the deletion then empties its `reply_to`. Deletion first: the reply is refused as one to an unknown message |
 | Two registrations of one conversation *, in `tests/test_mail_addresses.py` | They meet at the key. Both get the address that the first made |
 | Send, and a registration at its recipient's address, in the same file | The registration does not wait when that address is open and its conversation's *. When it names, takes back or ends the address, it waits for the send's commit |
+| The clean-up ends an address, and its conversation is resumed *, in `tests/test_mail_retention.py` | The registration waits for the service's registration lock, and then takes the address back. The mail that closed stays closed |
 | Push to one of two panes with a conversation, and the other becomes the one to be told | Each registration has its own receiver, so both may be told once. Nothing is lost |
 | Push, and a stop or start of the same session | The hook does not wait for the receiver's lock. It says nothing of mail, and the push says it |
 | Push, and the message is read or withdrawn | One needless ping at worst |

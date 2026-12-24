@@ -2,21 +2,26 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import socketserver
 import threading
+from datetime import UTC, datetime
 from queue import Queue
 from time import monotonic
 from typing import TYPE_CHECKING, Any
 
 import psycopg
 import pytest
+from denubis_supervision import processes
 from denubis_supervision.adapters.base import AdapterResult
 from denubis_supervision.adapters.claude import ClaudeAdapter
 from denubis_supervision.adapters.codex import CodexAdapter
 from denubis_supervision.mail import MailSource
 from denubis_supervision.mail_caller import calling_process
 from denubis_supervision.mail_store import MailStore
+from denubis_supervision.postgres_addresses import PostgresAddresses
+from denubis_supervision.retention import RecordCleaner
 from denubis_supervision.service import SupervisionService
 from test_mail_requests import (
     FIRST,
@@ -29,6 +34,7 @@ from test_mail_requests import (
     review,
     tmux,
 )
+from test_mail_retention import seen_days_ago
 from test_supervision_codex_adapter import FakeCodexAppServer
 
 if TYPE_CHECKING:
@@ -37,6 +43,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from denubis_supervision.delivery import Telling
+    from denubis_supervision.processes import Process
     from supervision_fake_tmux import FakeTmux
     from test_mail_requests import Open
     from test_mail_store import Record
@@ -390,13 +397,15 @@ def test_a_ping_never_received_is_sent_again(
     assert texts(server) == [ping(FIRST, asker)]
 
 
+@pytest.mark.parametrize("unreadable", ["the record", "a process"])
 def test_a_message_is_stored_when_nobody_can_be_looked_up(
     pair: tuple[Session, Session],
     server: CodexServer,
     monkeypatch: pytest.MonkeyPatch,
+    unreadable: str,
 ) -> None:
     asker, other = pair
-    _fail_once(monkeypatch, other.address)
+    _fail_once(monkeypatch, other, unreadable)
     assert asker.send(to=other.address)["recipients"] == {other.address: "later"}
     assert server.pings.get(timeout=10) == ping(FIRST, asker)
 
@@ -639,27 +648,37 @@ def _clear(session: Session, how: str) -> None:
                 session.clear()
 
 
-def _fail_once(monkeypatch: pytest.MonkeyPatch, told: str) -> None:
-    """Have the record be away when the service looks for the pane of this address."""
-    real = MailStore.running_at
+def _fail_once(monkeypatch: pytest.MonkeyPatch, told: Session, unreadable: str) -> None:
+    """Have the next look for the pane of this session fail."""
+    real, read = MailStore.running_at, processes.read_process
 
     def running_at(store: MailStore, addresses: list[str]) -> dict[str, Any]:
-        if told not in addresses:
+        if told.address not in addresses:
             return real(store, addresses)
         monkeypatch.setattr(MailStore, "running_at", real)
         raise psycopg.OperationalError("the record is away")
 
-    monkeypatch.setattr(MailStore, "running_at", running_at)
+    def read_process(pid: int, *, with_command: bool = False) -> Process | None:
+        if (pid, with_command) != (told.process.pid, True):
+            return read(pid, with_command=with_command)
+        monkeypatch.setattr(processes, "read_process", read)
+        raise OSError(errno.EMFILE, "Too many open files")
+
+    if unreadable == "the record":
+        monkeypatch.setattr(MailStore, "running_at", running_at)
+    else:
+        monkeypatch.setattr(processes, "read_process", read_process)
 
 
 @pytest.mark.parametrize(
-    ("how", "outage"),
+    ("how", "unreadable"),
     [
-        ("a start hook", False),
-        ("a stop hook", False),
-        ("a command", False),
-        ("a supervisor's new", False),
-        ("a start hook", True),
+        ("a start hook", None),
+        ("a stop hook", None),
+        ("a command", None),
+        ("a supervisor's new", None),
+        ("a start hook", "the record"),
+        ("a start hook", "a process"),
     ],
 )
 def test_an_asker_is_told_that_no_answer_will_come(
@@ -667,18 +686,56 @@ def test_an_asker_is_told_that_no_answer_will_come(
     inbox: ClaudeInbox,
     monkeypatch: pytest.MonkeyPatch,
     how: str,
-    outage: bool,
+    unreadable: str | None,
 ) -> None:
     asker, other = pair
     asker.send(to=other.address, wants_answer=True)
     asker.send(SECOND, to=other.address, wants_answer=True)
-    if outage:
-        _fail_once(monkeypatch, asker.address)
+    if unreadable:
+        _fail_once(monkeypatch, asker, unreadable)
     _clear(other, how)
     assert inbox.pings.get(timeout=10)["message"]["content"] == (
         f"[mail] No answer will come to {FIRST}: that conversation has ended.\n"
         f"[mail] No answer will come to {SECOND}: that conversation has ended."
     )
+
+
+@pytest.mark.parametrize("fails", [False, True], ids=["all end", "the last fails"])
+def test_an_asker_is_told_when_a_conversation_has_not_run_for_a_month(
+    service: SupervisionService,
+    asker: Session,
+    other: Session,
+    open_session: Open,
+    inbox: ClaudeInbox,
+    *,
+    record: Record,
+    monkeypatch: pytest.MonkeyPatch,
+    fails: bool,
+) -> None:
+    third = open_session(service, "agy")
+    third.register("the third")
+    asked = {FIRST: other, SECOND: third}
+    for message_id, session in asked.items():
+        asker.send(message_id, to=session.address, wants_answer=True)
+        session.quit()
+        seen_days_ago(record, session, 31)
+    ended: list[str] = []
+    end = PostgresAddresses.end
+
+    def end_or_fail(addresses: PostgresAddresses, address: str) -> list[str]:
+        if fails and ended:
+            raise psycopg.OperationalError("the record is away")
+        ended.append(address)
+        return end(addresses, address)
+
+    monkeypatch.setattr(PostgresAddresses, "end", end_or_fail)
+    RecordCleaner(service.store, service.sessions).clean(datetime.now(UTC))
+    assert inbox.pings.get(timeout=10)["message"]["content"] == "\n".join(
+        f"[mail] No answer will come to {message_id}: that conversation has ended."
+        for message_id, session in asked.items()
+        if session.address in ended
+    )
+    assert len(ended) == (1 if fails else 2)
 
 
 def test_an_asker_is_told_once(

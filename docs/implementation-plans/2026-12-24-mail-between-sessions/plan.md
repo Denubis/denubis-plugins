@@ -441,12 +441,25 @@ told once at the next stop; a Codex session without a socket.
 ## Piece 8: clean-up
 
 **For:** AC11.
-**Files:** `retention.py`, `mail.py`, `processes.py`; `tests/test_mail_retention.py`.
+**Files:** `retention.py`, `mail_store.py`, `sessions.py`, `processes.py`; `tests/test_mail_retention.py`.
 
-`EventPruner`, each hour: refresh `seen_at` of the registrations whose program still runs; end the addresses that
-`long_unused` returns for 30 days, as a clear does; run `forget_closed` for 7 days. The first step comes first, or
-a session left open for a month would lose its address. The second holds the registration lock throughout, so a
-conversation that is resumed meanwhile waits and then takes its address back.
+`RecordCleaner`, at the start of the service and each hour, takes three steps. A step that fails is one line in the
+log and keeps no other from its work.
+
+1. Delete old events, as before.
+2. End the addresses that have not run for 30 days. First `note_running` refreshes `seen_at` for the addresses whose
+   program still runs, or a session left open for a month would lose its address. If that fails, no address ends.
+   Then `Sessions.end_addresses` ends those that `long_unused` returns, as a clear does. It holds the registration
+   lock throughout, so a conversation that is resumed meanwhile waits and then takes its address back. After that
+   it has the askers told, as at a clear.
+3. Run `forget_closed` for 7 days.
+
+Of the open registrations of an address, only the one seen last is refreshed, even when its program was quit and
+another pane still runs the conversation. Supervision finds a conversation's session by `seen_at` and does not look
+at programs, so refreshing the pane that runs would change which one it finds.
+
+An address whose conversation is not known ends too. It has no mail, and it is opened again when its session names
+a conversation.
 
 ## Piece 9: tools, commands and skill
 

@@ -306,6 +306,22 @@ class Sessions:
         if askers := self.store.addresses.end(str(left["address"])):
             self.tell_of_mail(askers)
 
+    def end_addresses(self, find: Callable[[], Sequence[str]]) -> None:
+        """End the addresses that `find` returns, as a clear does.
+
+        No session registers from the search to the last ending. One whose conversation
+        is resumed meanwhile waits, and then takes its address back. Whoever waited for
+        an answer from one of them is told, also when a later one cannot be ended.
+        """
+        askers: set[str] = set()
+        try:
+            with self._presence_lock:
+                for address in find():
+                    askers.update(self.store.addresses.end(address))
+        finally:
+            if askers:
+                self.tell_of_mail(sorted(askers))
+
     def _forget_server(self, presence: Mapping[str, Any]) -> None:
         """Drop what an adapter keeps in memory of a server that has ended."""
         adapter = self.adapters.get(str(presence["harness"]))

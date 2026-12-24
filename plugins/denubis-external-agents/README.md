@@ -57,8 +57,8 @@ to use mail, and when its own program's messages or the supervision tools.
   conversation with mail.
 - **One line says that mail has come.** It starts a turn in an idle session that `mail_sessions`
   shows with `can_wake`, and it counts everything unread. A question whose recipient is cleared or
-  replaced will get no answer, and its sender is told so in the same way. Mail sent with
-  `--no-wake`, and a reply that nobody asked for, start no turn.
+  replaced, or has not run for 30 days, will get no answer, and its sender is told so in the same
+  way. Mail sent with `--no-wake`, and a reply that nobody asked for, start no turn.
 - **Mail never approves anything.** Every message says beside its text whether an agent
   session or a human wrote it. A worker on a read-only review can neither send nor read mail.
 - **Nothing is sent twice.** When the service does not answer, the client asks once more
@@ -215,9 +215,18 @@ supervision-daemon --dsn "postgresql:///agent_record"
 For a session without a supervisor the daemon stores only its stops and errors, without
 their text, because `wait_presence_event` returns them.
 
-The daemon deletes an event seven days after its supervision edge was retired or its session
-ended, both when it starts and every hour after that. The results that `review-result` reads
-and the approval log stay.
+The daemon clears out the record when it starts and every hour after that:
+
+- It deletes an event seven days after its supervision edge was retired or its session ended.
+  The results that `review-result` reads and the approval log stay.
+- It deletes a message seven days after it closed for its last recipient. Unread mail and
+  unanswered questions stay.
+- It ends the address of a conversation that has not run for 30 days, which closes that
+  conversation's mail. A session that is still open counts as running, however long it has been
+  idle. A conversation that is resumed later gets its address back. The mail that closed
+  meanwhile stays closed.
+
+If one of these fails, the daemon logs it, does the others and tries again an hour later.
 
 ### 5. Run `agy` inside `tmux` with `codex` on `PATH`
 
@@ -407,7 +416,7 @@ adapter callbacks after sessions, bindings and workers are ready.
 | How does one session write to another? | [`mail`](src/denubis_supervision/mail.py) answers the requests of mail and is the source of its pings. [`mail_store`](src/denubis_supervision/mail_store.py) keeps messages, answers and what each session was told. [`mail_text`](src/denubis_supervision/mail_text.py) words the notices of mail and checks what a sender may write. |
 | Who can answer a request? | [`pending_requests`](src/denubis_supervision/pending_requests.py) checks ownership and evidence. [`grants`](src/denubis_supervision/grants.py) validates authority and paths. [`approvals`](src/denubis_supervision/approvals.py) routes answers and records decisions. [`permission_holds`](src/denubis_supervision/permission_holds.py) waits for Claude answers. [`agy_dialogs`](src/denubis_supervision/agy_dialogs.py) watches Antigravity dialogs. |
 | How does a review finish? | [`dispatches`](src/denubis_supervision/dispatches.py) records dispatches, returns and decisions. [`review_gate`](src/denubis_supervision/review_gate.py) verifies manifests and writes escalation tickets. [`review_runs`](src/denubis_supervision/review_runs.py) manages runs and results. [`review_pass`](src/denubis_supervision/review_pass.py) executes reviewers and verifies quotations. [`review_staging`](src/denubis_supervision/review_staging.py) selects and copies files. |
-| Where do records live? | [`store`](src/denubis_supervision/store.py) defines the storage protocol. [`store_memory`](src/denubis_supervision/store_memory.py) and [`store_postgres`](src/denubis_supervision/store_postgres.py) implement it. [`postgres_addresses`](src/denubis_supervision/postgres_addresses.py) gives each conversation its address in PostgreSQL. [`schema`](src/denubis_supervision/schema.py) owns the database definitions. [`migrate`](src/denubis_supervision/migrate.py) applies migrations. [`retention`](src/denubis_supervision/retention.py) prunes events. |
+| Where do records live? | [`store`](src/denubis_supervision/store.py) defines the storage protocol. [`store_memory`](src/denubis_supervision/store_memory.py) and [`store_postgres`](src/denubis_supervision/store_postgres.py) implement it. [`postgres_addresses`](src/denubis_supervision/postgres_addresses.py) gives each conversation its address in PostgreSQL. [`schema`](src/denubis_supervision/schema.py) owns the database definitions. [`migrate`](src/denubis_supervision/migrate.py) applies migrations. [`retention`](src/denubis_supervision/retention.py) deletes old events and closed mail, and ends unused addresses. |
 | How do the harnesses connect? | [`adapters/base`](src/denubis_supervision/adapters/base.py) defines capabilities and results. [`adapters/claude`](src/denubis_supervision/adapters/claude.py) sends socket messages and coordinates held permissions. [`adapters/agy`](src/denubis_supervision/adapters/agy.py) talks to the language server. [`adapters/agy_approvals`](src/denubis_supervision/adapters/agy_approvals.py) tracks calls. [`adapters/agy_input_guard`](src/denubis_supervision/adapters/agy_input_guard.py) checks the pane before input. |
 | How does a Codex worker start? | [`codexw`](src/denubis_supervision/codexw.py) opens a Codex session by hand. [`codex_defaults`](src/denubis_supervision/codex_defaults.py) selects model and effort. [`adapters/codex_launch`](src/denubis_supervision/adapters/codex_launch.py) starts the server and worker. [`adapters/codex`](src/denubis_supervision/adapters/codex.py) handles turns, control and quota. [`legacy_classifier`](src/denubis_supervision/legacy_classifier.py) recognises legacy screens. |
 | How does Codex report and answer requests? | [`adapters/codex_connection`](src/denubis_supervision/adapters/codex_connection.py) implements WebSocket and RPC. [`adapters/codex_watcher`](src/denubis_supervision/adapters/codex_watcher.py) follows the socket across reconnects. [`adapters/codex_threads`](src/denubis_supervision/adapters/codex_threads.py) checks ancestry. [`adapters/codex_approvals`](src/denubis_supervision/adapters/codex_approvals.py) handles decisions and replies. [`adapters/codex_paths`](src/denubis_supervision/adapters/codex_paths.py) resolves command and file targets. |

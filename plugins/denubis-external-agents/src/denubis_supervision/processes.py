@@ -5,12 +5,12 @@ from __future__ import annotations
 from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from denubis_supervision.schema import HARNESSES
 
 if TYPE_CHECKING:
-    from collections.abc import Collection
+    from collections.abc import Collection, Iterable
 
 
 @dataclass(frozen=True)
@@ -84,10 +84,18 @@ def agent_program(process: Process) -> str | None:
     return None
 
 
+def still_running(registrations: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Leave out the panes whose program was quit: they stay registered."""
+    rows = list(registrations)
+    programs = programs_below({row["pid"] for row in rows})
+    return [row for row in rows if row["harness"] in programs[row["pid"]]]
+
+
 def programs_below(pane_pids: Collection[int]) -> dict[int, set[str]]:
     """Return the agent programs that run in each pane, given its first process.
 
     An agent program below another one is that program's own, and is not the pane's.
+    A process that cannot be read raises OSError: it may be a session's program.
     """
     children = _children()
     return {pane: _programs(pane, children) for pane in pane_pids}
@@ -100,7 +108,8 @@ def _children() -> dict[int, list[int]]:
         if folder.name.isdecimal():
             try:
                 process = read_process(int(folder.name))
-            except OSError:
+            except PermissionError:
+                # A system may hide other users' processes, which are no session's.
                 continue
             if process is not None:
                 children[process.parent].append(process.pid)
@@ -111,8 +120,8 @@ def _programs(pane: int, children: dict[int, list[int]]) -> set[str]:
     found: set[str] = set()
     below = [pane]
     for pid in below:
-        process = read_running(pid)
-        if process is None:
+        process = read_process(pid, with_command=True)
+        if process is None or process.exited:
             continue
         if program := agent_program(process):
             found.add(program)

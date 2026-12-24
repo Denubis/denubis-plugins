@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Any
 from denubis_supervision.mail_text import HUMAN
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Collection, Sequence
     from datetime import datetime
 
     from denubis_supervision.store_postgres import PostgresStore, Run
@@ -287,6 +287,21 @@ _LEAVE_LISTS = """
 DELETE FROM {s}.mail_list_members WHERE address = %(me)s
 """
 
+# Of the panes with one conversation, some may have quit. The one seen last is noted
+# all the same, so that the order in which they were seen stays as it was.
+_NOTE_RUNNING = """
+WITH latest AS (
+    SELECT DISTINCT ON (address) presence_id
+    FROM {s}.participant_presence
+    WHERE address = ANY(%(addresses)s) AND ended_at IS NULL
+    ORDER BY address, seen_at DESC, presence_id DESC
+)
+UPDATE {s}.participant_presence r
+SET seen_at = greatest(r.seen_at, %(now)s)
+FROM latest
+WHERE r.presence_id = latest.presence_id
+"""
+
 _LONG_UNUSED = """
 SELECT p.address
 FROM {s}.participants p
@@ -473,6 +488,11 @@ class MailStore:
             run(_LEAVE_LISTS, me=address)
         askers = {row["sender_address"] for row in closed if row["wants_answer"]}
         return sorted(askers - {address})
+
+    def note_running(self, addresses: Collection[str], now: datetime) -> None:
+        """Record that a program runs the conversation of each address."""
+        with self._transaction() as run:
+            run(_NOTE_RUNNING, addresses=list(addresses), now=now)
 
     def long_unused(self, before: datetime) -> list[str]:
         """Return the addresses whose last sign of life came before this moment."""
