@@ -8,6 +8,7 @@ from typing import Any, Literal
 
 from denubis_supervision.protocol import COMPACT_IO_TIMEOUT
 from denubis_supervision.review_pass import DEFAULT_REVIEW_TIMEOUT
+from denubis_supervision.tmux import HOOK_PANE_TIMEOUT, PANE_TIMEOUT
 
 DEFAULT_IO_TIMEOUT = 5.0
 APPROVAL_INPUT = "Supply either event_id or request_id, tool_name and request_summary."
@@ -53,6 +54,7 @@ class Operation:
     fallback_pane: bool = False
     reviewer_allowed: bool = False
     large_reply: bool = False
+    pane_timeout: float = PANE_TIMEOUT
     health_check: bool = False
     approval: bool = False
     harness_field: str | None = None
@@ -138,6 +140,7 @@ OPERATIONS = {
     ),
     "register_presence": Operation(
         "register_presence",
+        pane_timeout=HOOK_PANE_TIMEOUT,
         forward_identity=True,
         reviewer_allowed=True,
         command=Command(
@@ -714,7 +717,10 @@ OPERATIONS = {
     "replay_dispatch": Operation("replay_dispatch"),
     "reconcile_live_panes": Operation("reconcile_live_panes", arguments="none"),
     "record_event": Operation(
-        "record_event", forward_identity=True, reviewer_allowed=True
+        "record_event",
+        pane_timeout=HOOK_PANE_TIMEOUT,
+        forward_identity=True,
+        reviewer_allowed=True,
     ),
     "hold_permission_request": Operation(
         "hold_permission_request", forward_identity=True
@@ -723,10 +729,12 @@ OPERATIONS = {
         "_handle_retire_held_permission", arguments="mapping"
     ),
     "report_agy_pre_tool_use": Operation(
-        "report_agy_pre_tool_use", forward_identity=True
+        "report_agy_pre_tool_use", pane_timeout=HOOK_PANE_TIMEOUT, forward_identity=True
     ),
     "report_agy_post_tool_use": Operation(
-        "report_agy_post_tool_use", forward_identity=True
+        "report_agy_post_tool_use",
+        pane_timeout=HOOK_PANE_TIMEOUT,
+        forward_identity=True,
     ),
     "list_pending_agy_approvals": Operation(
         "_handle_list_pending_agy_approvals", arguments="mapping", read_only=True

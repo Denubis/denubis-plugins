@@ -85,6 +85,7 @@ from denubis_supervision.tmux import (
     SpawnPolicyError,
     TmuxController,
     TmuxError,
+    pane_timeout,
     validate_spawn_args,
 )
 from denubis_supervision.wake import (
@@ -3584,8 +3585,9 @@ class SupervisionService:
         """Handle one decoded Request and return (Response, resolved_presence_id)."""
         context = CallerContext()
         token = hook_deadline.set(stop_deadline())
+        row = OPERATIONS.get(request.method, UNKNOWN)
+        budget = pane_timeout.set(row.pane_timeout)
         try:
-            row = OPERATIONS.get(request.method, UNKNOWN)
             caller_id = self.callers.resolve(
                 request.caller_presence_id, request.params, row, context
             )
@@ -3602,9 +3604,7 @@ class SupervisionService:
             if pane and caller_id is None and row.fallback_pane:
                 dispatch_params.setdefault("tmux_pane", pane)
             result = self._dispatch_rpc(
-                request.method,
-                dispatch_params,
-                caller_presence_id=caller_id,
+                request.method, dispatch_params, caller_presence_id=caller_id
             )
             resolved_out = (
                 str(result["presence_id"])
@@ -3640,9 +3640,9 @@ class SupervisionService:
                 context.presence_id,
             )
         finally:
+            pane_timeout.reset(budget)
             hook_deadline.reset(token)
 
     def handle_request(self, request: Request) -> Response:
         """Handle one decoded protocol Request and return a Response."""
-        response, _resolved_id = self.handle_request_with_context(request)
-        return response
+        return self.handle_request_with_context(request)[0]

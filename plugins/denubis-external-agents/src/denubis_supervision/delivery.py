@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import threading
-from contextvars import ContextVar
+from contextvars import Context, ContextVar
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from time import monotonic
@@ -122,6 +122,7 @@ class WakeDelivery:
                     args=(owner, receiver),
                     daemon=True,
                     name="wake-delivery",
+                    context=Context(),
                 )
                 receiver.thread.start()
 

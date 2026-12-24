@@ -6,6 +6,7 @@ import json
 import os
 import shlex
 import subprocess
+from contextvars import ContextVar
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
@@ -15,6 +16,11 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
 
 type CommandRunner = Callable[[tuple[str, ...]], str]
+
+
+PANE_TIMEOUT = 2.0
+HOOK_PANE_TIMEOUT = 0.4
+pane_timeout: ContextVar[float] = ContextVar("pane_timeout", default=PANE_TIMEOUT)
 
 
 class TmuxError(RuntimeError):
@@ -163,7 +169,11 @@ def query_pane(pane_id: str, *, runner: CommandRunner | None = None) -> PaneMemb
     """Observe a pane, report confirmed absence, or raise an observation error."""
     if not pane_id:
         raise TmuxError("tmux pane is required")
-    run = runner if runner is not None else partial(_default_runner, timeout=0.4)
+    run = (
+        runner
+        if runner is not None
+        else partial(_default_runner, timeout=pane_timeout.get())
+    )
     fmt = "#{pid}\t#{session_id}\t#{window_id}\t#{pane_id}\t#{pane_pid}"
     try:
         raw = run(("tmux", "display-message", "-p", "-t", pane_id, fmt)).rstrip("\n")
