@@ -376,6 +376,9 @@ reach the reviewer.
 requests belong to each link and who can answer them. Worker listings, wake
 messages and approval results use the same evidence and grant checks.
 
+[Approvals](src/denubis_supervision/approvals.py) records supervisor decisions
+and their audit rows. It also lists requests for people and routes their answers.
+
 ### Presence messages and human approvals over `hub.sock`
 
 [SessionMessages](src/denubis_supervision/session_messages.py) handles voice

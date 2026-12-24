@@ -2265,7 +2265,7 @@ class _Offers:
                 self.svc, "inspect_edge", self.sup, self.edge, other, expected=0
             )
             assert (
-                self.svc._approval_request_edge(other, "0", None)
+                self.svc.approvals._approval_request_edge(other, "0", None)
                 == self.edge["edge_id"]
             )
             self.check(other, 0)
@@ -3699,14 +3699,14 @@ def test_agy_answer_claims_only_original(service, agy_grant, monkeypatch):
         )
 
     ask("/repo/x")
-    original = service._remaining_requests
+    original = service.approvals._remaining_requests
 
     def replace(*args, **kwargs):
         service.report_agy_post_tool_use(tool_call_id="same", presence_id=worker)
         ask("/repo/y")
         return original(*args, **kwargs)
 
-    monkeypatch.setattr(service, "_remaining_requests", replace)
+    monkeypatch.setattr(service.approvals, "_remaining_requests", replace)
     result = service.record_approval_decision(
         mid,
         eid,

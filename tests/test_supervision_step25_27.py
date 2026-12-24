@@ -648,7 +648,7 @@ def test_codex_bash_lc_outside_path_named_and_non_uuid_audit_normalized(
     import uuid
 
     from denubis_supervision.adapters.codex_approvals import check_affirmable
-    from denubis_supervision.service import _normalize_audit_request_ids
+    from denubis_supervision.approvals import normalize_audit_request_ids
 
     outside_req = {
         "method": "item/commandExecution/requestApproval",
@@ -686,7 +686,7 @@ def test_codex_bash_lc_outside_path_named_and_non_uuid_audit_normalized(
     }
     assert check_affirmable(inside_req, str(tmp_path)) is None
 
-    req_uuid, vendor_id = _normalize_audit_request_ids("edge-123", "0", None)
+    req_uuid, vendor_id = normalize_audit_request_ids("edge-123", "0", None)
     assert str(uuid.UUID(req_uuid)) == req_uuid
     assert vendor_id == "0"
 
