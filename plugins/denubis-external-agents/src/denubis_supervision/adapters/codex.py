@@ -68,11 +68,6 @@ CODEX_CAPABILITIES: frozenset[Capability] = frozenset(
 _TERMINAL_TURN_STATUSES = frozenset({"completed", "failed", "interrupted"})
 
 
-def should_halt_at_stop(mandate: str) -> bool:
-    """Return True when a worker Stop must halt for human decision without coding."""
-    return mandate != "execute"
-
-
 def _find_active_turn_id(thread: Mapping[str, Any]) -> str | None:
     status = thread.get("status", {})
     if not isinstance(status, Mapping) or status.get("type") != "active":

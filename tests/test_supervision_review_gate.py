@@ -16,9 +16,6 @@ from typing import Any
 
 import pytest
 from denubis_supervision.adapters.base import is_within_cwd_root
-from denubis_supervision.adapters.codex import (
-    should_halt_at_stop,
-)
 from denubis_supervision.protocol import ErrorCode, ProtocolError
 from denubis_supervision.service import InMemoryStore, SupervisionService
 from supervision_fake_tmux import FakeTmux
@@ -75,7 +72,7 @@ def test_ac08_two_stop_execute_progression_and_digest_mismatch_refusal() -> None
     service, _sup, _worker, edge = _setup_pair(mandate="execute")
 
     # Stop 1: incomplete deliverable under execute mandate -> supervisor continues.
-    assert not should_halt_at_stop(edge["mandate"])
+    assert edge["mandate"] == "execute"
     disp1 = service.create_dispatch(
         edge["edge_id"],
         mandate="execute",
@@ -136,7 +133,7 @@ def test_ac08_two_stop_execute_progression_and_digest_mismatch_refusal() -> None
 def test_ac08_non_execute_mandates_halt_at_stop_without_coding(mandate: str) -> None:
     """At plan/review/verify stop, gate halts for human decision without coding."""
     service, _sup, _worker, edge = _setup_pair(mandate=mandate)
-    assert should_halt_at_stop(edge["mandate"]) is True
+    assert edge["mandate"] == mandate
     disp = service.create_dispatch(
         edge["edge_id"],
         mandate=mandate,

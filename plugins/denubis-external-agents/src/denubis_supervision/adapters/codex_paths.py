@@ -8,13 +8,10 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from denubis_supervision.adapters.base import (
-    is_within_cwd_root,
-)
+from denubis_supervision.adapters.base import is_within_cwd_root
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
-
 
 _SHELL_WRAPPERS = frozenset({"sh", "bash", "zsh", "dash", "fish"})
 _EMBEDDED_PATH_RE = re.compile(

@@ -560,6 +560,17 @@ use `inspect --json --edge-id EDGE` for the original response and event history.
 
 ### Codex permission wakes
 
+The [Codex adapter](src/denubis_supervision/adapters/codex.py) sends turns and reads
+worker state. [Startup](src/denubis_supervision/adapters/codex_launch.py) and the
+[RPC client](src/denubis_supervision/adapters/codex_connection.py) are shared with
+`codexw`. The [socket watcher](src/denubis_supervision/adapters/codex_watcher.py)
+uses [thread ancestry](src/denubis_supervision/adapters/codex_threads.py) to identify
+helper requests and holds the list steady while the service records offers.
+[Approval handling](src/denubis_supervision/adapters/codex_approvals.py)
+checks each request and prepares its listing and reply, using the
+[path helpers](src/denubis_supervision/adapters/codex_paths.py) for command arguments
+and file changes.
+
 A Codex worker with an app-server endpoint gets one permission offer per pending
 request on its owning edge. A second binding leaves the owner in place. A replacement
 owner gets an offer if the request is still pending. The hook records evidence and
