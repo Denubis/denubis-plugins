@@ -952,6 +952,7 @@ def test_unreadable_hook_input_warns_without_a_search(tmp_path, defect) -> None:
     assert fake.requests == []
 
 
+@pytest.mark.filterwarnings("error::DeprecationWarning")
 def test_search_deadline_interrupts_and_unsubscribes(tmp_path, monkeypatch) -> None:
     with daemon(tmp_path, verdict("not_answered"), failure="hang") as (
         endpoint,

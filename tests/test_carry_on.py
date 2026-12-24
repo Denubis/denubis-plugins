@@ -4,11 +4,13 @@ import fcntl
 import io
 import json
 import sys
+import threading
 from pathlib import Path
 from typing import Any
 
 import pytest
 from codex_model_list import CHOICES, NO_TERRA, OBSERVED, Pages, answer
+from websockets.sync.server import ServerConnection, unix_serve
 
 HOOKS = Path(__file__).resolve().parents[1] / "plugins/denubis-hook-carry-on/hooks"
 sys.path.insert(0, str(HOOKS))
@@ -776,6 +778,37 @@ def test_an_error_answer_refuses_one_request_and_the_connection_goes_on(
     assert proxy.request("thread/read", {"threadId": "parent"}) == {
         "thread": {"id": "parent"}
     }
+
+
+@pytest.mark.filterwarnings("error::DeprecationWarning")
+def test_a_connection_to_the_daemon_socket_carries_requests_and_closes(
+    tmp_path: Path,
+) -> None:
+    received = []
+    closed = threading.Event()
+
+    def daemon(connection: ServerConnection) -> None:
+        for text in connection:
+            message = json.loads(text)
+            received.append(message["method"])
+            if "id" in message:
+                connection.send(json.dumps({"id": message["id"], "result": {}}))
+        closed.set()
+
+    endpoint = str(tmp_path / "codex.sock")
+    with unix_serve(daemon, endpoint) as server:
+        thread = threading.Thread(target=server.serve_forever)
+        thread.start()
+        try:
+            proxy = Proxy(endpoint)
+            assert proxy.request("thread/list", {}) == {}
+            proxy.close()
+            assert closed.wait(timeout=3)
+        finally:
+            server.shutdown()
+            thread.join(timeout=3)
+
+    assert received == ["initialize", "initialized", "thread/list"]
 
 
 class ReviewDaemon(Native):

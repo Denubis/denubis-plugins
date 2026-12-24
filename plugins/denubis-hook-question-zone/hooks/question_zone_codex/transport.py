@@ -24,6 +24,7 @@ class Proxy:
                 open_timeout=min(10, self.remaining()),
                 close_timeout=1,
                 max_size=4 * 1024 * 1024,
+                legacy=True,  # a connection that this object holds and closes
             )
         except (OSError, TimeoutError, WebSocketException) as error:
             raise Unavailable(f"cannot connect to Codex daemon: {error}") from error

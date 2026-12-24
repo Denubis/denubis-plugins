@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 
 from google import genai
 from google.genai import errors, types
-from websockets.asyncio.client import process_exception
+from websockets.client import process_exception
 from websockets.exceptions import ConnectionClosed, InvalidHandshake, InvalidStatus
 
 from .tools import Tools
