@@ -1,94 +1,123 @@
-# PreToolUse:Bash Dispatcher
+# PreToolUse:Bash dispatcher
 
-Solves Claude Code's parallel hook execution problem. When multiple PreToolUse:Bash hooks are registered, Claude Code runs them all in parallel and their outputs conflict — `updatedInput` from one hook can be discarded by another's empty output.
+Runs your Bash hooks one after another before each shell command in Claude Code, and joins
+their answers into one. Claude Code itself runs
+[all the hooks for an event in parallel](https://code.claude.com/docs/en/hooks), so two
+hooks that both rewrite the command need this to run in a known order.
 
-This plugin registers as the **single** PreToolUse:Bash hook and runs hooks sequentially, merging their outputs deterministically.
+It needs `uv`, and Linux or macOS. It starts each hook file directly, which Windows cannot
+do with a shell script.
 
-## Hook Sources
+## Set it up
 
-Hooks are discovered from two sources, merged by priority, and run in order:
+1. Install the plugin:
 
-### 1. Plugin convention files (auto-discovered)
+   ```text
+   /plugin install denubis-hook-pretooluse-dispatcher@denubis-plugins
+   ```
 
-Any marketplace plugin with an executable `hooks/pretooluse-bash.sh` is automatically discovered. Declare priority via a comment in the first 5 lines:
+2. For a hook that comes with a plugin, do nothing more. The dispatcher runs the
+   `hooks/pretooluse-bash.sh` of every plugin that is turned on in
+   `~/.claude/settings.json`.
+3. For a hook of your own, link an executable script into the drop folder. The number at
+   the front of the name is its [priority](#priority):
+
+   ```text
+   mkdir -p ~/.claude/hooks/pretooluse-bash.d
+   ln -s /path/to/hook.sh ~/.claude/hooks/pretooluse-bash.d/50-my-hook
+   ```
+
+4. If that hook has its own `PreToolUse` entry in `~/.claude/settings.json`, remove the
+   entry, or the hook runs twice. Leave the entry of the command approver, `approver.py`:
+   it stays registered on its own and does not go into the drop folder.
+5. See which hooks run, and in what order:
+
+   ```text
+   uv run --script ~/.claude/plugins/marketplaces/denubis-plugins/plugins/denubis-hook-pretooluse-dispatcher/hooks/pretooluse-bash-dispatcher.py --list
+   ```
+
+## Add a hook to a plugin
+
+Add an executable `hooks/pretooluse-bash.sh`, with its priority in the first five lines:
 
 ```bash
 #!/usr/bin/env bash
 # dispatcher-priority: 10
 ```
 
-Default priority if not declared: 50. Lower numbers run first.
+The script reads Claude Code's `PreToolUse` JSON on standard input. It prints its answer as
+JSON, or nothing, and ends with status 0. If it starts a Python hook, use the launch line in
+the [hook launcher contract](https://github.com/Denubis/denubis-plugins/blob/main/docs/architecture/constraints.md#python-runtime).
 
-Only plugins enabled in `settings.json` are discovered.
+## Priority
 
-### 2. Drop directory (manual)
+Lower numbers run first. A hook that gives no number has 50.
 
-`~/.claude/hooks/pretooluse-bash.d/` — for non-plugin hooks. Numeric prefix = priority:
+| Number | Use it for |
+|---|---|
+| 00–19 | Safety: hooks that deny |
+| 20–49 | Checks and advice |
+| 50–79 | Hooks that rewrite the command |
+| 80–99 | Logging |
 
-```
-~/.claude/hooks/pretooluse-bash.d/
-  50-my-hook           # Symlink to ~/.claude/hooks/my-hook.sh
-```
+To change the priority of another plugin's hook, turn that plugin off and put a script in
+the drop folder, under the number you want, that runs the plugin's `pretooluse-bash.sh`.
 
-## Priority Ranges
+## How the answers are joined
 
-- **00-19:** Security and safety hooks (deny takes priority)
-- **20-49:** Validation and advisory hooks
-- **50-79:** Optimisation and output-filtering hooks
-- **80-99:** Logging and telemetry hooks
+| Field in a hook's answer | What the dispatcher returns |
+|---|---|
+| `permissionDecision: "deny"` | That answer alone, at once. Later hooks do not run. A deny without a reason takes its `systemMessage` as the reason, or a general sentence. |
+| `permissionDecision: "allow"` | `allow`, if any hook says it, with the last reason given |
+| `updatedInput` | The last hook's value |
+| `additionalContext`, `systemMessage` | All of them, in order |
 
-## Merge Rules
+Everything else is dropped, including the decisions `ask` and `defer`.
 
-Hooks are run in priority order. Each receives the **original** stdin (not modified by prior hooks).
+## When a hook fails
 
-| Output field | Merge behaviour |
-|-------------|----------------|
-| `permissionDecision: "deny"` | Wins immediately; missing model-facing reasons are repaired before return |
-| `permissionDecision: "allow"` | Preserved if any hook sets it |
-| `permissionDecisionReason` | Preserved; on deny, falls back to `systemMessage` or an explicit generic reason |
-| `updatedInput` | Last hook's value wins |
-| `additionalContext` | Concatenated from all hooks |
-| `systemMessage` | Concatenated from all hooks |
+A hook fails when it cannot be started, or when it ends with a status other than 0 and gives
+no JSON answer. The command goes ahead without that hook, the other hooks still run, and you
+see a message such as:
 
-## Caching
-
-Discovered hooks are cached at `~/.claude/hooks/.pretooluse-bash-cache`. The cache is automatically invalidated when:
-- Convention files are added, removed, or modified
-- Drop directory contents change
-- `settings.json` changes (plugin enable/disable)
-
-## Diagnostics
-
-Run with `--list` to see discovered hooks and cache state:
-
-```bash
-uv run python /path/to/pretooluse-bash-dispatcher.py --list
+```text
+denubis-hook-gh-fork-guard: pretooluse-bash.sh failed (exit 1) and did not check this command; run /denubis-00-getting-started:setup to check and repair plugin environments
 ```
 
-## Setup
+The setup command repairs what `uv` can repair. To see the hook's own error, run its file by
+hand:
 
-The `/setup` command handles this automatically. Manual setup:
+```text
+echo '{"tool_name":"Bash","tool_input":{"command":"true"}}' | ~/.claude/plugins/marketplaces/denubis-plugins/plugins/denubis-hook-gh-fork-guard/hooks/pretooluse-bash.sh
+```
 
-1. Remove any standalone PreToolUse:Bash hooks from `~/.claude/settings.json` — the dispatcher replaces them.
+For a hook in the drop folder, the message gives the path of its file and no repair command.
+Run that file in the same way.
 
-2. For non-plugin hooks, create the drop directory and add entries:
-   ```bash
-   mkdir -p ~/.claude/hooks/pretooluse-bash.d
-   ln -sf /path/to/hook.sh ~/.claude/hooks/pretooluse-bash.d/50-my-hook
-   ```
+If the message says that `pretooluse-bash-dispatcher could not run`, the dispatcher itself
+did not start, and none of its hooks ran. The setup command checks that too.
 
-3. For plugin hooks, add `hooks/pretooluse-bash.sh` to your plugin with a `# dispatcher-priority:` comment. The dispatcher discovers it automatically when the plugin is enabled.
+## Settings
 
-## Adding a New Hook
+Each is an environment variable that replaces a path:
 
-**Plugin hook (recommended):** Add an executable `hooks/pretooluse-bash.sh` to your plugin. Include `# dispatcher-priority: N` in the first 5 lines. The dispatcher auto-discovers it.
+| Variable | Default |
+|---|---|
+| `DISPATCHER_DROP_DIR` | `~/.claude/hooks/pretooluse-bash.d` |
+| `DISPATCHER_MARKETPLACE_DIR` | `~/.claude/plugins/marketplaces` |
+| `DISPATCHER_SETTINGS_FILE` | `~/.claude/settings.json` |
+| `DISPATCHER_CACHE_FILE` | `~/.claude/hooks/.pretooluse-bash-cache` |
 
-**Non-plugin hook:** Write a script, make it executable, symlink into the drop directory with a numeric prefix: `ln -sf /path/to/hook.sh ~/.claude/hooks/pretooluse-bash.d/50-my-hook`
+The cache holds the list of hooks. The dispatcher makes the list again when a hook file, the
+drop folder or the settings file changes, and you can delete the cache at any time.
 
-**Do NOT** register PreToolUse:Bash hooks in `settings.json` or plugin `hooks.json` — they will conflict with the dispatcher.
+## Limits
 
-## Adding Priority Overrides (future)
-
-Currently, plugin hook priorities come from the `# dispatcher-priority:` comment (or default 50). If a third-party plugin needs a different priority than it declares, the workaround is: disable the plugin, create a drop directory wrapper at the desired priority that calls the plugin's convention file directly.
-
-A dedicated priority override mechanism can be added when this becomes a real need.
+- Every hook reads the original command, not an earlier hook's rewrite.
+- Exit status 2 does not block a command here, as it does for a hook that Claude Code runs
+  itself. Only a JSON `deny` blocks.
+- A plugin turned on only in a project's own settings is not found.
+- The dispatcher runs the plugin's copy in the marketplace folder, so updating the
+  marketplace changes the hook even before you update the plugin.
+- All the hooks together have 15 seconds. After that Claude Code stops the dispatcher and
+  the command goes ahead.

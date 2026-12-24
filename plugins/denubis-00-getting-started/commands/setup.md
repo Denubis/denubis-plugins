@@ -1,162 +1,87 @@
 ---
-description: Verify and configure denubis-plugins setup — status line, plugin enablement, version sync, script environment check and repair
+description: Check and repair a denubis-plugins installation — uv, plugins, status line, script environments and Bash hooks
 allowed-tools: Read, Edit, Write, Bash, Glob, Grep, mcp__denubis-hook-question-zone__ask
 disable-model-invocation: true
 ---
 
-# denubis-plugins Setup
+# denubis-plugins setup
 
-Run all setup verification and configuration steps for the denubis-plugins ecosystem.
+Check this machine's denubis-plugins installation, repair what each step says to repair, and report the rest. Take the steps in order. `<marketplace>` is the absolute path of `~/.claude/plugins/marketplaces/denubis-plugins`. Change `~/.claude/settings.json` only where a step says so, and tell the user each change.
 
-## Step 0. Detect platform
+Each time a step needs an answer from the user, ask through the question zone's `ask` tool (`mcp__denubis-hook-question-zone__ask`). If it is missing, follow the fallback in the global instruction files.
 
-Run `uname -s` via Bash. Set a mental flag:
-- Output contains `MINGW` or `MSYS` → **Windows (Git Bash)**
-- Output is `Darwin` → **macOS**
-- Output is `Linux` → **Linux**
+## 1. Platform and uv
 
-Report the detected platform to the user before continuing.
+Run `uname -s`. `Linux` is Linux, `Darwin` is macOS, and a name containing `MINGW` or `MSYS` is Windows with Git Bash. On Windows, skip steps 5 and 7.
 
-On **Windows (Git Bash)**, steps 4 (status line) and 5 (dispatcher) are skipped — they require Unix-only tooling. Note this when reporting.
+Run `uv --version`. If `uv` is missing, tell the user that the Python hooks, the status line and many skills need it, and to install it from https://docs.astral.sh/uv/getting-started/installation/. On Windows, a `uv` installed from PowerShell may only be missing from Git Bash's path: its folder is usually `%USERPROFILE%\.local\bin`. Without `uv`, take steps 2 to 4 and 8, and report steps 5 to 7 as skipped.
 
-## Steps
+## 2. Marketplace folder
 
-### 1. Locate the marketplace directory
+Check that `<marketplace>/.claude-plugin/marketplace.json` exists and is valid JSON. If it does not, stop, and tell the user to add the marketplace inside Claude Code:
 
-The denubis-plugins marketplace should be at `~/.claude/plugins/marketplaces/denubis-plugins/`. Verify it exists and has a valid `.claude-plugin/marketplace.json`.
-
-**Windows note:** Git Bash expands `~` to the Windows user profile (e.g. `C:/Users/Name`). This is correct.
-
-### 2. Verify all plugins are enabled
-
-Read `~/.claude/settings.json` and check that every plugin listed in `.claude-plugin/marketplace.json` has a corresponding `true` entry in `enabledPlugins` (except `denubis-00-getting-started` which may be `false`).
-
-**Windows (Git Bash):** The following plugins should be **disabled** (`false`) because they require Unix-only tooling:
-- `denubis-hook-pretooluse-dispatcher`
-- `denubis-hook-gh-fork-guard`
-- `denubis-hook-branch-bg`
-
-If any of these are enabled on Windows, warn the user and offer to disable them.
-
-If any cross-platform plugins are missing, add them with `true` and tell the user what you added.
-
-### 3. Check version sync
-
-For each plugin in `marketplace.json`, verify that its `version` matches the `version` in the plugin's own `plugin.json` file. Report any mismatches.
-
-Plugin locations follow one of two patterns:
-- `plugins/<name>/.claude-plugin/plugin.json`
-- `plugins/<name>/hooks/.claude-plugin/plugin.json` (for hook plugins)
-
-### 4. Configure the status line (Linux/macOS only)
-
-> **Windows:** Skip this step. The status line script depends on tmux integration that is not available on Windows.
-
-Check if `~/.claude/settings.json` has a `statusLine` entry. If not, or if it points to the old `.sh` script, update it to:
-
-```json
-{
-  "statusLine": {
-    "type": "command",
-    "command": "<marketplace-path>/plugins/denubis-plan-and-execute/scripts/workflow-statusline.py"
-  }
-}
+```text
+/plugin marketplace add https://github.com/Denubis/denubis-plugins.git
 ```
 
-Where `<marketplace-path>` is the **absolute path** to the denubis-plugins marketplace directory.
+## 3. Plugins
 
-Verify the Python script exists and is executable (`chmod +x` if needed).
+A plugin's key is its name in `marketplace.json` followed by `@denubis-plugins`. Look each key up under `plugins` in `~/.claude/plugins/installed_plugins.json`, and under `enabledPlugins` in `~/.claude/settings.json`. Report each plugin as one of these:
 
-### 5. Configure PreToolUse:Bash dispatcher (Linux/macOS only)
+- **on**: installed, and `true`;
+- **off**: installed, and not `true`;
+- **enabled but not installed**: `true`, with no entry under `plugins`. Give the user the command that installs it, `/plugin install <key>`;
+- **not installed**: neither. This is a choice, not a fault.
 
-> **Windows:** Skip this step entirely. The dispatcher is a bash script that uses Unix paths and tools not available in Git Bash.
+Do not turn a plugin on or install one yourself.
 
-The dispatcher plugin auto-discovers plugin hooks and runs hooks from a drop directory, solving Claude Code's parallel hook execution conflict.
+If `denubis-hook-gh-fork-guard` is on and `denubis-hook-pretooluse-dispatcher` is not, warn the user that the guard does nothing in Claude Code without the dispatcher.
 
-**5a. Verify the dispatcher plugin is enabled:**
+On Windows, `denubis-hook-pretooluse-dispatcher`, `denubis-hook-gh-fork-guard` and `denubis-hook-branch-bg` cannot work. If any is on, ask whether to set it to `false`.
 
-The `denubis-hook-pretooluse-dispatcher` plugin registers itself via its own `hooks.json`. Verify it's enabled in settings.json. If not, enable it.
+## 4. Versions
 
-**5b. Verify plugin convention files:**
+For each plugin in `marketplace.json`, compare its `version` with the `version` in `<marketplace>/plugins/<name>/.claude-plugin/plugin.json`. Report each difference as a fault in the marketplace. Do not edit either file.
 
-Plugin hooks are auto-discovered. The dispatcher finds any enabled plugin with an executable `hooks/pretooluse-bash.sh`. Check that the fork-guard plugin has this file and it's executable (`chmod +x` if needed).
+## 5. Status line (Linux and macOS)
 
-**5c. Create the drop directory for non-plugin hooks:**
-```bash
-mkdir -p ~/.claude/hooks/pretooluse-bash.d
-```
+Skip this step if `denubis-plan-and-execute` is not on.
 
-**5d. Remove standalone PreToolUse:Bash hooks from settings.json:**
+`<marketplace>/plugins/denubis-plan-and-execute/docs/workflow-status-line.md` gives the `statusLine` setting in its "Claude Code" section. Compare it with `statusLine` in `~/.claude/settings.json`:
 
-Check `~/.claude/settings.json` for any `PreToolUse` hooks with matcher `Bash` other than the approver (`approver.py`), which is intentionally standalone. The dispatcher replaces non-plugin rewrite hooks — any such entries must be removed or they will conflict. Remove them from settings.json (the dispatcher calls them via the drop directory instead).
+- **No `statusLine`:** ask whether to add the one from the guide.
+- **A command that runs a missing file under `<marketplace>`**, such as `workflow-statusline.py`: replace the whole entry with the one from the guide.
+- **The guide's command:** add `refreshInterval` if it is missing.
+- **Any other command:** the user chose it. Leave it and report it.
 
-**5e. Verify with diagnostics:**
+Then run the configured command with the sample input from the guide's "Verify" section. It prints two lines and ends with status 0. Report anything else with its error.
 
-Run the dispatcher's `--list` flag to verify all hooks are discovered correctly:
-```bash
-uv run python <dispatcher-path>/pretooluse-bash-dispatcher.py --list
-```
+## 6. Script environments
 
-### 6. Check line endings (Windows only)
+A hook that `uv` cannot start shows `<plugin>: <hook> could not run (uv exit N); run /denubis-00-getting-started:setup to check and repair plugin environments`. This step finds the script environment that fails, shows `uv`'s error, and repairs what a download can repair. It changes only `uv`'s cache. Do not delete, move or redirect that cache, and do not edit any script. Run every `uv` command in this step from the session's working directory, as hooks and skills are run.
 
-> **Linux/macOS:** Skip this step.
+### 6a. List the copies that run
 
-Run `git config --global core.autocrlf` via Bash.
+For each plugin that step 3 found on, take the `installPath` of every record under its key in `installed_plugins.json`. If a path does not exist, report "install record points at a missing directory" and leave it out. If `<marketplace>/plugins/<name>/hooks/pretooluse-bash.sh` exists, also take `<marketplace>/plugins/<name>`: the dispatcher runs that copy.
 
-- If the output is `true`, warn the user:
+### 6b. Find and group the scripts
 
-> **Line ending problem detected.** `core.autocrlf=true` converts LF to CRLF, which breaks bash shebangs in hook scripts. Run:
-> ```bash
-> git config --global core.autocrlf input
-> ```
-> Then re-checkout the marketplace to fix existing files:
-> ```bash
-> cd ~/.claude/plugins/marketplaces/denubis-plugins && git checkout -- .
-> ```
+In each copy, use the Grep tool with pattern `^# /// script$`, glob `*.py`, path set to the copy, and output mode `files_with_matches`. Report how many scripts each plugin has. A count of zero means that no `.py` file in that copy has a PEP 723 header line; files without the `.py` suffix are not scanned.
 
-- If the output is `input` or `false`, line endings are fine.
+Put each script in one group by its path inside the copy:
 
-### 7. Check uv availability
+- **Hook and tool scripts:** the path starts with `hooks/` or `scripts/`. They are light, and hooks must work at every session or tool call, so step 6c resolves them without asking.
+- **Skill scripts:** every other path, for example `skills/using-bibliography/ingest.py`. Some declare large dependencies; the bibliography scripts include `docling`, `easyocr` and `pymupdf`, which can take gigabytes on a fresh cache. Step 6d resolves them only after the user agrees.
 
-Run `uv --version` via Bash. If not found, warn:
+`uv sync --script` builds or updates a script's cached environment without running the script. `--offline` restricts it to locally cached data, and `--check` exits with an error when the environment is not up to date, without changing anything.
 
-> **uv is not installed.** The hooks written in Python need `uv` to run. Install from https://docs.astral.sh/uv/
+### 6c. Resolve hook and tool scripts: offline, then online
 
-On Windows, if uv is not found in Git Bash but might be installed for PowerShell, suggest:
-
-> If you installed uv via PowerShell, you may need to add its directory to your Windows PATH so Git Bash can find it. Typically: `%USERPROFILE%\.local\bin`
-
-### 8. Check and repair plugin script environments
-
-If step 7 found no `uv`, skip this step and report it as skipped.
-
-A hook launcher that cannot start its hook shows `<plugin>: <hook> could not run (uv exit N); run /denubis-00-getting-started:setup to check and repair plugin environments`. This step finds the script environment that fails, shows uv's error, and repairs what a network fetch can repair. It changes only uv's cache. Do not delete, move or redirect the uv cache, and do not edit any script. Run every `uv` command in this step from the session's working directory, as hooks and skills are run.
-
-**8a. List the installed copies of enabled plugins.**
-
-Read `~/.claude/settings.json` and `~/.claude/plugins/installed_plugins.json`. Take every `enabledPlugins` key that ends in `@denubis-plugins` and is `true`. Look up the same key under `plugins` in `installed_plugins.json`. Its value is a list of install records; take the `installPath` of every record. Report these without checking them further:
-- an enabled key with no entry under `plugins`, as "enabled but not installed";
-- an `installPath` that does not exist on disk, as "install record points at a missing directory".
-
-**8b. Find and group each copy's PEP 723 scripts.**
-
-For each `installPath`, use the Grep tool with pattern `^# /// script$`, glob `*.py`, path set to the `installPath`, and output mode `files_with_matches`. List each plugin with its count of matched scripts. A count of zero means no `.py` file in that copy has a PEP 723 header line; files without the `.py` suffix are not scanned.
-
-Put each matched script in one group by its path inside the `installPath`:
-- **Hook and tool scripts:** the path starts with `hooks/` or `scripts/`. Hooks run at every session or tool call and must work, and these scripts are light, so step 8c resolves them without asking.
-- **Skill scripts:** every other path, for example `skills/using-bibliography/ingest.py`. Some declare large dependencies; the bibliography scripts include `docling`, `easyocr` and `pymupdf`, which can take gigabytes on a fresh cache. Step 8d resolves them only after the user agrees.
-
-`uv sync --script` builds or updates a script's cached environment without running the script. `--offline` restricts it to locally cached data, and `--check` exits with an error when the environment is not up to date without changing anything.
-
-**8c. Resolve hook and tool scripts: offline, then online.**
-
-For a script whose parent directory is `<installPath>/hooks`, copy the flags its hook launcher passes to `uv run`, except `--no-project`, which `uv sync` rejects, and write the `installPath` where the launcher has its plugin-root variable. The launcher is the `command` string in the hooks file that the plugin's `.claude-plugin/plugin.json` names in `hooks` (default `hooks/hooks.json`). For the current launchers this is:
+For a script directly in the copy's `hooks/` folder, use the flags that its launcher uses:
 
 ```bash
-uv sync --project "<installPath>" --script "<script>" --python '>=3.14' --offline
+uv sync --project "<copy>" --script "<script>" --python '>=3.14' --offline
 ```
-
-`--project` makes uv read `pyproject.toml` and `uv.toml` from the plugin directory upward, plus the user's own `uv.toml`, exactly as the hook does; the session's working directory is not read.
 
 For every other hook or tool script:
 
@@ -164,33 +89,34 @@ For every other hook or tool script:
 uv sync --script "<script>" --offline
 ```
 
-Exit 0 means the environment builds from the local uv cache. For each script that fails offline:
+Exit 0 means that the environment builds from the local cache. For each script that fails offline:
+
 1. Run the same command without `--offline`. This fetches what is missing.
-2. If that online run fails, keep uv's complete stderr for the report, unshortened. The script is still failing.
-3. If it succeeds, run the offline command once more. Passing now means the environment was repaired. Failing again means the environment resolves only with network access; [ADR 0046](https://github.com/Denubis/denubis-plugins/blob/main/docs/architecture/decisions/0046-installed-plugins-take-shared-libraries-as-commit-pinned-git-dependencies-and-the-release-skill-owns-the-pin-step.md) records a git dependency pinned by a short hash as one cause.
+2. If that online run fails, keep `uv`'s complete stderr for the report. The script is still failing.
+3. If it succeeds, run the offline command once more. Passing now means that the environment was repaired. Failing again means that it resolves only with network access; [ADR 0046](https://github.com/Denubis/denubis-plugins/blob/main/docs/architecture/decisions/0046-installed-plugins-take-shared-libraries-as-commit-pinned-git-dependencies-and-the-release-skill-owns-the-pin-step.md) records a git dependency pinned by a short hash as one cause.
 
-**8d. List skill scripts, then resolve them only with consent.**
+### 6d. List skill scripts, then resolve them only with consent
 
-1. For each skill script, Read its `# /// script` block and note its `dependencies` list. Then check its environment without building it:
+1. Read each skill script's `# /// script` block and note its `dependencies`. Then check its environment without building it:
 
    ```bash
    uv sync --script "<script>" --check --offline
    ```
 
 2. Classify each script from that command's exit status and output:
-   - **ready**: exit 0. uv prints `Would make no changes`.
+   - **ready**: exit 0. `uv` prints `Would make no changes`.
    - **needs download**: non-zero exit, and the output has a `Would download N packages` line (`package` when N is 1).
    - **builds from cache**: non-zero exit, a `Would install` line, and no `Would download` line.
-   - **cannot resolve offline**: any other non-zero exit. Keep uv's error.
+   - **cannot resolve offline**: any other non-zero exit. Keep `uv`'s error.
 3. If every skill script is ready, report that and skip the question.
-4. Otherwise ask the user once through the question zone's `ask` tool (`mcp__denubis-hook-question-zone__ask`); if it is missing, follow the fallback in the global instruction files. In the context, list every script that is not ready, with its plugin, path, `dependencies` and classification. Ask one question: which of the listed scripts setup should resolve now.
-5. When the answer arrives, for each script the user chose, run `uv sync --script "<script>"` without `--offline`. Report a failure with uv's complete stderr, unshortened.
+4. Otherwise ask the user once. In the context, list every script that is not ready, with its plugin, path, `dependencies` and classification. Ask one question: which of the listed scripts setup should resolve now.
+5. For each script the user chose, run `uv sync --script "<script>"` without `--offline`. Report a failure with `uv`'s complete stderr.
 
-Report every skill script the user did not choose as "not resolved: skipped by choice", with its classification. A line saying environments resolved covers only the scripts this step resolved. It says nothing about skipped skill scripts, which can still fail the first time their skill runs.
+Report every skill script the user did not choose as "not resolved: skipped by choice", with its classification. It can still fail the first time its skill runs.
 
-**8e. Check shared-library pins (this repository only).**
+### 6e. Check shared-library pins
 
-Run this sub-step only when `<marketplace>/pyproject.toml`, where `<marketplace>` is the directory from step 1, contains a `[tool.uv.workspace]` table. Otherwise report "pin check skipped: the marketplace checkout has no uv workspace".
+If `<marketplace>/pyproject.toml` has no `[tool.uv.workspace]` table, report "pin check skipped: the marketplace checkout has no uv workspace".
 
 1. Read the `members` list from that table. Each member is a path relative to `<marketplace>`.
 2. Use the Grep tool with glob `*.py`, path `<marketplace>` and output mode `files_with_matches` twice: once with pattern `^# /// script$` to count the checkout's PEP 723 scripts, and once with pattern `^# .*\bsubdirectory\s*=` to find candidate consumers. Report both counts, so that zero consumers is distinguishable from a scan that saw no scripts.
@@ -203,31 +129,42 @@ Run this sub-step only when `<marketplace>/pyproject.toml`, where `<marketplace>
 
 5. Classify the entry:
    - **current**: `rev` has 40 characters and equals the printed hash.
-   - **short hash**: `rev` has fewer than 40 characters. [ADR 0046](https://github.com/Denubis/denubis-plugins/blob/main/docs/architecture/decisions/0046-installed-plugins-take-shared-libraries-as-commit-pinned-git-dependencies-and-the-release-skill-owns-the-pin-step.md) records that uv 0.13.5 fetches such a pin on every run, so it fails offline.
+   - **short hash**: `rev` has fewer than 40 characters. ADR 0046 records that `uv` fetches such a pin on every run, so it fails offline.
    - **stale pin**: the printed hash does not start with `rev`.
    - **missing rev**: the entry has no `rev` key.
    - **no library history**: the git command printed nothing.
 
    A short `rev` that is also not a prefix of the printed hash is both short and stale. Report every entry that is not current with the consumer path, `rev`, and printed hash. Do not edit pins here. A pin moves only through the release procedure in `denubis-extending-agents:maintaining-a-marketplace`.
 
-### 9. Verify cc-search-chats (if present)
+## 7. Bash hooks (Linux and macOS)
 
-If `~/.claude/plugins/marketplaces/cc-search-chats-marketplace/` exists, check that `cc-search-chats@cc-search-chats-marketplace` is enabled in settings.json.
+Skip this step if `denubis-hook-pretooluse-dispatcher` is not on. `<dispatcher>` is `<marketplace>/plugins/denubis-hook-pretooluse-dispatcher`; its `README.md` is the guide to setting up and repairing Bash hooks.
 
-### 10. Report
+1. List the hooks that the dispatcher runs, with the path of each hook's file:
 
-Summarize what was verified and what was changed. Include:
-- Detected platform
-- Plugin enablement status (and any Windows-skipped plugins)
-- Version sync results
-- Status line configuration (or "skipped on Windows")
-- Dispatcher configuration (or "skipped on Windows")
-- Line ending configuration (Windows only)
-- uv availability
-- Script environments (or "skipped: uv not found"):
-  - per plugin, the number of hook and tool scripts and of skill scripts found;
-  - each hook or tool script repaired online, resolving only online, or still failing, with uv's complete error for a failing script;
-  - each skill script's classification, the user's answer, and each skill script resolved, failed with uv's complete error, or "not resolved: skipped by choice";
-  - enabled plugins that are not installed, and install records that point at a missing directory
-- Shared-library pins: the two scan counts and every entry that is not current, with its classification (or "pin check skipped: the marketplace checkout has no uv workspace")
-- Any issues found and fixed
+   ```bash
+   uv run --script "<dispatcher>/hooks/pretooluse-bash-dispatcher.py" --list
+   ```
+
+   Report each plugin that is on, has `hooks/pretooluse-bash.sh` in its marketplace copy, and is not in the list. Report each file in `~/.claude/hooks/pretooluse-bash.d/` that is not in the list: it is not executable.
+2. Run each listed file with a harmless command:
+
+   ```bash
+   echo '{"tool_name":"Bash","tool_input":{"command":"true"}}' | "<path>"
+   ```
+
+   It must end with status 0. If a file under `<marketplace>` is not executable, run `chmod +x` on it and try again. Report any other failure with its complete error.
+3. Find the `PreToolUse` entries in `~/.claude/settings.json` whose `matcher` covers `Bash`. Leave the command approver, `approver.py`: it is registered there on purpose. For each other entry, ask whether to move it into the drop folder, as "Set it up" in the guide describes. Do not remove an entry without moving its hook.
+
+## 8. cc-search-chats
+
+If `~/.claude/plugins/marketplaces/cc-search-chats-marketplace/` exists, report whether `cc-search-chats@cc-search-chats-marketplace` is `true` under `enabledPlugins` in `~/.claude/settings.json`.
+
+## 9. Report
+
+Start with what still needs the user's attention, then what you changed, then one line for each step, including each step you skipped and why. For step 6, give:
+
+- for each plugin, the number of hook and tool scripts and of skill scripts;
+- each hook or tool script that was repaired, resolves only online, or still fails, with `uv`'s complete error for a failing script;
+- each skill script's classification, the user's answer, and the result for each script that was resolved;
+- the two counts of the pin check, and every pin that is not current, with its classification.

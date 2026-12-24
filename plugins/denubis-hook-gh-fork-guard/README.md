@@ -5,7 +5,10 @@ before it runs, in Claude Code and in Codex.
 
 Your repository is the one in `ALLOWED_GH_REPO`, or else the `origin` remote. With
 neither, the guard does nothing. On Claude Code, install
-`denubis-hook-pretooluse-dispatcher` as well: the guard runs through it.
+`denubis-hook-pretooluse-dispatcher` as well: the guard runs through it. If the guard
+fails there, the command goes ahead and you see a message;
+[its guide](https://github.com/Denubis/denubis-plugins/blob/main/plugins/denubis-hook-pretooluse-dispatcher/README.md#when-a-hook-fails)
+says how to repair it.
 
 ## What it blocks
 
