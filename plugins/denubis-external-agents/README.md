@@ -365,8 +365,12 @@ returns and review decisions. It tracks verified files between return and review
 
 [Review staging](src/denubis_supervision/review_staging.py) copies files into
 a separate Git repository and maps confirmed external files back to their
-sources. If Git cannot list the source files, staging walks the directory
-without applying Git ignore rules.
+sources. Staging walks a folder without ignore rules only when Git reports
+that it is outside a repository. A `.git` entry in that folder or any parent
+blocks the walk unless it is a readable, empty directory. A link to an empty
+directory still blocks the walk. If Git is unavailable or cannot identify the
+work tree, list files or check ignore rules, the review stops before any files
+reach the reviewer.
 
 ### Presence messages and human approvals over `hub.sock`
 

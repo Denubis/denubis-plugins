@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import os
 import shutil
+import stat
 import subprocess
 import tempfile
 from pathlib import Path
@@ -16,39 +18,83 @@ class ReviewPassError(ValueError):
     """Raised when a review-pass violates cross-model or staging invariants."""
 
 
-def _is_git_repo(root: Path) -> bool:
-    proc = subprocess.run(
-        ["git", "rev-parse", "--is-inside-work-tree"],
-        cwd=root,
-        capture_output=True,
-        text=True,
-        check=False,
+_GIT_FATAL = 128
+
+
+def _git_failure(
+    root: Path, detail: str, *, marker: Path | None = None
+) -> ReviewPassError:
+    first_line = detail.partition("\n")[0]
+    unreadable = f" Git could not read {marker}." if marker is not None else ""
+    return ReviewPassError(
+        f'Git could not check {root}: "{first_line}".{unreadable} '
+        "Nothing was sent to the reviewer."
     )
-    return proc.returncode == 0 and proc.stdout.strip() == "true"
 
 
-def _git_is_ignored(root: Path, rel_path: str) -> bool:
-    proc = subprocess.run(
-        ["git", "check-ignore", "-q", "--no-index", rel_path],
-        cwd=root,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    return proc.returncode == 0
-
-
-def _list_non_ignored_files(root: Path) -> list[Path]:
-    if _is_git_repo(root):
-        proc = subprocess.run(
-            ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+def _git(root: Path, *args: str) -> subprocess.CompletedProcess[bytes]:
+    try:
+        return subprocess.run(
+            ["git", *args],
             cwd=root,
+            env={**os.environ, "LC_ALL": "C"},
             capture_output=True,
             check=False,
         )
-        if proc.returncode == 0:
-            entries = [p.decode("utf-8") for p in proc.stdout.split(b"\0") if p]
-            return [root / rel for rel in entries if (root / rel).is_file()]
+    except OSError as exc:
+        raise _git_failure(root, str(exc)) from exc
+
+
+def _git_error(proc: subprocess.CompletedProcess[bytes]) -> str:
+    return proc.stderr.decode(errors="replace") or f"git exited with {proc.returncode}"
+
+
+def _is_git_repo(root: Path) -> bool:
+    proc = _git(root, "rev-parse", "--is-inside-work-tree")
+    if proc.returncode == 0:
+        answer = proc.stdout.decode(errors="replace").strip()
+        if answer == "true":
+            return True
+        raise _git_failure(root, f"expected a work tree, got {answer!r}")
+    error = _git_error(proc)
+    if proc.returncode != _GIT_FATAL or not error.startswith(
+        (
+            "fatal: not a git repository (or any of the parent directories): .git",
+            "fatal: not a git repository (or any parent up to mount point ",
+        )
+    ):
+        raise _git_failure(root, error)
+    # Git can overlook a damaged repository. Only an empty, readable .git
+    # directory is harmless. A link to one still counts as a marker.
+    for directory in (root, *root.parents):
+        marker = directory / ".git"
+        try:
+            if stat.S_ISDIR(marker.lstat().st_mode) and not any(marker.iterdir()):
+                continue
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            raise _git_failure(root, error, marker=marker) from exc
+        raise _git_failure(root, error, marker=marker)
+    return False
+
+
+def _git_is_ignored(root: Path, rel_path: str) -> bool:
+    proc = _git(root, "check-ignore", "-q", "--no-index", "--", rel_path)
+    if proc.returncode not in (0, 1):
+        raise _git_failure(root, _git_error(proc))
+    return proc.returncode == 0
+
+
+def _list_non_ignored_files(root: Path, *, git_repo: bool) -> list[Path]:
+    if git_repo:
+        proc = _git(
+            root, "ls-files", "-z", "--cached", "--others", "--exclude-standard"
+        )
+        if proc.returncode:
+            raise _git_failure(root, _git_error(proc))
+        entries = [p.decode("utf-8") for p in proc.stdout.split(b"\0") if p]
+        return [root / rel for rel in entries if (root / rel).is_file()]
     return [
         path
         for path in root.rglob("*")
@@ -67,8 +113,7 @@ def _copy_relative_file(src_root: Path, dst_root: Path, rel_path: Path) -> None:
 
 def _expand_include_entry(candidate: Path, root: Path) -> list[Path]:
     if candidate.is_file():
-        rel = candidate.relative_to(root)
-        return [] if ".git" in rel.parts else [rel]
+        return [candidate.relative_to(root)]
     if candidate.is_dir():
         return [
             rel
@@ -193,7 +238,7 @@ def stage_review_tree_with_map(
     staging_dir.chmod(0o700)
     locator_map: dict[str, str] = {}
     try:
-        for file_path in _list_non_ignored_files(root):
+        for file_path in _list_non_ignored_files(root, git_repo=git_repo):
             _copy_relative_file(root, staging_dir, file_path.relative_to(root))
         for rel in extra_rel_paths:
             _copy_relative_file(root, staging_dir, rel)
