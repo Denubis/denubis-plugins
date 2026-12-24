@@ -90,12 +90,12 @@ No human check is left inside phase 2. The design's trial covers what only Brian
   restore, so the row is written while the program runs. The rows do not say when. Until there is one, piece 4
   treats the parent as unknown.
 
-**One point waits for a ruling, before piece 2.** Plain `codex` windows share one background server, which the
-first of them starts (seen in 0.179.0: `codex --help`, `--no-daemon`; and
-[the update script's trials](../../architecture/decisions/2026-12-24-bbs-the-update-script-reloads-open-sessions.md)).
-Their hooks and tools run under that server, which stands under no pane and is not the service's own. So the
-service cannot tell which window is calling: it refuses their mail requests and tells their hooks nothing.
-`codex --no-daemon` and `codexw` stand inside their panes and have mail. AC3 is proved with the first.
+**Windows opened with plain `codex` have no mail.** They share one background server, which the first of them
+starts. Seen in a trial with 0.179.0: the hooks and tools of every such window carry the first window's pane
+number and stand below that window's program, or below no pane once it has closed. Nothing they are given names
+their own window. The server's command line holds `--managed-daemon` (seen in 0.179.0 and 0.180.0), so the service
+takes no pane from a caller below it (piece 2, step 6). `codexw` and `codex --no-daemon` stand inside their own
+panes and have mail; AC3 is proved with the second.
 
 ## Texts
 
@@ -119,6 +119,7 @@ What a request answers when it refuses, from `mail_text.py` as well:
 | An answer to a withdrawn question | `m-k3v7q2ab was withdrawn: <reason>` |
 | The caller is not a registered session, or another program runs in that session's pane | `This program has no mail address: it is not the session registered in its pane.` |
 | The message id belongs to another sender | `That message id is in use. Send again.` |
+| The caller runs in a window opened with plain `codex` | `Windows opened with plain codex share one server, so this one cannot be told from the others. Quit it and run: codexw resume` |
 | No PostgreSQL | `Mail is unavailable: the service keeps no PostgreSQL record.` |
 
 ## Piece 1: tables
@@ -161,7 +162,7 @@ their tests, new `tests/test_processes.py`.
    | Claude Code, Antigravity | The program, in its pane | The pane |
    | `codexw`, `codex --no-daemon` | Codex's server, inside the pane | The pane |
    | Codex started by the service | The app server, outside the pane | `presence_of` |
-   | Plain `codex` | The server that all such windows share | Not found |
+   | Plain `codex` | The server that all such windows share | Never (step 6) |
 
 5. `Caller.CALLING_PROCESS`, new in `requests.py`, calls it first. When it finds no session, or another program is
    nearer, the request is refused and nothing was registered. Only then, for Antigravity: if the conversation that
@@ -169,11 +170,17 @@ their tests, new `tests/test_processes.py`.
    is another one, as in a sub-agent's shell, the request goes on as the pane's session and refreshes nothing.
    `process_raw_line` in `daemon.py`, which keeps the token, follows the same rule. A mail request never changes a
    conversation, a pane or an address.
+6. A process whose command line holds both `app-server` and `--managed-daemon`, anywhere above the caller, means
+   a window opened with plain `codex`. `calling_session()` then finds nothing, and every request that names a
+   pane, registration included, is refused with the text for it. Today the service checks only that the named
+   pane exists (`register_observed_presence`, `sessions.py`), so a second such window takes over the first one's
+   registration, or ends the registration and links of another program that runs in that pane by then.
 
-First tests: a nested program that reports another conversation leaves the pane's registration as it was; a
-process below a pane; below an app server that the service started; below a server that is neither (refused);
-`codex exec` in a Claude pane (refused); a reused number (refused). `codex exec` in a Codex session's pane writes as
-that session, as a sub-agent's shell does.
+First tests: a nested program that reports another conversation leaves the pane's registration as it was; the
+start hook of a second plain `codex` window leaves the registration of the pane that it names as it was, and
+its tools are refused with the text; a process below a pane; below an app server that the service started; below a
+server that is neither (refused); `codex exec` in a Claude pane (refused); a reused number (refused).
+`codex exec` in a Codex session's pane writes as that session, as a sub-agent's shell does.
 
 ## Piece 3: one address for one conversation
 
@@ -372,6 +379,7 @@ get their work in the first prompt or by mail; nobody types into a terminal.
 | Clear, each program | Codex: `thread/start` with the source `clear`, as in phase 1. Stand-ins: for Claude Code its start hook with a recorded `clear` input, for Antigravity its stop hook with an id that has no row | The pane has a new address. Mail to the old one is refused. The session waiting for an answer is told. Nothing reaches the cleared conversation |
 | Antigravity's sub-agents | One session starts a sub-agent | The parent keeps its address. The test prints which hooks ran for the sub-agent, and when its row was written |
 | `codex --no-daemon`, idle | A question from another session | `later`, and no new turn within 20 seconds |
+| Two plain `codex` windows | The first starts the shared server, in a `CODEX_HOME` of the test's own. The second is asked to list the sessions | Neither is registered, the tool answers with the text about `codexw`, and a registration made for the first window's pane beforehand is still there |
 
 The session runs a stand-in in its own shell, or `calling_session()` would not find its pane. The command waits
 until the test has looked, because the session's own next stop names its real conversation again.

@@ -188,9 +188,13 @@ either way for one recipient, never for a group. Fresh messages in place of repl
 |---|---|---|---|---|
 | Claude Code | Its messaging socket starts a turn. The socket confirms only that it took the bytes | The same message waits for the turn to end | Stop hook | SessionStart hook adds the text |
 | Codex with a socket (`codexw`, or started by a supervisor) | Its app server starts a turn | Refused, and tried again every 0.5 to 4 seconds | Stop hook | SessionStart hook adds the text |
-| Plain `codex` | Nothing; the sender sees `later` | Nothing | Stop hook | SessionStart hook adds the text |
+| Codex without a socket (`codex --no-daemon`) | Nothing; the sender sees `later` | Nothing | Stop hook | SessionStart hook adds the text |
 | Antigravity | `agentapi` starts a turn, once the session has run any `supervision-ctl` command. Until then, and again after a restart of it or of the service, the sender sees `later` | Arrives during the turn | Stop hook | At its next stop. Its start hook returns no text today |
 
+- Windows opened with plain `codex` have no mail. They share one background server, and the hooks and tools of
+  each name the pane of the window that started it, so the service cannot tell which window is calling. It
+  registers none of them, and their mail tools answer that `codexw resume` opens the same conversation with
+  mail.
 - Group mail uses only the last two columns, so an idle session is told when its next turn ends, not at the
   prompt. Telling Claude at the prompt needs a hook on every prompt, which the repository forbids
   (`docs/architecture/constraints.md:30`), and Brian asked for stopping points: "it just goes until it
@@ -257,7 +261,9 @@ stored. Hooks exit quietly, as now.
   read, and is answered, and the answer starts a turn in the idle sender. Codex runs with a socket.
 - **AC2** The same nine pairs, with the recipient working: its turn is not cut short, and the ping comes in
   that turn (Antigravity) or as it ends.
-- **AC3** An idle plain `codex` gets no ping, its sender sees `later`, and it is told at its next stop.
+- **AC3** An idle Codex without a socket (`codex --no-daemon`) gets no ping, its sender sees `later`, and it is
+  told at its next stop. A window opened with plain `codex` is refused mail with a text that names `codexw`,
+  and takes no other session's address or links.
 - **AC4** Group mail to a project with a worktree, to a list, and to `all` starts no turn in any idle
   session. Each recipient is told once, at its next stop or start.
 - **AC5** For each program, an unread message and a question read but not answered are both still there, and
