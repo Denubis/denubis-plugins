@@ -21,3 +21,7 @@ codex-prompts/
 # Literature-scout raw API responses: evidence the reports cite by path, kept on
 # disk for re-verification but too large and too churny to commit.
 docs/research/*/responses/
+
+# Scratch of the live supervision tests, with copies of the sign-in files. Each run
+# removes its own; one that is killed leaves it behind.
+.tmp-sol-runner-*/
