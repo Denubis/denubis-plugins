@@ -9,7 +9,8 @@ Antigravity quotas you have used:
 
 This package also holds the status line for Claude Code and Antigravity CLI, which has
 [its own guide](../../docs/workflow-status-line.md). The Claude and Antigravity cells show
-what that status line last recorded, so set it up first.
+the [account's figure](../../docs/workflow-status-line.md#where-the-weekly-figure-comes-from)
+that the status line records, so set it up first.
 
 ## Read a cell
 

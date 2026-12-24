@@ -1,15 +1,26 @@
-"""Generic TTL file cache for statusline data."""
+"""Files the status line keeps: short-lived caches, and the account's weekly usage."""
 
 from __future__ import annotations
 
-import contextlib
 import fcntl
 import os
 import time
 from pathlib import Path
+from typing import TYPE_CHECKING, NamedTuple
+
+from workflow_statusline.quota_cell import read_snapshot
+from workflow_statusline.ratelimit import Reading, account_history, without_repeats
+
+if TYPE_CHECKING:
+    from typing import TextIO
 
 DEFAULT_NAMESPACE = "claude-statusline"
 AGY_NAMESPACE = "agy-statusline"
+
+# A reading this old belongs to a finished window, so its session has nothing to repeat.
+_READING_MAX_AGE = 7 * 86400.0
+_LOCK_WAIT = 0.5  # seconds; a writer holds the lock for a few milliseconds
+_LOCK_RETRY = 0.005
 
 
 def rate_cache_path(window_key: str, *, namespace: str = DEFAULT_NAMESPACE) -> str:
@@ -34,19 +45,12 @@ def quota_snapshot_path(window_key: str, *, namespace: str = DEFAULT_NAMESPACE) 
     return str(Path(base) / namespace / f"quota-{window_key}")
 
 
-def write_quota_snapshot(
-    snapshot_file: str, *, timestamp: float, used_pct: float, resets_at: float
-) -> None:
-    """Atomically overwrite the one-line snapshot ``timestamp|used_pct|resets_at``.
+class AccountUsage(NamedTuple):
+    """What every session's readings together say about the weekly window."""
 
-    The pid-suffixed temp name keeps concurrent statusline renders from
-    clobbering each other's partial writes; last completed rename wins.
-    """
-    Path(snapshot_file).parent.mkdir(parents=True, exist_ok=True)
-    tmp = f"{snapshot_file}.{os.getpid()}.tmp"
-    with Path(tmp).open("w") as f:
-        f.write(f"{timestamp}|{used_pct}|{resets_at}\n")
-    Path(tmp).replace(snapshot_file)
+    used_pct: float
+    resets_at: float
+    history: list[Reading]
 
 
 def read_if_fresh(cache_file: str, max_age: float) -> str | None:
@@ -70,154 +74,89 @@ def write(cache_file: str, data: str) -> None:
         f.write(data)
 
 
-def read_rate_samples(cache_file: str) -> list[tuple[float, float]]:
-    """Read all (timestamp, used_pct) entries from the cache file.
-
-    Tolerates both legacy 2-field lines (``ts|pct``) and provenance-bearing
-    4-field lines (``ts|pct|pid|session_id``). Ignores any extra fields.
-    Returns empty list if file doesn't exist or is empty; skips malformed
-    lines silently.
-    """
+def read_readings(rate_file: str) -> list[Reading]:
+    """Read ``timestamp|used_pct|pid|session_id`` lines, skipping malformed ones."""
     try:
-        with Path(cache_file).open() as f:
-            content = f.read()
+        lines = Path(rate_file).read_text().splitlines()
     except OSError:
         return []
 
-    samples: list[tuple[float, float]] = []
-    for line in content.splitlines():
-        parts = line.split("|")
-        if len(parts) < 2:
-            continue
+    readings: list[Reading] = []
+    for line in lines:
         try:
-            samples.append((float(parts[0]), float(parts[1])))
+            timestamp, used_pct, pid, session_id = line.split("|")
+            readings.append(
+                Reading(float(timestamp), float(used_pct), int(pid), session_id)
+            )
         except ValueError:
             continue
-    return samples
+    return readings
 
 
-def read_rate_samples_full(
-    cache_file: str,
-) -> list[tuple[float, float, int, str]]:
-    """Read entries with full provenance: (timestamp, used_pct, pid, session_id).
+def record_reading(
+    reading: Reading, resets_at: float, *, namespace: str = DEFAULT_NAMESPACE
+) -> AccountUsage:
+    """Record one session's reading if it is news, and return the account's usage.
 
-    Legacy 2-field lines parse with ``pid=0`` and ``session_id=""``.
+    A reading joins the sample file when it changes its session's figure. It replaces
+    the snapshot when it shows the account's own figure (``account_history``), or when
+    the snapshot's window is over. A reading from a finished window does neither.
+
+    One process at a time writes. If the lock stays taken, nothing is written, and the
+    session's next redraw finds the same news.
     """
-    try:
-        with Path(cache_file).open() as f:
-            content = f.read()
-    except OSError:
-        return []
+    now = reading.timestamp
+    rate_file = rate_cache_path("seven_day", namespace=namespace)
+    snapshot_file = quota_snapshot_path("seven_day", namespace=namespace)
+    Path(rate_file).parent.mkdir(parents=True, exist_ok=True)
 
-    samples: list[tuple[float, float, int, str]] = []
-    for line in content.splitlines():
-        parts = line.split("|")
-        if len(parts) < 2:
-            continue
+    with Path(f"{rate_file}.lock").open("w") as lock:
+        may_write = _lock(lock)
+        readings = read_readings(rate_file)
+        is_current = resets_at > now
+        if is_current:
+            readings.append(reading)
+        changes = without_repeats(readings)
+        history = account_history(changes)
+
+        snapshot = read_snapshot(Path(snapshot_file))
+        is_over = snapshot is None or snapshot[2] <= now
+        if is_current and (is_over or history[-1] is reading):
+            snapshot = (now, reading.used_pct, resets_at)
+            if may_write:
+                _replace(snapshot_file, f"{now}|{reading.used_pct}|{resets_at}\n")
+        # Samples go last: if this process is stopped first, the news comes again.
+        if may_write and changes and changes[-1] is reading:
+            _replace(
+                rate_file,
+                "".join(
+                    f"{r.timestamp}|{r.used_pct}|{r.pid}|{r.session_id}\n"
+                    for r in changes
+                    if r.timestamp >= now - _READING_MAX_AGE
+                ),
+            )
+
+    if snapshot is None:
+        return AccountUsage(reading.used_pct, resets_at, history)
+    return AccountUsage(snapshot[1], snapshot[2], history)
+
+
+def _lock(lock_file: TextIO) -> bool:
+    """Take the lock until the file closes; return False if it stays taken."""
+    deadline = time.monotonic() + _LOCK_WAIT
+    while True:
         try:
-            ts = float(parts[0])
-            pct = float(parts[1])
-        except ValueError:
-            continue
-        pid = 0
-        session_id = ""
-        if len(parts) >= 3:
-            try:
-                pid = int(parts[2])
-            except ValueError:
-                pid = 0
-        if len(parts) >= 4:
-            session_id = parts[3]
-        samples.append((ts, pct, pid, session_id))
-    return samples
+            fcntl.flock(lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(_LOCK_RETRY)
+        else:
+            return True
 
 
-def append_rate_sample(
-    cache_file: str,
-    timestamp: float,
-    used_pct: float,
-    *,
-    min_interval: float = 30.0,
-    max_entries: int = 10_000,
-    max_age_seconds: float | None = None,
-    pid: int | None = None,
-    session_id: str = "",
-) -> None:
-    """Append a rate sample to the rolling buffer, safe under concurrent writers.
-
-    Lines are written as ``timestamp|used_pct|pid|session_id`` so every entry
-    carries provenance. Readers that don't need provenance (``read_rate_samples``)
-    ignore the extra fields.
-
-    Acquires an exclusive non-blocking flock on ``<cache_file>.lock``. If the
-    lock is contended, this call is a no-op — a concurrent writer will produce
-    the next sample.
-
-    Writes the new buffer to a temp file and atomic-renames into place, so the
-    cache file is never observed in a partially-written state by readers.
-
-    No-ops if ``timestamp`` is within ``min_interval`` of the last entry.
-    Trims to the most recent ``max_entries`` and, if ``max_age_seconds`` is
-    given, drops entries older than that horizon.
-    """
-    Path(cache_file).parent.mkdir(parents=True, exist_ok=True)
-
-    if pid is None:
-        pid = os.getpid()
-
-    lock_file = cache_file + ".lock"
-    try:
-        # The lock fd is closed in the finally below; a with-block here would
-        # tangle the two-stage open-then-flock-or-skip control flow.
-        lf = Path(lock_file).open("w")  # noqa: SIM115
-    except OSError:
-        return
-
-    try:
-        try:
-            fcntl.flock(lf.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError, OSError:
-            return  # Another writer holds the lock — skip this sample
-
-        entries = read_rate_samples_full(cache_file)
-
-        if entries and (timestamp - entries[-1][0]) < min_interval:
-            return
-
-        entries.append((timestamp, used_pct, pid, session_id))
-
-        if max_age_seconds is not None:
-            cutoff = timestamp - max_age_seconds
-            entries = [e for e in entries if e[0] >= cutoff]
-
-        if len(entries) > max_entries:
-            entries = entries[-max_entries:]
-
-        tmp = cache_file + ".tmp"
-        with Path(tmp).open("w") as f:
-            for ts, pct, p, sid in entries:
-                f.write(f"{ts}|{pct}|{p}|{sid}\n")
-        Path(tmp).replace(cache_file)
-    finally:
-        with contextlib.suppress(OSError):
-            fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
-        lf.close()
-
-
-def discard_before_reset(
-    samples: list[tuple[float, float]],
-) -> list[tuple[float, float]]:
-    """Drop samples preceding the most recent window reset.
-
-    A reset is detected by a monotonic decrease in used_pct between adjacent
-    samples (rate-limit window rolled over and Anthropic's used% dropped).
-    Only samples from the most recent reset onward are returned.
-    """
-    if len(samples) < 2:
-        return list(samples)
-
-    last_reset_idx = 0
-    for i in range(1, len(samples)):
-        if samples[i][1] < samples[i - 1][1]:
-            last_reset_idx = i
-    return list(samples[last_reset_idx:])
+def _replace(path: str, text: str) -> None:
+    """Replace a file in one step, so that no reader sees half of it."""
+    new = Path(f"{path}.tmp")
+    new.write_text(text)
+    new.replace(path)

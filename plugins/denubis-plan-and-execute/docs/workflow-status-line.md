@@ -27,9 +27,8 @@ Add to `~/.claude/settings.json`:
 ```
 
 `refreshInterval` runs the status line every 30 seconds. Without it, Claude Code runs it
-only when the conversation moves, so an idle session records no usage and the
-[forecast](#forecast) has gaps. More than one sample in 30 seconds is not kept, so a
-shorter interval does not improve the forecast.
+only when the conversation moves, so an idle session does not show what your other sessions
+have used since.
 
 ### Antigravity CLI
 
@@ -73,7 +72,9 @@ echo '{"cwd":"'$PWD'","context_window":{"used_percentage":42,"context_window_siz
   smaller window it is green, yellow from 70%, and red from 90%.
 - **Rate limits:** `5h` and `7d` compare the percentage used with the pace, which is the
   percentage you would have used by now at an even rate. Pace advances only from 07:00 to
-  22:00 local time. Green `<` is below the pace; red `≮` is at or above it.
+  22:00 local time. Green `<` is below the pace; red `≮` is at or above it. `7d` is what
+  the account has used, from [all your sessions](#where-the-weekly-figure-comes-from); `5h`
+  is what this session was last told.
 - **`DayStop` and `WeekStop`:** the [forecast](#forecast).
 - **Cost:** the session's cost in US dollars. Antigravity shows it only when it reports one.
 - **Duration:** the time since the session started, when the host reports it.
@@ -82,18 +83,35 @@ echo '{"cwd":"'$PWD'","context_window":{"used_percentage":42,"context_window_siz
 ### Forecast
 
 The forecast says when the 7-day quota will run out if use continues at its recent rate.
-The rate is the median slope (Theil-Sen) of the samples from the last 24 hours, nights and
-idle time included. No forecast shows until those samples number at least 30 and span at
-least 2 hours, or while the rate is not rising.
+The rate is the average rise over the last 12 hours, idle time included, or since the
+last reset if that is more recent. No forecast shows in the first 2 hours after a reset or
+after the first reading, or when use has not risen.
 
 - **`DayStop:9pm`:** when you will reach the pace for the next 22:00. It shows only if that
   comes before then. `DayStop:go to sleep!` means you have already passed it.
 - **`WeekStop:Fri 3pm`:** when you will reach 100%. It shows only if that comes before the
   quota resets.
 
-The status line keeps its samples in `$XDG_CACHE_HOME/claude-statusline/`, or
-`agy-statusline/` for Antigravity. Without `XDG_CACHE_HOME` it uses `~/.cache`. All
-sessions share them.
+It does not know your habits: in the evening it expects the night to be as busy as the day,
+so `WeekStop` can come too early.
+
+### Where the weekly figure comes from
+
+A session learns the quota only when the model answers it, so an idle session holds an old
+figure. The status line therefore keeps one record for all sessions, and adds a session's
+figure only when it differs from that session's last one. The latest figure added is what
+every session shows.
+
+A session that is new to the record may bring an old figure too. If its first figure is
+below the account's, it waits until that figure changes. After a reset in the middle of a
+week, a new session therefore shows the old percentage until its own figure moves, or until
+a session already in the record gets an answer.
+
+A fall of more than 5 points counts as a reset, and the forecast starts again from there.
+
+The record is in `$XDG_CACHE_HOME/claude-statusline/`, or `agy-statusline/` for Antigravity.
+Without `XDG_CACHE_HOME` it is in `~/.cache`. `rate-seven_day` holds the figures of the last
+7 days, and `quota-seven_day` the latest one, for the Byobu cells.
 
 ## The tmux window's name
 

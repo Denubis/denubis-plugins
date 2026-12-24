@@ -1,14 +1,95 @@
-"""Active-hours pace and burn-rate forecasting for the rate-limit windows.
+"""Active-hours pace, and the account's rate of use, for the rate-limit windows.
 
-Pace advances only during the configured working hours. The forecast takes the
-Theil-Sen slope of the recorded samples, so the periodic drops of a sliding-window
-counter do not turn it negative.
+Pace advances only during the configured working hours. The rate of use comes from the
+readings of every session: an idle session keeps reporting the figure of its last
+answer, so only a changed figure says anything new about the account.
 """
 
 from __future__ import annotations
 
 import datetime
 import time
+from typing import NamedTuple
+
+# Sessions disagree by about a point; a reset takes the figure to about 0.
+_RESET_FALL = 5.0
+
+
+class Reading(NamedTuple):
+    """The account's used percentage, as one session reported it."""
+
+    timestamp: float
+    used_pct: float
+    pid: int
+    session_id: str
+
+
+# ---------------------------------------------------------------------------
+# Readings to rate of use
+# ---------------------------------------------------------------------------
+def without_repeats(readings: list[Reading]) -> list[Reading]:
+    """Drop each reading that repeats its own session's previous figure."""
+    latest: dict[str, float] = {}
+    changes: list[Reading] = []
+    for reading in readings:
+        if latest.get(reading.session_id) != reading.used_pct:
+            latest[reading.session_id] = reading.used_pct
+            changes.append(reading)
+    return changes
+
+
+def account_history(changes: list[Reading]) -> list[Reading]:
+    """Return the changes that show the account's own figure, oldest first.
+
+    A session's first reading may be hours old, so one below the account's present
+    figure is left out. The session counts from its next change.
+    """
+    known: set[str] = set()
+    history: list[Reading] = []
+    for reading in changes:
+        if (
+            not history
+            or reading.session_id in known
+            or reading.used_pct >= history[-1].used_pct
+        ):
+            history.append(reading)
+        known.add(reading.session_id)
+    return history
+
+
+def since_last_reset(history: list[Reading]) -> list[Reading]:
+    """Return the readings from the last reset on, or all of them if there was none."""
+    start = 0
+    for i in range(1, len(history)):
+        if history[i - 1].used_pct - history[i].used_pct > _RESET_FALL:
+            start = i
+    return history[start:]
+
+
+def rate_of_use(
+    history: list[Reading],
+    used_pct: float,
+    now: float,
+    *,
+    lookback: float,
+    min_span: float,
+) -> float | None:
+    """Return the mean rise to ``used_pct``, in points per second, idle time included.
+
+    Measures from ``lookback`` seconds ago, or from the last reset or the first reading
+    when that is later. Returns None when that is less than ``min_span`` seconds ago.
+    """
+    readings = since_last_reset(history)
+    if not readings:
+        return None
+    start, start_pct = readings[0].timestamp, readings[0].used_pct
+    for reading in readings:
+        if reading.timestamp > now - lookback:
+            break
+        start, start_pct = now - lookback, reading.used_pct
+    if now - start < min_span:
+        return None
+    return (used_pct - start_pct) / (now - start)
 
 
 # ---------------------------------------------------------------------------
@@ -64,48 +145,6 @@ def next_active_end(now: float, active_end_hour: int = 22) -> float:
     if dt < today_end:
         return today_end.timestamp()
     return (today_end + datetime.timedelta(days=1)).timestamp()
-
-
-def theil_sen_slope(samples: list[tuple[float, float]], cap: int = 500) -> float | None:
-    """Theil-Sen robust slope estimator: median of pairwise slopes.
-
-    Returns slope in ``pct/second`` (units determined by the input).
-    Returns ``None`` when fewer than 2 distinct-time samples are available.
-
-    The sliding-window counter's periodic downward drops are a minority of
-    pairwise slopes, so the median remains positive and reflects the net
-    climb — no outlier-detection heuristic required.
-
-    ``cap`` limits input size via deterministic even subsampling so the
-    O(n^2) pair count stays bounded at ~``cap^2 / 2``.
-    """
-    if len(samples) < 2:
-        return None
-
-    # Subsample if over cap, preserving even stride.
-    if len(samples) > cap:
-        stride = len(samples) / cap
-        indices = sorted({int(i * stride) for i in range(cap)})
-        samples = [samples[i] for i in indices if i < len(samples)]
-
-    slopes: list[float] = []
-    n = len(samples)
-    for i in range(n):
-        t_i, v_i = samples[i]
-        for j in range(i + 1, n):
-            t_j, v_j = samples[j]
-            dt = t_j - t_i
-            if dt > 0:
-                slopes.append((v_j - v_i) / dt)
-
-    if not slopes:
-        return None
-
-    slopes.sort()
-    mid = len(slopes) // 2
-    if len(slopes) % 2 == 1:
-        return slopes[mid]
-    return (slopes[mid - 1] + slopes[mid]) / 2.0
 
 
 def elapsed_active_fraction(

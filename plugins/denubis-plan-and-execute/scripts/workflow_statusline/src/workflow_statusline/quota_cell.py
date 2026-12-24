@@ -73,6 +73,14 @@ def parse_snapshot(text: str) -> QuotaSnapshot | None:
     return timestamp, used, resets_at
 
 
+def read_snapshot(path: Path) -> QuotaSnapshot | None:
+    """Read and parse a snapshot file, or return None when it is absent or malformed."""
+    try:
+        return parse_snapshot(path.read_text())
+    except OSError, UnicodeDecodeError:
+        return None
+
+
 def pace_percent(*, now: float, resets_at: float, window_minutes: int) -> float:
     """Return the active-hours-scaled target percentage for this instant."""
     fraction = elapsed_active_fraction(
@@ -121,11 +129,7 @@ def snapshot_status_text(
 ) -> str:
     """Build a snapshot-backed pill, suppressing absent, malformed, or expired data."""
     current_time = time.time() if now is None else now
-    try:
-        text = path.read_text()
-    except OSError, UnicodeDecodeError:
-        return ""
-    snapshot = parse_snapshot(text)
+    snapshot = read_snapshot(path)
     if snapshot is None:
         return ""
     _timestamp, used, resets_at = snapshot

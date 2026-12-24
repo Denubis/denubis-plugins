@@ -3,8 +3,8 @@
 
 Reads the one-line snapshot ``timestamp|used_pct|resets_at`` that the
 workflow-statusline package writes to
-``$XDG_CACHE_HOME/claude-statusline/quota-seven_day`` on every statusline
-render. Client-only: no API calls, no Claude invocation.
+``$XDG_CACHE_HOME/claude-statusline/quota-seven_day`` when the account's figure
+changes. Client-only: no API calls, no Claude invocation.
 """
 
 from __future__ import annotations

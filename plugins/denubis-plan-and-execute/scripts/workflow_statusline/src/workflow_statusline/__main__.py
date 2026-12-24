@@ -5,6 +5,7 @@ from __future__ import annotations
 import datetime
 import json
 import math
+import os
 import sys
 import time
 from typing import TypeIs
@@ -24,10 +25,11 @@ from workflow_statusline.colours import (
 from workflow_statusline.git import git_changes, git_location
 from workflow_statusline.quota_cell import is_valid_timestamp
 from workflow_statusline.ratelimit import (
+    Reading,
     elapsed_active_fraction,
     format_clock_time,
     next_active_end,
-    theil_sen_slope,
+    rate_of_use,
 )
 from workflow_statusline.tmux import maybe_rename
 
@@ -35,13 +37,10 @@ type RateWindow = tuple[int | float, int | float]
 
 _FIVE_HOUR_WINDOW = 5 * 3600.0
 _SEVEN_DAY_WINDOW = 7 * 86400.0
-_SAMPLE_MAX_AGE = 48 * 3600.0  # 48h storage retention
 _ACTIVE_START_HOUR = 7  # 07:00 local — pace starts advancing
 _ACTIVE_END_HOUR = 22  # 22:00 local — pace stops advancing
-_FORECAST_LOOKBACK = 24 * 3600.0  # Theil-Sen lookback (24h of samples)
-_FORECAST_MIN_SAMPLES = 30  # minimum sample count gate
-_FORECAST_MIN_SPAN = 2 * 3600.0  # minimum real-time span — 2h of history
-# before extrapolating a 7d forecast
+_FORECAST_LOOKBACK = 12 * 3600.0  # the rate of use is the mean of the last 12h
+_FORECAST_MIN_SPAN = 2 * 3600.0  # no forecast from less than 2h of history
 
 
 def _as_dict(value: object) -> dict[str, object]:
@@ -145,41 +144,19 @@ def _record_and_render_rates(
     rate_parts: list[str] = []
     if five_hour is not None:
         used, resets = five_hour
-        cache_file = cache.rate_cache_path("five_hour", namespace=namespace)
-        cache.append_rate_sample(
-            cache_file,
-            now,
-            used,
-            max_age_seconds=_SAMPLE_MAX_AGE,
-            session_id=session_id,
-        )
-        cache.write_quota_snapshot(
-            cache.quota_snapshot_path("five_hour", namespace=namespace),
-            timestamp=now,
-            used_pct=used,
-            resets_at=resets,
-        )
         rate_parts.append(_window_cell("5h", used, resets, now, _FIVE_HOUR_WINDOW))
 
     if seven_day is not None:
         used, resets = seven_day
-        cache_file = cache.rate_cache_path("seven_day", namespace=namespace)
-        cache.append_rate_sample(
-            cache_file,
-            now,
-            used,
-            max_age_seconds=_SAMPLE_MAX_AGE,
-            session_id=session_id,
+        account = cache.record_reading(
+            Reading(now, used, os.getpid(), session_id), resets, namespace=namespace
         )
-        cache.write_quota_snapshot(
-            cache.quota_snapshot_path("seven_day", namespace=namespace),
-            timestamp=now,
-            used_pct=used,
-            resets_at=resets,
+        rate_parts.append(
+            _window_cell(
+                "7d", account.used_pct, account.resets_at, now, _SEVEN_DAY_WINDOW
+            )
         )
-        rate_parts.append(_window_cell("7d", used, resets, now, _SEVEN_DAY_WINDOW))
-        seven_day_samples = cache.read_rate_samples(cache_file)
-        rate_parts.extend(_forecast_cells(used, resets, seven_day_samples, now))
+        rate_parts.extend(_forecast_cells(account, now))
     return rate_parts
 
 
@@ -215,27 +192,20 @@ def _window_cell(
     return f"{colour}{label}:{used_int}% {sep} {pace_int}%{RST}"
 
 
-def _forecast_cells(
-    used_pct: float,
-    resets_at: float,
-    samples: list[tuple[float, float]],
-    now: float,
-) -> list[str]:
+def _forecast_cells(account: cache.AccountUsage, now: float) -> list[str]:
     """Return DayStop and WeekStop cells for the 7d window.
 
-    Uses Theil-Sen median slope over all recent samples (unfiltered — overnight
-    flats are real data, so the slope is pct-per-clock-second). Only displays
-    an ETA when it falls within the relevant horizon.
+    Only displays an ETA when it falls within the relevant horizon.
     """
-    cutoff = now - _FORECAST_LOOKBACK
-    recent = [(t, v) for t, v in samples if t >= cutoff]
-    if len(recent) < _FORECAST_MIN_SAMPLES:
-        return []
-    if recent[-1][0] - recent[0][0] < _FORECAST_MIN_SPAN:
-        return []
-
-    slope = theil_sen_slope(recent)
-    if slope is None or slope <= 0:
+    used_pct, resets_at, history = account
+    rate = rate_of_use(
+        history,
+        used_pct,
+        now,
+        lookback=_FORECAST_LOOKBACK,
+        min_span=_FORECAST_MIN_SPAN,
+    )
+    if rate is None or rate <= 0:
         return []
 
     cells: list[str] = []
@@ -256,13 +226,13 @@ def _forecast_cells(
     if used_pct >= day_target_pct:
         cells.append(f"{RED}DayStop:go to sleep!{RST}")
     else:
-        eta_day = now + (day_target_pct - used_pct) / slope
+        eta_day = now + (day_target_pct - used_pct) / rate
         if eta_day < day_end_ts:
             cells.append(f"{RED}DayStop:{format_clock_time(eta_day, now)}{RST}")
         # else: under pace for today, no DayStop cell
 
     # WeekStop: clock-time we'd hit 100% of the 7d window.
-    eta_week = now + (100.0 - used_pct) / slope
+    eta_week = now + (100.0 - used_pct) / rate
     if eta_week < resets_at:
         cells.append(f"{RED}WeekStop:{format_clock_time(eta_week, now)}{RST}")
     # (no else branch: the 7d window resets before exhaustion)

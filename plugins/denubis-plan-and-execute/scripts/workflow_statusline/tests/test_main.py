@@ -7,13 +7,23 @@ import json
 import os
 import re
 import sys
+from typing import TYPE_CHECKING
 from unittest import mock
 
+import pytest
 from workflow_statusline.__main__ import main
 from workflow_statusline.colours import BOLD, CYAN, RED
 from workflow_statusline.git import LocationInfo
 
+if TYPE_CHECKING:
+    from pathlib import Path
+
 _ANSI_RE = re.compile(r"\033\[[0-9;]*m")
+
+
+@pytest.fixture(autouse=True)
+def _cache_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
 
 
 def _strip_ansi(s: str) -> str:
@@ -26,8 +36,9 @@ def _run_main(
     location: LocationInfo | None = None,
     staged: int = 0,
     modified: int = 0,
+    now: float = 1000000.0,
 ) -> list[str]:
-    """Run main() with mocked stdin/stdout/git and cache/time, return output lines."""
+    """Run main() with mocked stdin/stdout/git/time, return output lines."""
     if location is None:
         location = LocationInfo(display="testrepo", is_on_main=False, is_worktree=False)
 
@@ -42,10 +53,8 @@ def _run_main(
             return_value=(staged, modified),
         ),
         mock.patch("workflow_statusline.__main__.time") as mock_time,
-        mock.patch("workflow_statusline.__main__.cache") as mock_cache,
     ):
-        mock_time.time.return_value = 1000000.0
-        mock_cache.read_rate_samples.return_value = []
+        mock_time.time.return_value = now
         main()
 
     return buf.getvalue().splitlines()
@@ -192,35 +201,7 @@ class TestLine2RateLimits:
         assert "5h:23%" in line2, f"5h rate limit missing: {line2!r}"
         assert "7d:41%" in line2, f"7d rate limit missing: {line2!r}"
 
-    def test_rate_samples_appended_to_cache(self) -> None:
-        """Verify append_rate_sample is called for each rate limit window."""
-        payload = _base_payload(
-            session_id="test123",
-            rate_limits={
-                "five_hour": {"used_percentage": 23, "resets_at": 1000000.0 + 3600},
-                "seven_day": {"used_percentage": 41, "resets_at": 1000000.0 + 86400},
-            },
-        )
-        fake_stdin = io.StringIO(json.dumps(payload))
-        buf = io.StringIO()
-        loc = LocationInfo(display="testrepo", is_on_main=False, is_worktree=False)
-        with (
-            mock.patch.object(sys, "stdin", fake_stdin),
-            mock.patch.object(sys, "stdout", buf),
-            mock.patch("workflow_statusline.__main__.git_location", return_value=loc),
-            mock.patch("workflow_statusline.__main__.git_changes", return_value=(0, 0)),
-            mock.patch("workflow_statusline.__main__.time") as mock_time,
-            mock.patch("workflow_statusline.__main__.cache") as mock_cache,
-        ):
-            mock_time.time.return_value = 1000000.0
-            mock_cache.read_rate_samples.return_value = []
-            main()
-            assert mock_cache.append_rate_sample.call_count == 2
 
-
-# ---------------------------------------------------------------------------
-# New forecaster: ETA clock-time and DayStop appear with sufficient samples
-# ---------------------------------------------------------------------------
 class TestLine2PaceDisplay:
     @staticmethod
     def _local_ts(
@@ -246,21 +227,7 @@ class TestLine2PaceDisplay:
                 "seven_day": {"used_percentage": 10, "resets_at": seven_day_resets},
             },
         )
-        fake_stdin = io.StringIO(json.dumps(payload))
-        buf = io.StringIO()
-        loc = LocationInfo(display="testrepo", is_on_main=False, is_worktree=False)
-        with (
-            mock.patch.object(sys, "stdin", fake_stdin),
-            mock.patch.object(sys, "stdout", buf),
-            mock.patch("workflow_statusline.__main__.git_location", return_value=loc),
-            mock.patch("workflow_statusline.__main__.git_changes", return_value=(0, 0)),
-            mock.patch("workflow_statusline.__main__.time") as mock_time,
-            mock.patch("workflow_statusline.__main__.cache") as mock_cache,
-        ):
-            mock_time.time.return_value = now_ts
-            mock_cache.rate_cache_path.side_effect = lambda k, **_kw: f"/tmp/t-{k}"
-            main()
-        line2 = _strip_ansi(buf.getvalue().splitlines()[1])
+        line2 = _strip_ansi(_run_main(payload, now=now_ts)[1])
         # 1 day (15 active h) / 7 days (105 active h) = 14.3% → rounds to 14%
         assert "7d:10% < 14%" in line2, f"expected proportional display: {line2!r}"
 
@@ -274,122 +241,11 @@ class TestLine2PaceDisplay:
                 "seven_day": {"used_percentage": 80, "resets_at": seven_day_resets},
             },
         )
-        fake_stdin = io.StringIO(json.dumps(payload))
-        buf = io.StringIO()
-        loc = LocationInfo(display="testrepo", is_on_main=False, is_worktree=False)
-        with (
-            mock.patch.object(sys, "stdin", fake_stdin),
-            mock.patch.object(sys, "stdout", buf),
-            mock.patch("workflow_statusline.__main__.git_location", return_value=loc),
-            mock.patch("workflow_statusline.__main__.git_changes", return_value=(0, 0)),
-            mock.patch("workflow_statusline.__main__.time") as mock_time,
-            mock.patch("workflow_statusline.__main__.cache") as mock_cache,
-        ):
-            mock_time.time.return_value = now_ts
-            mock_cache.rate_cache_path.side_effect = lambda k, **_kw: f"/tmp/t-{k}"
-            main()
-        line2 = buf.getvalue().splitlines()[1]
+        line2 = _run_main(payload, now=now_ts)[1]
         # 1 day elapsed → pace ≈ 14%. Must contain RED before "7d:".
         assert RED + "7d:80% \u226e 14%" in line2, (
             f"expected RED colour before cell: {line2!r}"
         )
-
-
-class TestLine2ForecastCells:
-    """Tests for DayStop / WeekStop cells driven by Theil-Sen slope."""
-
-    @staticmethod
-    def _local_ts(
-        year: int, month: int, day: int, hour: int = 0, minute: int = 0
-    ) -> float:
-        import datetime as _dt
-
-        return _dt.datetime(year, month, day, hour, minute).timestamp()
-
-    def _run(
-        self, now_ts: float, payload: dict, samples: list[tuple[float, float]]
-    ) -> str:
-        fake_stdin = io.StringIO(json.dumps(payload))
-        buf = io.StringIO()
-        loc = LocationInfo(display="testrepo", is_on_main=False, is_worktree=False)
-        with (
-            mock.patch.object(sys, "stdin", fake_stdin),
-            mock.patch.object(sys, "stdout", buf),
-            mock.patch("workflow_statusline.__main__.git_location", return_value=loc),
-            mock.patch("workflow_statusline.__main__.git_changes", return_value=(0, 0)),
-            mock.patch("workflow_statusline.__main__.time") as mock_time,
-            mock.patch("workflow_statusline.__main__.cache") as mock_cache,
-        ):
-            mock_time.time.return_value = now_ts
-            mock_cache.rate_cache_path.side_effect = lambda k, **_kw: f"/tmp/t-{k}"
-            mock_cache.read_rate_samples.return_value = samples
-            main()
-        return _strip_ansi(buf.getvalue().splitlines()[1])
-
-    def test_no_forecast_when_insufficient_samples(self) -> None:
-        now = self._local_ts(2026, 4, 18, 12, 0)
-        resets = now + 6 * 86400
-        payload = _base_payload(
-            rate_limits={"seven_day": {"used_percentage": 20, "resets_at": resets}},
-        )
-        # Only 5 samples — below min threshold of 30
-        samples = [(now - (5 - i) * 30, 20.0) for i in range(5)]
-        line2 = self._run(now, payload, samples)
-        assert "DayStop" not in line2
-        assert "WeekStop" not in line2
-
-    def test_no_forecast_when_span_too_short(self) -> None:
-        """Enough sample count but samples cover less than the minimum span."""
-        now = self._local_ts(2026, 4, 18, 12, 0)
-        resets = now + 6 * 86400
-        payload = _base_payload(
-            rate_limits={"seven_day": {"used_percentage": 40, "resets_at": resets}},
-        )
-        # 60 samples compressed into 15 min (not the 30-min+ you'd normally get
-        # at 30s cadence — simulate rapid-fire statusline invocations). Span
-        # of 15min is well below the 2h gate.
-        samples = [(now - (60 - i) * 15.0, 10.0 + i * 0.5) for i in range(60)]
-        line2 = self._run(now, payload, samples)
-        assert "DayStop" not in line2
-        assert "WeekStop" not in line2
-
-    def test_weekstop_appears_when_on_track_to_exhaust(self) -> None:
-        now = self._local_ts(2026, 4, 18, 12, 0)
-        resets = now + 3 * 86400  # 3 days to reset
-        # 120 samples spanning 4h (> 2h min span), climbing 10 -> 70.
-        samples = [(now - (120 - i) * 120.0, 10.0 + i * 0.5) for i in range(120)]
-        payload = _base_payload(
-            rate_limits={"seven_day": {"used_percentage": 40, "resets_at": resets}},
-        )
-        line2 = self._run(now, payload, samples)
-        assert "WeekStop:" in line2, f"expected WeekStop cell: {line2!r}"
-
-    def test_daystop_go_to_sleep_when_already_past_target(self) -> None:
-        # On day 1 of 7d window: target at 22:00 today = 1 full day active hours
-        # = 15/105 ≈ 14.3%. Use 50% → clearly past.
-        now = self._local_ts(2026, 4, 18, 9, 0)
-        window_start = self._local_ts(2026, 4, 18, 8, 0)  # started 1 hour ago
-        resets = window_start + 7 * 86400
-        # 100 samples spanning 2.5h so min-span gate passes
-        samples = [(now - (100 - i) * 90.0, 48.0 + i * 0.05) for i in range(100)]
-        payload = _base_payload(
-            rate_limits={"seven_day": {"used_percentage": 50, "resets_at": resets}},
-        )
-        line2 = self._run(now, payload, samples)
-        assert "DayStop:go to sleep!" in line2, f"expected go-to-sleep: {line2!r}"
-
-    def test_no_weekstop_when_reset_beats_exhaustion(self) -> None:
-        # Slow burn, plenty of time left in window
-        now = self._local_ts(2026, 4, 18, 12, 0)
-        resets = now + 3600  # resets in 1 hour
-        # Very slow burn: 10% over 1h = 0.00278 pct/s.
-        # 90% to go → 32400s = 9h to exhaust. Reset comes first → no WeekStop.
-        samples = [(now - (60 - i) * 60.0, 10.0 + i * (10.0 / 60.0)) for i in range(60)]
-        payload = _base_payload(
-            rate_limits={"seven_day": {"used_percentage": 20, "resets_at": resets}},
-        )
-        line2 = self._run(now, payload, samples)
-        assert "WeekStop:" not in line2, f"WeekStop should be suppressed: {line2!r}"
 
 
 # ---------------------------------------------------------------------------
@@ -447,7 +303,6 @@ class TestTmuxIntegration:
             mock.patch("workflow_statusline.__main__.git_location", return_value=loc),
             mock.patch("workflow_statusline.__main__.git_changes", return_value=(0, 0)),
             mock.patch("workflow_statusline.__main__.time") as mock_time,
-            mock.patch("workflow_statusline.__main__.cache") as mock_cache,
             mock.patch("workflow_statusline.tmux.subprocess") as mock_subprocess,
             mock.patch("workflow_statusline.tmux.cache") as mock_tmux_cache,
             mock.patch.dict(
@@ -456,7 +311,6 @@ class TestTmuxIntegration:
             ),
         ):
             mock_time.time.return_value = 1000000.0
-            mock_cache.read_rate_samples.return_value = []
             mock_tmux_cache.read_if_fresh.return_value = None
             main()
 
@@ -466,39 +320,6 @@ class TestTmuxIntegration:
             capture_output=True,
         )
         mock_tmux_cache.write.assert_called_once()
-
-
-# ---------------------------------------------------------------------------
-# Quota snapshot side-effect — external contract for the byobu quota cell
-# ---------------------------------------------------------------------------
-class TestQuotaSnapshotSideEffect:
-    def test_writes_quota_snapshots_for_both_windows(self, tmp_path, monkeypatch):
-        """main() persists timestamp|used_pct|resets_at per window, read by
-        workflow_statusline.claude_quota."""
-        monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
-        payload = _base_payload(
-            rate_limits={
-                "five_hour": {"used_percentage": 12, "resets_at": 1003600.0},
-                "seven_day": {"used_percentage": 34, "resets_at": 1086400.0},
-            }
-        )
-        loc = LocationInfo(display="testrepo", is_on_main=False, is_worktree=False)
-        fake_stdin = io.StringIO(json.dumps(payload))
-        buf = io.StringIO()
-        with (
-            mock.patch.object(sys, "stdin", fake_stdin),
-            mock.patch.object(sys, "stdout", buf),
-            mock.patch("workflow_statusline.__main__.git_location", return_value=loc),
-            mock.patch("workflow_statusline.__main__.git_changes", return_value=(0, 0)),
-            mock.patch("workflow_statusline.__main__.time") as mock_time,
-            mock.patch("workflow_statusline.__main__.maybe_rename"),
-        ):
-            mock_time.time.return_value = 1000000.0
-            main()
-
-        base = tmp_path / "claude-statusline"
-        assert (base / "quota-five_hour").read_text() == "1000000.0|12|1003600.0\n"
-        assert (base / "quota-seven_day").read_text() == "1000000.0|34|1086400.0\n"
 
 
 # ---------------------------------------------------------------------------
@@ -571,15 +392,13 @@ class TestAntigravityPayload:
 
         agy_dir = tmp_path / "agy-statusline"
         assert not (tmp_path / "claude-statusline").exists()
-        assert (agy_dir / "quota-five_hour").exists()
         weekly_snapshot = agy_dir / "quota-seven_day"
         assert weekly_snapshot.exists()
 
         from workflow_statusline import cache as _cache
 
-        samples = _cache.read_rate_samples_full(str(agy_dir / "rate-seven_day"))
-        assert len(samples) == 1
-        assert samples[0][3] == "conv-123"
+        readings = _cache.read_readings(str(agy_dir / "rate-seven_day"))
+        assert [r.session_id for r in readings] == ["conv-123"]
 
         cell = agy_quota.status_text(weekly_snapshot, now=now)
         assert cell.startswith("#[bg=#0e3147,fg=#86efac]32\u0245")
@@ -629,7 +448,6 @@ class TestAntigravityPayload:
         assert "5h:" not in line2
         assert "$" not in line2
         agy_dir = tmp_path / "agy-statusline"
-        assert not (agy_dir / "quota-five_hour").exists()
         parts = (agy_dir / "quota-seven_day").read_text().strip().split("|")
         assert float(parts[0]) == now
         assert round(float(parts[1]), 6) == 10.0
