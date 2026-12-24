@@ -1,4 +1,4 @@
-"""Single-call Unix-socket NDJSON client for commands and fail-open hooks."""
+"""Unix-socket NDJSON client for tools, commands and fail-open hooks."""
 
 from __future__ import annotations
 
@@ -6,8 +6,9 @@ import os
 import socket
 import tempfile
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
+from denubis_supervision import mail_text
 from denubis_supervision.protocol import (
     ErrorCode,
     ProtocolError,
@@ -58,8 +59,18 @@ def _read_ndjson_line(sock: socket.socket, limit: int) -> bytes:
     return b"".join(chunks)
 
 
+class _Try(NamedTuple):
+    """What became of a request that was written to the socket once."""
+
+    response: Response
+    # The service has the request, and may have done what it asks.
+    written: bool
+    # The response is the service's own, and says what it did.
+    answered: bool
+
+
 class SupervisionClient:
-    """Single-call Unix-socket client for supervision-daemon."""
+    """Ask supervision-daemon, with a connection for each request."""
 
     def __init__(
         self,
@@ -82,25 +93,85 @@ class SupervisionClient:
         caller_presence_id: str | None = None,
         io_timeout: float | None = None,
     ) -> Response:
-        """Execute one NDJSON RPC call against supervision-daemon."""
+        """Execute one NDJSON RPC call against supervision-daemon.
+
+        Where the table says so, a message is named and sent again, and what was read
+        is confirmed. The caller sees neither.
+        """
+        row = OPERATIONS.get(method, UNKNOWN)
+        params = params or {}
+        if row.names_message:
+            # A name of the caller's own could be that of an older message.
+            params = {**params, "message_id": mail_text.new_message_id()}
         req = Request(
-            method=method,
-            params=params or {},
-            caller_presence_id=caller_presence_id,
+            method=method, params=params, caller_presence_id=caller_presence_id
         )
-        payload = encode_message(req).encode("utf-8")
         read_timeout = self.io_timeout if io_timeout is None else io_timeout
+        if row.names_message:
+            return self._send_message(req, read_timeout)
+        response = self._try(req, read_timeout).response
+        messages = (response.result or {}).get("messages")
+        if row.confirm_with and messages:
+            held = {"message_ids": [message["message_id"] for message in messages]}
+            # If this fails, the mail stays unread, and its reader gets it once more.
+            self._try(Request(row.confirm_with, held), read_timeout)
+        return response
+
+    def _send_message(self, req: Request, read_timeout: float) -> Response:
+        """Send a message, once more if no answer comes, and say if it may be stored."""
+        try:
+            # The service closes the line on a request of 1 MiB, without a word.
+            mail_text.check_body(str(req.params.get("body", "")))
+        except ValueError as exc:
+            return Response.failure(req.request_id, ErrorCode.INVALID_REQUEST, str(exc))
+        first = self._try(req, read_timeout)
+        error = first.response.error
+        if first.answered or error is None:
+            return first.response
+        if first.written:
+            return self._send_again(req, read_timeout)
+        return Response.failure(
+            req.request_id,
+            ErrorCode.SERVICE_UNAVAILABLE,
+            mail_text.not_sent(error.message),
+        )
+
+    def _send_again(self, req: Request, read_timeout: float) -> Response:
+        """Send a message whose first try got no answer, and may have been stored."""
+        message_id = req.params["message_id"]
+        second = self._try(req, read_timeout)
+        error = second.response.error
+        if error is None:
+            return second.response
+        if not second.answered:
+            return Response.failure(
+                req.request_id,
+                ErrorCode.SERVICE_UNAVAILABLE,
+                mail_text.may_be_stored(message_id),
+            )
+        # The service may refuse a sender before it looks for the message.
+        return Response.failure(
+            req.request_id,
+            error.code,
+            mail_text.second_try_refused(message_id, error.message),
+            details=error.details,
+        )
+
+    def _try(self, req: Request, read_timeout: float) -> _Try:
+        payload = encode_message(req).encode("utf-8")
         response_limit = (
             MAX_LARGE_RESPONSE_BYTES
-            if OPERATIONS.get(method, UNKNOWN).large_reply
+            if OPERATIONS.get(req.method, UNKNOWN).large_reply
             else MAX_RESPONSE_BYTES
         )
+        written = False
         try:
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
                 sock.settimeout(self.connect_timeout)
                 sock.connect(str(self.socket_path))
                 sock.settimeout(read_timeout)
                 sock.sendall(payload)
+                written = True
                 sock.shutdown(socket.SHUT_WR)
                 raw = _read_ndjson_line(sock, response_limit)
         except OSError as exc:
@@ -111,19 +182,25 @@ class SupervisionClient:
                     "run journalctl --user -u "
                     "permission-queue-supervision-daemon.service -n 50"
                 )
-            return Response.failure(
+            response = Response.failure(
                 req.request_id, ErrorCode.SERVICE_UNAVAILABLE, message
             )
+            return _Try(response, written, answered=False)
         if not raw:
-            return Response.failure(
+            response = Response.failure(
                 req.request_id,
                 ErrorCode.SERVICE_UNAVAILABLE,
                 "supervision-daemon closed connection without response",
             )
+            return _Try(response, written, answered=False)
         try:
-            return decode_response(raw)
+            response = decode_response(raw)
         except ProtocolError as exc:
-            return Response.failure(req.request_id, exc.code, exc.message)
+            response = Response.failure(req.request_id, exc.code, exc.message)
+            return _Try(response, written, answered=False)
+        # A service that failed on the way cannot say how far it came.
+        failed = response.error and response.error.code == ErrorCode.INTERNAL_ERROR
+        return _Try(response, written, answered=not failed)
 
 
 def call_fail_open(

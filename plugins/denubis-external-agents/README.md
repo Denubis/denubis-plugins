@@ -10,7 +10,7 @@ Fable consultation, and the Ponytail worktree launchers.
 |---|---|
 | `supervision-ctl` | Stdlib-only JSON CLI over `/tmp/denubis-supervision-<uid>/hub.sock` (primary `agy` transport; also works from Claude and Codex) |
 | `supervision-daemon` | Reusable Unix-socket NDJSON supervision hub backed by PostgreSQL (`agent_record`) and RAM-only `agy` CSRF tokens (`[daemon]` extra) |
-| `supervision-mcp` | Stdio MCP server exposing `supervision_*` tools to Claude Code (`.mcp.json`) and Codex (`codex-mcp.json`) |
+| `supervision-mcp` | Stdio MCP server exposing the `supervision_*` and `mail_*` tools to Claude Code (`.mcp.json`) and Codex (`codex-mcp.json`) |
 | `codexw` | Hand-launched Codex supervisor wrapper attaching a private `0700` `codex app-server` socket for automatic idle wakes |
 | `scripts/supervision_ctl.py` | Stdlib-only PEP 723 wrapper for running `supervision-ctl` from a read-only plugin install without creating a `.venv` |
 | `scripts/agy_hook.py` | Antigravity plugin-root `hooks.json` handler (`SessionStart`, `PostToolUse`, `Stop`) |
@@ -24,10 +24,42 @@ Fable consultation, and the Ponytail worktree launchers.
 | Harness | Control surface | Hooks | Notes |
 |---|---|---|---|
 | **Antigravity (`agy`)** | `supervision-ctl` over `/tmp/denubis-supervision-<uid>/hub.sock` | Plugin-root `hooks.json` (`scripts/agy_hook.py`) | **Intentionally ships no `mcp_config.json`** (ADR 2026-12-06, enforced by `tests/test_antigravity_plugins.py`). Calling `supervision-ctl` inside Standard Sandbox Mode avoids `agy` MCP permission loops and auto-registers `ANTIGRAVITY_*` / `TMUX_PANE` on every call. The daemon reads an `agy` pane's screen for two checks only: an open approval dialog and a required sign-in. |
-| **Claude Code (`claude`)** | `.mcp.json` (`supervision-mcp --harness claude`) or `supervision-ctl` | `hooks/claude-hooks.json` (`hooks/supervision-claude.py`, `hooks/mail-permission.py`) | Held `PermissionRequest` hook supports single-action remote approval. A `PreToolUse` hook lets a session use the tools `mail_sessions`, `mail_send`, `mail_read`, `mail_withdraw` and `mail_list` without a prompt, and refuses them to its sub-agents. The server does not offer those tools yet. |
+| **Claude Code (`claude`)** | `.mcp.json` (`supervision-mcp --harness claude`) or `supervision-ctl` | `hooks/claude-hooks.json` (`hooks/supervision-claude.py`, `hooks/mail-permission.py`) | Held `PermissionRequest` hook supports single-action remote approval. A `PreToolUse` hook lets a session use the [mail tools](#mail-between-sessions) without a prompt, and refuses them to its sub-agents. |
 | **Codex (`codex`)** | `codex-mcp.json` (`supervision-mcp --harness codex`) or `supervision-ctl` | `hooks/codex-hooks.json` (`hooks/supervision-codex.py`) | Spawned Codex workers are driven via `codex app-server` over a private Unix socket; hand-opened Codex supervisors launch with `codexw` for idle wakes. |
 
 Tool calls sent together may finish in any order, so send a call that needs another one's result after that result has arrived.
+
+## Mail between sessions
+
+A session in Claude Code, Codex or Antigravity can write to any other session on the same
+machine, ask it something and get the answer back. Each conversation has an address of its
+own, such as `ag-7h2kd53mzx`. It keeps the address when it is compacted, resumed or moved to
+another window, and loses it with `/clear`.
+
+| Tool in Claude Code and Codex | Command, as Antigravity uses it | What it does |
+|---|---|---|
+| `mail_sessions` | `supervision-ctl mail sessions` | Lists the running sessions, whether each can be woken and what it is doing, and the caller's own address |
+| `mail_send` | `supervision-ctl mail send` | Writes to an address (`--to`) or answers a message (`--reply-to`). The body comes from `--body TEXT` or `--body-file FILE`, where `-` is standard input |
+| `mail_read` | `supervision-ctl mail read` | Shows the unread mail and marks it as read, or shows one message (`--message-id`) |
+| `mail_withdraw` | `supervision-ctl mail withdraw` | Takes back a message that the caller sent |
+
+The skill [`mail-between-sessions`](skills/mail-between-sessions/SKILL.md) tells a session when
+to use mail, and when its own program's messages or the supervision tools.
+
+- **It needs PostgreSQL.** Mail stays on this machine, in the `agent_record` database and in
+  the transcripts of the sessions that wrote and read it. Read and answered mail is deleted
+  from the database after 7 days; the transcripts keep what they hold.
+- **Claude Code does not ask before a session uses mail,** and refuses the tools to its
+  sub-agents. Codex already approves every tool of this server
+  ([below](#codex-supervision-permissions)).
+- **Open Codex with `codexw`.** Windows opened with plain `codex` share one server, so the
+  service cannot tell them apart and refuses them mail. `codexw resume` opens the same
+  conversation with mail.
+- **Mail never approves anything.** Every message says beside its text whether an agent
+  session or a human wrote it. A worker on a read-only review can neither send nor read mail.
+- **Nothing is sent twice.** When the service does not answer, the client asks once more
+  under the same message id. If that fails too, the sender is told whether the message may
+  have been stored.
 
 ## Which model Codex runs on
 
@@ -363,7 +395,7 @@ adapter callbacks after sessions, bindings and workers are ready.
 | Question | Modules in `src/denubis_supervision` |
 |---|---|
 | Where does a socket request go? | [`daemon`](src/denubis_supervision/daemon.py) accepts connections. [`protocol`](src/denubis_supervision/protocol.py) decodes requests and encodes replies. [`service`](src/denubis_supervision/service.py) assembles the components and routes each request. [`callers`](src/denubis_supervision/callers.py) identifies the session. [`mail_caller`](src/denubis_supervision/mail_caller.py) finds the agent program that a process runs under. |
-| Which operations and timeouts do clients share? | [`requests`](src/denubis_supervision/requests.py) defines the operation table. [`cli`](src/denubis_supervision/cli.py) parses commands. [`mcp_server`](src/denubis_supervision/mcp_server.py) exposes tools. [`client`](src/denubis_supervision/client.py) calls the daemon. [`inspection`](src/denubis_supervision/inspection.py) renders terminal output. |
+| Which operations and timeouts do clients share? | [`requests`](src/denubis_supervision/requests.py) defines the operation table. [`cli`](src/denubis_supervision/cli.py) parses commands. [`mcp_server`](src/denubis_supervision/mcp_server.py) exposes tools. [`client`](src/denubis_supervision/client.py) calls the daemon, sends a message once more when no answer comes, and confirms mail that was read. [`inspection`](src/denubis_supervision/inspection.py) renders terminal output. |
 | Who owns a process? | [`build`](src/denubis_supervision/build.py) creates the daemon’s shared resources. [`process_owner`](src/denubis_supervision/process_owner.py) tracks process groups and cleans them up. [`processes`](src/denubis_supervision/processes.py) reads processes from `/proc` and finds the agent program in a pane. [`health`](src/denubis_supervision/health.py) checks the installation and sweeps stale groups. |
 | Which session and worker does a pane represent? | [`tmux`](src/denubis_supervision/tmux.py) checks pane identity and launch policy. [`sessions`](src/denubis_supervision/sessions.py) registers and expires presences. [`binding`](src/denubis_supervision/binding.py) manages links, grants and restarts. [`workers`](src/denubis_supervision/workers.py) launches, controls and retires workers. |
 | What can a supervisor see or send? | [`listing`](src/denubis_supervision/listing.py) assembles worker lists, inspections and tails. [`session_messages`](src/denubis_supervision/session_messages.py) handles voice messages and replies. [`agy_transcript`](src/denubis_supervision/agy_transcript.py) reads Antigravity history and tells a sub-agent's conversation from a session's. |

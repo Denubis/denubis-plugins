@@ -481,7 +481,7 @@ def _mcp_contract(rpc_verbs: set[str]) -> dict[str, Any]:
     return result
 
 
-def _minimal_argument(action: argparse.Action) -> list[str]:
+def _minimal(action: argparse.Action) -> list[str]:
     if not action.required:
         return []
     args = list(action.option_strings[:1])
@@ -494,23 +494,49 @@ def _minimal_argument(action: argparse.Action) -> list[str]:
     return [*args, *([value] * count)]
 
 
+def _one_of(parser: argparse.ArgumentParser) -> list[list[str]]:
+    return [
+        [action.option_strings[0] for action in group._group_actions]
+        for group in parser._mutually_exclusive_groups
+    ]
+
+
+def cli_commands(parser: argparse.ArgumentParser) -> dict[str, argparse.ArgumentParser]:
+    """Return the parser of each command by its words, one or two."""
+    found = {}
+    for action in parser._actions:
+        if isinstance(action, argparse._SubParsersAction):
+            for word, child in action.choices.items():
+                below = cli_commands(child)
+                found |= {f"{word} {rest}": leaf for rest, leaf in below.items()}
+                if not below:
+                    found[word] = child
+    return found
+
+
+def minimal_arguments(parser: argparse.ArgumentParser) -> list[str]:
+    """Give a command what it cannot do without."""
+    chosen = [
+        group._group_actions[0]
+        for group in parser._mutually_exclusive_groups
+        if group.required
+    ]
+    return [
+        *(argument for action in parser._actions for argument in _minimal(action)),
+        *(word for action in chosen for word in (action.option_strings[0], "example")),
+    ]
+
+
 def _cli_contract(rpc_verbs: set[str]) -> dict[str, Any]:
     parser = build_parser()
-    [commands] = [
-        action
-        for action in parser._actions
-        if isinstance(action, argparse._SubParsersAction)
-    ]
     result = {}
-    for verb, subparser in commands.choices.items():
+    for verb, subparser in cli_commands(parser).items():
         actions = [
             action
             for action in subparser._actions
             if not isinstance(action, argparse._HelpAction)
         ]
-        parsed = parser.parse_args(
-            [verb, *(arg for action in actions for arg in _minimal_argument(action))]
-        )
+        parsed = parser.parse_args([*verb.split(), *minimal_arguments(subparser)])
         rpc, params = command_to_rpc(
             parsed, {"TMUX_PANE": "%1", "TMUX": "/tmp/private,100,0"}
         )
@@ -529,6 +555,7 @@ def _cli_contract(rpc_verbs: set[str]) -> dict[str, Any]:
                 }
                 for action in actions
             ],
+            **({"one_of": one_of} if (one_of := _one_of(subparser)) else {}),
             "rpc": rpc,
             "parameter_keys": sorted(params),
         }

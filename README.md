@@ -38,7 +38,7 @@ behaviour are described by each plugin's own README, where it has one.
 | `denubis-academic` | Academic revision, manuscript review, and Zotero-backed source work ([README](plugins/denubis-academic/README.md)) |
 | `denubis-git-commit` | Intentional local commits and durable-record checks ([README](plugins/denubis-git-commit/README.md)) |
 | `denubis-crash-recovery` | Deterministic Claude session-state triage ([README](plugins/denubis-crash-recovery/README.md)) |
-| `denubis-external-agents` | Any-to-any tmux supervision, Codex review, and Fable consultation ([README](plugins/denubis-external-agents/README.md)) |
+| `denubis-external-agents` | Mail between agent sessions, any-to-any tmux supervision, Codex review, and Fable consultation ([README](plugins/denubis-external-agents/README.md)) |
 | `denubis-project-notes` | Project-owned notes inventory and relevant prior-chat retrieval ([README](plugins/denubis-project-notes/README.md)) |
 | `denubis-token-estimator` | Reproducible Claude Code and Codex usage measures ([README](plugins/denubis-token-estimator/README.md)) |
 

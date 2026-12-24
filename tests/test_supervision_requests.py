@@ -1,14 +1,12 @@
 """Exercise caller resolution up to dispatch and both clients up to transport."""
 
-import argparse
-
 from denubis_supervision import cli, mail_text
 from denubis_supervision.client import SupervisionClient
 from denubis_supervision.mcp_server import SupervisionMCPServer
 from denubis_supervision.protocol import Request, Response
 from denubis_supervision.service import InMemoryStore, SupervisionService
 from supervision_fake_tmux import FakeTmux
-from supervision_wire_contract import _minimal_argument
+from supervision_wire_contract import cli_commands, minimal_arguments
 
 
 class Router(SupervisionService):
@@ -104,15 +102,8 @@ def _client_waits(monkeypatch):
 
     monkeypatch.setattr(SupervisionClient, "call", capture)
     parser = cli.build_parser()
-    [commands] = [
-        a for a in parser._actions if isinstance(a, argparse._SubParsersAction)
-    ]
-    for name, sub in commands.choices.items():
-        args = [
-            "--no-auto-caller",
-            name,
-            *(v for action in sub._actions for v in _minimal_argument(action)),
-        ]
+    for name, sub in cli_commands(parser).items():
+        args = ["--no-auto-caller", *name.split(), *minimal_arguments(sub)]
         if name == "approve":
             args.extend(["--event-id", "event"])
         if name in {"wait", "review-pass"}:
@@ -164,11 +155,11 @@ def _observations(monkeypatch):
 # None means no command/tool. Timed requests ask for 123 seconds.
 IDENTITY = ("caller_harness", "tmux_pane", "vendor_session_id")
 EXPECTED = {
-    "mail_sessions": ("process", False, (), None, None),
-    "send_mail": ("process", False, (), None, None),
-    "read_mail": ("process", False, (), None, None),
+    "mail_sessions": ("process", False, (), 30.0, 30.0),
+    "send_mail": ("process", False, (), 5.0, 5.0),
+    "read_mail": ("process", False, (), 5.0, 5.0),
     "confirm_mail": ("process", False, (), None, None),
-    "withdraw_mail": ("process", False, (), None, None),
+    "withdraw_mail": ("process", False, (), 5.0, 5.0),
     "ping": ("register", True, (), 5.0, None),
     "status": ("register", True, (), 5.0, 5.0),
     "register_presence": ("register", False, IDENTITY, 5.0, None),

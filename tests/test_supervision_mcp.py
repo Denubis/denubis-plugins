@@ -46,6 +46,10 @@ ALL_TOOLS = frozenset(
         "supervision_review_result",
         "supervision_approve",
         "supervision_retire",
+        "mail_sessions",
+        "mail_send",
+        "mail_read",
+        "mail_withdraw",
     }
 )
 
@@ -248,6 +252,10 @@ def test_mcp_wait_given_to_the_client_for_every_tool(
         ("supervision_review_result", {}, 5.0),
         ("supervision_approve", {"event_id": "event"}, 30.0),
         ("supervision_retire", {}, 5.0),
+        ("mail_sessions", {}, 30.0),
+        ("mail_send", {}, 5.0),
+        ("mail_read", {}, 5.0),
+        ("mail_withdraw", {}, 5.0),
     ]
     assert {name for name, _arguments, _wait in expected} == ALL_TOOLS
 

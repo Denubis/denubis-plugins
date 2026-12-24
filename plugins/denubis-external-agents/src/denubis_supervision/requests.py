@@ -34,8 +34,13 @@ def option(*flags: str, **settings: Any) -> Option:
     return flags, settings
 
 
+# What `--help` says of a word that begins several commands.
+COMMAND_GROUPS = {"mail": "Write to other agent sessions, and read your mail"}
+
+
 @dataclass(frozen=True)
 class Command:
+    # One word, or two with the first in `COMMAND_GROUPS`.
     name: str
     help: str
     options: tuple[Option, ...] = ()
@@ -43,6 +48,10 @@ class Command:
     local: tuple[str, ...] = ()
     inspection: bool = False
     rename: tuple[tuple[str, str], ...] = ()
+    # Of the flags in each group, exactly one is given.
+    one_of: tuple[tuple[str, ...], ...] = ()
+    # Print what the tool gives its model, without the envelope of the socket.
+    as_tool: bool = False
 
 
 @dataclass(frozen=True)
@@ -64,6 +73,10 @@ class Operation:
     wait: float = DEFAULT_IO_TIMEOUT
     timeout_margin: float | None = None
     review_timeout: bool = False
+    # The client names the message, and sends it again when no answer comes.
+    names_message: bool = False
+    # The request by which the client confirms that it holds the messages it asked for.
+    confirm_with: str | None = None
     command: Command | None = None
     tool: dict[str, Any] | None = None
     defaults: tuple[tuple[str, str], ...] = ()
@@ -777,22 +790,152 @@ OPERATIONS = {
         "human_answer_approval", caller=Caller.EXISTING_TARGET
     ),
     "mail_sessions": Operation(
-        "mail.sessions", arguments="caller", caller=Caller.CALLING_PROCESS
+        "mail.sessions",
+        arguments="caller",
+        caller=Caller.CALLING_PROCESS,
+        wait=30,
+        command=Command(
+            "mail sessions",
+            "List the running sessions and your own address",
+            as_tool=True,
+        ),
+        tool={
+            "name": "mail_sessions",
+            "annotations": {"readOnlyHint": True},
+            "description": (
+                "List agent sessions running on this machine and your own address."
+            ),
+            "inputSchema": {"type": "object", "properties": {}},
+        },
     ),
     "send_mail": Operation(
         "mail.send",
         arguments="mapping",
         pass_caller=True,
         caller=Caller.CALLING_PROCESS,
+        names_message=True,
+        command=Command(
+            "mail send",
+            "Write to another session, or answer its message",
+            (
+                option("--to", metavar="ADDRESS"),
+                option("--reply-to", metavar="MESSAGE_ID"),
+                option("--subject", required=True, help="At most 120 characters"),
+                option("--body", metavar="TEXT", help="At most 16 KiB"),
+                option(
+                    "--body-file",
+                    dest="body",
+                    type="text file",
+                    metavar="FILE",
+                    help="Read the body from a file, or from standard input with -",
+                ),
+                option(
+                    "--wants-answer",
+                    action="store_true",
+                    default=False,
+                    help="For a question: its answer wakes you",
+                ),
+                option(
+                    "--wake",
+                    action="store_true",
+                    default=None,
+                    help="Start a turn in an idle recipient, also for a reply that "
+                    "answers no question",
+                ),
+                option(
+                    "--no-wake",
+                    dest="wake",
+                    action="store_false",
+                    default=None,
+                    help="Leave an idle recipient alone",
+                ),
+            ),
+            one_of=(("--to", "--reply-to"), ("--body", "--body-file")),
+            as_tool=True,
+        ),
+        tool={
+            "name": "mail_send",
+            "description": (
+                "Write to another session. Not for agents you started inside your own "
+                "session. Do not send thanks or acknowledgements."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "to": {"type": "string", "description": "Address"},
+                    "reply_to": {
+                        "type": "string",
+                        "description": "Message id, instead of to",
+                    },
+                    "subject": {
+                        "type": "string",
+                        "description": "At most 120 characters",
+                    },
+                    "body": {"type": "string", "description": "At most 16 KiB"},
+                    "wants_answer": {
+                        "type": "boolean",
+                        "description": "True for a question: its answer wakes you",
+                    },
+                    "wake": {
+                        "type": "boolean",
+                        "description": (
+                            "Start a turn if the recipient is idle. Default: true, "
+                            "except for a reply that answers no question"
+                        ),
+                    },
+                },
+                "required": ["subject", "body"],
+            },
+        },
     ),
     "read_mail": Operation(
-        "mail.read", pass_caller=True, caller=Caller.CALLING_PROCESS
+        "mail.read",
+        pass_caller=True,
+        caller=Caller.CALLING_PROCESS,
+        confirm_with="confirm_mail",
+        command=Command(
+            "mail read",
+            "Read your unread mail, or one message",
+            (option("--message-id", help="Read this one, sent or received"),),
+            as_tool=True,
+        ),
+        tool={
+            "name": "mail_read",
+            "description": "Read your unread mail, or one message by id.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {"message_id": {"type": "string"}},
+            },
+        },
     ),
     "confirm_mail": Operation(
         "mail.confirm", pass_caller=True, caller=Caller.CALLING_PROCESS
     ),
     "withdraw_mail": Operation(
-        "mail.withdraw", pass_caller=True, caller=Caller.CALLING_PROCESS
+        "mail.withdraw",
+        pass_caller=True,
+        caller=Caller.CALLING_PROCESS,
+        command=Command(
+            "mail withdraw",
+            "Withdraw a message you sent",
+            (
+                option("--message-id", required=True),
+                option("--reason", required=True),
+            ),
+            as_tool=True,
+        ),
+        tool={
+            "name": "mail_withdraw",
+            "description": "Withdraw a message you sent.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "message_id": {"type": "string"},
+                    "reason": {"type": "string"},
+                },
+                "required": ["message_id", "reason"],
+            },
+        },
     ),
 }
 

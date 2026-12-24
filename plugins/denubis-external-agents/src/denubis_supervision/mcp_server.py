@@ -202,17 +202,9 @@ class SupervisionMCPServer:
             caller_presence_id=self._caller_presence_id,
             io_timeout=row.timeout(rpc_params),
         )
-        if response.ok:
-            result = response.result or {}
-            return _tool_text_result(
-                result, is_error=row.health_check and not result.get("ok")
-            )
-        err_dict = (
-            response.error.to_dict()
-            if response.error is not None
-            else {"code": "internal_error", "message": "unknown daemon error"}
-        )
-        return _tool_text_result({"error": err_dict}, is_error=True)
+        shown = response.tool_payload()
+        unhealthy = row.health_check and not shown.get("ok")
+        return _tool_text_result(shown, is_error=not response.ok or unhealthy)
 
     def handle_message(self, message: dict[str, Any]) -> dict[str, Any] | None:
         """Process one JSON-RPC 2.0 message; return None for notifications."""

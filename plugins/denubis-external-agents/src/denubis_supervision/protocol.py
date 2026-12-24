@@ -128,6 +128,12 @@ class Response:
             payload["error"] = self.error.to_dict()
         return payload
 
+    def tool_payload(self) -> dict[str, Any]:
+        """Return what a model sees: the result, or the error, without the envelope."""
+        if self.error is not None:
+            return {"error": self.error.to_dict()}
+        return self.result or {}
+
 
 def encode_message(message: Request | Response) -> str:
     """Encode a Request or Response as a single ASCII NDJSON line.

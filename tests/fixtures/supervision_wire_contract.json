@@ -300,6 +300,150 @@
       ],
       "rpc": "interrupt_edge"
     },
+    "mail read": {
+      "arguments": [
+        {
+          "choices": null,
+          "default": null,
+          "dest": "message_id",
+          "option_strings": [
+            "--message-id"
+          ],
+          "required": false
+        }
+      ],
+      "parameter_keys": [
+        "message_id"
+      ],
+      "rpc": "read_mail"
+    },
+    "mail send": {
+      "arguments": [
+        {
+          "choices": null,
+          "default": null,
+          "dest": "to",
+          "option_strings": [
+            "--to"
+          ],
+          "required": false
+        },
+        {
+          "choices": null,
+          "default": null,
+          "dest": "reply_to",
+          "option_strings": [
+            "--reply-to"
+          ],
+          "required": false
+        },
+        {
+          "choices": null,
+          "default": null,
+          "dest": "subject",
+          "option_strings": [
+            "--subject"
+          ],
+          "required": true
+        },
+        {
+          "choices": null,
+          "default": null,
+          "dest": "body",
+          "option_strings": [
+            "--body"
+          ],
+          "required": false
+        },
+        {
+          "choices": null,
+          "default": null,
+          "dest": "body",
+          "option_strings": [
+            "--body-file"
+          ],
+          "required": false
+        },
+        {
+          "choices": null,
+          "default": false,
+          "dest": "wants_answer",
+          "option_strings": [
+            "--wants-answer"
+          ],
+          "required": false
+        },
+        {
+          "choices": null,
+          "default": null,
+          "dest": "wake",
+          "option_strings": [
+            "--wake"
+          ],
+          "required": false
+        },
+        {
+          "choices": null,
+          "default": null,
+          "dest": "wake",
+          "option_strings": [
+            "--no-wake"
+          ],
+          "required": false
+        }
+      ],
+      "one_of": [
+        [
+          "--to",
+          "--reply-to"
+        ],
+        [
+          "--body",
+          "--body-file"
+        ]
+      ],
+      "parameter_keys": [
+        "body",
+        "reply_to",
+        "subject",
+        "to",
+        "wake",
+        "wants_answer"
+      ],
+      "rpc": "send_mail"
+    },
+    "mail sessions": {
+      "arguments": [],
+      "parameter_keys": [],
+      "rpc": "mail_sessions"
+    },
+    "mail withdraw": {
+      "arguments": [
+        {
+          "choices": null,
+          "default": null,
+          "dest": "message_id",
+          "option_strings": [
+            "--message-id"
+          ],
+          "required": true
+        },
+        {
+          "choices": null,
+          "default": null,
+          "dest": "reason",
+          "option_strings": [
+            "--reason"
+          ],
+          "required": true
+        }
+      ],
+      "parameter_keys": [
+        "message_id",
+        "reason"
+      ],
+      "rpc": "withdraw_mail"
+    },
     "new": {
       "arguments": [
         {
@@ -946,6 +1090,81 @@
   },
   "lost_sight_pointer": "[supervision] event=event edge=edge kind=lost_sight",
   "mcp_tools": {
+    "mail_read": {
+      "input_schema": {
+        "properties": {
+          "message_id": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "rpc": "read_mail"
+    },
+    "mail_send": {
+      "input_schema": {
+        "properties": {
+          "body": {
+            "description": "At most 16 KiB",
+            "type": "string"
+          },
+          "reply_to": {
+            "description": "Message id, instead of to",
+            "type": "string"
+          },
+          "subject": {
+            "description": "At most 120 characters",
+            "type": "string"
+          },
+          "to": {
+            "description": "Address",
+            "type": "string"
+          },
+          "wake": {
+            "description": "Start a turn if the recipient is idle. Default: true, except for a reply that answers no question",
+            "type": "boolean"
+          },
+          "wants_answer": {
+            "description": "True for a question: its answer wakes you",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "subject",
+          "body"
+        ],
+        "type": "object"
+      },
+      "rpc": "send_mail"
+    },
+    "mail_sessions": {
+      "annotations": {
+        "readOnlyHint": true
+      },
+      "input_schema": {
+        "properties": {},
+        "type": "object"
+      },
+      "rpc": "mail_sessions"
+    },
+    "mail_withdraw": {
+      "input_schema": {
+        "properties": {
+          "message_id": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "message_id",
+          "reason"
+        ],
+        "type": "object"
+      },
+      "rpc": "withdraw_mail"
+    },
     "supervision_approve": {
       "input_schema": {
         "properties": {
@@ -2329,7 +2548,7 @@
           "required": false
         },
         {
-          "default": false,
+          "default": null,
           "name": "wants_answer",
           "required": false
         }

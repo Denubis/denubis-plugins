@@ -1,0 +1,6 @@
+interface:
+  display_name: "Mail Between Sessions"
+  short_description: "Message, ask or answer another agent session"
+  default_prompt: "Use $mail-between-sessions to ask another agent session on this machine a question."
+policy:
+  allow_implicit_invocation: true

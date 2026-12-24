@@ -37,7 +37,7 @@ This plan is phase 2: AC4, AC9 and AC10 belong to phases 3 and 4, which get plan
 
 | Work | Implementer | Starts after | Checker |
 |---|---|---|---|
-| Pieces 1 to 10, one at a time, because they share `sessions.py`, `delivery.py` and the hooks | A fresh worker for each (Opus at `high`), in that worktree | The piece before is accepted | A fresh Astra at `medium`, which reads the diff against the piece and runs only the narrowest check of what it doubts |
+| Pieces 1 to 10, one at a time, because they share `sessions.py`, `delivery.py` and the hooks. Only piece 9 was built beside piece 4: it needs piece 5 and touches neither | A fresh worker for each (Opus at `high`), in that worktree | The piece before is accepted | A fresh Astra at `medium`, which reads the diff against the piece and runs only the narrowest check of what it doubts |
 | Version, changelog; merge into local `main` | The coordinating session | 10 | The supervising session accepts the merge |
 | Push, release with the one restart, removal of the worktree and branch | Brian says when | 10 | |
 
@@ -105,6 +105,17 @@ Beside each question that `mail_read` returns and that is still open, from `mail
 |---|---|---|
 | Claude Code, Codex | `Answer with mail_send: reply_to "m-k3v7q2ab", a subject and a body.` | 67 characters |
 | Antigravity | `Answer with supervision-ctl mail send --reply-to m-k3v7q2ab --subject "..." --body-file FILE (- reads standard input).` | 118 characters |
+
+Beside a read that could not hold all unread mail, in `more`: `2 more unread. Read them with mail_read.`, in
+Antigravity `supervision-ctl mail read`. The number in `left` alone does not say what it counts or what to do.
+
+What the client tells a sender when a try got no answer:
+
+| When | Text |
+|---|---|
+| The request was written twice, and neither was answered | `No answer came from the service, so m-k3v7q2ab may have been stored. Read it by that id before you send again: if it is there, it was.` |
+| It was written twice, and the second was refused | `The first try got no answer, so m-k3v7q2ab may have been stored. Read it by that id before you send again: if it is there, it was. The second try was refused: <why>` |
+| It was never written | `Nothing was sent. <what the client found>` |
 
 What a request answers when it refuses, from `mail_text.py` as well:
 
@@ -307,11 +318,11 @@ and `listing.py`.
 |---|---|---|
 | `mail_sessions` | nothing | `address`; `sessions`: `address`, `program`, `project`, `window`, `can_wake`, `state` |
 | `send_mail` | `message_id`, made by the client; `to` or `reply_to`; `subject`, `body`; optional `wants_answer` (false), `wake` | `message_id`; `recipients`: `waking` or `later` for each address, as it stands at that moment |
-| `read_mail` | optional `message_id` | `messages`, `left`, `to_answer`, `awaiting_answer` |
+| `read_mail` | optional `message_id` | `messages`, `left`, `to_answer`, `awaiting_answer`; `more`, a sentence, when `left` is not 0 |
 | `confirm_mail` | `message_ids` | `confirmed`, a number |
 | `withdraw_mail` | `message_id`, `reason` | `message`, as `read_mail` shows it; `recipients`: for each address how its delivery closed |
 
-All have `caller=Caller.CALLING_PROCESS`, and neither `tool` nor `command` yet. `mail_sessions` has
+All have `caller=Caller.CALLING_PROCESS`. Tools and commands come with piece 9. `mail_sessions` has
 `arguments="caller"`, the others `pass_caller=True`. `reviewer_allowed` stays false, which refuses them to a worker
 on a read-only review. Without PostgreSQL there is no `Mail`, and `service.mail` refuses all five.
 
@@ -419,15 +430,24 @@ conversation that is resumed meanwhile waits and then takes its address back.
 ## Piece 9: tools, commands and skill
 
 **For:** AC12.
-**Files:** `requests.py` (`tool` and `command` of four rows), `mcp_server.py`, `cli.py`, `client.py`, the wire
-contract, new `skills/mail-between-sessions/SKILL.md`, `README.md`.
+**Files:** `requests.py` (`tool` and `command` of four rows), `mcp_server.py`, `cli.py`, `client.py`,
+`protocol.py`, `mail.py` and `mail_text.py` (`more`), the wire contract, new
+`skills/mail-between-sessions/SKILL.md`, `README.md`, new `tests/test_mail_clients.py`.
 
 - Tools `mail_sessions`, `mail_send`, `mail_read`, `mail_withdraw`; commands `mail sessions`, `send`, `read`,
   `withdraw`. The descriptions are the design's, but until phase 4 `mail_send` says "Write to another session."
   and `mail_sessions` leaves out "and named lists".
-- `client.py` makes the message id. If the connection breaks after the request was written, it sends once more
-  with the same id. After a whole reply to `read_mail` it sends `confirm_mail` with the ids it holds.
-- `mail send` takes `--body TEXT` or `--body-file FILE`, where `-` is standard input.
+- `client.py` makes the message id. If the connection breaks after the request was written, or the service fails
+  on the way (`internal_error`), it sends once more with the same id. After a whole reply to `read_mail` it sends
+  `confirm_mail` with the ids it holds. The rows of `OPERATIONS` say which requests get this: `names_message` and
+  `confirm_with`.
+- `client.py` refuses a body over 16 KiB itself, in the words of `check_body`. The service reads at most 1 MiB of a
+  request and then closes the connection, so its own refusal would not arrive.
+- `mail send` takes `--body TEXT` or `--body-file FILE`, where `-` is standard input. `Command.one_of` asks for
+  exactly one of them, and of `--to` and `--reply-to`.
+- A command's name may be two words, the first in `COMMAND_GROUPS`. With `as_tool` it prints what the tool gives.
+- A worker on a read-only review is offered the tools and refused when it calls them. Its program asks for the tool
+  list when it starts, before the supervisor has bound it, so the list cannot know of the review.
 - The skill holds the channel table and the commands. Its listing line is the design's.
 
 First tests: both clients against the real service, with the reply lost once; the texts and their sizes.

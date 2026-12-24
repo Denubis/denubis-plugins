@@ -591,6 +591,7 @@ def test_supervision_read_only_annotations():
         "supervision_workers": {"readOnlyHint": True},
         "supervision_status": {"readOnlyHint": True},
         "supervision_review_result": {"readOnlyHint": True},
+        "mail_sessions": {"readOnlyHint": True},
     }
 
 

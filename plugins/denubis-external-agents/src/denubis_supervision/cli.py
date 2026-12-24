@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any
 
 from denubis_supervision.client import SupervisionClient, default_socket_path
 from denubis_supervision.inspection import format_inspection
-from denubis_supervision.requests import OPERATIONS, Command
+from denubis_supervision.requests import COMMAND_GROUPS, OPERATIONS, Command
 from denubis_supervision.review_pass import parse_review_timeout
 from denubis_supervision.tmux import (
     codex_session,
@@ -22,6 +22,8 @@ from denubis_supervision.tmux import (
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
 
+    from denubis_supervision.protocol import Response
+
 
 def _commands() -> dict[str, tuple[str, Command]]:
     return {
@@ -29,6 +31,42 @@ def _commands() -> dict[str, tuple[str, Command]]:
         for method, row in OPERATIONS.items()
         if row.command is not None
     }
+
+
+def _text_file(name: str) -> str:
+    """Read an option's text from a file, or from standard input for `-`."""
+    try:
+        raw = sys.stdin.buffer.read() if name == "-" else Path(name).read_bytes()
+        return raw.decode("utf-8")
+    except FileNotFoundError:
+        raise argparse.ArgumentTypeError(f"There is no file {name}.") from None
+    except OSError as exc:
+        raise argparse.ArgumentTypeError(
+            f"{name} cannot be read: {exc.strerror}."
+        ) from None
+    except UnicodeDecodeError:
+        source = "Standard input" if name == "-" else name
+        raise argparse.ArgumentTypeError(f"{source} is not UTF-8 text.") from None
+
+
+_OPTION_TYPES = {
+    "int": int,
+    "float": float,
+    "duration": parse_review_timeout,
+    "text file": _text_file,
+}
+
+
+def _add_options(parser: argparse.ArgumentParser, command: Command) -> None:
+    either: dict[str, Any] = {}
+    for flags in command.one_of:
+        group = parser.add_mutually_exclusive_group(required=True)
+        either |= dict.fromkeys(flags, group)
+    for flags, settings in command.options:
+        kwargs = settings.copy()
+        if "type" in kwargs:
+            kwargs["type"] = _OPTION_TYPES[kwargs["type"]]
+        either.get(flags[0], parser).add_argument(*flags, **kwargs)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -54,14 +92,17 @@ def build_parser() -> argparse.ArgumentParser:
         help="Disable automatic caller presence discovery from environment",
     )
     sub = parser.add_subparsers(dest="command", required=True)
-    types = {"int": int, "float": float, "duration": parse_review_timeout}
+    groups = {
+        name: sub.add_parser(name, help=text).add_subparsers(
+            metavar="COMMAND", required=True
+        )
+        for name, text in COMMAND_GROUPS.items()
+    }
     for _, command in _commands().values():
-        child = sub.add_parser(command.name, help=command.help)
-        for flags, settings in command.options:
-            kwargs = settings.copy()
-            if "type" in kwargs:
-                kwargs["type"] = types[kwargs["type"]]
-            child.add_argument(*flags, **kwargs)
+        group, _, word = command.name.rpartition(" ")
+        child = groups.get(group, sub).add_parser(word, help=command.help)
+        child.set_defaults(command=command.name)
+        _add_options(child, command)
     return parser
 
 
@@ -244,6 +285,14 @@ def _validate_approval(
         )
 
 
+def _shown(response: Response, command: Command, args: argparse.Namespace) -> str:
+    if response.ok and command.inspection and not args.json:
+        return format_inspection(response.result or {})
+    if command.as_tool:
+        return json.dumps(response.tool_payload(), ensure_ascii=False, sort_keys=True)
+    return json.dumps(response.to_dict(), sort_keys=True)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Run supervision-ctl and print the command result."""
     parser = build_parser()
@@ -264,10 +313,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         caller_presence_id=args.caller_presence_id,
         io_timeout=row.timeout(params),
     )
-    if response.ok and command.inspection and not args.json:
-        sys.stdout.write(format_inspection(response.result or {}) + "\n")
-        return 0
-    sys.stdout.write(json.dumps(response.to_dict(), sort_keys=True) + "\n")
+    sys.stdout.write(_shown(response, command, args) + "\n")
     if response.ok and row.health_check:
         return 0 if (response.result or {}).get("ok") else 1
     return 0 if response.ok else 1

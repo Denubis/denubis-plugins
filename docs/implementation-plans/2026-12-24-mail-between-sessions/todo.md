@@ -1,6 +1,6 @@
 # To do: mail, phase 2
 
-In this order, as [the plan](plan.md) describes them:
+As [the plan](plan.md) describes them, in this order except that piece 9 was built beside piece 4:
 
 1. ~~Tables~~: done
 2. ~~Who is calling~~: done
@@ -10,5 +10,5 @@ In this order, as [the plan](plan.md) describes them:
 6. Pings to idle sessions
 7. Pings at a stop and a start
 8. Clean-up
-9. Tools, commands and skill
+9. ~~Tools, commands and skill~~: done
 10. Live proof

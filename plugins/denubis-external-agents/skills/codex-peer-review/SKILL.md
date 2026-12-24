@@ -1,6 +1,6 @@
 ---
 name: codex-peer-review
-description: Use when you want an external critical peer review of a file or directory from OpenAI's codex, with its quotes verified against the source before presenting.
+description: Use for an external critical peer review of a file or directory from OpenAI's codex, with its quotes verified against the source before presenting.
 user-invocable: true
 ---
 

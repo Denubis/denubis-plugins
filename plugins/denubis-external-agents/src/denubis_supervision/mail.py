@@ -81,7 +81,7 @@ class Mail:
             reply_to=reply_to,
             subject=params["subject"],
             body=params["body"],
-            wants_answer=params.get("wants_answer", False),
+            wants_answer=params.get("wants_answer") or False,
             wakes=params.get("wake"),
         )
         _check(message)
@@ -138,7 +138,7 @@ class Mail:
         inbox = self.store.read(me["address"], message_id)
         if message_id is not None and not inbox.messages:
             raise _refused(RefusedError(Refusal.UNKNOWN_MESSAGE), message_id)
-        return {
+        found = {
             "messages": [
                 _shown(row, inbox.to_answer, reader=me["harness"])
                 for row in inbox.messages
@@ -147,6 +147,9 @@ class Mail:
             "to_answer": inbox.to_answer,
             "awaiting_answer": inbox.awaiting_answer,
         }
+        if inbox.left:
+            found["more"] = mail_text.more_unread(inbox.left, reader=me["harness"])
+        return found
 
     def _to_ping(self, registrations: Sequence[dict[str, Any]]) -> dict[str, Any]:
         """Of the panes with one conversation, choose the one that a ping goes to.
