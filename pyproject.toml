@@ -41,6 +41,8 @@ members = [
 ]
 
 [tool.pytest.ini_options]
+# A run makes about 44,000 files, and the three runs that pytest keeps can fill /tmp.
+tmp_path_retention_policy = "failed"
 markers = [
     "live: Opt-in live Postgres / tmux / harness integration tests (set DENUBIS_LIVE_TESTS=1)",
 ]
