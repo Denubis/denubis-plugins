@@ -39,6 +39,7 @@ from denubis_supervision.wake import (
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+    from denubis_supervision.binding import Binding
     from denubis_supervision.sessions import Sessions
     from denubis_supervision.store import SupervisionStore
 
@@ -74,10 +75,7 @@ class Events:
     request_answer: Callable[[Row, list[Row], str], Row]
     sessions: Sessions
     resolve_presence_id: Callable[[str | None, str | None, str | None], str | None]
-    resolve_active_edge_for_supervisee: Callable[[str], str | None]
-    require_active_edge: Callable[[str], Row]
-    binding_lock: Callable[[str], threading.RLock]
-    codex_permission_edge: Callable[[Row, Row], str | None]
+    binding: Binding
     event_decision: Callable[[Row], str | None]
     siblings_waiting: Callable[[str], int]
     with_request_evidence: Callable[[Row, Row, list[Row]], list[Row]]
@@ -360,7 +358,7 @@ class Events:
         offers = []
         with self._permission_lock(pid), snapshot(worker) as pending:
             for req in pending or ():
-                edge = self.codex_permission_edge(worker, req)
+                edge = self.binding.codex_permission_edge(worker, req)
                 if not edge:
                     continue
                 stored = self.record_resolved_event(
@@ -391,7 +389,7 @@ class Events:
                 return False
             if pid in self.outages:
                 return True
-            edge = self.resolve_active_edge_for_supervisee(pid)
+            edge = self.binding.resolve_active_edge_for_supervisee(pid)
             if not edge:
                 self.unwatched_outages.add(pid)
                 return False
@@ -441,7 +439,7 @@ class Events:
         """Store an event; a `silent` one is history only and never wakes."""
         resolved_edge_in = edge_id
         if resolved_edge_in is None:
-            resolved_edge_in = self.resolve_active_edge_for_supervisee(
+            resolved_edge_in = self.binding.resolve_active_edge_for_supervisee(
                 resolved_presence
             )
         event_id = str(uuid.uuid7())
@@ -467,7 +465,9 @@ class Events:
         # Codex offers instead hold the pending snapshot lock and reuse IDs.
         early = kind == "permission_request" and Key.CLAUDE.matches(producer_key)
         with (
-            self.binding_lock(resolved_presence) if early else contextlib.nullcontext()
+            self.binding.binding_lock(resolved_presence)
+            if early
+            else contextlib.nullcontext()
         ):
             if (
                 early
@@ -761,7 +761,7 @@ class Events:
         """Block one-shot until a wake-worthy event arrives or timeout expires."""
         deadline = time.monotonic() + max(0.0, float(timeout))
         if self.bound_review_start(edge_id) is None:
-            self.require_active_edge(edge_id)
+            self.binding.require_active_edge(edge_id, allow_unverified=True)
         while True:
             before = self._change_version()
             if self.bound_review_start(edge_id) is None:

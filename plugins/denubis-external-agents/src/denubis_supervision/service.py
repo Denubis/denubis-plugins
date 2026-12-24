@@ -34,6 +34,7 @@ from denubis_supervision.adapters.codex import (
     command_outside_paths,
 )
 from denubis_supervision.agy_transcript import read_transcript
+from denubis_supervision.binding import Binding, inactive_reason
 from denubis_supervision.codex_defaults import LaunchSettingsError
 from denubis_supervision.delivery import caller_gone, stop_deadline
 from denubis_supervision.event_keys import (
@@ -260,19 +261,11 @@ def _extract_target_path(tool_input: Mapping[str, Any] | None) -> str | None:
     return None
 
 
-def _inactive_reason(mandate: Mapping[str, Any]) -> str | None:
-    if mandate["revoked_at"] is not None:
-        return "revoked"
-    if parse_dt(mandate["expires_at"]) <= datetime.now(UTC):
-        return "expired"
-    return None
-
-
 def _grant_status(grants: list[dict[str, Any]]) -> dict[str, Any]:
     if not grants:
         return {"state": "none"}
     for grant in grants:
-        if _inactive_reason(grant) is None:
+        if inactive_reason(grant) is None:
             return {
                 "state": "live",
                 "expires_at": grant["expires_at"],
@@ -361,7 +354,7 @@ def _request_answer(
         return {"can_answer": False, "reason": "pass to human"}
     reasons = set()
     for grant in grants:
-        if reason := _inactive_reason(grant):
+        if reason := inactive_reason(grant):
             reasons.add(reason)
             continue
         refusal = _approval_mandate_error_reason(
@@ -400,63 +393,6 @@ def _mandate_covers_path(
     if not valid or target_path is None:
         return valid
     return is_within_cwd_root(target_path, str(cwd_root))
-
-
-def _extract_approval_mandate_spec(
-    params: Mapping[str, Any],
-) -> dict[str, Any] | None:
-    raw = params.get("approval_mandate")
-    if raw is not None:
-        if not isinstance(raw, Mapping):
-            raise ProtocolError(
-                ErrorCode.INVALID_REQUEST, "approval_mandate must be an object"
-            )
-        return {
-            "task_statement": str(raw.get("task_statement") or ""),
-            "cwd_root": str(raw.get("cwd_root") or ""),
-            "expires_at": raw.get("expires_at"),
-            "granted_by": str(raw.get("granted_by") or "human_command"),
-        }
-    flat_keys = (
-        "approval_task_statement",
-        "approval_cwd_root",
-        "approval_expires_at",
-    )
-    if any(params.get(key) is not None for key in flat_keys):
-        return {
-            "task_statement": str(params.get("approval_task_statement") or ""),
-            "cwd_root": str(params.get("approval_cwd_root") or ""),
-            "expires_at": params.get("approval_expires_at"),
-            "granted_by": str(params.get("approval_granted_by") or "human_command"),
-        }
-    return None
-
-
-def _validate_approval_mandate_fields(
-    *,
-    supervisor_harness: str,
-    supervisee_harness: str,
-    task_statement: str,
-    cwd_root: str,
-    expires_at: datetime | str | None,
-) -> datetime:
-    if supervisor_harness == supervisee_harness:
-        raise ProtocolError(
-            ErrorCode.MANDATE_VIOLATION,
-            "same-family approval mandates are prohibited (ADR 0011)",
-        )
-    if not task_statement.strip():
-        raise ProtocolError(ErrorCode.MANDATE_VIOLATION, "task_statement is required")
-    if not cwd_root.strip():
-        raise ProtocolError(ErrorCode.MANDATE_VIOLATION, "cwd_root is required")
-    if expires_at is None:
-        raise ProtocolError(ErrorCode.MANDATE_VIOLATION, "expires_at is required")
-    exp_dt = parse_dt(expires_at)
-    if exp_dt <= datetime.now(UTC):
-        raise ProtocolError(
-            ErrorCode.MANDATE_VIOLATION, "expires_at must be in the future"
-        )
-    return exp_dt
 
 
 def _login_shell_error(shell: str) -> str | None:
@@ -503,6 +439,7 @@ class SupervisionService:
     ) -> None:
         self.store = store
         self._brain_root = brain_root
+        self._send_guard = threading.Lock()
         self._send_locks: WeakValueDictionary[str, threading.Lock] = (
             WeakValueDictionary()
         )
@@ -516,10 +453,6 @@ class SupervisionService:
         self._process_owner = ProcessOwner()
         self._review_staging_root = review_staging_root
         self._sibling_slots = threading.BoundedSemaphore(8)
-        self._binding_guard = threading.Lock()
-        self._binding_locks: WeakValueDictionary[str, threading.RLock] = (
-            WeakValueDictionary()
-        )
         self._agy_watch_lock = threading.Lock()
         self._agy_watches: dict[str, tuple[AgyPendingToolCall, float, float]] = {}
         self._review_results_lock = threading.Lock()
@@ -546,6 +479,19 @@ class SupervisionService:
         self.start_supervisor_instance = self.sessions.start_supervisor_instance
         self.restart_supervisor = self.sessions.restart_supervisor
         self.reconcile_live_panes = self.sessions.reconcile_live_panes
+        self.binding = Binding(
+            store=store,
+            sessions=self.sessions,
+            get_events=get_events,
+            get_adapters=lambda: self.adapters,
+            bound_review_lock=self._bound_review_lock,
+            expire_bound_reviews=self._expire_bound_reviews,
+            get_review_result=self.get_review_result,
+        )
+        self.start_daemon_epoch = self.binding.start_daemon_epoch
+        self.restart_daemon = self.binding.restart_daemon
+        self.bind_edge = self.binding.bind_edge
+        self.grant_approval_mandate = self.binding.grant_approval_mandate
         self.events = Events(
             store=store,
             sync_push_wake=sync_push_wake,
@@ -557,14 +503,9 @@ class SupervisionService:
             resolve_presence_id=lambda pid, session, pane: self._resolve_presence_id(
                 pid, vendor_session_id=session, tmux_pane=pane
             ),
-            require_active_edge=lambda edge: self._require_active_edge(
-                edge, allow_unverified=True
-            ),
             siblings_waiting=self._siblings_waiting,
             sessions=self.sessions,
-            resolve_active_edge_for_supervisee=self._resolve_active_edge_for_supervisee,
-            binding_lock=self._binding_lock,
-            codex_permission_edge=self._codex_permission_edge,
+            binding=self.binding,
             event_decision=self._event_decision,
             with_request_evidence=self._with_request_evidence,
             validate_presence_filter=self._validate_presence_filter,
@@ -655,251 +596,6 @@ class SupervisionService:
             **processes,
         }
 
-    def start_daemon_epoch(self) -> int:
-        """Advance daemon_epoch past stored max and expire pre-restart edges."""
-        with self._bound_review_lock:
-            self.sessions.advance_epoch(self.store.get_max_daemon_epoch())
-            groups: dict[str, list[dict[str, Any]]] = {}
-            for edge in self.store.list_active_edges():
-                groups.setdefault(edge["supervisor_presence_id"], []).append(edge)
-            reviews = set(self._expire_bound_reviews())
-            self.store.retire_all_instances_and_edges(now_iso(), "daemon_restart")
-        self.reconcile_live_panes(skip_unavailable=True)
-        for supervisor, links in groups.items():
-            if self.sessions.live_presence(supervisor, allow_unverified=True) is None:
-                continue
-            anchor = min(links, key=lambda link: link["edge_id"])
-            self.events.record_resolved_event(
-                producer_key=Key.RESTART.build(anchor["edge_id"]),
-                kind="error",
-                resolved_presence=anchor["supervisee_presence_id"],
-                edge_id=anchor["edge_id"],
-                payload_json={
-                    "links": [self._restart_link(link, reviews) for link in links]
-                },
-            )
-        for presence in self.store.list_active_presences():
-            if presence["presence_id"] not in groups:
-                self.resume_wakes(presence["presence_id"])
-        return self.daemon_epoch
-
-    def _restart_link(self, edge: dict[str, Any], reviews: set[str]) -> str:
-        eid = edge["edge_id"]
-        worker = self.store.get_presence(edge["supervisee_presence_id"]) or {}
-        pane = worker.get("tmux_pane") or "unknown"
-        harness = edge["supervisee_harness"]
-        action = "bind again"
-        if eid in reviews:
-            review = self.get_review_result(edge_id=eid)
-            action = f"review failed ({review['dispatch_id']}) — rerun review"
-        elif worker.get("ended_at"):
-            action = self._ended_registration_advice(pane, worker)
-        elif harness == "codex" and (endpoint := worker.get("endpoint_addr")):
-            try:
-                Path(endpoint).stat()
-            except FileNotFoundError:
-                action = "server is gone — bind then new in this pane"
-            except OSError:
-                action = "bind again"
-        return f"{eid} {harness} pane {pane} — {action}"
-
-    def _ended_registration_advice(self, pane: str, worker: dict[str, Any]) -> str:
-        try:
-            live = self.sessions.observe_tmux_pane(pane, self._tmux)
-        except ProtocolError:
-            return "registration ended — check pane and worker before binding"
-        if live and live.server_pid == worker["tmux_server_pid"]:
-            return (
-                "pane is open but registration ended — verify the worker, "
-                "have it run supervision-ctl register, then bind again"
-            )
-        return "pane is gone — spawn a replacement"
-
-    def restart_daemon(self) -> int:
-        """Increment daemon_epoch and expire ALL active instances and edges (AC-11)."""
-        with self._bound_review_lock:
-            self.sessions.advance_epoch(
-                max(self.daemon_epoch, self.store.get_max_daemon_epoch())
-            )
-            self._expire_bound_reviews()
-            self.store.retire_all_instances_and_edges(now_iso(), "daemon_restarted")
-        self.events.notify_change()
-        return self.daemon_epoch
-
-    def _require_active_edge(
-        self, edge_id: str, *, allow_unverified: bool = False
-    ) -> dict[str, Any]:
-        edge = self.store.get_edge(edge_id)
-        if edge is None:
-            raise ProtocolError(ErrorCode.NOT_FOUND, f"edge not found: {edge_id}")
-        if edge["retired_at"] is not None:
-            reason = edge["retire_reason"]
-            message = f"edge expired: {edge_id} ({reason})"
-            if reason in {"daemon_restart", "daemon_restarted"}:
-                message += ". Daemon restarted. Run bind again for this worker."
-            raise ProtocolError(ErrorCode.EDGE_EXPIRED, message)
-        self.sessions.require_active_instance(
-            edge["instance_id"], allow_unverified=allow_unverified
-        )
-        worker = self.sessions.live_presence(
-            str(edge["supervisee_presence_id"]), allow_unverified=allow_unverified
-        )
-        if worker is None:
-            raise ProtocolError(ErrorCode.EDGE_EXPIRED, f"worker pane gone: {edge_id}")
-        return edge
-
-    def _binding_lock(self, worker_id: str) -> threading.RLock:
-        """Order grant changes and live decisions for one worker only."""
-        with self._binding_guard:
-            return self._binding_locks.setdefault(worker_id, threading.RLock())
-
-    def bind_edge(
-        self,
-        instance_id: str,
-        supervisee_presence_id: str,
-        *,
-        mandate: str,
-        allowed_scope: str | None = None,
-    ) -> dict[str, Any]:
-        with self._binding_lock(supervisee_presence_id):
-            edge, _ = self._bind_or_reuse(
-                instance_id, supervisee_presence_id, mandate, allowed_scope
-            )
-        self._watch_binding(edge)
-        return edge
-
-    def _watch_binding(self, edge: dict[str, Any]) -> None:
-        if edge["supervisee_harness"] != "codex":
-            return
-        watch = getattr(self.adapters.get("codex"), "watch_bound_worker", None)
-        worker = self.store.get_presence(edge["supervisee_presence_id"])
-        if watch and worker and worker["endpoint_kind"] == "codex_rpc":
-            pid = worker["presence_id"]
-            if pid in self.events.outages or pid in self.events.unwatched_outages:
-                self.adapters["codex"].retry_permission_watch(
-                    worker, lambda ready: self.events.watch_result(worker, ready)
-                )
-            else:
-                watch(worker)
-            self.events.offer_pending(worker)
-
-    def _bind_or_reuse(
-        self,
-        instance_id: str,
-        supervisee_presence_id: str,
-        mandate: str,
-        allowed_scope: str | None,
-    ) -> tuple[dict[str, Any], bool]:
-        """Return the active binding and whether this call created it."""
-        inst = self.sessions.require_active_instance(instance_id)
-        if mandate not in schema.MANDATES:
-            raise ProtocolError(
-                ErrorCode.INVALID_REQUEST, f"invalid mandate: {mandate}"
-            )
-        worker = self.sessions.require_live_presence(supervisee_presence_id)
-        if inst["supervisor_presence_id"] == supervisee_presence_id:
-            raise ProtocolError(ErrorCode.REFUSED, "self-supervision is prohibited")
-        if (
-            inst["tmux_server_pid"] != worker["tmux_server_pid"]
-            or inst["tmux_window"] != worker["tmux_window"]
-        ):
-            raise ProtocolError(
-                ErrorCode.REFUSED,
-                "cross-window or cross-server supervision is prohibited",
-            )
-        for existing in self.store.list_active_edges_for_supervisee(
-            supervisee_presence_id
-        ):
-            if (
-                existing["instance_id"],
-                existing["mandate"],
-                existing["allowed_scope"],
-            ) == (instance_id, mandate, allowed_scope):
-                return existing, False
-        record = {
-            "edge_id": str(uuid.uuid7()),
-            "instance_id": instance_id,
-            "supervisor_presence_id": inst["supervisor_presence_id"],
-            "supervisor_harness": inst["supervisor_harness"],
-            "supervisee_presence_id": supervisee_presence_id,
-            "supervisee_harness": worker["harness"],
-            "tmux_server_pid": inst["tmux_server_pid"],
-            "tmux_window": inst["tmux_window"],
-            "mandate": mandate,
-            "allowed_scope": allowed_scope,
-            "created_at": now_iso(),
-            "retired_at": None,
-            "retire_reason": None,
-        }
-        edge = self.store.create_edge(record)
-        self.events.notify_change()
-        return edge, True
-
-    def grant_approval_mandate(
-        self,
-        edge_id: str,
-        *,
-        task_statement: str,
-        cwd_root: str,
-        expires_at: datetime | str,
-        granted_by: str,
-    ) -> dict[str, Any]:
-        edge = self._require_active_edge(edge_id)
-        with self._binding_lock(edge["supervisee_presence_id"]):
-            return self._grant(
-                edge_id,
-                task_statement=task_statement,
-                cwd_root=cwd_root,
-                expires_at=expires_at,
-                granted_by=granted_by,
-                replace=False,
-            )
-
-    def _grant(
-        self,
-        edge_id: str,
-        *,
-        task_statement: str,
-        cwd_root: str,
-        expires_at: datetime | str,
-        granted_by: str,
-        replace: bool,
-    ) -> dict[str, Any]:
-        """Validate and persist a cross-family grant (ADR 0011/0013/0022)."""
-        edge = self._require_active_edge(edge_id)
-        exp_dt = _validate_approval_mandate_fields(
-            supervisor_harness=str(edge["supervisor_harness"]),
-            supervisee_harness=str(edge["supervisee_harness"]),
-            task_statement=task_statement,
-            cwd_root=cwd_root,
-            expires_at=expires_at,
-        )
-        record = {
-            "mandate_id": str(uuid.uuid7()),
-            "edge_id": edge_id,
-            "supervisor_harness": edge["supervisor_harness"],
-            "supervisee_harness": edge["supervisee_harness"],
-            "task_statement": task_statement.strip(),
-            "cwd_root": cwd_root.strip(),
-            "expires_at": exp_dt.isoformat(),
-            "granted_by": granted_by,
-            "revoked_at": None,
-        }
-        grant = self.store.create_approval_mandate(record, replace=replace)
-        # Binding with replacement also revokes the edge's previous mandates.
-        self.events.notify_change()
-        return grant
-
-    def _codex_permission_edge(
-        self, worker: Mapping[str, Any], req: Mapping[str, Any]
-    ) -> str | None:
-        active = self.store.list_active_edges_for_supervisee(worker["presence_id"])
-        for binding in active:
-            edge = str(binding["edge_id"])
-            if self.store.get_event_by_producer_key(offer_key(worker, req, edge)):
-                return edge
-        return str(active[0]["edge_id"]) if active else None
-
     def _codex_decision_edge(self, pid: str, vendor_id: int | str) -> str | None:
         worker = self.store.get_presence(pid)
         if not worker:
@@ -914,7 +610,7 @@ class SupervisionService:
                     "Cannot verify the owning edge. Reconnect with inspect or tail.",
                 )
             req = {"request_id": vendor_id}
-        return self._codex_permission_edge(worker, req)
+        return self.binding.codex_permission_edge(worker, req)
 
     def _approval_request_edge(
         self, edge: Mapping[str, Any], request_id: str, vendor_request_id: str | None
@@ -1023,7 +719,7 @@ class SupervisionService:
         if details["reason"] == "outside rails":
             grants = self.store.list_active_approval_mandates_for_edge(edge["edge_id"])
             current = next(
-                (g["mandate_id"] for g in grants if not _inactive_reason(g)), None
+                (g["mandate_id"] for g in grants if not inactive_reason(g)), None
             )
         if current and current != mandate_id:
             raise ProtocolError(
@@ -1178,7 +874,7 @@ class SupervisionService:
         post_approval_message: str | None = None,
     ) -> dict[str, Any]:
         """Record a single-action approval decision (standing grants refused)."""
-        edge = self._require_active_edge(edge_id)
+        edge = self.binding.require_active_edge(edge_id)
         if event_id is not None:
             details = self._approval_event(edge, event_id, mandate_id)
             request_id = details["request_id"]
@@ -1198,13 +894,13 @@ class SupervisionService:
             raise ProtocolError(
                 ErrorCode.MANDATE_VIOLATION, "one_line_reason is required"
             )
-        with self._binding_lock(edge["supervisee_presence_id"]):
+        with self.binding.binding_lock(edge["supervisee_presence_id"]):
             mandate = self.store.get_approval_mandate(mandate_id)
             if mandate is None or mandate["edge_id"] != edge_id:
                 raise ProtocolError(
                     ErrorCode.MANDATE_VIOLATION, "approval mandate does not match edge"
                 )
-            inactive = _inactive_reason(mandate)
+            inactive = inactive_reason(mandate)
             if inactive:
                 message = (
                     "approval mandate is revoked"
@@ -1315,7 +1011,7 @@ class SupervisionService:
         deliver: bool = True,
     ) -> dict[str, Any]:
         """Store an immutable bounded dispatch on an active edge."""
-        edge = self._require_active_edge(edge_id)
+        edge = self.binding.require_active_edge(edge_id)
         if self.store.has_pending_return(edge_id):
             raise ProtocolError(
                 ErrorCode.REFUSED,
@@ -1737,7 +1433,7 @@ class SupervisionService:
                 mandates_for_edge=self.store.list_active_approval_mandates_for_edge,
                 edge_id=next(iter(edge_ids))
                 if len(edge_ids) == 1
-                else partial(self._codex_permission_edge, presence),
+                else partial(self.binding.codex_permission_edge, presence),
             )
         else:
             return []
@@ -1841,8 +1537,8 @@ class SupervisionService:
             )
         if harness == "agy":
             return self._human_answer_agy_approval(presence_id, request_id, decision)
-        with self._binding_lock(presence_id):
-            edge_ids = self._active_binding_ids(presence_id)
+        with self.binding.binding_lock(presence_id):
+            edge_ids = self.binding.active_binding_ids(presence_id)
             if harness == "claude":
                 return self._answer_claude_hold(
                     presence_id, edge_ids, request_id, decision, reason
@@ -1854,7 +1550,7 @@ class SupervisionService:
                 edge_id=edge_ids,
                 request_id=request_id,
                 decision=decision,
-                resolve_edge=partial(self._codex_permission_edge, presence)
+                resolve_edge=partial(self.binding.codex_permission_edge, presence)
                 if len(edge_ids) > 1
                 else None,
             )
@@ -1882,7 +1578,7 @@ class SupervisionService:
         """Capture both cursors before delivery, including when Stop races the CLI."""
         if not isinstance(content, str) or not content.strip() or "\x00" in content:
             raise ProtocolError(ErrorCode.INVALID_REQUEST, "invalid message content")
-        with self._binding_guard:
+        with self._send_guard:
             lock = self._send_locks.setdefault(presence_id, threading.Lock())
         with lock:
             presence, conversation_id = self._agy_conversation(presence_id)
@@ -1971,7 +1667,7 @@ class SupervisionService:
     def _require_edge_and_supervisee(
         self, edge_id: str
     ) -> tuple[dict[str, Any], dict[str, Any], Any]:
-        edge = self._require_active_edge(edge_id)
+        edge = self.binding.require_active_edge(edge_id)
         presence = self.sessions.require_live_presence(
             str(edge["supervisee_presence_id"])
         )
@@ -2152,101 +1848,6 @@ class SupervisionService:
         if instance is not None:
             result_dict["instance_id"] = str(instance["instance_id"])
 
-    def _active_binding_ids(self, presence_id: str) -> set[str]:
-        return {
-            edge["edge_id"]
-            for edge in self.store.list_active_edges_for_supervisee(presence_id)
-        }
-
-    def _resolve_active_edge_for_supervisee(self, presence_id: str) -> str | None:
-        active_edges = self.store.list_active_edges_for_supervisee(presence_id)
-        if not active_edges:
-            return None
-        return str(active_edges[0]["edge_id"])
-
-    def _prevalidate_bind_approval_mandate(
-        self,
-        instance_id: str,
-        supervisee_id: str,
-        mandate_spec: Mapping[str, Any],
-    ) -> None:
-        inst = self.sessions.require_active_instance(instance_id)
-        worker = self.sessions.require_live_presence(supervisee_id)
-        _validate_approval_mandate_fields(
-            supervisor_harness=str(inst["supervisor_harness"]),
-            supervisee_harness=str(worker["harness"]),
-            task_statement=str(mandate_spec["task_statement"]),
-            cwd_root=str(mandate_spec["cwd_root"]),
-            expires_at=mandate_spec["expires_at"],
-        )
-
-    def _handle_bind_edge(
-        self,
-        params: dict[str, Any],
-        *,
-        caller_presence_id: str | None = None,
-    ) -> dict[str, Any]:
-        supervisee_id = params.get("supervisee_presence_id")
-        pane = params.get("supervisee_pane")
-        if not supervisee_id and not pane:
-            raise ProtocolError(
-                ErrorCode.INVALID_REQUEST,
-                "supervisee_presence_id or supervisee_pane is required",
-            )
-        instance_id = params.get("instance_id")
-        if not instance_id:
-            caller = self.sessions.ensure_supervisor_presence(
-                caller_presence_id=caller_presence_id, params=params, default_cwd="."
-            )
-            if caller is None:
-                raise ProtocolError(
-                    ErrorCode.INVALID_REQUEST,
-                    "instance_id is required when supervisor presence is unknown",
-                )
-            inst = self.sessions.ensure_supervisor_instance(str(caller["presence_id"]))
-            instance_id = str(inst["instance_id"])
-        if not supervisee_id:
-            instance = self.sessions.require_active_instance(str(instance_id))
-            found = self.store.find_active_presence(
-                tmux_pane=str(pane), tmux_server_pid=instance["tmux_server_pid"]
-            )
-            if found is None:
-                raise ProtocolError(
-                    ErrorCode.NOT_FOUND, f"no active presence found for pane: {pane}"
-                )
-            supervisee_id = str(found["presence_id"])
-        mandate_spec = _extract_approval_mandate_spec(params)
-        if mandate_spec is not None:
-            self._prevalidate_bind_approval_mandate(
-                str(instance_id), str(supervisee_id), mandate_spec
-            )
-        with self._binding_lock(str(supervisee_id)):
-            edge, created = self._bind_or_reuse(
-                str(instance_id),
-                str(supervisee_id),
-                str(params["mandate"]),
-                params.get("allowed_scope"),
-            )
-            if mandate_spec is not None:
-                self._attach_grant(edge, created, mandate_spec)
-        self._watch_binding(edge)
-        return edge
-
-    def _attach_grant(
-        self, edge: dict[str, Any], created: bool, spec: dict[str, Any]
-    ) -> None:
-        edge_id = edge["edge_id"]
-        try:
-            old = self.store.list_active_approval_mandates_for_edge(edge_id)
-            edge["replaced_live_mandate"] = any(
-                _inactive_reason(g) is None for g in old
-            )
-            edge["approval_mandate"] = self._grant(edge_id, replace=True, **spec)
-        except Exception:
-            if created:
-                self.store.retire_edge(edge_id, now_iso(), "bind_mandate_failed")
-            raise
-
     def _handle_new_session(self, params: dict[str, Any]) -> dict[str, Any]:
         _edge, presence, adapter = self._require_edge_and_supervisee(params["edge_id"])
         result = adapter.new(
@@ -2383,7 +1984,7 @@ class SupervisionService:
             return result
         presence = self.store.get_presence(str(edge["supervisee_presence_id"]))
         confirmed = self._confirm_retiring_pane(presence, edge_id)
-        with self._binding_lock(edge["supervisee_presence_id"]):
+        with self.binding.binding_lock(edge["supervisee_presence_id"]):
             self._record_edge_retirement(edge_id, reason)
         pane_id = (
             str(presence["tmux_pane"])
@@ -2394,7 +1995,7 @@ class SupervisionService:
             str(edge["supervisee_presence_id"])
         )
         if remaining:
-            self._watch_binding(remaining[0])
+            self.binding.watch_binding(remaining[0])
             return {
                 "ok": True,
                 "edge_id": edge_id,
@@ -2483,7 +2084,7 @@ class SupervisionService:
         )
         if resolved_presence is None or self.permission_coordinator is None:
             return {"held": False, "decision": None}
-        resolved_edge = edge_id or self._resolve_active_edge_for_supervisee(
+        resolved_edge = edge_id or self.binding.resolve_active_edge_for_supervisee(
             resolved_presence
         )
         if resolved_edge is None:
@@ -2617,7 +2218,10 @@ class SupervisionService:
             or coordinator.get(call.tool_call_id) is not call
         ):
             return True
-        if self._resolve_active_edge_for_supervisee(call.presence_id) != call.edge_id:
+        if (
+            self.binding.resolve_active_edge_for_supervisee(call.presence_id)
+            != call.edge_id
+        ):
             self._clear_stale_agy_call(call)
             return True
         if not expired or not call.forced:
@@ -2642,11 +2246,11 @@ class SupervisionService:
                     payload_json=call.to_summary(),
                 )
 
-        with self._binding_lock(call.presence_id):
+        with self.binding.binding_lock(call.presence_id):
             if call.answered:
                 return
             if (
-                self._resolve_active_edge_for_supervisee(call.presence_id)
+                self.binding.resolve_active_edge_for_supervisee(call.presence_id)
                 != call.edge_id
             ):
                 self._clear_stale_agy_call(call)
@@ -2698,10 +2302,10 @@ class SupervisionService:
         target_path = _extract_target_path(
             rewritten_args if rewritten_args is not None else args_map
         )
-        with self._binding_lock(resolved_presence):
+        with self.binding.binding_lock(resolved_presence):
             if coordinator.moved_on(resolved_presence, conversation_id, tool_call_id):
                 self.events.notify_change()
-            edge_id = self._resolve_active_edge_for_supervisee(resolved_presence)
+            edge_id = self.binding.resolve_active_edge_for_supervisee(resolved_presence)
             if edge_id is None and effective_decision != "ask":
                 return {"bound": False, "action": "noop"}
             if effective_decision == "deny":
@@ -2830,9 +2434,9 @@ class SupervisionService:
 
     @contextlib.contextmanager
     def _agy_human_input_context(self, call: AgyPendingToolCall) -> Iterator[None]:
-        with self._binding_lock(call.presence_id):
+        with self.binding.binding_lock(call.presence_id):
             if call.edge_id not in (
-                self._active_binding_ids(call.presence_id) or {None}
+                self.binding.active_binding_ids(call.presence_id) or {None}
             ):
                 raise ProtocolError(ErrorCode.REFUSED, "agy approval binding changed")
             yield
@@ -3596,7 +3200,7 @@ class SupervisionService:
             "start_supervisor": lambda p: self.start_supervisor_instance(**p),
             "restart_supervisor": lambda p: self.restart_supervisor(**p),
             "restart_daemon": lambda _p: {"daemon_epoch": self.restart_daemon()},
-            "bind_edge": lambda p: self._handle_bind_edge(
+            "bind_edge": lambda p: self.binding.handle_bind_edge(
                 p, caller_presence_id=caller_presence_id
             ),
             "grant_approval_mandate": lambda p: self.grant_approval_mandate(**p),
@@ -3774,7 +3378,7 @@ class SupervisionService:
         self, req: dict[str, Any], worker: Mapping[str, Any], edge_id: str
     ) -> bool:
         if worker["harness"] == "codex":
-            return self._codex_permission_edge(worker, req) == edge_id
+            return self.binding.codex_permission_edge(worker, req) == edge_id
         return req.get("edge_id", edge_id) == edge_id
 
     def _worker_pending(
@@ -4022,7 +3626,7 @@ class SupervisionService:
                 {
                     **grant_fields(g),
                     "cwd_root": g["cwd_root"],
-                    "state": _inactive_reason(g) or "live",
+                    "state": inactive_reason(g) or "live",
                 }
                 for g in grants
             ],
@@ -4072,7 +3676,7 @@ class SupervisionService:
     def _handle_tail_edge(self, params: dict[str, Any]) -> dict[str, Any]:
         edge_id = params["edge_id"]
         limit = int(params.get("limit", 20))
-        edge = self._require_active_edge(edge_id, allow_unverified=True)
+        edge = self.binding.require_active_edge(edge_id, allow_unverified=True)
         result: dict[str, Any] = {
             "events": self.store.list_events_for_edge(edge_id, limit=limit)
         }

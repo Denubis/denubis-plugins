@@ -2444,7 +2444,7 @@ def test_transport_and_pull(offer_case, monkeypatch):
 def test_resolved_while_binding(offer_case, monkeypatch):
     offer_case.svc.restart_supervisor(offer_case.sup)
     offer_case.receive()
-    original = offer_case.svc._watch_binding
+    original = offer_case.svc.binding.watch_binding
     entered, release = Event(), Event()
 
     def pause(binding):
@@ -2452,7 +2452,7 @@ def test_resolved_while_binding(offer_case, monkeypatch):
         assert release.wait(4)
         original(binding)
 
-    monkeypatch.setattr(offer_case.svc, "_watch_binding", pause)
+    monkeypatch.setattr(offer_case.svc.binding, "watch_binding", pause)
     with ThreadPoolExecutor(1) as pool:
         job = pool.submit(offer_case.bind)
         try:
@@ -3214,7 +3214,7 @@ def test_permission_followup(store, case):
     inst = svc.start_supervisor_instance(sup, granted_by="human")["instance_id"]
 
     def grant(edge, root="/repo"):
-        return svc._grant(
+        return svc.binding._grant(
             edge,
             replace=True,
             task_statement="test",

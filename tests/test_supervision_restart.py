@@ -379,7 +379,7 @@ def test_new_then_send_or_retire(store, panes, tmp_path, alive, action, *, monke
         assert updated["vendor_session_id"] == "fresh"
         assert updated["tmux_pane"] == "%2" and updated["endpoint_addr"] == str(sock)
         assert adapter.has_live_subscription(updated)
-        assert svc._require_active_edge(edge)["edge_id"] == edge
+        assert svc.binding.require_active_edge(edge)["edge_id"] == edge
         assert store.get_edge(edge)["retired_at"] is None
     finally:
         adapter.close_watchers()
