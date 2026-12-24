@@ -776,6 +776,24 @@ OPERATIONS = {
     "human_answer_approval": Operation(
         "human_answer_approval", caller=Caller.EXISTING_TARGET
     ),
+    "mail_sessions": Operation(
+        "mail.sessions", arguments="caller", caller=Caller.CALLING_PROCESS
+    ),
+    "send_mail": Operation(
+        "mail.send",
+        arguments="mapping",
+        pass_caller=True,
+        caller=Caller.CALLING_PROCESS,
+    ),
+    "read_mail": Operation(
+        "mail.read", pass_caller=True, caller=Caller.CALLING_PROCESS
+    ),
+    "confirm_mail": Operation(
+        "mail.confirm", pass_caller=True, caller=Caller.CALLING_PROCESS
+    ),
+    "withdraw_mail": Operation(
+        "mail.withdraw", pass_caller=True, caller=Caller.CALLING_PROCESS
+    ),
 }
 
 

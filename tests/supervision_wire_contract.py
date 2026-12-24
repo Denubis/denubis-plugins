@@ -7,13 +7,17 @@ import ast
 import inspect
 import json
 import textwrap
+from functools import cached_property
 from operator import attrgetter
 from pathlib import Path
 from types import FunctionType, MethodType, ModuleType
 from typing import TYPE_CHECKING, Any
+from unittest.mock import create_autospec, patch
 
 from denubis_supervision import requests
 from denubis_supervision.cli import build_parser, command_to_rpc
+from denubis_supervision.mail import Mail
+from denubis_supervision.mail_store import MailStore
 from denubis_supervision.mcp_server import TOOL_TO_RPC, SupervisionMCPServer
 from denubis_supervision.protocol import Request
 from denubis_supervision.requests import OPERATIONS
@@ -333,6 +337,12 @@ def _ordered(parameters: Iterable[_Parameter]) -> list[_Parameter]:
 
 
 class _RouterProbe(SupervisionService):
+    @cached_property
+    def mail(self) -> Mail:
+        """Describe mail without the PostgreSQL that keeps it."""
+        store = create_autospec(MailStore, instance=True)
+        return Mail(store=store, adapters={}, can_wake=bool)
+
     def _dispatch_rpc(
         self,
         method: str,
@@ -436,9 +446,11 @@ def _rpc_contract() -> dict[str, Any]:
             parameters = []
         verbs[verb] = _ordered(parameters)
     caller = _caller_parameters(service)
-    routing = _caller_parameter_routing(
-        service, {parameter["name"] for parameter in caller}, verbs
-    )
+    session = {"presence_id": "wire-contract", "harness": "agy", "endpoint_addr": None}
+    with patch.object(service.callers, "calling_session", return_value=session):
+        routing = _caller_parameter_routing(
+            service, {parameter["name"] for parameter in caller}, verbs
+        )
     return {
         "caller_parameters": caller,
         "caller_parameter_routing": routing,

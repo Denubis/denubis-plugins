@@ -387,7 +387,13 @@ def test_the_registration_seen_last_comes_first(record, mail):
     older = record.register(A, "x", age=timedelta(minutes=9))
     newer = record.register(A, "x", age=-timedelta(minutes=1))
     record.register(A, "x", age=-timedelta(minutes=2), ended=True)
-    assert mail.running_at([A, "ag-zzzzzzzzzz"]) == {A: [newer, first, older]}
+    found = mail.running_at([A, "ag-zzzzzzzzzz"])
+    assert found.keys() == {A}
+    assert [row["presence_id"] for row in found[A]] == [
+        newer,
+        first["presence_id"],
+        older,
+    ]
 
 
 def test_long_unused_addresses_are_those_no_registration_was_seen_for(record, mail):

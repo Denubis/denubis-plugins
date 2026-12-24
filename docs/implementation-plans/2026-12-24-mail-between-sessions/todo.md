@@ -6,7 +6,7 @@ In this order, as [the plan](plan.md) describes them:
 2. ~~Who is calling~~: done
 3. ~~One address for one conversation~~: done
 4. ~~What the programs report~~: done
-5. Mail in the service
+5. ~~Mail in the service~~: done
 6. Pings to idle sessions
 7. Pings at a stop and a start
 8. Clean-up

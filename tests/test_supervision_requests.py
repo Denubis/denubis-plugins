@@ -2,7 +2,7 @@
 
 import argparse
 
-from denubis_supervision import cli
+from denubis_supervision import cli, mail_text
 from denubis_supervision.client import SupervisionClient
 from denubis_supervision.mcp_server import SupervisionMCPServer
 from denubis_supervision.protocol import Request, Response
@@ -50,6 +50,10 @@ def _route(method):
     response, context = service.handle_request_with_context(
         Request(method=method, params=params)
     )
+    if response.error and response.error.message == mail_text.NO_ADDRESS:
+        # The calling process decides, whatever session the request names.
+        assert store.find_active_presence(vendor_session_id="second") is None
+        return "process", False, ()
     assert response.ok and response.result
     caller = response.result["caller"]
     kept = response.result["params"]
@@ -160,6 +164,11 @@ def _observations(monkeypatch):
 # None means no command/tool. Timed requests ask for 123 seconds.
 IDENTITY = ("caller_harness", "tmux_pane", "vendor_session_id")
 EXPECTED = {
+    "mail_sessions": ("process", False, (), None, None),
+    "send_mail": ("process", False, (), None, None),
+    "read_mail": ("process", False, (), None, None),
+    "confirm_mail": ("process", False, (), None, None),
+    "withdraw_mail": ("process", False, (), None, None),
     "ping": ("register", True, (), 5.0, None),
     "status": ("register", True, (), 5.0, 5.0),
     "register_presence": ("register", False, IDENTITY, 5.0, None),
@@ -355,7 +364,7 @@ def test_vendor_and_pane_precedence_at_dispatch():
         for pane, vendor in [("%1", "one"), ("%2", "two")]
     ]
     for method, (source, *_) in EXPECTED.items():
-        if method.endswith(" wait"):
+        if method.endswith(" wait") or source == "process":
             continue
         params = {
             "caller_vendor_session_id": "two",

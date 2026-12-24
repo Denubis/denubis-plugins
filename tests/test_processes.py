@@ -7,7 +7,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from denubis_supervision.processes import read_process
+from denubis_supervision.processes import programs_below, read_process
 
 pytestmark = pytest.mark.skipif(
     not Path("/proc/self/stat").is_file(), reason="this platform has no /proc"
@@ -64,3 +64,37 @@ def test_a_process_that_cannot_be_read_is_an_error(
     monkeypatch.setattr(Path, "read_text", refuse)
     with pytest.raises(PermissionError):
         read_process(os.getpid())
+
+
+def test_the_agent_programs_of_each_pane(tmp_path: Path) -> None:
+    """The first process of a pane is its shell, or the program itself."""
+    teammate = tmp_path / "claude/versions/2.1.354"
+    claude = tmp_path / "bin/claude"
+    codex = tmp_path / "bin/codex"
+    for program in (teammate, claude, codex):
+        program.parent.mkdir(parents=True, exist_ok=True)
+        program.symlink_to("/bin/sh")
+    ready = "echo ready; read _"
+    panes = [
+        ["/bin/sh", "-c", f"{claude} -c '{codex} -c \"{ready}\"; :'; :"],
+        [str(codex), "-c", ready],
+        ["/bin/sh", "-c", f"{teammate} -c '{ready}'; :"],
+        ["/bin/sh", "-c", ready],
+    ]
+    started = [
+        subprocess.Popen(pane, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        for pane in panes
+    ]
+    gone = subprocess.Popen(["true"])
+    gone.wait()
+    try:
+        for process in started:
+            assert process.stdout is not None
+            assert process.stdout.readline() == b"ready\n"
+        pids = [process.pid for process in [*started, gone]]
+        found = programs_below(pids)
+    finally:
+        for process in started:
+            process.communicate()
+    expected = [{"claude"}, {"codex"}, {"claude"}, set(), set()]
+    assert found == dict(zip(pids, expected, strict=True))

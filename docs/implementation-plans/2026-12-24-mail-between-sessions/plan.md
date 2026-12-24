@@ -112,7 +112,7 @@ What a request answers when it refuses, from `mail_text.py` as well:
 |---|---|
 | The recipient's address has ended | `That conversation has ended.` |
 | No such address, or its conversation is not known yet | `No session has the address ag-7h2kd53mzx. mail_sessions lists the addresses.` |
-| The recipient is on a read-only review | `That session is on a read-only review and takes no mail.` |
+| The recipient's or the caller's conversation is on a read-only review | `A conversation on a read-only review neither sends nor gets mail.` |
 | `to` is `human` | `The human takes only replies. Put a question to them in your question queue.` |
 | `to` is a group, until phase 4 | `Mail goes to one address. Groups are not available yet.` |
 | The message is unknown, or not the caller's | `You have no message m-k3v7q2ab. Closed mail is deleted after 7 days.` |
@@ -299,33 +299,51 @@ after an unknown start (no ping, told at the stop).
 
 **For:** AC13, and the default that AC8 needs.
 **Files:** new `mail.py`; `requests.py`, `mail_text.py`, `sessions.py`, `service.py` (only to make `Mail`), the
-wire contract; new `tests/test_mail_requests.py`.
+wire contract; new `tests/test_mail_requests.py`. For the ending of an address `mail_store.py`,
+`postgres_addresses.py` and the stores; for `mail_sessions` `processes.py`, `mail_caller.py`, `adapters/base.py`
+and `listing.py`.
 
 | Row of `OPERATIONS` | Takes | Gives |
 |---|---|---|
 | `mail_sessions` | nothing | `address`; `sessions`: `address`, `program`, `project`, `window`, `can_wake`, `state` |
-| `send_mail` | `message_id`, made by the client; `to` or `reply_to`; `subject`, `body`; optional `wants_answer` (false), `wake` | `message_id`, `recipients`: address and `waking` or `later`, as it stands at that moment |
+| `send_mail` | `message_id`, made by the client; `to` or `reply_to`; `subject`, `body`; optional `wants_answer` (false), `wake` | `message_id`; `recipients`: `waking` or `later` for each address, as it stands at that moment |
 | `read_mail` | optional `message_id` | `messages`, `left`, `to_answer`, `awaiting_answer` |
 | `confirm_mail` | `message_ids` | `confirmed`, a number |
-| `withdraw_mail` | `message_id`, `reason` | the message and how each delivery closed |
+| `withdraw_mail` | `message_id`, `reason` | `message`, as `read_mail` shows it; `recipients`: for each address how its delivery closed |
 
-All have `caller=Caller.CALLING_PROCESS`, `pass_caller=True`, and neither `tool` nor `command` yet.
-`reviewer_allowed` stays false, which refuses them to a worker on a read-only review.
+All have `caller=Caller.CALLING_PROCESS`, and neither `tool` nor `command` yet. `mail_sessions` has
+`arguments="caller"`, the others `pass_caller=True`. `reviewer_allowed` stays false, which refuses them to a worker
+on a read-only review. Without PostgreSQL there is no `Mail`, and `service.mail` refuses all five.
 
 - `state` is what each adapter's `check_presence` reports: `running`, `idle`, `waiting` or `unknown`. The sessions
-  are asked side by side, and one that does not answer within 2 seconds is `unknown`.
-- `mail_sessions` leaves out workers on a review and panes whose program has been quit. A quit program leaves
-  its pane registered, so a new `processes.programs_below(pane_pids)` decides.
-- A message in `messages` has `message_id`, `from`, `sent_at`, `subject`, `body`, the design's standing sentence,
-  for an open question `how_to_answer`, and for a withdrawn one its reason.
+  are asked side by side, and one that does not answer within 2 seconds is `unknown`. Antigravity is not asked,
+  because its answer holds no state and costs a process without a time limit.
+- `mail_sessions` leaves out conversations on a review and panes whose program has been quit. A quit program
+  leaves its pane registered, so a new `processes.programs_below(pane_pids)` decides, for `waking` as well. A
+  conversation that is open in two panes is listed once, with the pane that a ping would go to.
+- A message in `messages` has `message_id`, `from`, `sent_at`, `subject`, `body`, and in `standing` the design's
+  standing sentence; an answer also `reply_to`, an open question `how_to_answer`, a withdrawn one its reason in
+  `withdrawn`. Subject and body stay as they were written: the sender's words and the service's are in different
+  fields. Only inside a sentence of the service does text from a request lose its brackets and quotation marks.
+- Every request is refused with `NO_ADDRESS` unless `MailStore.session` finds the caller's registration with an
+  address that has not ended and whose conversation is known. A conversation on a review has no mail in any of
+  its panes: `MailStore.session` refuses the second pane with `ON_REVIEW`, by the statement that `sessions` and
+  `send` use.
+- Whether the recipient is on a review is asked inside `send`, after `stored`: so it covers replies, and a second
+  try is still answered from its message.
+- An address ends in one place: `Addresses.end`, which on PostgreSQL is `MailStore.end` and closes its mail in the
+  same transaction. It returns the askers, and `Sessions._leave_address` hands them back for piece 6.
 - Without `wake`, a message wakes, except a reply that did not close a question. A reply to a message that
   wanted no answer closes nothing: that message stays unread if it was.
-- `waking` needs a message that wakes and a registration for which `has_push_wake_endpoint` holds. When two
-  panes have one conversation open, the ping goes to the one seen last that can be woken.
+- An answer to a withdrawn question is refused, also when the question had been answered before.
+- `waking` needs a message that wakes and a registration whose program still runs and for which
+  `has_push_wake_endpoint` holds. When two panes have one conversation open, the ping goes to the one seen last
+  that can be woken.
 - `check_subject`, `check_body` and a check for an empty reason run before `MailStore` is called. The database
   refuses the same, but PostgreSQL's own log then quotes the refused row.
-- A repeated id is answered from the stored message only to its own sender, whatever the second request
-  contains, and also when the recipient has ended since.
+- A repeated id is answered from the stored message only to its own sender, and also when the recipient has
+  ended since. The second request is not compared with the message. One that is itself malformed, or addressed
+  to `human` or a group, is refused before the record is asked; no client changes a message under one id.
 
 First tests: one for each refusal; an answer, a second answer, an answer to a withdrawn question; a reply to an
 unread message that wanted no answer; a send repeated with its id, also after the recipient has ended; more
@@ -347,7 +365,8 @@ than 32 KiB unread, and 70 messages without a body; a read that is never confirm
    not told again at the next stop. For `ended_questions` the text is `no_answer`, one line for each.
    `MailStore.untold` returns both, and `mark_told` takes back what was told. The text also names the sender's
    program and project, which stand in the sender's latest registration: `waiting` has to bring them.
-3. `notify` is called after the commit of a send that wakes, and for each asker that `MailStore.end` returns.
+3. `notify` is called after the commit of a send that wakes, and for each asker that `Sessions._leave_address`
+   returns.
 4. After an uncertain Codex push, `_confirmed` looks for the source's own text in place of `[supervision] event=`.
 5. Before a Codex ping, `user_conversations()` must show no conversation but the recorded one. Otherwise there is
    no ping, and the next hook settles it.

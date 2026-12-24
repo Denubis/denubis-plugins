@@ -8,7 +8,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from denubis_supervision import mail_caller
+from denubis_supervision import processes
 from denubis_supervision.processes import Process, read_process
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -28,7 +28,7 @@ def outside_the_launching_session(monkeypatch: pytest.MonkeyPatch) -> None:
             return process
         return replace(process, parent=0, name="pytest", command=(), has_terminal=False)
 
-    monkeypatch.setattr(mail_caller, "read_process", read)
+    monkeypatch.setattr(processes, "read_process", read)
 
 
 @pytest.fixture

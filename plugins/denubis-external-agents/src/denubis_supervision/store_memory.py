@@ -25,7 +25,7 @@ if TYPE_CHECKING:
 
 
 class InMemoryAddresses:
-    """`Addresses` in memory."""
+    """`Addresses` in memory, where there is no mail."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
@@ -48,10 +48,11 @@ class InMemoryAddresses:
             row |= {"conversation_id": conversation, "ended_at": None}
             return spare
 
-    def end(self, address: str) -> None:
+    def end(self, address: str) -> list[str]:
         with self._lock:
             row = self.rows[address]
             row["ended_at"] = row["ended_at"] or now_iso()
+        return []
 
     def has_ended(self, harness: str, conversation: str) -> bool:
         with self._lock:

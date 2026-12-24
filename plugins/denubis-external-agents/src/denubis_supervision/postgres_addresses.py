@@ -39,20 +39,17 @@ ON CONFLICT (address) DO UPDATE
 RETURNING address
 """
 
-END_ADDRESS = """
-UPDATE {s}.participants
-SET ended_at = now()
-WHERE address = %(me)s AND ended_at IS NULL
-RETURNING address
-"""
-
 
 @dataclass(frozen=True)
 class PostgresAddresses:
-    """`Addresses` in PostgreSQL. `taken` is its error for a second row with one key."""
+    """`Addresses` in PostgreSQL. `taken` is its error for a second row with one key.
+
+    `end_with_mail` ends an address and closes its mail in one transaction.
+    """
 
     transaction: Callable[[], AbstractContextManager[Run]]
     taken: type[Exception]
+    end_with_mail: Callable[[str], list[str]]
 
     def create(self, address: str, harness: str) -> None:
         with self.transaction() as run:
@@ -77,9 +74,8 @@ class PostgresAddresses:
             # Another registration gave this conversation its address meanwhile.
             return self.of_conversation(harness, conversation, spare)
 
-    def end(self, address: str) -> None:
-        with self.transaction() as run:
-            run(END_ADDRESS, me=address)
+    def end(self, address: str) -> list[str]:
+        return self.end_with_mail(address)
 
     def has_ended(self, harness: str, conversation: str) -> bool:
         with self.transaction() as run:

@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from functools import cached_property
 from operator import attrgetter
 from typing import TYPE_CHECKING, Any
 
+from denubis_supervision import mail_text
 from denubis_supervision.agy_dialogs import AgyDialogs
 from denubis_supervision.approvals import Approvals, normalize_audit_request_ids
 from denubis_supervision.binding import Binding
@@ -15,6 +17,7 @@ from denubis_supervision.dispatches import Dispatches
 from denubis_supervision.events import EventContext, Events, hook_deadline
 from denubis_supervision.health import Health
 from denubis_supervision.listing import Listing
+from denubis_supervision.mail import Mail
 from denubis_supervision.pending_requests import PendingRequests
 from denubis_supervision.permission_holds import PermissionHolds
 from denubis_supervision.process_owner import ProcessOwner
@@ -271,6 +274,17 @@ class SupervisionService:
     @property
     def daemon_epoch(self) -> int:
         return self.sessions.daemon_epoch
+
+    @cached_property
+    def mail(self) -> Mail:
+        """Mail, or the refusal of its requests where there is no PostgreSQL record."""
+        if not isinstance(self.store, PostgresStore):
+            raise ProtocolError(ErrorCode.REFUSED, mail_text.NO_RECORD)
+        return Mail(
+            store=self.store.mail,
+            adapters=self.adapters,
+            can_wake=self.events.has_push_wake_endpoint,
+        )
 
     def doctor(self, *, repair: bool = False) -> dict[str, Any]:
         """Keep the RPC signature used in invalid-parameter replies."""

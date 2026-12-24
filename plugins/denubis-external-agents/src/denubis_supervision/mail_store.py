@@ -13,13 +13,20 @@ from enum import StrEnum
 from typing import TYPE_CHECKING, Any
 
 from denubis_supervision.mail_text import HUMAN
-from denubis_supervision.postgres_addresses import END_ADDRESS
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
     from datetime import datetime
 
     from denubis_supervision.store_postgres import PostgresStore, Run
+
+# A conversation on a review has no mail, in whichever pane it runs.
+_ON_REVIEW = """
+SELECT r.address
+FROM {s}.supervision_edges e
+JOIN {s}.participant_presence r ON r.presence_id = e.supervisee_presence_id
+WHERE e.mandate = 'review' AND e.retired_at IS NULL AND r.ended_at IS NULL
+"""
 
 _SESSIONS = """
 SELECT r.*
@@ -29,8 +36,16 @@ WHERE r.ended_at IS NULL AND p.ended_at IS NULL AND p.conversation_id IS NOT NUL
 ORDER BY p.address, r.seen_at DESC
 """
 
+_SESSION = """
+SELECT r.*
+FROM {s}.participant_presence r
+JOIN {s}.participants p USING (address)
+WHERE r.presence_id = %(presence)s AND r.ended_at IS NULL
+    AND p.ended_at IS NULL AND p.conversation_id IS NOT NULL
+"""
+
 _RUNNING_AT = """
-SELECT address, presence_id
+SELECT *
 FROM {s}.participant_presence
 WHERE address = ANY(%(addresses)s) AND ended_at IS NULL
 ORDER BY address, seen_at DESC
@@ -46,7 +61,7 @@ ORDER BY d.recipient_address
 
 # The lock keeps `forget_closed` from deleting the message before its reply is stored.
 _QUESTION = """
-SELECT m.sender_address, m.wants_answer, m.withdrawn_reason, d.close_reason
+SELECT m.sender_address, m.wants_answer, m.withdrawn_reason
 FROM {s}.mail_messages m
 JOIN {s}.mail_deliveries d USING (message_id)
 WHERE m.message_id = %(reply_to)s AND d.recipient_address = %(me)s
@@ -225,6 +240,13 @@ FROM open
 WHERE d.message_id = open.message_id AND d.recipient_address = open.recipient_address
 """
 
+_END_ADDRESS = """
+UPDATE {s}.participants
+SET ended_at = now()
+WHERE address = %(me)s AND ended_at IS NULL
+RETURNING address
+"""
+
 # An asker that ends is marked as told, so it is not told when it is resumed later.
 _END_DELIVERIES = """
 WITH open AS (
@@ -282,6 +304,7 @@ class Refusal(StrEnum):
     NO_SENDER = "no_sender"
     RECIPIENT_ENDED = "recipient_ended"
     UNKNOWN_ADDRESS = "unknown_address"
+    ON_REVIEW = "on_review"
     UNKNOWN_MESSAGE = "unknown_message"
     WITHDRAWN = "withdrawn"
     ID_IN_USE = "id_in_use"
@@ -349,14 +372,26 @@ class MailStore:
     def sessions(self) -> list[dict[str, Any]]:
         """Return the live registrations of every address that can take mail."""
         with self._transaction() as run:
-            return run(_SESSIONS)
+            reviewing = _reviewing(run)
+            return [row for row in run(_SESSIONS) if row["address"] not in reviewing]
 
-    def running_at(self, addresses: Sequence[str]) -> dict[str, list[str]]:
+    def session(self, presence_id: str) -> dict[str, Any] | None:
+        """Return a live registration, if its address can send and take mail.
+
+        Raise RefusedError when its conversation is on a review.
+        """
+        with self._transaction() as run:
+            found = run(_SESSION, presence=presence_id)
+            if found and found[0]["address"] in _reviewing(run):
+                raise RefusedError(Refusal.ON_REVIEW)
+        return found[0] if found else None
+
+    def running_at(self, addresses: Sequence[str]) -> dict[str, list[dict[str, Any]]]:
         """Return each running address's registrations, the one seen last first."""
         found = defaultdict(list)
         with self._transaction() as run:
             for row in run(_RUNNING_AT, addresses=list(addresses)):
-                found[row["address"]].append(row["presence_id"])
+                found[row["address"]].append(row)
         return dict(found)
 
     def send(self, message: NewMessage) -> Sent:
@@ -423,7 +458,7 @@ class MailStore:
     def end(self, address: str) -> list[str]:
         """End an address with its mail. Return who waited for an answer from it."""
         with self._transaction() as run:
-            if not run(END_ADDRESS, me=address):
+            if not run(_END_ADDRESS, me=address):
                 return []
             closed = run(_END_DELIVERIES, me=address)
             run(_LEAVE_LISTS, me=address)
@@ -445,6 +480,11 @@ def _ids(rows: Any) -> list[str]:
     return [row["message_id"] for row in rows]
 
 
+def _reviewing(run: Run) -> set[str]:
+    """Return the addresses that neither send nor get mail, being on a review."""
+    return {row["address"] for row in run(_ON_REVIEW)}
+
+
 def _send(run: Run, message: NewMessage) -> Sent:
     recipients = list(message.to)
     if message.reply_to is not None:
@@ -459,6 +499,8 @@ def _send(run: Run, message: NewMessage) -> Sent:
     if message.reply_to is not None and not recipients:
         raise RefusedError(Refusal.UNKNOWN_MESSAGE)
     _check_addresses(locked, message.sender, recipients)
+    if not _reviewing(run).isdisjoint(recipients):
+        raise RefusedError(Refusal.ON_REVIEW)
     if not recipients:
         return Sent([], wakes=False)
     # Closed before the reply is stored, because `wakes` depends on it.
@@ -513,6 +555,6 @@ def _answer(run: Run, message: NewMessage) -> bool:
     if run(_CLOSE_QUESTION, reply_to=message.reply_to, me=message.sender):
         return True
     [question] = run(_QUESTION, reply_to=message.reply_to, me=message.sender)
-    if question["wants_answer"] and question["close_reason"] == "withdrawn":
+    if question["wants_answer"] and question["withdrawn_reason"] is not None:
         raise RefusedError(Refusal.WITHDRAWN, question["withdrawn_reason"])
     return False

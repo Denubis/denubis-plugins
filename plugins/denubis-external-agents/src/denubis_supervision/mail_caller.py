@@ -8,14 +8,14 @@ from __future__ import annotations
 from contextvars import ContextVar
 from dataclasses import dataclass
 from itertools import groupby
-from pathlib import Path
 from typing import TYPE_CHECKING
 
-from denubis_supervision.processes import Process, read_process
-from denubis_supervision.schema import HARNESSES
+from denubis_supervision.processes import agent_program, read_running
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+
+    from denubis_supervision.processes import Process
 
 HUMAN = "human"
 # The process at the other end of the connection, or None for a request that came by
@@ -25,7 +25,7 @@ calling_process: ContextVar[int | None] = ContextVar("calling_process", default=
 
 @dataclass(frozen=True)
 class Caller:
-    """The writer: one of `HARNESSES`, or `HUMAN`.
+    """The writer: an agent program's name, or `HUMAN`.
 
     `lineage` holds the number and start time of the caller and of all its parents,
     nearest first, among which a session's pane is found. A Codex that the service
@@ -55,17 +55,8 @@ class Caller:
         return ()
 
 
-def _read(pid: int) -> Process | None:
-    """Read a running process, or None when it has exited or cannot be read."""
-    try:
-        process = read_process(pid, with_command=True)
-    except OSError:
-        return None
-    return None if process is None or process.exited else process
-
-
 def find_caller(
-    pid: int, read: Callable[[int], Process | None] = _read
+    pid: int, read: Callable[[int], Process | None] = read_running
 ) -> Caller | None:
     """Say who is calling, or None when that is not known.
 
@@ -78,7 +69,7 @@ def find_caller(
     if parents is None or parents != _parents(pid, read):
         return None
     lineage = tuple((process.pid, process.start_time) for process in parents)
-    programs = tuple(map(_program, parents))
+    programs = tuple(map(agent_program, parents))
     if writer := next(filter(None, programs), None):
         return Caller(writer, lineage, programs)
     if not parents[0].has_terminal or _is_orphan(parents):
@@ -87,7 +78,7 @@ def find_caller(
 
 
 def shares_codex_server(
-    pid: int, read: Callable[[int], Process | None] = _read
+    pid: int, read: Callable[[int], Process | None] = read_running
 ) -> bool:
     """Whether a process stands below the server that plain `codex` windows share.
 
@@ -114,16 +105,6 @@ def _parents(
         found[pid] = process
         pid = process.parent
     return tuple(found.values()) or None
-
-
-def _program(process: Process) -> str | None:
-    if process.name in HARNESSES:
-        return process.name
-    # A Claude Code teammate runs its version's file, `claude/versions/2.1.354`.
-    program = Path(process.command[0]) if process.command else Path()
-    if program.parent.parts[-2:] == ("claude", "versions"):
-        return "claude"
-    return None
 
 
 def _is_orphan(parents: tuple[Process, ...]) -> bool:

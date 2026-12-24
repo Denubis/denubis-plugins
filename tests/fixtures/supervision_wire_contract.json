@@ -1449,6 +1449,7 @@
         ],
         "verbs": [
           "compact_edge",
+          "confirm_mail",
           "create_dispatch",
           "doctor",
           "grant_approval_mandate",
@@ -1459,8 +1460,10 @@
           "list_human_approvals",
           "list_pending_agy_approvals",
           "list_workers",
+          "mail_sessions",
           "new_session",
           "ping",
+          "read_mail",
           "read_presence_replies",
           "reconcile_live_panes",
           "record_approval",
@@ -1473,6 +1476,7 @@
           "review_pass",
           "review_result",
           "review_return",
+          "send_mail",
           "send_presence_message",
           "settle_dispatch",
           "start_supervisor",
@@ -1480,7 +1484,8 @@
           "steer_edge",
           "tail_edge",
           "wait_event",
-          "wait_presence_event"
+          "wait_presence_event",
+          "withdraw_mail"
         ]
       }
     ],
@@ -1610,6 +1615,12 @@
       "compact_edge": [
         {
           "name": "edge_id",
+          "required": true
+        }
+      ],
+      "confirm_mail": [
+        {
+          "name": "message_ids",
           "required": true
         }
       ],
@@ -1822,6 +1833,7 @@
         }
       ],
       "list_workers": [],
+      "mail_sessions": [],
       "new_session": [
         {
           "name": "cwd",
@@ -1843,6 +1855,13 @@
         }
       ],
       "ping": [],
+      "read_mail": [
+        {
+          "default": null,
+          "name": "message_id",
+          "required": false
+        }
+      ],
       "read_presence_replies": [
         {
           "default": null,
@@ -2281,6 +2300,40 @@
           "required": false
         }
       ],
+      "send_mail": [
+        {
+          "name": "body",
+          "required": true
+        },
+        {
+          "name": "message_id",
+          "required": true
+        },
+        {
+          "default": null,
+          "name": "reply_to",
+          "required": false
+        },
+        {
+          "name": "subject",
+          "required": true
+        },
+        {
+          "default": null,
+          "name": "to",
+          "required": false
+        },
+        {
+          "default": null,
+          "name": "wake",
+          "required": false
+        },
+        {
+          "default": false,
+          "name": "wants_answer",
+          "required": false
+        }
+      ],
       "send_presence_message": [
         {
           "name": "content",
@@ -2447,6 +2500,16 @@
           "default": 25.0,
           "name": "timeout",
           "required": false
+        }
+      ],
+      "withdraw_mail": [
+        {
+          "name": "message_id",
+          "required": true
+        },
+        {
+          "name": "reason",
+          "required": true
         }
       ]
     }

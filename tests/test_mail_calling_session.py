@@ -14,7 +14,8 @@ from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 import pytest
-from denubis_supervision import mail_caller, mail_text, schema
+from denubis_supervision import mail_text, schema
+from denubis_supervision import processes as process_table
 from denubis_supervision.adapters.agy import AgyAdapter
 from denubis_supervision.build import EphemeralSecretStore
 from denubis_supervision.client import SupervisionClient
@@ -74,7 +75,7 @@ def processes(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[int, Process]]:
         del with_command
         return table.get(pid)
 
-    monkeypatch.setattr(mail_caller, "read_process", read)
+    monkeypatch.setattr(process_table, "read_process", read)
     with calling_process.set(CALLER):
         yield table
 

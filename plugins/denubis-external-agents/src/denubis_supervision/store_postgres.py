@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any, LiteralString
 
 from denubis_supervision import schema
 from denubis_supervision.event_keys import PENDING_WAKE_SQL, Key
+from denubis_supervision.mail_store import MailStore
 from denubis_supervision.postgres_addresses import PostgresAddresses
 from denubis_supervision.protocol import ErrorCode, ProtocolError
 from denubis_supervision.schema import migration_instructions
@@ -42,8 +43,9 @@ class PostgresStore(SupervisionStore):
         self._dict_row = importlib.import_module("psycopg.rows").dict_row
         self._sql = importlib.import_module("psycopg.sql")
         self._schema_id = self._sql.Identifier(self._schema)
+        self.mail = MailStore(self)
         self.addresses = PostgresAddresses(
-            self.transaction, self._psycopg.errors.UniqueViolation
+            self.transaction, self._psycopg.errors.UniqueViolation, self.mail.end
         )
 
     def _q(self, template: LiteralString) -> Any:

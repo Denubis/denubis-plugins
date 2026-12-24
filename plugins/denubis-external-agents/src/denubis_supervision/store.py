@@ -77,8 +77,12 @@ class Addresses(Protocol):
         """
         ...
 
-    def end(self, address: str) -> None:
-        """Let an address take no more mail, until its conversation is resumed."""
+    def end(self, address: str) -> list[str]:
+        """Let an address take no more mail, until its conversation is resumed.
+
+        Its open mail closes with it. Return the addresses that waited for an answer
+        from it, which will not come.
+        """
         ...
 
     def has_ended(self, harness: str, conversation: str) -> bool:

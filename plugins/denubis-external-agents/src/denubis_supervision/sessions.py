@@ -295,10 +295,14 @@ class Sessions:
             self.store.addresses.create(spare, record["harness"])
         return spare
 
-    def _leave_address(self, left: Mapping[str, Any], address: str | None) -> None:
-        """End the address that a registration had, unless it is still the same one."""
-        if left["address"] != address:
-            self.store.addresses.end(str(left["address"]))
+    def _leave_address(self, left: Mapping[str, Any], address: str | None) -> list[str]:
+        """End the address that a registration had, unless it is still the same one.
+
+        Return who waited for an answer from it.
+        """
+        if left["address"] == address:
+            return []
+        return self.store.addresses.end(str(left["address"]))
 
     def _forget_server(self, presence: Mapping[str, Any]) -> None:
         """Drop what an adapter keeps in memory of a server that has ended."""

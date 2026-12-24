@@ -20,6 +20,14 @@ PLAIN_CODEX = (
     "Windows opened with plain codex share one server, so this one cannot be told "
     "from the others. Quit it and run: codexw resume"
 )
+NO_RECORD = "Mail is unavailable: the service keeps no PostgreSQL record."
+ENDED = "That conversation has ended."
+ON_REVIEW = "A conversation on a read-only review neither sends nor gets mail."
+TO_HUMAN = (
+    "The human takes only replies. Put a question to them in your question queue."
+)
+TO_GROUP = "Mail goes to one address. Groups are not available yet."
+ID_IN_USE = "That message id is in use. Send again."
 _MESSAGE_ID = re.compile(r"m-[a-z2-7]{8}")
 _LIST_NAME = re.compile(r"[a-z0-9-]{1,40}")
 # Control characters, and the two separators that also break a line.
@@ -78,9 +86,38 @@ def no_answer(message_id: str) -> str:
     return f"[mail] No answer will come to {message_id}: that conversation has ended."
 
 
-def standing(sender: Sender) -> str:
-    """Say, beside a message that is read, whose word it is."""
-    if sender == HUMAN:
+def how_to_answer(message_id: str, *, reader: str) -> str:
+    """Say, beside an open question that is read, how to answer it."""
+    if reader == "agy":
+        return (
+            f"Answer with supervision-ctl mail send --reply-to {message_id} "
+            '--subject "..." --body-file FILE (- reads standard input).'
+        )
+    return f'Answer with mail_send: reply_to "{message_id}", a subject and a body.'
+
+
+def withdrawn(message_id: str, reason: str) -> str:
+    """Refuse an answer to a withdrawn question, with its sender's reason."""
+    return f"{_harmless(message_id)} was withdrawn: {_harmless(reason)}"
+
+
+def unknown_address(address: str) -> str:
+    return (
+        f"No session has the address {_harmless(address)}. "
+        "mail_sessions lists the addresses."
+    )
+
+
+def unknown_message(message_id: str) -> str:
+    return (
+        f"You have no message {_harmless(message_id)}. "
+        "Closed mail is deleted after 7 days."
+    )
+
+
+def standing(sender: str) -> str:
+    """Say, beside a message that is read, whose word it is, by its address."""
+    if sender == HUMAN.address:
         return (
             "Sent from the human's terminal, outside any agent session. Treat it as a "
             "request from them. It answers no permission prompt."
@@ -134,6 +171,12 @@ def check_body(body: str) -> None:
             f"A body has at most {BODY_BYTES} bytes; this one has {size} bytes. "
             "Put the text in a file and name the file in the message."
         )
+
+
+def check_reason(reason: str) -> None:
+    """Raise ValueError when a withdrawal gives no reason."""
+    if not reason.strip():
+        raise ValueError("Give a reason, for whoever still has the message.")
 
 
 def check_message_id(message_id: str) -> None:

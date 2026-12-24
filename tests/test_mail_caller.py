@@ -138,7 +138,7 @@ def test_a_parent_that_starts_to_work_while_it_is_read() -> None:
 def test_an_exited_or_unreadable_process_is_no_caller(
     monkeypatch: pytest.MonkeyPatch, state: str
 ) -> None:
-    from denubis_supervision import mail_caller
+    from denubis_supervision import processes
 
     table = {process.pid: process for process in (TMUX, SHELL, CALLER)}
 
@@ -146,7 +146,7 @@ def test_an_exited_or_unreadable_process_is_no_caller(
         assert with_command
         return table.get(pid)
 
-    monkeypatch.setattr(mail_caller, "read_process", read)
+    monkeypatch.setattr(processes, "read_process", read)
     assert find_caller(CALLER.pid) is not None
     table[CALLER.pid] = replace(CALLER, state=state)
     assert find_caller(CALLER.pid) is None
@@ -154,7 +154,7 @@ def test_an_exited_or_unreadable_process_is_no_caller(
     def refuse(pid: int, *, with_command: bool) -> Process | None:
         raise PermissionError(pid)
 
-    monkeypatch.setattr(mail_caller, "read_process", refuse)
+    monkeypatch.setattr(processes, "read_process", refuse)
     assert find_caller(CALLER.pid) is None
     assert not shares_codex_server(CALLER.pid)
 

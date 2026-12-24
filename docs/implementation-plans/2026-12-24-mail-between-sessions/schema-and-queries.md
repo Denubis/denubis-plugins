@@ -27,8 +27,9 @@ most 31 messages come in one read, and one message always fits.
 | `end_deliveries` | `idx_mail_deliveries_open`, `idx_mail_messages_sender`, both primary keys |
 | `leave_lists` | `idx_mail_list_members_address` |
 
-`create`, `name_conversation`, `resume_address`, `end_address`, `store_*` and `withdraw_message` name their
-row by address or message id. `sessions` reads the running sessions. `long_unused` and `forget_closed` read whole
+`create`, `name_conversation`, `resume_address`, `end_address`, `store_*`, `withdraw_message` and `session` name
+their row by address, message id or registration. `sessions` reads the running sessions, and `on_review` the links
+that are not retired. `long_unused` and `forget_closed` read whole
 tables, once an hour; when `forget_closed` deletes a message, `idx_mail_messages_reply_to` finds its answers.
 
 ## The order of locks
@@ -44,7 +45,7 @@ the two: the clean-up runs again an hour later, or the asker may be told once mo
 
 | Method of `MailStore` | Statements, in one transaction for each method |
 |---|---|
-| `send` | For a reply, `question` names the recipient. `lock_addresses` for the sender and every recipient. `stored`, before any refusal: the caller's own message is answered from it, and another sender's id is refused. With no recipient it stops here and stores nothing. For a reply, `close_question`; when that closes nothing, `question` again says whether it was withdrawn. `store_message`, `store_deliveries` |
+| `send` | For a reply, `question` names the recipient. `lock_addresses` for the sender and every recipient. `stored`, before any refusal: the caller's own message is answered from it, and another sender's id is refused. `on_review` refuses a recipient on a read-only review, and takes no lock; `session` and `sessions` use it too. With no recipient it stops here and stores nothing. For a reply, `close_question`; when that closes nothing, `question` again says whether it was withdrawn. `store_message`, `store_deliveries` |
 | `untold`, then the push, then `mark_told` | `waiting` and `ended_questions` take no lock. After the push, `mark_announced` and `mark_told` |
 | `read`, then `confirm_read` | `unread_bodies` or `one_message`, `waiting` and `awaiting_answer` take no lock. `confirm_read` passes over mail that has gone, which is no error |
 | `announce_again`, at an Antigravity start | `announce_again` |

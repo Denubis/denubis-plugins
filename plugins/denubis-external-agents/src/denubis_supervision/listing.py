@@ -9,7 +9,7 @@ from concurrent.futures import Future, wait
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
-from denubis_supervision.adapters.base import safe_adapter_query
+from denubis_supervision.adapters.base import reported_state, safe_adapter_query
 from denubis_supervision.grants import inactive_reason
 from denubis_supervision.pending_requests import (
     PendingRequests,
@@ -205,10 +205,7 @@ class Listing:
             return dict(row, error=error)
         if "waitingOnApproval" in info.get("active_flags", []):
             return dict(row, state="waiting", error="approval details unavailable")
-        state = {"active": "running", "idle": "idle"}.get(
-            info.get("thread_status"), info.get("state")
-        )
-        if state:
+        if state := reported_state(info):
             return dict(row, state=state)
         return dict(row, error="adapter did not report running or idle")
 

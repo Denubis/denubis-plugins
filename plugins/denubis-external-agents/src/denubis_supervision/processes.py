@@ -1,9 +1,16 @@
-"""Read one process from `/proc`. Linux only."""
+"""Read processes from `/proc`, and tell agent programs from others. Linux only."""
 
 from __future__ import annotations
 
+from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+from denubis_supervision.schema import HARNESSES
+
+if TYPE_CHECKING:
+    from collections.abc import Collection
 
 
 @dataclass(frozen=True)
@@ -55,3 +62,60 @@ def read_process(pid: int, *, with_command: bool = False) -> Process | None:
         name=stat[start + 1 : end],
         command=tuple(command.removesuffix("\0").split("\0")) if command else (),
     )
+
+
+def read_running(pid: int) -> Process | None:
+    """Read a running process with its command, or None when there is none to read."""
+    try:
+        process = read_process(pid, with_command=True)
+    except OSError:
+        return None
+    return None if process is None or process.exited else process
+
+
+def agent_program(process: Process) -> str | None:
+    """Name the agent program that a process runs, one of `HARNESSES`, or None."""
+    if process.name in HARNESSES:
+        return process.name
+    # A Claude Code teammate runs its version's file, `claude/versions/2.1.354`.
+    program = Path(process.command[0]) if process.command else Path()
+    if program.parent.parts[-2:] == ("claude", "versions"):
+        return "claude"
+    return None
+
+
+def programs_below(pane_pids: Collection[int]) -> dict[int, set[str]]:
+    """Return the agent programs that run in each pane, given its first process.
+
+    An agent program below another one is that program's own, and is not the pane's.
+    """
+    children = _children()
+    return {pane: _programs(pane, children) for pane in pane_pids}
+
+
+def _children() -> dict[int, list[int]]:
+    """Look at the process table once."""
+    children = defaultdict(list)
+    for folder in Path("/proc").iterdir():
+        if folder.name.isdecimal():
+            try:
+                process = read_process(int(folder.name))
+            except OSError:
+                continue
+            if process is not None:
+                children[process.parent].append(process.pid)
+    return children
+
+
+def _programs(pane: int, children: dict[int, list[int]]) -> set[str]:
+    found: set[str] = set()
+    below = [pane]
+    for pid in below:
+        process = read_running(pid)
+        if process is None:
+            continue
+        if program := agent_program(process):
+            found.add(program)
+        else:
+            below += [child for child in children.get(pid, ()) if child not in below]
+    return found

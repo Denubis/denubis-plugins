@@ -40,6 +40,15 @@ def safe_adapter_query(
     return False, startup, str(msg) if msg else "live query failed"
 
 
+def reported_state(said: Mapping[str, Any]) -> str | None:
+    """Say what a session is doing, from what `check_presence` reports of it."""
+    if "waitingOnApproval" in said.get("active_flags", ()):
+        return "waiting"
+    return {"active": "running", "idle": "idle"}.get(
+        said.get("thread_status"), said.get("state")
+    )
+
+
 def require_adapter(adapters: Mapping[str, Any], harness: str) -> Any:
     adapter = adapters.get(harness)
     if adapter is None:
