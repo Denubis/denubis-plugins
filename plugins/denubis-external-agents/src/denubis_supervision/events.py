@@ -11,11 +11,11 @@ from collections.abc import Mapping
 from contextvars import ContextVar
 from dataclasses import InitVar, dataclass, field
 from functools import partial
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 from weakref import WeakValueDictionary
 
 from denubis_supervision import schema
-from denubis_supervision.delivery import WakeDelivery, stop_deadline
+from denubis_supervision.delivery import Telling, WakeDelivery, stop_deadline
 from denubis_supervision.event_keys import (
     Key,
     hook_evidence_key,
@@ -112,11 +112,12 @@ class Events:
             return self.context.sessions.live_presence(pid)
 
         self.delivery = WakeDelivery(
-            self,
-            sync_push_wake,
+            supervision=EventSource(events=self),
+            synchronous=sync_push_wake,
             store=self.store,
             adapters=self.adapters,
             live_presence=live_presence,
+            can_wake=self.has_push_wake_endpoint,
         )
 
     @property
@@ -268,10 +269,7 @@ class Events:
             self.delivery.notify(None)
 
     def resume_wakes(self, owner: str) -> None:
-        if self.has_push_wake_endpoint(
-            self.store.get_presence(owner)
-        ) and self.store.pending_wakes(owner):
-            self.delivery.notify(owner, route_changed=True)
+        self.delivery.resume(owner)
 
     def _is_helper_thread(
         self, presence: Mapping[str, Any], event: Mapping[str, Any]
@@ -781,4 +779,62 @@ class Events:
             terminal
             if terminal and str(terminal["event_id"]) > (after_event_id or "")
             else None
+        )
+
+
+@dataclass(frozen=True, kw_only=True, eq=False)
+class EventSource:
+    """Tell a supervisor of its workers' events. An event waits under its own id."""
+
+    events: Events
+
+    def waiting(self, owner: str) -> dict[str, Row]:
+        return {row["event_id"]: row for row in self.events.store.pending_wakes(owner)}
+
+    def outstanding(self, owner: str) -> set[str]:
+        return {
+            event_id
+            for event_id, row in self.waiting(owner).items()
+            if self.events.request_waiting(row) is not False
+        }
+
+    def prepare(self, owner: str, item: Row) -> Telling | Literal["skip", "defer"]:
+        return self._prepare(owner, item, siblings=True)
+
+    def prepare_for_stop(
+        self, owner: str, item: Row
+    ) -> Telling | Literal["skip", "defer"]:
+        # An optional sibling probe alone can take half the hook timeout.
+        return self._prepare(owner, item, siblings=False)
+
+    def _prepare(
+        self, owner: str, event: Row, *, siblings: bool
+    ) -> Telling | Literal["skip", "defer"]:
+        # Replay or disconnect during rendering can invalidate the answer instructions.
+        offer = Key.OFFER.matches(event["producer_key"])
+        before = self.events.offer_state(event) if offer else None
+        pointer = self.events.event_wake(event, siblings=siblings)
+        relevant = self.events.wake_relevant(owner, event)
+        if relevant and offer and before != self.events.offer_state(event):
+            relevant = None
+        if relevant is None:
+            return "defer"
+        if not relevant:
+            return "skip"
+        evidence = f"[supervision] event={event['event_id']} "
+        return Telling(pointer, evidence, event["event_id"])
+
+    def push(self, presence: Row, telling: Telling) -> Any:
+        adapter = self.events.adapters[presence["harness"]]
+        return adapter.wake(presence, pointer=telling.text)
+
+    def taken(self, owner: str, told: str) -> None:
+        _ = owner
+        self.events.store.claim_event_for_supervisor(told, now_iso())
+
+    def claim_at_stop(
+        self, owner: str, keys: list[str], *, deadline: float
+    ) -> set[str]:
+        return self.events.store.claim_stop_batch(
+            owner, keys, now_iso(), deadline=deadline
         )

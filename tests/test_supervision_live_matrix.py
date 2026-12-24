@@ -2921,7 +2921,7 @@ def _delivery_state(delivery, owner):
             "signalled": bool(receiver and receiver.ready.is_set()),
             "delivering": bool(receiver and receiver.delivery.locked()),
             "busy_delay": receiver.busy if receiver else 0,
-            "receipt_pending": receiver.acknowledged if receiver else None,
+            "receipt_pending": bool(receiver and receiver.acknowledged),
         }
     state["pending"] = [e["event_id"] for e in delivery.store.pending_wakes(owner)]
     state["failures"] = [f for f in delivery.failures() if f["presence_id"] == owner]

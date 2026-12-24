@@ -1,4 +1,9 @@
-"""Serialise delivery per supervisor. Only the events table holds waiting messages."""
+"""Tell each session what waits for it, one text at a time.
+
+A `Source` knows what waits, and its record is the only place that holds it. This
+module knows when to push, when to try again, and that a push and a stop of one
+session never run at once.
+"""
 
 from __future__ import annotations
 
@@ -9,15 +14,13 @@ from contextvars import Context, ContextVar
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from time import monotonic
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal, Protocol
 
-from denubis_supervision.event_keys import Key
 from denubis_supervision.wake import MAX_STOP_BLOCK_BYTES
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Collection, Mapping
 
-    from denubis_supervision.events import Events
     from denubis_supervision.store import SupervisionStore
 
 _LOG = logging.getLogger(__name__)
@@ -40,23 +43,96 @@ def stop_deadline() -> float:
     return monotonic() + min(STOP_HOOK_TIMEOUTS) - _STOP_RESERVE
 
 
+@dataclass(frozen=True)
+class Telling:
+    """A text for a session, and what its source marks once the program took it.
+
+    `evidence` is how the text begins in the conversation's history.
+    """
+
+    text: str = field(repr=False)
+    evidence: str = field(repr=False)
+    told: Any = field(repr=False)
+
+
+class Source(Protocol):
+    """What one part of the service has to tell the sessions, by registration."""
+
+    def waiting(self, owner: str) -> dict[str, Any]:
+        """Return what a push would tell, oldest first, each under an id of its own."""
+        ...
+
+    def outstanding(self, owner: str) -> Collection[str]:
+        """Return the ids for which a failed push still matters. Change nothing."""
+        ...
+
+    def prepare(self, owner: str, item: Any) -> Telling | Literal["skip", "defer"]:
+        """Look again, now, and word it. Skip what is settled, defer what is unclear."""
+        ...
+
+    def push(self, presence: dict[str, Any], telling: Telling) -> Any:
+        """Give the text to the program, and return its adapter's result."""
+        ...
+
+    def taken(self, owner: str, told: Any) -> None:
+        """Record that the session was told exactly this."""
+        ...
+
+
+class StopSource(Source, Protocol):
+    """A source whose texts a stop hook can carry too."""
+
+    def prepare_for_stop(
+        self, owner: str, item: Any
+    ) -> Telling | Literal["skip", "defer"]:
+        """Word it within the time that a hook has."""
+        ...
+
+    def claim_at_stop(
+        self, owner: str, keys: list[str], *, deadline: float
+    ) -> Collection[str]:
+        """Mark these as told, unless the time is up, and return which were."""
+        ...
+
+
+@dataclass(frozen=True)
+class _Waiting:
+    source: Source
+    key: str
+    item: Any
+
+
+@dataclass(frozen=True)
+class _Lost:
+    """A push whose reply was lost, and what `failures` reports of it."""
+
+    telling: Telling
+    report: dict[str, Any]
+
+
 @dataclass
 class _Receiver:
     delivery: threading.Lock = field(default_factory=threading.Lock)
     ready: threading.Event = field(default_factory=threading.Event)
     thread: threading.Thread | None = None
     backoff: float = 1
-    acknowledged: str | None = None
+    acknowledged: tuple[_Waiting, Telling] | None = None
     retries: dict[str, tuple[float, float]] = field(default_factory=dict)
     busy: float = 0
     route_changed: bool = False
+    failures: dict[str | None, dict[str, Any]] = field(default_factory=dict)
+    uncertain: dict[str, _Lost] = field(default_factory=dict)
 
-    def reset_route(self, uncertain: dict[str, Any]) -> None:
+    def reset_route(self) -> None:
         # A new socket can fix a refusal, but cannot prove a lost reply.
         self.busy = 0
         self.route_changed = False
-        for eid in self.retries.keys() - uncertain.keys():
-            self.retries.pop(eid)
+        for key in self.retries.keys() - self.uncertain.keys():
+            self.retries.pop(key)
+
+    def forget(self, key: str) -> None:
+        self.uncertain.pop(key, None)
+        self.failures.pop(key, None)
 
     def retry_delay(self) -> float:
         delay = self.backoff
@@ -64,47 +140,50 @@ class _Receiver:
         return delay
 
 
+@dataclass(kw_only=True, eq=False)
 class WakeDelivery:
-    """One serial consumer per supervisor, shared by push and Stop."""
+    """One serial consumer per session, shared by push and Stop.
 
-    def __init__(
-        self,
-        events: Events,
-        synchronous: bool,
-        *,
-        store: SupervisionStore,
-        adapters: dict[str, Any],
-        live_presence: Callable[[str], dict[str, Any] | None],
-    ) -> None:
-        self.events = events
-        self.store = store
-        self.adapters = adapters
-        self.live_presence = live_presence
-        self.synchronous = synchronous
-        self._lock = threading.Lock()
-        self._receivers: dict[str | None, _Receiver] = {}
-        self._failures: dict[str, dict[str, Any]] = {}
-        self._uncertain: dict[str, dict[str, Any]] = {}
-        self.closed = threading.Event()
+    An attempt asks every one of `sources` in turn. `supervision`, the first, also
+    tells at a stop.
+    """
+
+    supervision: StopSource
+    synchronous: bool
+    store: SupervisionStore
+    adapters: dict[str, Any]
+    live_presence: Callable[[str], dict[str, Any] | None]
+    can_wake: Callable[[Mapping[str, Any] | None], bool]
+    sources: list[Source] = field(init=False)
+    closed: threading.Event = field(init=False, default_factory=threading.Event)
+    _lock: threading.Lock = field(init=False, default_factory=threading.Lock)
+    _receivers: dict[str | None, _Receiver] = field(init=False, default_factory=dict)
+
+    def __post_init__(self) -> None:
+        self.sources = [self.supervision]
 
     def failures(self) -> list[dict[str, Any]]:
         with self._lock:
-            reports = [*self._failures.values(), *self._uncertain.values()]
+            reports = {
+                owner: [
+                    *receiver.failures.values(),
+                    *(lost.report for lost in receiver.uncertain.values()),
+                ]
+                for owner, receiver in self._receivers.items()
+                if owner is not None
+            }
         blocked = []
-        for owner in {report["presence_id"] for report in reports}:
-            presence = self.store.get_presence(owner)
+        for owner, reported in reports.items():
+            presence = self.store.get_presence(owner) if reported else None
             if not presence or presence["ended_at"]:
                 continue
             pending = {
-                row["event_id"]
-                for row in self.store.pending_wakes(owner)
-                if self.events.request_waiting(row) is not False
+                key for source in self.sources for key in source.outstanding(owner)
             }
             blocked.extend(
                 report
-                for report in reports
-                if report["presence_id"] == owner
-                and pending
+                for report in reported
+                if pending
                 and (report["event_id"] is None or report["event_id"] in pending)
             )
         return blocked
@@ -140,6 +219,13 @@ class WakeDelivery:
                 )
                 receiver.thread.start()
 
+    def resume(self, owner: str) -> None:
+        """Push what waited until this session could be reached."""
+        if self.can_wake(self.store.get_presence(owner)) and any(
+            source.waiting(owner) for source in self.sources
+        ):
+            self.notify(owner, route_changed=True)
+
     def _run(self, owner: str | None, receiver: _Receiver) -> None:
         delay = None
         while not self.closed.is_set():
@@ -150,7 +236,7 @@ class WakeDelivery:
                     return
                 receiver.ready.clear()
                 if receiver.route_changed:
-                    receiver.reset_route(self._uncertain)
+                    receiver.reset_route()
             if self.closed.is_set():
                 return
             delay = self.drain(owner) if owner else self._recover_routes(receiver)
@@ -161,7 +247,7 @@ class WakeDelivery:
             for presence in self.store.list_active_presences():
                 if self.closed.is_set():
                     break
-                self.events.resume_wakes(presence["presence_id"])
+                self.resume(presence["presence_id"])
         except Exception:
             if receiver.backoff == 1:
                 _LOG.exception("Cannot recover queued wake destinations")
@@ -184,14 +270,14 @@ class WakeDelivery:
                 _LOG.warning("Wake adapter still in flight at daemon shutdown")
 
     def _failed(
-        self, owner: str, event_id: str | None, reason: str, *, traceback: bool = False
+        self, owner: str, key: str | None, reason: str, *, traceback: bool = False
     ) -> None:
+        receiver = self._receiver(owner)
         with self._lock:
-            key = event_id or owner
-            first = not any(f["presence_id"] == owner for f in self._failures.values())
-            self._failures[key] = {
+            first = not receiver.failures
+            receiver.failures[key] = {
                 "presence_id": owner,
-                "event_id": event_id,
+                "event_id": key,
                 "reason": reason,
                 "at": datetime.now(UTC).isoformat(),
             }
@@ -199,108 +285,99 @@ class WakeDelivery:
             _LOG.warning(
                 "Wake delivery failed for %s, event %s",
                 owner,
-                event_id,
+                key,
                 exc_info=traceback,
             )
 
-    def _claim(self, eid: str) -> bool:
-        return self.store.claim_event_for_supervisor(eid, datetime.now(UTC).isoformat())
-
     def _ack(self, owner: str, receiver: _Receiver) -> None:
         if receiver.acknowledged:
-            self._claim(receiver.acknowledged)
+            waiting, telling = receiver.acknowledged
+            waiting.source.taken(owner, telling.told)
             with self._lock:
-                self._uncertain.pop(receiver.acknowledged, None)
-                self._failures.pop(receiver.acknowledged, None)
-                self._failures.pop(owner, None)
+                receiver.forget(waiting.key)
+                receiver.failures.pop(None, None)
             receiver.acknowledged = None
             receiver.backoff = 1
 
-    def _confirmed(self, presence: dict[str, Any], eid: str) -> bool:
-        """Look for positive evidence before replaying a lost turn/start."""
-        self._uncertain[eid]["checks"] += 1
+    def _confirmed(self, presence: dict[str, Any], lost: _Lost) -> Telling | None:
+        """Look for positive evidence of the text that was pushed before a replay."""
+        lost.report["checks"] += 1
+        pushed = lost.telling
         history = self.adapters[presence["harness"]].tail(presence)
-        return history.ok and any(
-            item["type"] == "userMessage"
-            and item["text"].startswith(f"[supervision] event={eid} ")
+        if history.ok and any(
+            item["type"] == "userMessage" and item["text"].startswith(pushed.evidence)
             for item in history.payload["items"]
-        )
-
-    def _prepare(
-        self, owner: str, event: dict[str, Any], *, siblings: bool
-    ) -> tuple[str, bool | None]:
-        # Replay or disconnect during rendering can invalidate the answer instructions.
-        offer = Key.OFFER.matches(event["producer_key"])
-        before = self.events.offer_state(event) if offer else None
-        pointer = self.events.event_wake(event, siblings=siblings)
-        relevant = self.events.wake_relevant(owner, event)
-        if relevant and offer and before != self.events.offer_state(event):
-            return pointer, None
-        return pointer, relevant
+        ):
+            return pushed
+        return None
 
     def _push(
         self,
         owner: str,
-        event: dict[str, Any],
+        receiver: _Receiver,
+        waiting: _Waiting,
         presence: dict[str, Any],
-    ) -> str:
-        eid = event["event_id"]
-        pointer, relevant = self._prepare(owner, event, siblings=True)
-        if not relevant:
-            return "defer" if relevant is None else "skip"
-        if eid in self._uncertain:
-            return "sent" if self._confirmed(presence, eid) else "uncertain"
-        result = self.adapters[presence["harness"]].wake(presence, pointer=pointer)
+    ) -> Telling | str:
+        """Return what the program took, or why it took nothing."""
+        key = waiting.key
+        telling = waiting.source.prepare(owner, waiting.item)
+        if isinstance(telling, str):
+            return telling
+        if lost := receiver.uncertain.get(key):
+            return self._confirmed(presence, lost) or "uncertain"
+        result = waiting.source.push(presence, telling)
         if getattr(result, "busy", False):
             return "busy"
         if getattr(result, "status", None) == "uncertain":
             with self._lock:
-                self._failures.pop(eid, None)
-                self._uncertain[eid] = {
+                receiver.failures.pop(key, None)
+                report = {
                     "presence_id": owner,
-                    "event_id": eid,
+                    "event_id": key,
                     "reason": "Unconfirmed turn/start. Checking history.",
                     "checks": 0,
                     "at": datetime.now(UTC).isoformat(),
                 }
+                receiver.uncertain[key] = _Lost(telling, report)
             return "uncertain"
         if not getattr(result, "ok", True):
-            self._failed(owner, eid, result.message or "wake refused")
+            self._failed(owner, key, result.message or "wake refused")
             return "failed"
-        return "sent"
+        return telling
 
-    def _attempt(self, owner: str, receiver: _Receiver, event: dict[str, Any]) -> str:
+    def _attempt(self, owner: str, receiver: _Receiver, waiting: _Waiting) -> str:
         presence = self.live_presence(owner)
-        if not presence or not self.events.has_push_wake_endpoint(presence):
+        if not presence or not self.can_wake(presence):
             return "park"
         try:
-            result = self._push(owner, event, presence)
+            result = self._push(owner, receiver, waiting, presence)
         except Exception as exc:
-            if event["event_id"] in self._uncertain:
+            if waiting.key in receiver.uncertain:
                 _LOG.debug("Wake history unavailable", exc_info=True)
                 return "uncertain"
-            # A malformed row must not strand the rest of this supervisor's queue.
-            self._failed(owner, event["event_id"], str(exc), traceback=True)
+            # A malformed row must not strand the rest of this session's queue.
+            self._failed(owner, waiting.key, str(exc), traceback=True)
             return "defer"
-        if result == "sent":
-            # If writing the receipt fails, retry the receipt alone.
-            receiver.acknowledged = event["event_id"]
-            self._ack(owner, receiver)
-        return result
+        if isinstance(result, str):
+            return result
+        # If writing the receipt fails, retry the receipt alone.
+        receiver.acknowledged = (waiting, result)
+        self._ack(owner, receiver)
+        return "sent"
 
     def _deliver(
-        self, owner: str, receiver: _Receiver, event: dict[str, Any]
+        self, owner: str, receiver: _Receiver, waiting: _Waiting
     ) -> float | None:
-        eid = event["event_id"]
-        _, previous = receiver.retries.pop(eid, (0, 0))
-        outcome = self._attempt(owner, receiver, event)
+        key = waiting.key
+        _, previous = receiver.retries.pop(key, (0, 0))
+        outcome = self._attempt(owner, receiver, waiting)
         if (
             outcome == "uncertain"
-            and self._uncertain[eid]["checks"] >= _UNCERTAIN_CHECKS
+            and receiver.uncertain[key].report["checks"] >= _UNCERTAIN_CHECKS
         ):
             with self._lock:
-                self._uncertain.pop(eid)
-            outcome = self._attempt(owner, receiver, event)
+                receiver.forget(key)
+            outcome = self._attempt(owner, receiver, waiting)
             previous = 0
         if outcome == "park":
             return None
@@ -312,35 +389,37 @@ class WakeDelivery:
             return 0
         delay = min(30, previous * 2 or 1)
         if outcome == "uncertain":
-            delay = (2, 2, 4)[self._uncertain[eid]["checks"]]
-        receiver.retries[eid] = (monotonic() + delay, delay)
+            delay = (2, 2, 4)[receiver.uncertain[key].report["checks"]]
+        receiver.retries[key] = (monotonic() + delay, delay)
         return delay
 
     def drain(self, owner: str) -> float | None:
         """Return the next retry interval, or park until a producer signals."""
         receiver = self._receiver(owner)
         with receiver.delivery:
-            eid = receiver.acknowledged
+            key = receiver.acknowledged and receiver.acknowledged[0].key
             delays = []
             try:
                 self._ack(owner, receiver)
-                rows = self.store.pending_wakes(owner)
-                pending = {event["event_id"] for event in rows}
+                rows = [
+                    _Waiting(source, key, item)
+                    for source in self.sources
+                    for key, item in source.waiting(owner).items()
+                ]
                 with self._lock:
-                    for stale in receiver.retries.keys() - pending:
+                    for stale in receiver.retries.keys() - {row.key for row in rows}:
                         receiver.retries.pop(stale)
-                        self._uncertain.pop(stale, None)
-                        self._failures.pop(stale, None)
-                for event in rows:
+                        receiver.forget(stale)
+                for waiting in rows:
                     if self.closed.is_set():
                         return None
-                    eid = event["event_id"]
-                    due = receiver.retries.get(eid, (0, 0))[0]
+                    key = waiting.key
+                    due = receiver.retries.get(key, (0, 0))[0]
                     remaining = due - monotonic()
                     if remaining > 0 and not self.synchronous:
                         delays.append(remaining)
                         continue
-                    delay = self._deliver(owner, receiver, event)
+                    delay = self._deliver(owner, receiver, waiting)
                     if delay is None:
                         return None
                     if delay:
@@ -348,35 +427,35 @@ class WakeDelivery:
                     if receiver.busy:
                         break
             except Exception as exc:
-                self._failed(owner, eid, str(exc), traceback=True)
+                self._failed(owner, key, str(exc), traceback=True)
                 return receiver.retry_delay()
             return min(delays, default=None)
 
-    def _stop_messages(self, owner: str, deadline: float) -> dict[str, str]:
+    def _stop_messages(
+        self, owner: str, receiver: _Receiver, deadline: float
+    ) -> dict[str, str]:
         """Prepare an ordered prefix without claiming anything we plan to send."""
         messages = {}
         size = len(json.dumps({"decision": "block", "reason": ""}))
-        eid = None
+        key = None
         try:
-            for event in self.store.pending_wakes(owner):
+            for key, item in self.supervision.waiting(owner).items():
                 # Allow the oldest eligible row to use the full preparation window.
                 # Reserve another quarter for finishing the batch and writing receipts.
                 if monotonic() >= (deadline - _STOP_RESERVE if messages else deadline):
                     break
-                eid = event["event_id"]
-                if eid in self._uncertain:
+                if key in receiver.uncertain:
                     continue
-                # An optional sibling probe alone can take half the hook timeout.
-                pointer, relevant = self._prepare(owner, event, siblings=False)
-                if not relevant:
+                telling = self.supervision.prepare_for_stop(owner, item)
+                if isinstance(telling, str):
                     continue
                 # The two JSON string quotes cost the same as an escaped newline.
-                size += len(json.dumps(pointer)) - (0 if messages else 2)
+                size += len(json.dumps(telling.text)) - (0 if messages else 2)
                 if messages and size > MAX_STOP_BLOCK_BYTES:
                     break
-                messages[eid] = pointer
+                messages[key] = telling.text
         except Exception as exc:
-            self._failed(owner, eid, str(exc), traceback=True)
+            self._failed(owner, key, str(exc), traceback=True)
         return messages
 
     def collect(self, owner: str, *, deadline: float | None = None) -> str | None:
@@ -388,18 +467,19 @@ class WakeDelivery:
             return None
         try:
             self._ack(owner, receiver)
-            messages = self._stop_messages(owner, deadline)
+            messages = self._stop_messages(owner, receiver, deadline)
             if not messages or monotonic() >= deadline or caller_gone.get()():
                 return None
-            claimed = self.store.claim_stop_batch(
-                owner, list(messages), datetime.now(UTC).isoformat(), deadline=deadline
+            claimed = self.supervision.claim_at_stop(
+                owner, list(messages), deadline=deadline
             )
             return (
-                "\n".join(msg for eid, msg in messages.items() if eid in claimed)
+                "\n".join(msg for key, msg in messages.items() if key in claimed)
                 or None
             )
         except Exception as exc:
-            self._failed(owner, receiver.acknowledged, str(exc), traceback=True)
+            key = receiver.acknowledged and receiver.acknowledged[0].key
+            self._failed(owner, key, str(exc), traceback=True)
             return None
         finally:
             receiver.delivery.release()
