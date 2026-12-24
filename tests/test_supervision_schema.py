@@ -60,7 +60,7 @@ def test_schema_importable_without_psycopg() -> None:
 
 
 def test_ddl_contains_declarative_invariants_and_roles() -> None:
-    [created] = schema.MIGRATIONS
+    created = schema.MIGRATIONS[0]
     ddl = created.ddl.format(s="agent_s")
     assert "CHECK (supervisor_presence_id <> supervisee_presence_id)" in ddl
     assert "CHECK (supervisor_harness <> supervisee_harness)" in ddl
@@ -125,18 +125,13 @@ def test_ddl_contains_declarative_invariants_and_roles() -> None:
     assert schema.ROLE_READER in roles_ddl
 
 
-def _assert_live_edge_and_mandate_constraints(
-    psycopg, conn, test_schema: str
-) -> tuple[str, str, str, str]:
+def _edge_participants(conn, test_schema):
     p1 = str(uuid.uuid7())
     p2 = str(uuid.uuid7())
     p3 = str(uuid.uuid7())
     p4_other_srv = str(uuid.uuid7())
     inst1 = str(uuid.uuid7())
-    edge1 = str(uuid.uuid7())
-    edge_same_fam = str(uuid.uuid7())
     p_claude2 = str(uuid.uuid7())
-    mandate1 = str(uuid.uuid7())
 
     with conn.cursor() as cur:
         cur.execute(
@@ -170,33 +165,41 @@ def _assert_live_edge_and_mandate_constraints(
         )
         conn.commit()
 
-        # Self-binding, cross-window, and cross-server bindings must fail
+    return p1, p2, p3, p4_other_srv, inst1, p_claude2
+
+
+def _assert_live_edge_and_mandate_constraints(
+    psycopg, conn, test_schema: str
+) -> tuple[str, str, str, str]:
+    edge1 = str(uuid.uuid7())
+    edge_same_fam = str(uuid.uuid7())
+    mandate1 = str(uuid.uuid7())
+    p1, p2, p3, p4_other_srv, inst1, p_claude2 = _edge_participants(conn, test_schema)
+    with conn.cursor() as cur:
         edge_sql = (
             f"INSERT INTO {test_schema}.supervision_edges "
             "(edge_id, instance_id, supervisor_presence_id, supervisor_harness, "
             "supervisee_presence_id, supervisee_harness, tmux_server_pid, "
-            "tmux_window, mandate) VALUES "
-            "(%s, %s, %s, 'claude', %s, %s, 100, '@1', 'execute')"
+            "tmux_window, mandate, supervisee_tmux_window, allow_cross_window) VALUES "
+            "(%s, %s, %s, 'claude', %s, %s, 100, '@1', 'execute', %s, %s)"
         )
-        for bad_target, harness, exc_cls in (
-            (p1, "claude", psycopg.errors.CheckViolation),
-            (p3, "codex", psycopg.errors.ForeignKeyViolation),
-            (p4_other_srv, "codex", psycopg.errors.ForeignKeyViolation),
+        for target, harness, window, allowed, exc_cls in (
+            (p1, "claude", "@1", True, psycopg.errors.CheckViolation),
+            (p3, "codex", "@1", True, psycopg.errors.ForeignKeyViolation),
+            (p3, "codex", "@2", False, psycopg.errors.CheckViolation),
+            (p4_other_srv, "codex", "@1", True, psycopg.errors.ForeignKeyViolation),
         ):
             with pytest.raises(exc_cls):
                 cur.execute(
-                    edge_sql, (str(uuid.uuid7()), inst1, p1, bad_target, harness)
+                    edge_sql,
+                    (uuid.uuid7(), inst1, p1, target, harness, window, allowed),
                 )
             conn.rollback()
 
+        cur.execute(edge_sql, (uuid.uuid7(), inst1, p1, p3, "codex", "@2", True))
+        cur.execute(edge_sql, (edge1, inst1, p1, p2, "codex", "@1", False))
         cur.execute(
-            f"INSERT INTO {test_schema}.supervision_edges "
-            "(edge_id, instance_id, supervisor_presence_id, supervisor_harness, "
-            "supervisee_presence_id, supervisee_harness, tmux_server_pid, "
-            "tmux_window, mandate) VALUES "
-            "(%s, %s, %s, 'claude', %s, 'codex', 100, '@1', 'execute'), "
-            "(%s, %s, %s, 'claude', %s, 'claude', 100, '@1', 'execute')",
-            (edge1, inst1, p1, p2, edge_same_fam, inst1, p1, p_claude2),
+            edge_sql, (edge_same_fam, inst1, p1, p_claude2, "claude", "@1", False)
         )
         conn.commit()
 
@@ -505,8 +508,32 @@ def _migration_insert(
 @pytest.mark.live
 def test_migration_runner_applies_each_pending_version_once(migration_schema) -> None:
     conn, name, _ = migration_schema
-    assert schema.apply_migrations(conn, schema=name) == [4]
+    assert schema.apply_migrations(conn, schema=name) == [4, 5]
     assert schema.apply_migrations(conn, schema=name) == []
+
+
+@pytest.mark.live
+def test_migration_preserves_same_window_link(migration_schema, monkeypatch):
+    conn, name, _ = migration_schema
+    with monkeypatch.context() as patch:
+        patch.setattr(schema, "MIGRATIONS", schema.MIGRATIONS[:1])
+        assert schema.apply_migrations(conn, schema=name) == [4]
+    supervisor, worker, _, _, instance, _ = _edge_participants(conn, name)
+    edge = uuid.uuid7()
+    conn.execute(
+        f"INSERT INTO {name}.supervision_edges "
+        "(edge_id, instance_id, supervisor_presence_id, supervisor_harness, "
+        "supervisee_presence_id, supervisee_harness, tmux_server_pid, "
+        "tmux_window, mandate) "
+        "VALUES (%s, %s, %s, 'claude', %s, 'codex', 100, '@1', 'execute')",
+        (edge, instance, supervisor, worker),
+    )
+    conn.commit()
+    assert schema.apply_migrations(conn, schema=name) == [5]
+    assert conn.execute(
+        f"SELECT edge_id, tmux_window, supervisee_tmux_window, allow_cross_window, "
+        f"retired_at FROM {name}.supervision_edges"
+    ).fetchall() == [(edge, "@1", "@1", False, None)]
 
 
 @pytest.mark.live

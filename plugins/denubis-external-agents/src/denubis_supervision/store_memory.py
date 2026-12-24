@@ -262,6 +262,12 @@ class InMemoryStore(SupervisionStore):
 
     def create_edge(self, record: dict[str, Any]) -> dict[str, Any]:
         with self._lock:
+            window = record["supervisee_tmux_window"]
+            if (
+                record["allow_cross_window"] is not True
+                and window != record["tmux_window"]
+            ):
+                raise ValueError("cross-window supervision requires explicit consent")
             self.edges[record["edge_id"]] = dict(record)
             return dict(record)
 

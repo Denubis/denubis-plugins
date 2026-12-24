@@ -319,8 +319,43 @@ CREATE INDEX idx_returns_dispatch
     ON {s}.returns (dispatch_id);
 """
 
+_CROSS_WINDOW_EDGES = """\
+ALTER TABLE {s}.supervision_edges
+    ADD COLUMN supervisee_tmux_window TEXT,
+    ADD COLUMN allow_cross_window BOOLEAN;
+
+UPDATE {s}.supervision_edges
+    SET supervisee_tmux_window = tmux_window, allow_cross_window = false;
+
+-- Version 4 let PostgreSQL name the worker foreign key.
+DO $$
+DECLARE
+    worker_fk name;
+BEGIN
+    SELECT conname INTO STRICT worker_fk FROM pg_constraint
+    WHERE conrelid = '{s}.supervision_edges'::regclass
+      AND confrelid = '{s}.participant_presence'::regclass
+      AND contype = 'f';
+    EXECUTE format('ALTER TABLE {s}.supervision_edges DROP CONSTRAINT %I', worker_fk);
+END $$;
+
+ALTER TABLE {s}.supervision_edges
+    ALTER COLUMN supervisee_tmux_window SET NOT NULL,
+    ALTER COLUMN allow_cross_window SET NOT NULL,
+    ADD CONSTRAINT supervision_edges_supervisee_presence_fkey
+        FOREIGN KEY (supervisee_presence_id, supervisee_harness,
+                     tmux_server_pid, supervisee_tmux_window)
+        REFERENCES {s}.participant_presence
+            (presence_id, harness, tmux_server_pid, tmux_window),
+    ADD CONSTRAINT supervision_edges_cross_window_check
+        CHECK (allow_cross_window OR tmux_window = supervisee_tmux_window);
+"""
+
 # Versions 1 to 3 built records that no longer have an upgrade path.
-MIGRATIONS: tuple[Migration, ...] = (Migration(4, "create_record", _CREATE_RECORD),)
+MIGRATIONS: tuple[Migration, ...] = (
+    Migration(4, "create_record", _CREATE_RECORD),
+    Migration(5, "explicit_cross_window_supervision_edges", _CROSS_WINDOW_EDGES),
+)
 
 
 def build_grants_ddl(

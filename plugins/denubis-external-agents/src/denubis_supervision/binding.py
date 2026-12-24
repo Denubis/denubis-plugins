@@ -281,6 +281,8 @@ class Binding:
             "supervisee_harness": worker["harness"],
             "tmux_server_pid": inst["tmux_server_pid"],
             "tmux_window": inst["tmux_window"],
+            "supervisee_tmux_window": worker["tmux_window"],
+            "allow_cross_window": False,
             "mandate": mandate,
             "allowed_scope": allowed_scope,
             "created_at": now_iso(),

@@ -371,8 +371,9 @@ class PostgresStore(SupervisionStore):
                 "INSERT INTO {s}.supervision_edges ("
                 "edge_id, instance_id, supervisor_presence_id, supervisor_harness, "
                 "supervisee_presence_id, supervisee_harness, tmux_server_pid, "
-                "tmux_window, mandate, allowed_scope"
-                ") VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)"
+                "tmux_window, supervisee_tmux_window, allow_cross_window, "
+                "mandate, allowed_scope"
+                ") VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)"
             ),
             (
                 record["edge_id"],
@@ -383,6 +384,8 @@ class PostgresStore(SupervisionStore):
                 record["supervisee_harness"],
                 record["tmux_server_pid"],
                 record["tmux_window"],
+                record["supervisee_tmux_window"],
+                record["allow_cross_window"],
                 record["mandate"],
                 record.get("allowed_scope"),
             ),

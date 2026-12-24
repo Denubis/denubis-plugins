@@ -94,6 +94,18 @@ def edge(service: SupervisionService) -> dict:
     )
 
 
+def test_edge_requires_window_and_opt_in(store, edge):
+    for field in ("supervisee_tmux_window", "allow_cross_window"):
+        record = dict(edge, edge_id=str(uuid.uuid7()))
+        record.pop(field, None)
+        with pytest.raises(KeyError, match=field):
+            store.create_edge(record)
+        assert store.get_edge(record["edge_id"]) is None
+    saved = store.get_edge(edge["edge_id"])
+    assert saved and saved["supervisee_tmux_window"] == "@1"
+    assert saved["allow_cross_window"] is False
+
+
 def test_presence_lifecycle(
     store: SupervisionStore, service: SupervisionService
 ) -> None:
