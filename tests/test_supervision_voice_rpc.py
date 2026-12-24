@@ -1210,29 +1210,27 @@ def test_voice_event_cursor_and_timeout(voice_hub):
 
 
 def test_wait_rechecks_snapshot_after_concurrent_change(voice_hub, monkeypatch):
-    client, holds, worker, edge, _, _, _, service = voice_hub
-    original = service.list_human_approvals
-    digest = original()["approval_fingerprint"]
-    calls = 0
+    client, holds, worker, edge, _, _, slept, _ = voice_hub
+    digest = _voice_result(client, "list_human_approvals")["approval_fingerprint"]
+    original = holds.list_pending
+    seen = []
 
-    def snapshot(**params):
-        nonlocal calls
-        result = original(**params)
-        calls += 1
-        if calls == 1:
-            holds.register_pending(
-                "during", presence_id=worker, edge_id=edge, tool_name="Read"
-            )
-        return result
+    def list_pending(*, presence_id):
+        rows = original(presence_id=presence_id)
+        if presence_id == worker:
+            seen.append([row["request_id"] for row in rows])
+            if len(seen) == 1:
+                holds.register_pending(
+                    "during", presence_id=worker, edge_id=edge, tool_name="Read"
+                )
+        return rows
 
-    monkeypatch.setattr(service, "list_human_approvals", snapshot)
-    with ThreadPoolExecutor() as pool:
-        reply = pool.submit(
-            client.call,
-            "wait_presence_event",
-            {"approval_fingerprint": digest, "timeout": 2},
-        ).result(timeout=0.5)
-    assert reply.result and reply.result["approvals_changed"] and calls == 2
+    monkeypatch.setattr(holds, "list_pending", list_pending)
+    waited = _voice_result(
+        client, "wait_presence_event", approval_fingerprint=digest, timeout=2
+    )
+    assert waited["approvals_changed"] and seen == [[], ["during"]]
+    assert not slept.is_set()
 
 
 def test_edge_wait_does_not_hold_condition_over_store_reads(voice_hub, monkeypatch):

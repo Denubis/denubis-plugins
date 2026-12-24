@@ -200,7 +200,6 @@ class SupervisionDaemon:
         ):
             raise ValueError("secret_store differs from the service")
         self.secret_store = secret_store or secrets or EphemeralSecretStore()
-        self.permission_coordinator = service.permission_coordinator
         self.process_owner = service.process_owner
         if service.socket_path is not None and service.socket_path != self.socket_path:
             raise ValueError("socket_path differs from the service")

@@ -99,7 +99,7 @@ class SupervisionService:
             sync_push_wake=sync_push_wake,
             get_context=lambda: context,
             adapters=self.adapters,
-            get_coordinator=self._get_coordinator,
+            permission_coordinator=permission_coordinator,
         )
 
         self.review_results = ReviewResults(
@@ -192,10 +192,10 @@ class SupervisionService:
             binding=self.binding,
             outages=self.events.outages,
             watch_result=self.events.watch_result,
-            get_coordinator=self._get_coordinator,
+            permission_coordinator=permission_coordinator,
         )
         self.permission_holds = PermissionHolds(
-            get_coordinator=self._get_coordinator,
+            permission_coordinator=permission_coordinator,
             callers=self.callers,
             binding=self.binding,
             sessions=self.sessions,
@@ -213,7 +213,7 @@ class SupervisionService:
         self.report_agy_pre_tool_use = self.agy_dialogs.report_agy_pre_tool_use
         self.report_agy_post_tool_use = self.agy_dialogs.report_agy_post_tool_use
         self.approvals = Approvals(
-            get_coordinator=self._get_coordinator,
+            permission_coordinator=permission_coordinator,
             store=store,
             binding=self.binding,
             sessions=self.sessions,
@@ -246,7 +246,7 @@ class SupervisionService:
         )
         self.list_workers = self.listing.list_workers
         context = EventContext(
-            approvals=lambda pid: self.list_human_approvals(presence_id=pid),
+            approvals=self.approvals.list_human_approvals,
             audit_ids=normalize_audit_request_ids,
             pending=self.pending,
             callers=self.callers,
@@ -259,9 +259,6 @@ class SupervisionService:
         self.events.connect()
         self.record_event = self.events.record_event
         self.wait_event = self.events.wait_event
-
-    def _get_coordinator(self) -> Any:
-        return self.permission_coordinator
 
     @property
     def daemon_epoch(self) -> int:

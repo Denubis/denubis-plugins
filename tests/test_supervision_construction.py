@@ -118,7 +118,7 @@ def test_socket_resources_are_shared(tmp_path):
     instance = daemon.SupervisionDaemon(path, service, adapters=dict(service.adapters))
     assert instance.secret_store is service.adapters["agy"].secret_store
     assert (
-        instance.permission_coordinator
+        service.permission_coordinator
         is service.adapters["claude"].permission_coordinator
     )
     assert instance.process_owner is service.process_owner

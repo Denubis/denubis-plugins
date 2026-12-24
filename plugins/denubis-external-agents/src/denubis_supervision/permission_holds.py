@@ -12,8 +12,6 @@ from denubis_supervision.event_keys import Key
 from denubis_supervision.pending_requests import extract_target_path
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
-
     from denubis_supervision.binding import Binding
     from denubis_supervision.callers import Callers
     from denubis_supervision.events import Events
@@ -26,7 +24,7 @@ class PermissionHolds:
     binding: Binding
     sessions: Sessions
     events: Events
-    get_coordinator: Callable[[], Any]
+    permission_coordinator: Any
 
     def _await_held_permission(
         self,
@@ -41,7 +39,7 @@ class PermissionHolds:
         asks, so neither ends a request.
         """
         deadline = time.monotonic() + max(0.05, float(hold_timeout))
-        coordinator = self.get_coordinator()
+        coordinator = self.permission_coordinator
         if coordinator is None:
             return
         while not entry.resolved.is_set() and time.monotonic() < deadline:
@@ -69,7 +67,7 @@ class PermissionHolds:
         resolved_presence = self.callers.resolve_presence_id(
             presence_id, vendor_session_id=vendor_session_id, tmux_pane=tmux_pane
         )
-        if resolved_presence is None or self.get_coordinator() is None:
+        if resolved_presence is None or self.permission_coordinator is None:
             return {"held": False, "decision": None}
         resolved_edge = edge_id or self.binding.resolve_active_edge_for_supervisee(
             resolved_presence
@@ -84,7 +82,7 @@ class PermissionHolds:
             target_path = (
                 extract_target_path({"cwd": payload.get("cwd")}) or target_path
             )
-        entry = self.get_coordinator().register_pending(
+        entry = self.permission_coordinator.register_pending(
             request_id,
             presence_id=resolved_presence,
             edge_id=resolved_edge,
@@ -115,7 +113,7 @@ class PermissionHolds:
         )
         if (
             presence["harness"] == "claude"
-            and self.get_coordinator().expire(request_id)
+            and self.permission_coordinator.expire(request_id)
             and self.events.reminder_edge_active(resolved_edge)
         ):
             self.events.record_resolved_event(
@@ -135,9 +133,9 @@ class PermissionHolds:
         }
 
     def retire_held_permission(self, params: dict[str, Any]) -> dict[str, Any]:
-        if self.get_coordinator() is None:
+        if self.permission_coordinator is None:
             return {"retired": []}
-        retired = self.get_coordinator().retire_on_native_answer(
+        retired = self.permission_coordinator.retire_on_native_answer(
             params.get("claude_state", "running"),
             presence_id=params.get("presence_id"),
             request_id=params.get("request_id"),

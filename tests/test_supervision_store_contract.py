@@ -64,6 +64,7 @@ def service(store: SupervisionStore) -> SupervisionService:
     return SupervisionService(
         store,
         tmux=FakeTmux(100, {"%1": ("@1", 201), "%2": ("@1", 202)}),
+        permission_coordinator=HeldPermissionCoordinator(),
         sync_push_wake=True,
     )
 
@@ -2775,7 +2776,6 @@ def test_permission_push_survives_unavailable_details(
 
 @pytest.fixture
 def claude_hold(service, store):
-    coordinator = HeldPermissionCoordinator()
     sent = []
 
     class Inbox:
@@ -2783,9 +2783,9 @@ def claude_hold(service, store):
             sent.append(pointer)
             return AdapterResult(ok=True, status="woken")
 
-    service.permission_coordinator = coordinator
     service.adapters.update(
-        codex=Inbox(), claude=ClaudeAdapter(permission_coordinator=coordinator)
+        codex=Inbox(),
+        claude=ClaudeAdapter(permission_coordinator=service.permission_coordinator),
     )
     sup = _presence(service, 1)["presence_id"]
     worker = _presence(service, 2, harness="claude")["presence_id"]
@@ -2966,8 +2966,8 @@ def test_approval_returns_remaining_requests(store, scenario, monkeypatch):
         store,
         tmux=FakeTmux(100, {f"%{n}": ("@1", 200 + n) for n in range(1, 6)}),
         adapters={"claude": adapter},
+        permission_coordinator=coordinator,
     )
-    svc.permission_coordinator = coordinator
 
     def bind(supervisor, pane, instance=None):
         if instance is None:
@@ -3290,8 +3290,8 @@ def test_permission_followup(store, case):
         store,
         tmux=FakeTmux(100, {f"%{n}": ("@1", 200 + n) for n in range(1, 4)}),
         adapters={"claude": ClaudeAdapter(permission_coordinator=holds)},
+        permission_coordinator=holds,
     )
-    svc.permission_coordinator = holds
     sup = _presence(svc, 1, harness="agy")["presence_id"]
     inst = svc.start_supervisor_instance(sup, granted_by="human")["instance_id"]
 

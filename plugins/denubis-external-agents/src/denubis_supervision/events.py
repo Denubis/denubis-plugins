@@ -64,7 +64,7 @@ def _not_stored(presence_id: str, kind: str) -> dict[str, Any]:
 class EventContext:
     """Dependencies shared with sessions and binding, which both publish events."""
 
-    approvals: Callable[[str | None], Row]
+    approvals: Callable[..., Row]
     audit_ids: Callable[[str, str, str | None], tuple[str, str | None]]
     pending: PendingRequests
     sessions: Sessions
@@ -81,7 +81,7 @@ class Events:
 
     store: SupervisionStore
     adapters: dict[str, Any]
-    get_coordinator: Callable[[], Any]
+    permission_coordinator: Any
     sync_push_wake: InitVar[bool]
     get_context: Callable[[], EventContext]
     delivery: WakeDelivery = field(init=False)
@@ -109,10 +109,6 @@ class Events:
             adapters=self.adapters,
             live_presence=live_presence,
         )
-
-    @property
-    def permission_coordinator(self) -> Any:
-        return self.get_coordinator()
 
     @property
     def context(self) -> EventContext:
@@ -662,7 +658,7 @@ class Events:
                 if presence_id is not None
                 else []
             )
-            snapshot = self.context.approvals(presence_id)
+            snapshot = self.context.approvals(presence_id=presence_id)
             digest = snapshot["approval_fingerprint"]
             changed = (
                 approval_fingerprint is not None and digest != approval_fingerprint

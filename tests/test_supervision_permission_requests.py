@@ -84,9 +84,13 @@ def test_unbound_codex_cannot_answer():
     assert exc.value.code is ErrorCode.REFUSED
 
 
-def test_claude_binding_and_racing_withdrawal(pair, monkeypatch):
-    service, pid, eid = pair
-    holds = service.permission_coordinator = HeldPermissionCoordinator()
+def test_claude_binding_and_racing_withdrawal(monkeypatch):
+    holds = HeldPermissionCoordinator()
+    service = SupervisionService(
+        InMemoryStore(), tmux=_pair_tmux(), permission_coordinator=holds
+    )
+    _, worker, _, edge = _setup_pair(service, worker_harness="claude")
+    pid, eid = worker["presence_id"], edge["edge_id"]
     holds.register_pending("old", presence_id=pid, edge_id="old", tool_name="Read")
     with pytest.raises(ProtocolError, match="Claude binding changed") as exc:
         service.human_answer_approval(

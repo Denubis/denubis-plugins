@@ -153,7 +153,7 @@ class PendingRequests:
     binding: Binding
     outages: Mapping[str, str]
     watch_result: Callable[[dict[str, Any], bool], bool]
-    get_coordinator: Callable[[], Any]
+    permission_coordinator: Any
 
     def has_covering_approval_mandate(
         self, edge_id: str, target_path: str | None
@@ -249,8 +249,8 @@ class PendingRequests:
         self, request_id: str, pane: str, *, reminder: bool
     ) -> dict[str, Any]:
         # The original wake may still be queued when its hold ends.
-        coordinator = self.get_coordinator()
-        held = coordinator.get(request_id) if coordinator else None
+        holds = self.permission_coordinator
+        held = holds.get(request_id) if holds else None
         if reminder or (held and held.state == "expired"):
             return {
                 "can_answer": False,
