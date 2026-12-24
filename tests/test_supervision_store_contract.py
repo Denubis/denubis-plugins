@@ -1804,7 +1804,11 @@ def test_recorded_sibling(store, edge, state):
             return AdapterResult(ok=True, status="sent")
 
     class Worker(CodexAdapter):
-        def pending_for_listing(self, presence):
+        def __init__(self):
+            super().__init__()
+            self.pending_for_listing = self.sibling_listing
+
+        def sibling_listing(self, presence):
             if presence["tmux_pane"] == "%4" and state == "hung":
                 entered.set()
                 release.wait(3)
@@ -3417,14 +3421,14 @@ def test_approve_event_schema():
 
 def test_unresolvable_worker_paths():
     from denubis_supervision.adapters.base import is_within_cwd_root
-    from denubis_supervision.adapters.codex import _check_affirmable
+    from denubis_supervision.adapters.codex_approvals import check_affirmable
 
     assert not is_within_cwd_root("~-", "/repo")
     request = {
         "method": "item/fileChange/requestApproval",
         "params": {"path": "~-/file", "cwd": "/repo", "availableDecisions": ["accept"]},
     }
-    refusal = _check_affirmable(request, "/repo")
+    refusal = check_affirmable(request, "/repo")
     assert refusal and "outside" in refusal
 
 

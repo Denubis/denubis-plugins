@@ -7,8 +7,6 @@ import hashlib
 import json
 import logging
 import os
-import re
-import shlex
 import socket
 import subprocess
 import tempfile
@@ -16,7 +14,6 @@ import threading
 import time
 from collections import deque
 from collections.abc import Mapping
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 from uuid import uuid4
@@ -24,9 +21,9 @@ from uuid import uuid4
 from denubis_supervision.adapters.base import (
     AdapterResult,
     Capability,
-    is_within_cwd_root,
     still_compacting,
 )
+from denubis_supervision.adapters.codex_threads import ThreadLineage, read_thread
 from denubis_supervision.codex_defaults import (
     LaunchSettingsError,
     resolve_default_model,
@@ -50,6 +47,18 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
 
 
+from denubis_supervision.adapters.codex_approvals import (
+    FILE_CHANGE_METHOD,
+    NOT_VISIBLE,
+    CodexApprovals,
+    PendingView,
+    format_pending_approval,
+    inspect_post_approval_event,
+    offer_identity,
+    pending_entry,
+    permission_event,
+    request_thread,
+)
 from denubis_supervision.adapters.codex_connection import (
     CodexAdapterError,
     CodexNoLoadedThreads,
@@ -64,6 +73,11 @@ from denubis_supervision.adapters.codex_connection import (
     is_empty_thread,
     recv_until_deadline,
     resolve_thread_id,
+)
+from denubis_supervision.adapters.codex_paths import (
+    file_change_events,
+    file_change_identity,
+    matching_file_change,
 )
 
 QUESTION_TOOLS: frozenset[str] = frozenset(
@@ -92,23 +106,8 @@ _WATCH_FRAME_TIMEOUT = 10.0
 _WATCH_RECONNECT_DELAY = 0.25
 _LOG = logging.getLogger(__name__)
 _TERMINAL_TURN_STATUSES = frozenset({"completed", "failed", "interrupted"})
-_ALLOWED_APPROVAL_DECISIONS = frozenset({"accept", "decline"})
-_APPROVAL_METHODS = frozenset(
-    {
-        "item/commandExecution/requestApproval",
-        "item/fileChange/requestApproval",
-    }
-)
-_USER_INPUT_METHOD = "item/tool/requestUserInput"
-_COMMAND_METHOD = "item/commandExecution/requestApproval"
-_FILE_CHANGE_METHOD = "item/fileChange/requestApproval"
 _FILE_CHANGE_ITEM_EVENTS = frozenset(
     {"item/started", "item/completed", "item/fileChange/patchUpdated"}
-)
-_MAX_LINEAGE_DEPTH = 64
-_NOT_VISIBLE = (
-    "not visible to the daemon since its connection to the worker was restored; "
-    "it may already be answered. Pass it to the human in the worker's pane"
 )
 _CATALOGUE_SOURCES: tuple[tuple[str, ...], ...] = (
     ("codex", "debug", "models", "--refresh"),
@@ -304,384 +303,6 @@ def _load_cli_catalogue() -> dict[str, Any]:
     )
 
 
-def _parse_vendor_request_id(raw: str | int) -> int | str:
-    if not isinstance(raw, str):
-        return raw
-    try:
-        parsed = json.loads(raw)
-    except json.JSONDecodeError:
-        return raw
-    if type(parsed) in (int, str):
-        return parsed
-    return raw
-
-
-def _validate_approval_mandate(
-    mandate: Mapping[str, Any] | None,
-) -> tuple[bool, str | None]:
-    error: str | None = None
-    if not isinstance(mandate, Mapping):
-        error = "missing active cross-family approval_mandate"
-    elif mandate.get("revoked_at") is not None:
-        error = "approval_mandate has been revoked"
-    elif (
-        not mandate.get("supervisor_harness")
-        or not mandate.get("supervisee_harness")
-        or mandate.get("supervisor_harness") == mandate.get("supervisee_harness")
-    ):
-        error = "approval_mandate must be cross-family"
-    elif (
-        not isinstance(mandate.get("task_statement"), str)
-        or not str(mandate["task_statement"]).strip()
-    ):
-        error = "approval_mandate missing task_statement"
-    elif (
-        not isinstance(mandate.get("cwd_root"), str)
-        or not str(mandate["cwd_root"]).strip()
-    ):
-        error = "approval_mandate missing cwd_root"
-    elif not isinstance(mandate.get("expires_at"), str):
-        error = "approval_mandate missing expires_at"
-    else:
-        exp = datetime.fromisoformat(mandate["expires_at"])
-        if exp.tzinfo is None:
-            exp = exp.replace(tzinfo=UTC)
-        if exp <= datetime.now(UTC):
-            error = "approval_mandate has expired"
-    return (error is None), error
-
-
-def _listing_request(req: Mapping[str, Any], changes: Sequence[Any]) -> dict[str, Any]:
-    return {
-        **_format_pending_approval(req),
-        "params": req["params"],
-        "changes": changes,
-        "age_seconds": time.monotonic() - req["observed"],
-    }
-
-
-def _format_pending_approval(request: Mapping[str, Any]) -> dict[str, Any]:
-    params = request.get("params", {})
-    if not isinstance(params, Mapping):
-        params = {}
-    command = (
-        params.get("command")
-        if params.get("command") is not None
-        else (params.get("parsedCmd") or params.get("parsed_cmd"))
-    )
-    return {
-        **({"turn_id": params["turnId"]} if params.get("turnId") else {}),
-        "thread_id": params.get("threadId"),
-        "request_id": request.get("id"),
-        **({"item_id": params["itemId"]} if "itemId" in params else {}),
-        "method": request.get("method"),
-        "command": command,
-        "cwd": params.get("cwd"),
-        "reason": params.get("reason"),
-    }
-
-
-_SHELL_WRAPPERS = frozenset({"sh", "bash", "zsh", "dash", "fish"})
-_EMBEDDED_PATH_RE = re.compile(
-    r"(?<![A-Za-z0-9_.:-])(?:/[A-Za-z0-9._+/-]+|~/[A-Za-z0-9._+/-]+|\.\.(?:/[A-Za-z0-9._+/-]*)?)"
-)
-_SHELL_SPLIT_RE = re.compile(
-    r"""'[^']*'|"(?:\\.|[^"\\])*"|\\.|(?P<separator>&&|\|\||[;|\n])""",
-    re.DOTALL,
-)
-_BENIGN_DEVICE_PATHS = frozenset({"/dev/null"})
-
-
-def _unwrap_shell_script(tokens: list[str]) -> str | None:
-    if not tokens or Path(tokens[0]).name not in _SHELL_WRAPPERS:
-        return None
-    for idx, tok in enumerate(tokens[1:], start=1):
-        if tok.startswith("-") and "c" in tok[1:] and idx + 1 < len(tokens):
-            return tokens[idx + 1]
-    return None
-
-
-def _scan_embedded_paths(text: str) -> list[str]:
-    found: list[str] = []
-    for match in _EMBEDDED_PATH_RE.findall(text):
-        cleaned = match.rstrip(".,;:)'\"`")
-        if cleaned and cleaned not in _BENIGN_DEVICE_PATHS:
-            found.append(cleaned)
-    return found
-
-
-def _extract_paths_from_arg(raw: str) -> list[str]:
-    token = raw.split("=", 1)[1] if raw.startswith("-") and "=" in raw else raw
-    token = token.lstrip("<>")
-    if not token or token.startswith("-") or token in _BENIGN_DEVICE_PATHS:
-        return []
-    is_path_like = (
-        token.startswith(("/", "~")) or ".." in Path(token).parts or "/" in token
-    )
-    if not is_path_like:
-        return []
-    if " " in token or "'" in token or '"' in token:
-        return _scan_embedded_paths(token)
-    return [] if "://" in token else [token]
-
-
-def _collect_tokens_from_subcommand(sub: str, depth: int) -> list[str]:
-    tokens = shlex.split(sub)
-    if not tokens:
-        return []
-    inner = _unwrap_shell_script(tokens) if depth < 3 else None
-    if inner is not None:
-        return _extract_command_path_tokens(inner, _depth=depth + 1)
-    candidates: list[str] = []
-    for raw in tokens[1:]:
-        candidates.extend(_extract_paths_from_arg(raw))
-    return candidates
-
-
-def _extract_command_path_tokens(command: str, *, _depth: int = 0) -> list[str]:
-    """Paths named in a command; ValueError when the shell text cannot be split."""
-    top_tokens = shlex.split(command)
-    inner = _unwrap_shell_script(top_tokens) if _depth < 3 else None
-    if inner is not None:
-        return _extract_command_path_tokens(inner, _depth=_depth + 1)
-    candidates: list[str] = []
-    start = 0
-    for match in _SHELL_SPLIT_RE.finditer(command):
-        if match.group("separator"):
-            candidates.extend(
-                _collect_tokens_from_subcommand(command[start : match.start()], _depth)
-            )
-            start = match.end()
-    candidates.extend(_collect_tokens_from_subcommand(command[start:], _depth))
-    return candidates
-
-
-def _command_paths_outside(
-    command: str, req_cwd: str, cwd_root: str
-) -> tuple[list[str], bool]:
-    """Each named path outside the grant, and whether any path could not be read."""
-    base = Path(req_cwd).expanduser().resolve()
-    outside: list[str] = []
-    unreadable = False
-    for token in _extract_command_path_tokens(command):
-        try:
-            resolved = str((base / Path(token).expanduser()).resolve())
-        except RuntimeError, ValueError, OSError:
-            unreadable = True
-            continue
-        shown = token if resolved == token else f"{token} ({resolved})"
-        if not is_within_cwd_root(resolved, cwd_root) and shown not in outside:
-            outside.append(shown)
-    return outside, unreadable
-
-
-def command_outside_paths(request: Mapping[str, Any], cwd_root: str) -> str | None:
-    """Name a command's paths outside the folder and temporary directories.
-
-    The supervisor judges them. None when the command names none.
-    """
-    params = request.get("params")
-    if request.get("method") != _COMMAND_METHOD or not isinstance(params, Mapping):
-        return None
-    command, cwd = params.get("command"), params.get("cwd")
-    if not isinstance(command, str) or not isinstance(cwd, str):
-        return None
-    try:
-        outside, unreadable = _command_paths_outside(command, cwd, cwd_root)
-    except RuntimeError, ValueError, OSError:
-        return "The paths in the command could not be read."
-    parts = ["Some paths in the command could not be read."] if unreadable else []
-    if outside:
-        parts.append(
-            "Outside the folder and temporary directories: " + ", ".join(outside)
-        )
-    return " ".join(parts) or None
-
-
-def _extract_item_path(item: Any) -> str | None:
-    if isinstance(item, str) and item.strip():
-        return item.strip()
-    if isinstance(item, Mapping):
-        raw = item.get("path") or item.get("filePath")
-        if isinstance(raw, str) and raw.strip():
-            return raw.strip()
-    return None
-
-
-def _extract_file_change_raw_paths(params: Mapping[str, Any]) -> list[str]:
-    raw_paths: list[str] = []
-    for key in ("path", "filePath", "file_path"):
-        val = params.get(key)
-        if isinstance(val, str) and val.strip():
-            raw_paths.append(val.strip())
-    for key in ("paths", "files"):
-        items = params.get(key)
-        if isinstance(items, list):
-            raw_paths.extend(
-                path for item in items if (path := _extract_item_path(item)) is not None
-            )
-    return raw_paths
-
-
-def _file_change_identity(params: Mapping[str, Any]) -> tuple[Any, ...] | None:
-    identity = tuple(params.get(key) for key in ("threadId", "turnId", "itemId"))
-    return (
-        identity
-        if all(isinstance(value, str) and value for value in identity)
-        else None
-    )
-
-
-def _file_change_events(
-    events: Sequence[Mapping[str, Any]], params: Mapping[str, Any]
-) -> list[Any]:
-    identity = _file_change_identity(params)
-    if identity is None:
-        return []
-    for event in reversed(events):
-        changes = _matching_file_change(event, identity)
-        if changes is not None:
-            return changes
-    return []
-
-
-def _matching_file_change(
-    event: Mapping[str, Any], identity: tuple[Any, ...]
-) -> list[Any] | None:
-    thread, turn, item_id = identity
-    data = event.get("params")
-    if not isinstance(data, Mapping) or (data.get("threadId"), data.get("turnId")) != (
-        thread,
-        turn,
-    ):
-        return None
-    method = event.get("method")
-    if method == "item/fileChange/patchUpdated" and data.get("itemId") == item_id:
-        changes = data.get("changes")
-        return changes if isinstance(changes, list) else []
-    item = data.get("item")
-    if (
-        method in {"item/started", "item/completed"}
-        and isinstance(item, Mapping)
-        and item.get("id") == item_id
-        and item.get("type") == "fileChange"
-    ):
-        changes = item.get("changes")
-        return changes if isinstance(changes, list) else []
-    return None
-
-
-def _patch_target_paths(changes: Sequence[Any]) -> list[str] | None:
-    paths = []
-    for change in changes:
-        path = _extract_item_path(change)
-        if path is None:
-            return None
-        paths.append(path)
-        kind = change.get("kind") if isinstance(change, Mapping) else None
-        move = kind.get("move_path") if isinstance(kind, Mapping) else None
-        if move is not None:
-            if not isinstance(move, str) or not move.strip():
-                return None
-            paths.append(move)
-    return paths
-
-
-def _file_change_targets(
-    params: Mapping[str, Any], changes: Sequence[Any]
-) -> list[str] | None:
-    """Every path a file change writes, move targets included; None if unresolved."""
-    reported_changes = params.get("changes", [])
-    native_paths = (
-        _patch_target_paths([*changes, *reported_changes])
-        if isinstance(reported_changes, list)
-        else None
-    )
-    if native_paths is None:
-        return None
-    return [*_extract_file_change_raw_paths(params), *native_paths]
-
-
-def _check_file_change_paths(
-    params: Mapping[str, Any], cwd_root: str, changes: Sequence[Any]
-) -> str | None:
-    paths = _file_change_targets(params, changes)
-    if paths is None:
-        return "file approval has an unresolved target path"
-    if not paths:
-        return "file approval has no verified target paths"
-    cwd = params.get("cwd")
-    base = (
-        Path(cwd).resolve()
-        if isinstance(cwd, str) and Path(cwd).is_absolute()
-        else None
-    )
-    if base is not None and not is_within_cwd_root(str(base), cwd_root):
-        return f"approval cwd {cwd!r} is outside mandate cwd_root {cwd_root!r}"
-    for raw in paths:
-        path = Path(raw).expanduser()
-        if not path.is_absolute():
-            if base is None:
-                return "file approval has a relative target without a verified cwd"
-            path = base / path
-        resolved = path.resolve()
-        if not is_within_cwd_root(str(resolved), cwd_root):
-            return f"file change path {raw!r} is outside mandate cwd_root {cwd_root!r}"
-    return None
-
-
-def _check_command_cwd(params: Mapping[str, Any], cwd_root: str) -> str | None:
-    """A command's own directory bounds it; paths in its text are the supervisor's."""
-    req_cwd = params.get("cwd")
-    if not isinstance(req_cwd, str) or not req_cwd.strip():
-        return "approval request missing cwd; refusing fail-closed"
-    if not is_within_cwd_root(req_cwd, cwd_root):
-        return f"approval cwd {req_cwd!r} is outside mandate cwd_root {cwd_root!r}"
-    return None
-
-
-def _check_affirmable(
-    request: Mapping[str, Any], cwd_root: str, *, changes: Sequence[Any] = ()
-) -> str | None:
-    method = request.get("method")
-    params = request.get("params", {})
-    reason: str | None = None
-    if method not in _APPROVAL_METHODS:
-        reason = "request is not a plain command or file approval"
-    elif method == "item/commandExecution/requestApproval" and (
-        params.get("kind", "command") != "command"
-    ):
-        reason = "non-command approval requires human handling"
-    elif method == "item/commandExecution/requestApproval" and (
-        not isinstance(params.get("command"), str) or not params["command"]
-    ):
-        reason = "command approval has no command text"
-    elif any(
-        params.get(key) is not None
-        for key in ("networkApprovalContext", "additionalPermissions", "grantRoot")
-    ):
-        reason = "network or broader permission approval requires human handling"
-    elif not _offers_single_accept(method, params):
-        reason = "single-action accept is not offered by server"
-    else:
-        try:
-            if method == _FILE_CHANGE_METHOD:
-                reason = _check_file_change_paths(params, cwd_root, changes)
-            else:
-                reason = _check_command_cwd(params, cwd_root)
-        except RuntimeError, ValueError, OSError:
-            reason = "unresolvable path outside mandate cwd_root"
-    return reason
-
-
-def _offers_single_accept(method: Any, params: Mapping[str, Any]) -> bool:
-    if method == _FILE_CHANGE_METHOD and "availableDecisions" not in params:
-        # The native file-change RPC defines accept in its response enum.
-        return _file_change_identity(params) is not None
-    offered = params.get("availableDecisions")
-    return isinstance(offered, list) and "accept" in offered
-
-
 def _find_active_turn_id(thread: Mapping[str, Any]) -> str | None:
     status = thread.get("status", {})
     if not isinstance(status, Mapping) or status.get("type") != "active":
@@ -711,197 +332,6 @@ def _context_percent_left(usage: Mapping[str, Any] | None) -> int | str:
     return (200 * remaining + effective) // (2 * effective)
 
 
-def _inspect_post_approval_event(
-    event: Mapping[str, Any], thread_id: str
-) -> tuple[str, str | None]:
-    params = event.get("params", {})
-    if params.get("threadId") != thread_id:
-        return "continue", None
-    method = event.get("method")
-    if method == "item/completed":
-        item = params.get("item", {})
-        if isinstance(item, Mapping) and item.get("type") == "agentMessage":
-            text = extract_item_text(item)
-            if text:
-                return "message", text
-    if method == "turn/completed":
-        return "done", None
-    return "continue", None
-
-
-def _scan_post_approval_events(
-    events: Sequence[Mapping[str, Any]], thread_id: str
-) -> tuple[str, str | None]:
-    for event in events:
-        state, text = _inspect_post_approval_event(event, thread_id)
-        if state != "continue":
-            return state, text
-    return "continue", None
-
-
-def _recorded_parent(thread: Mapping[str, Any]) -> str | None:
-    """Return the one parent Codex's thread record names, else None.
-
-    Codex sets `parentThreadId` only on a subagent thread and also names the
-    parent in `source.subAgent.thread_spawn`. A record naming no parent, two
-    different parents, or a subagent without a parent ends the chain.
-    """
-    source = thread.get("source")
-    agent = source.get("subAgent") if isinstance(source, Mapping) else None
-    spawn = agent.get("thread_spawn") if isinstance(agent, Mapping) else None
-    named = [
-        parent
-        for parent in (
-            thread.get("parentThreadId"),
-            spawn.get("parent_thread_id") if isinstance(spawn, Mapping) else None,
-        )
-        if parent is not None
-    ]
-    if not named or any(not isinstance(p, str) or p != named[0] for p in named):
-        return None
-    return named[0] or None
-
-
-class _ThreadLineage:
-    """Which threads belong to a worker, from Codex's own thread records.
-
-    A thread belongs to a bound worker thread when it is that thread, or when
-    its recorded parent chain reaches that thread at any depth. A thread Codex
-    has not yet described leaves the answer open; a record naming no parent,
-    an unreadable record, or a cycle ends the chain and the answer is no.
-    """
-
-    def __init__(self) -> None:
-        self._parents: dict[str, str | None] = {}
-
-    def remember(self, thread: Any) -> None:
-        if isinstance(thread, Mapping) and isinstance(thread.get("id"), str):
-            self._parents[thread["id"]] = _recorded_parent(thread)
-
-    def record(self, thread_id: str, thread: Any) -> None:
-        """Store Codex's answer to reading `thread_id`; no record ends the chain."""
-        if isinstance(thread, Mapping) and thread.get("id") == thread_id:
-            self.remember(thread)
-        else:
-            self._parents[thread_id] = None
-
-    def parent(self, thread_id: str) -> str | None:
-        return self._parents.get(thread_id)
-
-    def _walk(self, thread_id: Any, bound: str) -> tuple[bool | None, str | None]:
-        current, seen = thread_id, set()
-        while current != bound:
-            if not isinstance(current, str) or not current:
-                return False, None
-            if current in seen or len(seen) >= _MAX_LINEAGE_DEPTH:
-                return False, None
-            seen.add(current)
-            if current not in self._parents:
-                return None, current
-            current = self._parents[current]
-        return True, None
-
-    def belongs(self, thread_id: Any, bound: str) -> bool | None:
-        """True if shown to belong, False if not, None while a link is unread."""
-        return self._walk(thread_id, bound)[0]
-
-    def unread_link(self, thread_id: Any, bound: str) -> str | None:
-        """The next thread whose record the answer still needs."""
-        return self._walk(thread_id, bound)[1]
-
-
-def _read_thread(client: CodexRpcClient, thread_id: str) -> Any:
-    """Codex's record of one thread; None when the app-server has none."""
-    try:
-        return client.call("thread/read", {"threadId": thread_id}).get("thread")
-    except CodexRpcError as exc:
-        if exc.status != "rpc_error":
-            raise
-        return None
-
-
-def _belongs_on_connection(
-    client: CodexRpcClient, lineage: _ThreadLineage, thread_id: Any, bound: str
-) -> bool:
-    """Read every missing link on a direct connection, then answer."""
-    while (link := lineage.unread_link(thread_id, bound)) is not None:
-        lineage.record(link, _read_thread(client, link))
-    return lineage.belongs(thread_id, bound) is True
-
-
-def _request_thread(request: Mapping[str, Any]) -> Any:
-    params = request.get("params")
-    return params.get("threadId") if isinstance(params, Mapping) else None
-
-
-type _PendingView = Literal["offer", "inspect", "details", "human"]
-
-
-def _pending_entry(
-    request: Mapping[str, Any],
-    *,
-    belongs: bool,
-    bound: str,
-    changes: Sequence[Any],
-    view: _PendingView,
-    visible: bool = True,
-) -> dict[str, Any]:
-    """Show one held request as the supervisor sees it."""
-    entry = (
-        _listing_request(request, changes)
-        if view in ("details", "human")
-        else _format_pending_approval(request)
-    )
-    thread = _request_thread(request)
-    entry["lineage"] = (
-        "worker" if thread == bound else "helper" if belongs else "unverified"
-    )
-    if not belongs:
-        entry["escalate_to_human"] = True
-    if request.get("method") == _FILE_CHANGE_METHOD:
-        params = request.get("params", {})
-        targets = _file_change_targets(params, changes)
-        entry["target_paths"] = targets or "unavailable"
-        if view == "inspect":
-            entry["changes"] = changes
-    if view == "human":
-        entry["occurrence"] = request["occurrence"]
-        entry["can_answer"] = (
-            visible
-            and belongs
-            and not request["uncertain"]
-            and request.get("method") in _APPROVAL_METHODS
-        )
-    if not visible:
-        entry["not_visible"] = _NOT_VISIBLE
-    return entry
-
-
-def _not_shown_refusal(request_id: str) -> AdapterResult:
-    return AdapterResult(
-        ok=False,
-        status="escalated",
-        error_code=ErrorCode.REFUSED.value,
-        message=(
-            "Codex's thread records do not show that this request's thread "
-            "descends from the supervised worker; pass it to the human"
-        ),
-        payload={"escalate_to_human": True, "request_id": request_id},
-    )
-
-
-def _permission_event(
-    msg: Mapping[str, Any], socket_path: str, thread_id: str
-) -> dict[str, Any]:
-    return {
-        "socket_path": socket_path,
-        "thread_id": thread_id,
-        "kind": "permission_request",
-        "vendor_request_id": str(msg["id"]),
-        "payload": _format_pending_approval(msg),
-    }
-
-
 def _event_from_server_message(
     msg: Mapping[str, Any], socket_path: str, default_thread_id: str
 ) -> dict[str, Any] | None:
@@ -910,7 +340,7 @@ def _event_from_server_message(
     params: Mapping[str, Any] = raw_params if isinstance(raw_params, Mapping) else {}
     tid = str(params.get("threadId") or default_thread_id)
     if "id" in msg and isinstance(method, str):
-        return _permission_event(msg, socket_path, tid)
+        return permission_event(msg, socket_path, tid)
     if method == "turn/completed":
         raw_turn = params.get("turn", {})
         turn: Mapping[str, Any] = raw_turn if isinstance(raw_turn, Mapping) else {}
@@ -936,77 +366,6 @@ _OFFER_HISTORY = 1024
 
 type _RequestKey = tuple[str, int | str]
 type _RequestReplay = tuple[tuple[Any, ...], str, bool]
-
-
-def _offer_identity(row: Mapping[str, Any]) -> tuple[Any, ...]:
-    return (
-        row.get("thread_id"),
-        row["request_id"],
-        row.get("item_id"),
-        row.get("turn_id"),
-    )
-
-
-def _supervisor_can_approve(
-    row: Mapping[str, Any], mandates: Sequence[Mapping[str, Any]]
-) -> bool:
-    return row["can_answer"] and any(
-        _validate_approval_mandate(mandate)[0]
-        and _check_affirmable(row, mandate["cwd_root"], changes=row["changes"]) is None
-        for mandate in mandates
-    )
-
-
-def _human_approval_entry(
-    presence_id: str, edge_id: str, row: Mapping[str, Any]
-) -> dict[str, Any]:
-    method = row["method"]
-    summary = {
-        _COMMAND_METHOD: "Command execution",
-        _FILE_CHANGE_METHOD: "File change",
-        _USER_INPUT_METHOD: "User input",
-    }.get(method)
-    target = row.get("command")
-    if method == _FILE_CHANGE_METHOD:
-        paths = row.get("target_paths")
-        target = ", ".join(paths) if isinstance(paths, list) else None
-    return {
-        "request_id": json.dumps(
-            [presence_id, edge_id, row["request_id"], row["occurrence"]],
-            separators=(",", ":"),
-        ),
-        "edge_id": edge_id,
-        "tool_name": method,
-        "summary": summary,
-        "command_or_path": target,
-        "approver_reason": row.get("reason"),
-        "age_seconds": row["age_seconds"],
-        "can_answer": row["can_answer"],
-    }
-
-
-def _watched_approval_error(
-    exc: CodexRpcError | OSError, *, human_override: bool = True
-) -> AdapterResult:
-    if not human_override:
-        return AdapterResult(
-            ok=False,
-            status="refused",
-            error_code=ErrorCode.REFUSED.value,
-            message=str(exc),
-        )
-    status = exc.status if isinstance(exc, CodexRpcError) else "disconnected"
-    if status == "already_settled":
-        return AdapterResult(ok=False, status=status, message=str(exc))
-    transport = status not in {"refused", "escalated"}
-    return AdapterResult(
-        ok=False,
-        status=status,
-        error_code=(
-            ErrorCode.SERVICE_UNAVAILABLE if transport else ErrorCode.REFUSED
-        ).value,
-        message=str(exc),
-    )
 
 
 class CodexSocketWatcher:
@@ -1039,7 +398,7 @@ class CodexSocketWatcher:
         self._subscribed = False
         self._resume_at = 0.0
         # Guarded by _state_lock. Lineage facts survive reconnects; requests do not.
-        self._lineage = _ThreadLineage()
+        self._lineage = ThreadLineage()
         self._pending: dict[tuple[str, int | str], dict[str, Any]] = {}
         # Another thread's request held when the connection dropped. Resuming the
         # worker does not replay it, so its last row stays until it is replayed,
@@ -1113,7 +472,7 @@ class CodexSocketWatcher:
             self._subscribed = False
             changed = bool(self._pending)
             for key, req in self._pending.items():
-                if _request_thread(req) not in (None, self.thread_id):
+                if request_thread(req) not in (None, self.thread_id):
                     self._unseen[key] = req
                 else:
                     self._replaying[key] = self._replay_record(req)
@@ -1192,7 +551,7 @@ class CodexSocketWatcher:
                 links = {
                     key: (
                         req,
-                        self._lineage.unread_link(_request_thread(req), self.thread_id),
+                        self._lineage.unread_link(request_thread(req), self.thread_id),
                     )
                     for key, req in self._pending.items()
                 }
@@ -1203,7 +562,7 @@ class CodexSocketWatcher:
             link = next(iter(unread.values()))[1]
             before = len(client.events)
             client.wire.deadline = time.monotonic() + self._rpc_timeout
-            thread = _read_thread(client, str(link))
+            thread = read_thread(client, str(link))
             with self._state_lock:
                 self._lineage.record(str(link), thread)
             self._notify_approval_change()
@@ -1214,7 +573,7 @@ class CodexSocketWatcher:
 
     def _request_event(self, request: Mapping[str, Any]) -> dict[str, Any]:
         # A held request wakes the bound worker's offer, whichever thread raised it.
-        return _permission_event(request, self.socket_path, self.thread_id)
+        return permission_event(request, self.socket_path, self.thread_id)
 
     def belongs(self, thread_id: Any, bound: str) -> bool:
         """True only when Codex's records show `thread_id` is `bound` or its helper."""
@@ -1224,7 +583,7 @@ class CodexSocketWatcher:
     @staticmethod
     def _replay_record(req: Mapping[str, Any]) -> _RequestReplay:
         return (
-            _offer_identity(_format_pending_approval(req)),
+            offer_identity(format_pending_approval(req)),
             req["occurrence"],
             bool(req.get("uncertain")),
         )
@@ -1232,7 +591,7 @@ class CodexSocketWatcher:
     def _record_request(self, msg: dict[str, Any]) -> None:
         changes = self._file_changes_seen(msg)
         key = id_key(msg["id"])
-        identity = _offer_identity(_format_pending_approval(msg))
+        identity = offer_identity(format_pending_approval(msg))
         with self._state_lock:
             previous = self._pending.get(key)
             unseen = self._unseen.pop(key, None)
@@ -1307,10 +666,10 @@ class CodexSocketWatcher:
         with self._state_lock:
             thread, turn = event["thread_id"], event["vendor_turn_id"]
             for key, req in [*self._pending.items(), *self._unseen.items()]:
-                params = _format_pending_approval(req)
+                params = format_pending_approval(req)
                 if (key in self._unseen and thread == self.thread_id) or (
                     turn
-                    and _request_thread(req) == thread
+                    and request_thread(req) == thread
                     and params.get("turn_id") == turn
                 ):
                     changed |= self._finish_request(key)
@@ -1326,9 +685,9 @@ class CodexSocketWatcher:
         self._notify_approval_change(changed)
 
     def _file_changes_seen(self, request: Mapping[str, Any]) -> list[Any]:
-        if request.get("method") != _FILE_CHANGE_METHOD or self._client is None:
+        if request.get("method") != FILE_CHANGE_METHOD or self._client is None:
             return []
-        return _file_change_events(self._client.events, request.get("params", {}))
+        return file_change_events(self._client.events, request.get("params", {}))
 
     def _update_file_changes(self, event: Mapping[str, Any]) -> None:
         # Shown paths follow the item; approval rechecks the socket's own record.
@@ -1336,11 +695,11 @@ class CodexSocketWatcher:
         with self._state_lock:
             for req in self._pending.values():
                 identity = (
-                    _file_change_identity(req.get("params", {}))
-                    if req.get("method") == _FILE_CHANGE_METHOD
+                    file_change_identity(req.get("params", {}))
+                    if req.get("method") == FILE_CHANGE_METHOD
                     else None
                 )
-                changes = _matching_file_change(event, identity) if identity else None
+                changes = matching_file_change(event, identity) if identity else None
                 if changes is not None and changes != req["changes"]:
                     req["changes"] = changes
                     changed = True
@@ -1413,7 +772,7 @@ class CodexSocketWatcher:
         self,
         thread_id: str | None = None,
         *,
-        view: _PendingView = "offer",
+        view: PendingView = "offer",
         unseen: bool = True,
     ) -> list[dict[str, Any]]:
         """Return the held requests of `thread_id`'s worker, helpers included.
@@ -1430,7 +789,7 @@ class CodexSocketWatcher:
             held = [
                 (
                     dict(req),
-                    self._lineage.belongs(_request_thread(req), target),
+                    self._lineage.belongs(request_thread(req), target),
                     visible and (view != "human" or self._subscribed),
                 )
                 for requests, visible in (
@@ -1445,7 +804,7 @@ class CodexSocketWatcher:
             if belongs is None and view != "human":
                 continue
             entries.append(
-                _pending_entry(
+                pending_entry(
                     req,
                     belongs=bool(belongs),
                     bound=target,
@@ -1461,7 +820,7 @@ class CodexSocketWatcher:
         with self._state_lock:
             key = id_key(request_id)
             if key in self._unseen:
-                return _NOT_VISIBLE
+                return NOT_VISIBLE
             replay = self._replaying.get(key)
             if replay is not None and replay[2]:
                 return "previous approval response was not confirmed"
@@ -1484,7 +843,7 @@ class CodexSocketWatcher:
             if occurrence is not None and (key, occurrence) in self._ended_approvals:
                 raise CodexRpcError("already_settled", "approval is already closed")
             if key in self._unseen:
-                raise CodexRpcError("refused", _NOT_VISIBLE)
+                raise CodexRpcError("refused", NOT_VISIBLE)
             if not self._subscribed:
                 raise CodexRpcError("disconnected", "approval watcher is disconnected")
             pending = self._pending.get(key)
@@ -1498,7 +857,7 @@ class CodexSocketWatcher:
                 raise CodexRpcError(
                     "uncertain", "previous approval response was not confirmed"
                 )
-            if self._lineage.belongs(_request_thread(pending), bound) is not True:
+            if self._lineage.belongs(request_thread(pending), bound) is not True:
                 raise CodexRpcError(
                     "refused", "approval thread ownership is unverified"
                 )
@@ -1508,7 +867,7 @@ class CodexSocketWatcher:
         """Correlate changes observed on the pending request's subscribed socket."""
         with self._lock:
             return (
-                _file_change_events(self._client.events, params)
+                file_change_events(self._client.events, params)
                 if self._client is not None
                 else []
             )
@@ -1535,7 +894,7 @@ class CodexSocketWatcher:
                     raise CodexRpcError(
                         "disconnected", "watcher socket is not connected"
                     )
-                thread_id = str(_request_thread(pending))
+                thread_id = str(request_thread(pending))
                 deadline = time.monotonic() + timeout
                 client.wire.deadline = deadline
                 self._approval_barrier(client, thread_id, emitted)
@@ -1665,7 +1024,7 @@ class CodexSocketWatcher:
             ev = self._process_message_locked(msg)
             if ev is not None:
                 emitted.append(ev)
-            state, text = _inspect_post_approval_event(msg, thread_id)
+            state, text = inspect_post_approval_event(msg, thread_id)
             if state != "continue":
                 return text
 
@@ -1712,7 +1071,6 @@ class CodexAdapter:
         self._rpc_timeout = rpc_timeout
         self._compact_timeout = compact_timeout
         self._settle_seconds = settle_seconds
-        self._post_approval_timeout = post_approval_timeout
         self._catalogue_loader = catalogue_loader or _load_cli_catalogue
         self._runtime_dir = runtime_dir or _default_runtime_dir()
         self._server_launcher = server_launcher
@@ -1726,6 +1084,18 @@ class CodexAdapter:
         )
         self._server_start_timeout = server_start_timeout
         self._watchers_lock = threading.Lock()
+        self._approvals = CodexApprovals(
+            get_live_watcher=self._get_live_watcher,
+            rpc_timeout=rpc_timeout,
+            settle_seconds=settle_seconds,
+            post_approval_timeout=post_approval_timeout,
+        )
+        self.pending_for_listing = self._approvals.pending_for_listing
+        self.recorded_requests = self._approvals.recorded_requests
+        self.human_approval_requests = self._approvals.human_approval_requests
+        self.human_answer_approval = self._approvals.human_answer_approval
+        self.pending_approvals = self._approvals.pending_approvals
+        self.approve = self._approvals.approve
 
     def set_process_owner(self, owner: ProcessOwner) -> None:
         """Bind new adapter launches to the daemon's owner."""
@@ -1796,13 +1166,13 @@ class CodexAdapter:
         watcher = self._get_live_watcher(endpoint) if endpoint else None
         if not watcher:
             return None
-        identity = _offer_identity(row)
+        identity = offer_identity(row)
         with watcher._state_lock:
             if watcher.thread_id != presence.get("vendor_session_id"):
                 return None
             key = id_key(row["request_id"])
             req = watcher._unseen.get(key) or watcher._pending.get(key)
-            if req and _offer_identity(_format_pending_approval(req)) == identity:
+            if req and offer_identity(format_pending_approval(req)) == identity:
                 return "hidden" if key in watcher._unseen else "visible"
             return "ended" if identity in watcher._ended else None
 
@@ -2174,201 +1544,6 @@ class CodexAdapter:
                 client, cwd if isinstance(cwd, str) else None
             )
             return self._startup_failure(blocker)
-        except (CodexAdapterError, CodexRpcError) as exc:
-            return AdapterResult(
-                ok=False,
-                status="refused",
-                error_code=ErrorCode.REFUSED.value,
-                message=str(exc),
-            )
-        finally:
-            client.wire.close()
-            sock.close()
-
-    def _watcher_approvals(
-        self, endpoint: str, presence: dict[str, Any], *, details: bool
-    ) -> AdapterResult | None:
-        """Read listings without resubscribing or replaying callbacks."""
-        watcher = self._get_live_watcher(endpoint)
-        if watcher is not None and (
-            not details or watcher.is_subscribed(presence.get("vendor_session_id"))
-        ):
-            raw_tid = presence.get("vendor_session_id")
-            thread_id = (
-                str(raw_tid)
-                if isinstance(raw_tid, str) and raw_tid
-                else watcher.thread_id
-            )
-            if not details:
-                with contextlib.suppress(CodexRpcError, OSError):
-                    watcher.ensure_subscribed(thread_id)
-                if not watcher.is_subscribed(thread_id):
-                    return None
-            return AdapterResult(
-                ok=True,
-                status="ok",
-                payload={
-                    "thread_id": thread_id,
-                    "pending": watcher.list_pending(
-                        thread_id, view="details" if details else "inspect"
-                    ),
-                },
-            )
-        return None
-
-    def pending_for_listing(self, presence: dict[str, Any]) -> AdapterResult:
-        return self.pending_approvals(presence, details=True)
-
-    def recorded_requests(
-        self, presence: dict[str, Any], *, human: bool = False
-    ) -> list[dict[str, Any]]:
-        # The reader holds its transport lock during recv. Pending state has
-        # its own lock and is retired by serverRequest/resolved or disconnect.
-        endpoint = presence.get("endpoint_addr")
-        watcher = self._get_live_watcher(endpoint) if endpoint else None
-        return (
-            watcher.list_pending(
-                presence.get("vendor_session_id"), view="human" if human else "details"
-            )
-            if watcher
-            else []
-        )
-
-    def human_approval_requests(
-        self,
-        presence: dict[str, Any],
-        *,
-        edge_id: str | Callable[[dict[str, Any]], str | None],
-        mandates_for_edge: Callable[[str], list[dict[str, Any]]] | None = None,
-    ) -> list[dict[str, Any]]:
-        """Project the bound worker's recorded requests without using its socket."""
-        if not presence.get("vendor_session_id"):
-            return []
-        projected = []
-        grants: dict[str, list[dict[str, Any]]] = {}
-        for row in self.recorded_requests(presence, human=True):
-            owner = edge_id(row) if callable(edge_id) else edge_id
-            if not isinstance(owner, str):
-                continue
-            if mandates_for_edge is not None and owner not in grants:
-                grants[owner] = mandates_for_edge(owner)
-            if not _supervisor_can_approve(row, grants.get(owner, [])):
-                projected.append(
-                    _human_approval_entry(presence["presence_id"], owner, row)
-                )
-        return projected
-
-    def human_answer_approval(
-        self,
-        presence: dict[str, Any],
-        *,
-        edge_id: str | set[str],
-        request_id: str,
-        decision: str,
-        resolve_edge: Callable[[dict[str, Any]], str | None] | None = None,
-    ) -> AdapterResult:
-        """Answer exactly the worker, binding and occurrence in a human handle."""
-        try:
-            handle = json.loads(request_id)
-        except json.JSONDecodeError:
-            handle = None
-        edges = {edge_id} if isinstance(edge_id, str) else edge_id
-        if (
-            not isinstance(handle, list)
-            or len(handle) != 4
-            or handle[0] != presence["presence_id"]
-            or not isinstance(handle[1], str)
-            or handle[1] not in edges
-            or type(handle[2]) not in (int, str)
-            or not isinstance(handle[3], str)
-            or not handle[3]
-        ):
-            return AdapterResult(
-                ok=False,
-                status="refused",
-                error_code=ErrorCode.REFUSED.value,
-                message="invalid approval handle for this worker and binding",
-            )
-        if resolve_edge is not None:
-            row = next(
-                (
-                    row
-                    for row in self.recorded_requests(presence, human=True)
-                    if row["occurrence"] == handle[3]
-                ),
-                None,
-            )
-            if row is not None and resolve_edge(row) != handle[1]:
-                return AdapterResult(
-                    ok=False,
-                    status="refused",
-                    error_code=ErrorCode.REFUSED.value,
-                    message="approval belongs to another binding",
-                )
-        return self.approve(
-            presence,
-            request_id=request_id,
-            decision=decision,
-            vendor_request_id=json.dumps(handle[2]),
-            human_override=True,
-            occurrence=handle[3],
-        )
-
-    def pending_approvals(
-        self, presence: dict[str, Any], *, details: bool = False
-    ) -> AdapterResult:
-        """Query live pending serverRequest approvals for a Codex thread."""
-        try:
-            endpoint = endpoint_address(presence)
-        except CodexAdapterError as exc:
-            return AdapterResult(
-                ok=False,
-                status="unavailable",
-                error_code=ErrorCode.SERVICE_UNAVAILABLE.value,
-                message=str(exc),
-            )
-        cached = self._watcher_approvals(endpoint, presence, details=details)
-        if cached is not None:
-            return cached
-        try:
-            sock, client = connect(self._rpc_timeout, endpoint)
-        except (CodexAdapterError, CodexRpcError, OSError) as exc:
-            return AdapterResult(
-                ok=False,
-                status="unavailable",
-                error_code=ErrorCode.SERVICE_UNAVAILABLE.value,
-                message=str(exc),
-            )
-        try:
-            thread_id = resolve_thread_id(presence, client)
-            read_res = client.call("thread/read", {"threadId": thread_id})
-            thread = read_res.get("thread", {})
-            if not is_empty_thread(thread):
-                client.call("thread/resume", {"threadId": thread_id})
-            client.drain(self._settle_seconds)
-            lineage = _ThreadLineage()
-            held = [
-                req
-                for req in client.pending.values()
-                if isinstance(req.get("params"), Mapping)
-            ]
-            pending = [
-                _pending_entry(
-                    req,
-                    belongs=_belongs_on_connection(
-                        client, lineage, _request_thread(req), thread_id
-                    ),
-                    bound=thread_id,
-                    changes=_file_change_events(client.events, req["params"]),
-                    view="details" if details else "inspect",
-                )
-                for req in held
-            ]
-            return AdapterResult(
-                ok=True,
-                status="ok",
-                payload={"thread_id": thread_id, "pending": pending},
-            )
         except (CodexAdapterError, CodexRpcError) as exc:
             return AdapterResult(
                 ok=False,
@@ -2807,287 +1982,6 @@ class CodexAdapter:
             raise CodexRpcError("refused", "compaction failed with error notification")
         return None
 
-    def approve(
-        self,
-        presence: dict[str, Any],
-        *,
-        request_id: str,
-        decision: str,
-        vendor_request_id: str | None = None,
-        approval_mandate: Mapping[str, Any] | None = None,
-        human_override: bool = False,
-        occurrence: str | None = None,
-    ) -> AdapterResult:
-        """Answer one exact pending approval with single-action accept or decline."""
-        if decision not in _ALLOWED_APPROVAL_DECISIONS:
-            return AdapterResult(
-                ok=False,
-                status="refused",
-                error_code=ErrorCode.REFUSED.value,
-                message=(
-                    f"standing or unsupported approval decision refused: {decision!r}"
-                ),
-            )
-        cwd_root = ""
-        if not human_override:
-            mandate = approval_mandate or presence.get("approval_mandate")
-            valid, reason = _validate_approval_mandate(mandate)
-            if not valid or not isinstance(mandate, Mapping):
-                return AdapterResult(
-                    ok=False,
-                    status="refused",
-                    error_code=ErrorCode.MANDATE_VIOLATION.value,
-                    message=reason or "invalid approval_mandate",
-                )
-            cwd_root = str(mandate["cwd_root"])
-        return self._execute_approval(
-            presence,
-            request_id=request_id,
-            decision=decision,
-            vendor_request_id=vendor_request_id,
-            cwd_root=cwd_root,
-            human_override=human_override,
-            occurrence=occurrence,
-        )
-
-    def _validate_pending_approval(
-        self,
-        pending: Mapping[str, Any] | None,
-        *,
-        belongs: bool,
-        request_id: str,
-        decision: str,
-        cwd_root: str,
-        changes: Sequence[Any] = (),
-        human_override: bool = False,
-    ) -> AdapterResult | None:
-        if pending is None:
-            return AdapterResult(
-                ok=False,
-                status="refused",
-                error_code=ErrorCode.REFUSED.value,
-                message="approval request_id is stale or belongs to another thread",
-            )
-        if not belongs:
-            return _not_shown_refusal(request_id)
-        if pending.get("method") == _USER_INPUT_METHOD:
-            return AdapterResult(
-                ok=False,
-                status="escalated",
-                error_code=ErrorCode.REFUSED.value,
-                message="item/tool/requestUserInput must be escalated to human",
-                payload={"escalate_to_human": True, "request_id": request_id},
-            )
-        if human_override and pending.get("method") not in _APPROVAL_METHODS:
-            return AdapterResult(
-                ok=False,
-                status="refused",
-                error_code=ErrorCode.REFUSED.value,
-                message="request is not a supported command or file approval",
-            )
-        if decision == "accept" and not human_override:
-            refusal = _check_affirmable(pending, cwd_root, changes=changes)
-            if refusal is not None:
-                return AdapterResult(
-                    ok=False,
-                    status="refused",
-                    error_code=ErrorCode.MANDATE_VIOLATION.value,
-                    message=refusal,
-                )
-        return None
-
-    def _approve_via_watcher(
-        self,
-        watcher: CodexSocketWatcher,
-        *,
-        thread_id: str,
-        request_id: str,
-        target_id: int | str,
-        decision: str,
-        cwd_root: str,
-        human_override: bool,
-        occurrence: str | None,
-    ) -> AdapterResult | None:
-        try:
-            pending = (
-                watcher.answerable_request(id_key(target_id), thread_id, occurrence)
-                if human_override
-                else watcher.get_pending(target_id)
-            )
-        except CodexRpcError as exc:
-            return _watched_approval_error(exc)
-        if pending is None:
-            if unavailable := watcher.unavailable_approval(target_id):
-                return AdapterResult(
-                    ok=False,
-                    status="refused",
-                    error_code=ErrorCode.REFUSED.value,
-                    message=unavailable,
-                    payload={"request_id": request_id},
-                )
-            return None
-        changes = (
-            watcher.file_change_context(pending["params"])
-            if not human_override
-            and decision == "accept"
-            and pending.get("method") == _FILE_CHANGE_METHOD
-            else []
-        )
-        rejection = self._validate_pending_approval(
-            pending,
-            belongs=watcher.belongs(_request_thread(pending), thread_id),
-            request_id=request_id,
-            decision=decision,
-            cwd_root=cwd_root,
-            changes=changes,
-            human_override=human_override,
-        )
-        if rejection is not None:
-            return rejection
-        try:
-            resolved = watcher.respond_approval(
-                target_id,
-                decision,
-                timeout=self._post_approval_timeout,
-                bound=thread_id,
-                occurrence=pending["occurrence"],
-                capture_followup=not human_override,
-            )
-        except (CodexRpcError, OSError) as exc:
-            return _watched_approval_error(exc, human_override=human_override)
-        return AdapterResult(
-            ok=True,
-            status="resolved",
-            payload={
-                "request_id": request_id,
-                "vendor_request_id": resolved["vendor_request_id"],
-                "thread_id": resolved["thread_id"],
-                "decision": decision,
-                "post_approval_message": resolved["post_approval_message"],
-            },
-        )
-
-    def _execute_approval(
-        self,
-        presence: dict[str, Any],
-        *,
-        request_id: str,
-        decision: str,
-        vendor_request_id: str | None,
-        cwd_root: str,
-        human_override: bool,
-        occurrence: str | None,
-    ) -> AdapterResult:
-        try:
-            endpoint, thread_id = endpoint_and_thread(presence)
-        except CodexAdapterError as exc:
-            return AdapterResult(
-                ok=False,
-                status="unavailable",
-                error_code=ErrorCode.SERVICE_UNAVAILABLE.value,
-                message=str(exc),
-            )
-        target_id = _parse_vendor_request_id(
-            vendor_request_id if vendor_request_id is not None else request_id
-        )
-        watcher = self._get_live_watcher(endpoint)
-        if watcher is not None:
-            watcher_res = self._approve_via_watcher(
-                watcher,
-                thread_id=thread_id,
-                request_id=request_id,
-                target_id=target_id,
-                decision=decision,
-                cwd_root=cwd_root,
-                human_override=human_override,
-                occurrence=occurrence,
-            )
-            if watcher_res is not None:
-                return watcher_res
-        if human_override:
-            return AdapterResult(
-                ok=False,
-                status="unavailable",
-                error_code=ErrorCode.SERVICE_UNAVAILABLE.value,
-                message="approval watcher is unavailable",
-            )
-        return self._approve_on_new_connection(
-            endpoint,
-            thread_id=thread_id,
-            request_id=request_id,
-            target_id=target_id,
-            decision=decision,
-            cwd_root=cwd_root,
-        )
-
-    def _approve_on_new_connection(
-        self,
-        endpoint: str,
-        *,
-        thread_id: str,
-        request_id: str,
-        target_id: str | int,
-        decision: str,
-        cwd_root: str,
-    ) -> AdapterResult:
-        try:
-            sock, client = connect(self._rpc_timeout, endpoint)
-        except (CodexAdapterError, CodexRpcError, OSError) as exc:
-            return AdapterResult(
-                ok=False,
-                status="unavailable",
-                error_code=ErrorCode.SERVICE_UNAVAILABLE.value,
-                message=str(exc),
-            )
-        try:
-            client.call("thread/resume", {"threadId": thread_id})
-            client.drain(self._settle_seconds)
-            key = id_key(target_id)
-            pending = client.pending.get(key)
-            changes = (
-                _file_change_events(client.events, pending["params"])
-                if pending is not None
-                and decision == "accept"
-                and pending.get("method") == _FILE_CHANGE_METHOD
-                else []
-            )
-            rejection = self._validate_pending_approval(
-                pending,
-                belongs=pending is not None
-                and _belongs_on_connection(
-                    client, _ThreadLineage(), _request_thread(pending), thread_id
-                ),
-                request_id=request_id,
-                decision=decision,
-                cwd_root=cwd_root,
-                changes=changes,
-            )
-            if rejection is not None or pending is None:
-                return rejection or AdapterResult(
-                    ok=False,
-                    status="refused",
-                    error_code=ErrorCode.REFUSED.value,
-                    message="approval request_id is stale or belongs to another thread",
-                )
-            return self._send_approval_and_capture(
-                client,
-                thread_id=thread_id,
-                request_id=request_id,
-                pending=pending,
-                key=key,
-                decision=decision,
-            )
-        except CodexRpcError as exc:
-            return AdapterResult(
-                ok=False,
-                status="refused",
-                error_code=ErrorCode.REFUSED.value,
-                message=str(exc),
-            )
-        finally:
-            client.wire.close()
-            sock.close()
-
     def record_presence_owner(self, endpoint: str, presence_id: str) -> None:
         """Associate a newly registered presence with its app-server."""
         with self._watchers_lock:
@@ -3152,82 +2046,6 @@ class CodexAdapter:
                 "cleanup_errors": cleanup_errors,
             },
         )
-
-    def _send_approval_and_capture(
-        self,
-        client: CodexRpcClient,
-        *,
-        thread_id: str,
-        request_id: str,
-        pending: Mapping[str, Any],
-        key: tuple[str, int | str],
-        decision: str,
-    ) -> AdapterResult:
-        # Barrier read to confirm another client did not resolve the request first.
-        client.call("thread/read", {"threadId": thread_id})
-        if client.pending.get(key) != pending:
-            return AdapterResult(
-                ok=False,
-                status="refused",
-                error_code=ErrorCode.REFUSED.value,
-                message="approval request was already resolved before response",
-            )
-        # Codex resolves the request, and the agent continues, on its own thread.
-        raised_on = str(_request_thread(pending))
-        start_idx = len(client.events)
-        client.wire.send_json({"id": pending["id"], "result": {"decision": decision}})
-        resolved_idx = self._wait_request_resolved(client, raised_on, key, start_idx)
-        post_msg = self._capture_post_approval_message(client, raised_on, resolved_idx)
-        return AdapterResult(
-            ok=True,
-            status="resolved",
-            payload={
-                "request_id": request_id,
-                "vendor_request_id": pending["id"],
-                "thread_id": raised_on,
-                "decision": decision,
-                "post_approval_message": post_msg,
-            },
-        )
-
-    def _wait_request_resolved(
-        self,
-        client: CodexRpcClient,
-        thread_id: str,
-        key: tuple[str, int | str],
-        start_idx: int,
-    ) -> int:
-        idx = start_idx
-        while True:
-            for offset, event in enumerate(client.events[idx:], start=idx):
-                params = event.get("params", {})
-                req_id = params.get("requestId")
-                if (
-                    event.get("method") == "serverRequest/resolved"
-                    and params.get("threadId") == thread_id
-                    and type(req_id) in (int, str)
-                    and id_key(req_id) == key
-                ):
-                    return offset + 1
-            idx = len(client.events)
-            client.ingest(client.wire.recv_json())
-
-    def _capture_post_approval_message(
-        self, client: CodexRpcClient, thread_id: str, after_idx: int
-    ) -> str | None:
-        deadline = min(
-            client.wire.deadline, time.monotonic() + self._post_approval_timeout
-        )
-        idx = after_idx
-        while True:
-            state, text = _scan_post_approval_events(client.events[idx:], thread_id)
-            if state != "continue":
-                return text
-            idx = len(client.events)
-            msg = recv_until_deadline(client, deadline)
-            if msg is None:
-                return None
-            client.ingest(msg)
 
     def quota(self, presence: dict[str, Any]) -> AdapterResult:
         """Read weekly quota snapshot via `account/rateLimits/read`."""

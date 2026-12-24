@@ -32,11 +32,11 @@ from denubis_supervision.adapters.base import (
     require_adapter,
 )
 from denubis_supervision.adapters.claude import _approval_mandate_error_reason
-from denubis_supervision.adapters.codex import (
-    _FILE_CHANGE_METHOD,
-    _check_affirmable,
-    _parse_vendor_request_id,
+from denubis_supervision.adapters.codex_approvals import (
+    FILE_CHANGE_METHOD,
+    check_affirmable,
     command_outside_paths,
+    parse_vendor_request_id,
 )
 from denubis_supervision.binding import Binding, inactive_reason
 from denubis_supervision.callers import CallerContext, Callers
@@ -255,7 +255,7 @@ def _grant_status(grants: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def _codex_request_evidence(req: dict[str, Any]) -> dict[str, Any]:
-    if req.get("method") != _FILE_CHANGE_METHOD:
+    if req.get("method") != FILE_CHANGE_METHOD:
         return dict(req)
     changes = req.get("changes")
     complete = changes and all(
@@ -337,7 +337,7 @@ def _request_answer(
             grant, target_path=req.get("target_path"), now=datetime.now(UTC)
         )
         if harness == "codex" and not refusal:
-            refusal = _check_affirmable(
+            refusal = check_affirmable(
                 req, grant["cwd_root"], changes=req.get("changes", [])
             )
         if not refusal:
@@ -607,7 +607,7 @@ class SupervisionService:
     ) -> str | None:
         harness = edge["supervisee_harness"]
         if harness == "codex":
-            vendor_id = _parse_vendor_request_id(
+            vendor_id = parse_vendor_request_id(
                 vendor_request_id if vendor_request_id is not None else request_id
             )
             return self._codex_decision_edge(edge["supervisee_presence_id"], vendor_id)
@@ -749,7 +749,7 @@ class SupervisionService:
     ) -> dict[str, Any]:
         """The audit is complete. Never retry an approval to recover this snapshot."""
         answered = (
-            _parse_vendor_request_id(vendor_id or request_id)
+            parse_vendor_request_id(vendor_id or request_id)
             if approved["supervisee_harness"] == "codex"
             else request_id
         )

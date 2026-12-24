@@ -24,9 +24,6 @@ ALLOWED = {
     "service.py": {
         "from denubis_supervision.adapters.claude import "
         "_approval_mandate_error_reason": 1,
-        "from denubis_supervision.adapters.codex import _FILE_CHANGE_METHOD": 1,
-        "from denubis_supervision.adapters.codex import _check_affirmable": 1,
-        "from denubis_supervision.adapters.codex import _parse_vendor_request_id": 1,
         "from denubis_supervision.review_pass import _default_execute_review": 1,
         "from denubis_supervision.review_pass import _evaluate_review_output": 1,
     },

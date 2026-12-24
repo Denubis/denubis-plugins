@@ -15,7 +15,10 @@ from typing import Any
 
 import pytest
 from denubis_supervision.adapters.base import AdapterResult
-from denubis_supervision.adapters.codex import _check_affirmable, command_outside_paths
+from denubis_supervision.adapters.codex_approvals import (
+    check_affirmable,
+    command_outside_paths,
+)
 from denubis_supervision.adapters.codex_connection import (
     _MAX_FRAME,
     _MAX_MESSAGE,
@@ -72,7 +75,7 @@ def test_codex_64mib_frame_cap_and_target_path_scope() -> None:
             "availableDecisions": ["accept", "decline"],
         },
     }
-    assert _check_affirmable(bad_cmd_req, str(repo)) is None
+    assert check_affirmable(bad_cmd_req, str(repo)) is None
     assert "/etc/hosts" in (command_outside_paths(bad_cmd_req, str(repo)) or "")
 
     traversal_req = {
@@ -84,7 +87,7 @@ def test_codex_64mib_frame_cap_and_target_path_scope() -> None:
             "availableDecisions": ["accept", "decline"],
         },
     }
-    assert _check_affirmable(traversal_req, str(repo)) is None
+    assert check_affirmable(traversal_req, str(repo)) is None
     traversal = command_outside_paths(traversal_req, str(repo)) or ""
     assert "../secret.txt (/workspace/secret.txt)" in traversal
 
@@ -97,12 +100,12 @@ def test_codex_64mib_frame_cap_and_target_path_scope() -> None:
             "availableDecisions": ["accept", "decline"],
         },
     }
-    assert _check_affirmable(ok_req, str(repo)) is None
+    assert check_affirmable(ok_req, str(repo)) is None
     assert command_outside_paths(ok_req, str(repo)) is None
 
 
 def test_codex_native_file_change_approval_checks_exact_context(tmp_path: Path) -> None:
-    from denubis_supervision.adapters.codex import _file_change_events
+    from denubis_supervision.adapters.codex_paths import file_change_events
 
     root = tmp_path / "repo"
     root.mkdir()
@@ -130,21 +133,21 @@ def test_codex_native_file_change_approval_checks_exact_context(tmp_path: Path) 
             "params": {**ids, "changes": changes},
         }
 
-    assert _check_affirmable(request, str(root)) is not None
+    assert check_affirmable(request, str(root)) is not None
     other_turn = patch_update({**params, "turnId": "other"}, [outside])
-    context = _file_change_events([patch_update(params, [inside]), other_turn], params)
-    assert _check_affirmable(request, str(root), changes=context) is None
-    context = _file_change_events([patch_update(params, [inside, outside])], params)
-    assert "outside" in (_check_affirmable(request, str(root), changes=context) or "")
-    assert "outside" in (_check_affirmable(request, "/repo", changes=context) or "")
+    context = file_change_events([patch_update(params, [inside]), other_turn], params)
+    assert check_affirmable(request, str(root), changes=context) is None
+    context = file_change_events([patch_update(params, [inside, outside])], params)
+    assert "outside" in (check_affirmable(request, str(root), changes=context) or "")
+    assert "outside" in (check_affirmable(request, "/repo", changes=context) or "")
     direct = {**request, "params": {**params, "path": inside["path"]}}
-    assert _check_affirmable(direct, str(root)) is None
+    assert check_affirmable(direct, str(root)) is None
     incomplete = {**direct, "params": {"threadId": "thread", "path": inside["path"]}}
-    assert _check_affirmable(incomplete, str(root)) is not None
+    assert check_affirmable(incomplete, str(root)) is not None
     rooted = {**direct, "params": {**direct["params"], "grantRoot": str(root)}}
-    assert "broader permission" in (_check_affirmable(rooted, str(root)) or "")
+    assert "broader permission" in (check_affirmable(rooted, str(root)) or "")
     move = {**inside, "kind": {"type": "update", "move_path": outside["path"]}}
-    assert "outside" in (_check_affirmable(request, str(root), changes=[move]) or "")
+    assert "outside" in (check_affirmable(request, str(root), changes=[move]) or "")
 
 
 def test_new_session_persists_thread_id_and_retire_surfaces_cleanup_errors() -> None:
@@ -644,7 +647,7 @@ def test_codex_bash_lc_outside_path_named_and_non_uuid_audit_normalized(
     """Name a wrapped command's outside path to the supervisor; normalise audit IDs."""
     import uuid
 
-    from denubis_supervision.adapters.codex import _check_affirmable
+    from denubis_supervision.adapters.codex_approvals import check_affirmable
     from denubis_supervision.service import _normalize_audit_request_ids
 
     outside_req = {
@@ -655,7 +658,7 @@ def test_codex_bash_lc_outside_path_named_and_non_uuid_audit_normalized(
             "command": '/usr/bin/bash -lc "touch /elsewhere/outside-escape.txt"',
         },
     }
-    assert _check_affirmable(outside_req, str(tmp_path)) is None
+    assert check_affirmable(outside_req, str(tmp_path)) is None
     named = command_outside_paths(outside_req, str(tmp_path)) or ""
     assert "/elsewhere/outside-escape.txt" in named
 
@@ -667,7 +670,7 @@ def test_codex_bash_lc_outside_path_named_and_non_uuid_audit_normalized(
             "command": "printf '%s' 'left;right'",
         },
     }
-    assert _check_affirmable(quoted_request, str(tmp_path)) is None
+    assert check_affirmable(quoted_request, str(tmp_path)) is None
 
     inside_file = tmp_path / "ok.txt"
     inside_req = {
@@ -681,7 +684,7 @@ def test_codex_bash_lc_outside_path_named_and_non_uuid_audit_normalized(
             ),
         },
     }
-    assert _check_affirmable(inside_req, str(tmp_path)) is None
+    assert check_affirmable(inside_req, str(tmp_path)) is None
 
     req_uuid, vendor_id = _normalize_audit_request_ids("edge-123", "0", None)
     assert str(uuid.UUID(req_uuid)) == req_uuid

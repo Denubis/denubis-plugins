@@ -4,7 +4,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 from denubis_supervision.adapters.claude import _approval_mandate_error_reason
-from denubis_supervision.adapters.codex import _check_affirmable
+from denubis_supervision.adapters.codex_approvals import check_affirmable
 from denubis_supervision.service import _mandate_covers_path
 
 NOW = datetime(2026, 12, 17, tzinfo=UTC)
@@ -42,14 +42,13 @@ def test_claude_and_agy_grants_cover_temporary_files():
 def test_codex_edit_to_a_temporary_file_can_be_accepted():
     request = _edit(SCRATCH)
     assert (
-        _check_affirmable(request, "/workspace/repo", changes=request["changes"])
-        is None
+        check_affirmable(request, "/workspace/repo", changes=request["changes"]) is None
     )
 
 
 def test_a_mixed_codex_edit_is_still_refused():
     changes = _edit(SCRATCH)["changes"] + _edit(ELSEWHERE)["changes"]
-    assert _check_affirmable(_edit(SCRATCH), "/workspace/repo", changes=changes)
+    assert check_affirmable(_edit(SCRATCH), "/workspace/repo", changes=changes)
 
 
 @pytest.mark.parametrize(

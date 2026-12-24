@@ -12,7 +12,7 @@ from typing import Any
 
 import pytest
 from denubis_supervision.adapters.base import is_within_cwd_root
-from denubis_supervision.adapters.codex import _check_affirmable
+from denubis_supervision.adapters.codex_approvals import check_affirmable
 from denubis_supervision.inspection import format_inspection
 from denubis_supervision.service import _request_answer
 from denubis_supervision.wake import (
@@ -143,7 +143,7 @@ def _command(command: str, **params: Any) -> dict[str, Any]:
 )
 def test_outside_paths_are_named_not_refused(command, named):
     request = _command(command)
-    assert _check_affirmable(request, FOLDER) is None
+    assert check_affirmable(request, FOLDER) is None
     answer = _request_answer(request, [_grant_row()], "codex")
     assert answer["can_answer"] is True
     for path in named:
@@ -153,7 +153,7 @@ def test_outside_paths_are_named_not_refused(command, named):
 @pytest.mark.parametrize("command", ["cat 'unclosed", "cat ~no-such-user-here/file"])
 def test_unreadable_paths_are_said_and_not_refused(command):
     request = _command(command)
-    assert _check_affirmable(request, FOLDER) is None
+    assert check_affirmable(request, FOLDER) is None
     answer = _request_answer(request, [_grant_row()], "codex")
     assert answer["can_answer"] is True
     assert "could not be read" in answer["outside_paths"]
@@ -215,7 +215,7 @@ def test_grant_refusals_stand_for_the_observed_command(grants, reason):
 )
 def test_request_refusals_stand_for_the_observed_command(params, reason, refusal):
     pending = _command(OBSERVED, **params)
-    assert refusal in (_check_affirmable(pending, FOLDER) or "")
+    assert refusal in (check_affirmable(pending, FOLDER) or "")
     answer = _request_answer(pending, [_grant_row()], "codex")
     assert answer["can_answer"] is False and reason in answer["reason"], answer
     assert "outside_paths" not in answer
@@ -228,7 +228,7 @@ def test_a_file_change_outside_the_folder_is_still_refused():
         "params": {"threadId": "t", "turnId": "u", "itemId": "i", "cwd": FOLDER},
         "changes": [change],
     }
-    assert "outside" in (_check_affirmable(request, FOLDER, changes=[change]) or "")
+    assert "outside" in (check_affirmable(request, FOLDER, changes=[change]) or "")
     answer = _request_answer(request, [_grant_row()], "codex")
     assert answer == {"can_answer": False, "reason": "outside rails"}
 
