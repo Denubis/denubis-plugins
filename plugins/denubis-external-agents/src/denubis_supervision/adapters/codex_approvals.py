@@ -35,6 +35,7 @@ from denubis_supervision.adapters.codex_threads import (
     ThreadLineage,
     belongs_on_connection,
 )
+from denubis_supervision.grants import Refusal, check_grant
 from denubis_supervision.protocol import ErrorCode
 
 if TYPE_CHECKING:
@@ -75,36 +76,19 @@ def parse_vendor_request_id(raw: str | int) -> int | str:
 def _validate_approval_mandate(
     mandate: Mapping[str, Any] | None,
 ) -> tuple[bool, str | None]:
-    error: str | None = None
-    if not isinstance(mandate, Mapping):
-        error = "missing active cross-family approval_mandate"
-    elif mandate.get("revoked_at") is not None:
-        error = "approval_mandate has been revoked"
-    elif (
-        not mandate.get("supervisor_harness")
-        or not mandate.get("supervisee_harness")
-        or mandate.get("supervisor_harness") == mandate.get("supervisee_harness")
-    ):
-        error = "approval_mandate must be cross-family"
-    elif (
-        not isinstance(mandate.get("task_statement"), str)
-        or not str(mandate["task_statement"]).strip()
-    ):
-        error = "approval_mandate missing task_statement"
-    elif (
-        not isinstance(mandate.get("cwd_root"), str)
-        or not str(mandate["cwd_root"]).strip()
-    ):
-        error = "approval_mandate missing cwd_root"
-    elif not isinstance(mandate.get("expires_at"), str):
-        error = "approval_mandate missing expires_at"
-    else:
-        exp = datetime.fromisoformat(mandate["expires_at"])
-        if exp.tzinfo is None:
-            exp = exp.replace(tzinfo=UTC)
-        if exp <= datetime.now(UTC):
-            error = "approval_mandate has expired"
-    return (error is None), error
+    result = check_grant(mandate, now=datetime.now(UTC))
+    if isinstance(result, datetime):
+        return True, None
+    messages = {
+        Refusal.MISSING: "missing active cross-family approval_mandate",
+        Refusal.REVOKED: "approval_mandate has been revoked",
+        Refusal.FAMILY: "approval_mandate must be cross-family",
+        Refusal.TASK: "approval_mandate missing task_statement",
+        Refusal.ROOT: "approval_mandate missing cwd_root",
+        Refusal.EXPIRY: "approval_mandate missing expires_at",
+        Refusal.EXPIRED: "approval_mandate has expired",
+    }
+    return False, messages[result]
 
 
 def _listing_request(req: Mapping[str, Any], changes: Sequence[Any]) -> dict[str, Any]:

@@ -7,16 +7,14 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
-from denubis_supervision.adapters.base import is_within_cwd_root, safe_adapter_query
-from denubis_supervision.adapters.claude import _approval_mandate_error_reason
+from denubis_supervision.adapters.base import safe_adapter_query
 from denubis_supervision.adapters.codex_approvals import (
     FILE_CHANGE_METHOD,
     check_affirmable,
     command_outside_paths,
 )
-from denubis_supervision.binding import inactive_reason
 from denubis_supervision.event_keys import Key, offer_key, pointer_kind, reminder_source
-from denubis_supervision.store import parse_dt
+from denubis_supervision.grants import HELD_ERRORS, Refusal, check_grant
 from denubis_supervision.wake import bounded_request, grant_fields, permission_details
 
 if TYPE_CHECKING:
@@ -98,30 +96,44 @@ def _covered_answer(
     return answer | ({"outside_paths": outside} if outside else {})
 
 
+# Another grant on the same edge may still cover the request.
+_RETRY_REASONS = {
+    Refusal.REVOKED: "revoked",
+    Refusal.EXPIRED: "expired",
+    Refusal.ROOT: "outside rails",
+    Refusal.OUTSIDE: "outside rails",
+}
+
+
+def _human_only_reason(req: Mapping[str, Any]) -> str | None:
+    if req.get("not_visible"):
+        return req["not_visible"]
+    if req.get("method") == "item/tool/requestUserInput":
+        return "A human must answer the question in the worker pane"
+    if req.get("escalate_to_human"):
+        return "pass to human"
+    return None
+
+
 def request_answer(
     req: dict[str, Any], grants: list[dict[str, Any]], harness: str
 ) -> dict[str, Any]:
-    if req.get("not_visible"):
-        return {"can_answer": False, "reason": req["not_visible"]}
-    if req.get("method") == "item/tool/requestUserInput":
-        return {
-            "can_answer": False,
-            "reason": "A human must answer the question in the worker pane",
-        }
-    if req.get("escalate_to_human"):
-        return {"can_answer": False, "reason": "pass to human"}
+    if reason := _human_only_reason(req):
+        return {"can_answer": False, "reason": reason}
     reasons = set()
+    now = datetime.now(UTC)
     for grant in grants:
-        if reason := inactive_reason(grant):
-            reasons.add(reason)
+        result = check_grant(grant, now=now, target_path=req.get("target_path"))
+        if isinstance(result, Refusal):
+            if result not in _RETRY_REASONS:
+                return {"can_answer": False, "reason": HELD_ERRORS[result]}
+            reasons.add(_RETRY_REASONS[result])
             continue
-        refusal = _approval_mandate_error_reason(
-            grant, target_path=req.get("target_path"), now=datetime.now(UTC)
+        refusal = (
+            check_affirmable(req, grant["cwd_root"], changes=req.get("changes", []))
+            if harness == "codex"
+            else None
         )
-        if harness == "codex" and not refusal:
-            refusal = check_affirmable(
-                req, grant["cwd_root"], changes=req.get("changes", [])
-            )
         if not refusal:
             return _covered_answer(req, grant, harness)
         if "cwd_root" not in refusal:
@@ -132,25 +144,6 @@ def request_answer(
         "no mandate",
     )
     return {"can_answer": False, "reason": reason}
-
-
-def _mandate_covers_path(
-    mandate: Mapping[str, Any], target_path: str | None, now: datetime
-) -> bool:
-    expires_raw = mandate.get("expires_at")
-    cwd_root = mandate.get("cwd_root")
-    valid = (
-        mandate.get("revoked_at") is None
-        and mandate.get("supervisor_harness") != mandate.get("supervisee_harness")
-        and bool(str(mandate.get("task_statement") or "").strip())
-        and isinstance(expires_raw, datetime | str)
-        and parse_dt(expires_raw) > now
-        and isinstance(cwd_root, str)
-        and bool(cwd_root.strip())
-    )
-    if not valid or target_path is None:
-        return valid
-    return is_within_cwd_root(target_path, str(cwd_root))
 
 
 @dataclass(kw_only=True, eq=False)
@@ -167,7 +160,10 @@ class PendingRequests:
     ) -> bool:
         now = datetime.now(UTC)
         mandates = self.store.list_active_approval_mandates_for_edge(edge_id)
-        return any(_mandate_covers_path(m, target_path, now) for m in mandates)
+        return any(
+            isinstance(check_grant(m, target_path=target_path, now=now), datetime)
+            for m in mandates
+        )
 
     def request_on_edge(
         self, req: dict[str, Any], worker: Mapping[str, Any], edge_id: str

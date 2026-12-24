@@ -13,8 +13,9 @@ from weakref import WeakValueDictionary
 
 from denubis_supervision import schema
 from denubis_supervision.event_keys import Key, offer_key
+from denubis_supervision.grants import Refusal, check_grant, inactive_reason
 from denubis_supervision.protocol import ErrorCode, ProtocolError
-from denubis_supervision.store import now_iso, parse_dt
+from denubis_supervision.store import now_iso
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -23,14 +24,6 @@ if TYPE_CHECKING:
     from denubis_supervision.events import Events
     from denubis_supervision.sessions import Sessions
     from denubis_supervision.store import SupervisionStore
-
-
-def inactive_reason(mandate: Mapping[str, Any]) -> str | None:
-    if mandate["revoked_at"] is not None:
-        return "revoked"
-    if parse_dt(mandate["expires_at"]) <= datetime.now(UTC):
-        return "expired"
-    return None
 
 
 def _extract_approval_mandate_spec(
@@ -71,23 +64,26 @@ def _validate_approval_mandate_fields(
     cwd_root: str,
     expires_at: datetime | str | None,
 ) -> datetime:
-    if supervisor_harness == supervisee_harness:
-        raise ProtocolError(
-            ErrorCode.MANDATE_VIOLATION,
-            "same-family approval mandates are prohibited (ADR 0011)",
-        )
-    if not task_statement.strip():
-        raise ProtocolError(ErrorCode.MANDATE_VIOLATION, "task_statement is required")
-    if not cwd_root.strip():
-        raise ProtocolError(ErrorCode.MANDATE_VIOLATION, "cwd_root is required")
-    if expires_at is None:
-        raise ProtocolError(ErrorCode.MANDATE_VIOLATION, "expires_at is required")
-    exp_dt = parse_dt(expires_at)
-    if exp_dt <= datetime.now(UTC):
-        raise ProtocolError(
-            ErrorCode.MANDATE_VIOLATION, "expires_at must be in the future"
-        )
-    return exp_dt
+    result = check_grant(
+        {
+            "supervisor_harness": supervisor_harness,
+            "supervisee_harness": supervisee_harness,
+            "task_statement": task_statement,
+            "cwd_root": cwd_root,
+            "expires_at": expires_at,
+        },
+        now=datetime.now(UTC),
+    )
+    if isinstance(result, datetime):
+        return result
+    messages = {
+        Refusal.FAMILY: "same-family approval mandates are prohibited (ADR 0011)",
+        Refusal.TASK: "task_statement is required",
+        Refusal.ROOT: "cwd_root is required",
+        Refusal.EXPIRY: "expires_at is required",
+        Refusal.EXPIRED: "expires_at must be in the future",
+    }
+    raise ProtocolError(ErrorCode.MANDATE_VIOLATION, messages[result])
 
 
 @dataclass(kw_only=True, eq=False)

@@ -376,6 +376,12 @@ reach the reviewer.
 requests belong to each link and who can answer them. Worker listings, wake
 messages and approval results use the same evidence and grant checks.
 
+[Grant checks](src/denubis_supervision/grants.py) require a task, a directory,
+different model families and a future expiry on an unrevoked grant. Expiry
+can be ISO text or a Python `datetime`. The adapters use the same rule when
+answering requests. Codex checks file changes separately and shows paths
+mentioned in commands to the supervisor.
+
 [Approvals](src/denubis_supervision/approvals.py) records supervisor decisions
 and their audit rows. It also lists requests for people and routes their answers.
 

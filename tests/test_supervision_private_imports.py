@@ -8,13 +8,6 @@ import denubis_supervision
 
 PACKAGE = Path(denubis_supervision.__file__).parent
 ALLOWED = {
-    "adapters/agy.py": {
-        "from denubis_supervision.adapters.claude import _validate_approval_mandate": 1
-    },
-    "pending_requests.py": {
-        "from denubis_supervision.adapters.claude import "
-        "_approval_mandate_error_reason": 1,
-    },
     "service.py": {
         "from denubis_supervision.review_pass import _default_execute_review": 1,
         "from denubis_supervision.review_pass import _evaluate_review_output": 1,

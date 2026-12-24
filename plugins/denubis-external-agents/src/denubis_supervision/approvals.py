@@ -8,14 +8,15 @@ import logging
 import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from functools import partial
 from typing import TYPE_CHECKING, Any
 
 from denubis_supervision import schema
 from denubis_supervision.adapters.base import Capability, require_adapter
 from denubis_supervision.adapters.codex_approvals import parse_vendor_request_id
-from denubis_supervision.binding import inactive_reason
 from denubis_supervision.event_keys import Key
+from denubis_supervision.grants import Refusal, check_grant, inactive_reason
 from denubis_supervision.pending_requests import extract_target_path
 from denubis_supervision.protocol import ErrorCode, ProtocolError
 from denubis_supervision.store import now_iso
@@ -287,11 +288,20 @@ class Approvals:
             raise ProtocolError(
                 ErrorCode.MANDATE_VIOLATION, "approval mandate does not match edge"
             )
-        if inactive := inactive_reason(mandate):
-            reason = "is revoked" if inactive == "revoked" else "has expired"
-            raise ProtocolError(
-                ErrorCode.MANDATE_VIOLATION, f"approval mandate {reason}"
-            )
+        result = check_grant(mandate, now=datetime.now(UTC))
+        if result is Refusal.EXPIRY:
+            raise ProtocolError(ErrorCode.INVALID_REQUEST, "expires_at is required")
+        if isinstance(result, Refusal):
+            messages = {
+                Refusal.MISSING: "approval mandate does not match edge",
+                Refusal.REVOKED: "approval mandate is revoked",
+                Refusal.EXPIRED: "approval mandate has expired",
+                Refusal.FAMILY: "same-family approval_mandate is prohibited",
+                Refusal.TASK: "approval_mandate requires a non-empty task_statement",
+                Refusal.ROOT: "approval_mandate requires a non-empty cwd_root",
+                Refusal.OUTSIDE: "requested path is outside approval_mandate cwd_root",
+            }
+            raise ProtocolError(ErrorCode.MANDATE_VIOLATION, messages[result])
         return mandate
 
     def record_approval_decision(

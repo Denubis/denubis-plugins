@@ -32,8 +32,8 @@ from denubis_supervision.adapters.base import (
     Capability,
     still_compacting,
 )
-from denubis_supervision.adapters.claude import _validate_approval_mandate
 from denubis_supervision.client import default_socket_path
+from denubis_supervision.grants import validate_held_grant
 from denubis_supervision.protocol import COMPACT_TIMEOUT, ErrorCode
 from denubis_supervision.tmux import (
     CommandRunner,
@@ -649,7 +649,7 @@ class AgyAdapter:
                 error_code=ErrorCode.MANDATE_VIOLATION.value,
                 message="unbound agy approval requires a human answer",
             )
-        return _validate_approval_mandate(
+        return validate_held_grant(
             approval_mandate,
             target_path=call.target_path,
             edge_id=call.edge_id,

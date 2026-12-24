@@ -19,9 +19,9 @@ from denubis_supervision.adapters.base import (
     UNIVERSAL_CAPABILITIES,
     AdapterResult,
     Capability,
-    is_within_cwd_root,
     refused_unsupported,
 )
+from denubis_supervision.grants import validate_held_grant
 from denubis_supervision.protocol import ErrorCode
 from denubis_supervision.tmux import (
     CommandRunner,
@@ -59,13 +59,6 @@ def _default_tmux_runner(cmd: tuple[str, ...]) -> str:
         msg = completed.stderr.strip() or f"tmux exited {completed.returncode}"
         raise TmuxError(msg)
     return completed.stdout
-
-
-def _parse_iso_dt(value: datetime | str) -> datetime:
-    if isinstance(value, datetime):
-        return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
-    parsed = datetime.fromisoformat(value)
-    return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=UTC)
 
 
 def _append_ask_tool(raw: str) -> str:
@@ -115,67 +108,6 @@ def _build_hook_specific_output(
             "decision": decision_body,
         }
     }
-
-
-def _validate_approval_mandate(
-    mandate: Mapping[str, Any] | None,
-    *,
-    target_path: str | None,
-    now: datetime,
-    edge_id: str,
-) -> AdapterResult | None:
-    """Validate cross-family, active, unexpired, cwd-bounded approval_mandate."""
-    if mandate and mandate.get("edge_id") != edge_id:
-        return _mandate_error("approval request belongs to another edge")
-    reason = _approval_mandate_error_reason(mandate, target_path=target_path, now=now)
-    return _mandate_error(reason) if reason is not None else None
-
-
-def _approval_mandate_error_reason(
-    mandate: Mapping[str, Any] | None,
-    *,
-    target_path: str | None,
-    now: datetime,
-) -> str | None:
-    reason: str | None = None
-    if mandate is None:
-        reason = "missing approval_mandate for remote approval"
-    elif mandate.get("revoked_at") is not None:
-        reason = "approval_mandate has been revoked"
-    elif (
-        not isinstance(mandate.get("task_statement"), str)
-        or not str(mandate.get("task_statement")).strip()
-    ):
-        reason = "approval_mandate requires a non-empty task_statement"
-    elif (
-        not mandate.get("supervisor_harness")
-        or not mandate.get("supervisee_harness")
-        or mandate.get("supervisor_harness") == mandate.get("supervisee_harness")
-    ):
-        reason = "same-family approval_mandate is prohibited"
-    else:
-        expires_raw = mandate.get("expires_at")
-        cwd_root = mandate.get("cwd_root")
-        if (
-            not isinstance(expires_raw, datetime | str)
-            or _parse_iso_dt(expires_raw) <= now
-        ):
-            reason = "approval_mandate is expired"
-        elif target_path and (
-            not isinstance(cwd_root, str)
-            or not is_within_cwd_root(target_path, cwd_root)
-        ):
-            reason = "requested path is outside approval_mandate cwd_root"
-    return reason
-
-
-def _mandate_error(message: str) -> AdapterResult:
-    return AdapterResult(
-        ok=False,
-        status="refused",
-        error_code=ErrorCode.MANDATE_VIOLATION.value,
-        message=message,
-    )
 
 
 @dataclass
@@ -722,7 +654,7 @@ class ClaudeAdapter:
         effective_path = (
             (target_path or pending.target_path) if normalized == "allow" else None
         )
-        violation = _validate_approval_mandate(
+        violation = validate_held_grant(
             mandate if isinstance(mandate, Mapping) else None,
             target_path=effective_path,
             edge_id=pending.edge_id,

@@ -1,4 +1,4 @@
-"""Characterise the four current mandate validators through their callers."""
+"""Exercise the grant rule through each caller."""
 
 from __future__ import annotations
 
@@ -124,6 +124,8 @@ def _audit(service: SupervisionService, mandate: dict[str, Any]) -> str:
         assert response.result is not None and response.result["decision"] == "escalate"
         return ACCEPTED
     assert response.error is not None
+    if mandate["expires_at"] is None:
+        assert response.error.message == "expires_at is required"
     return response.error.code
 
 
@@ -220,18 +222,22 @@ def _codex(mandate: dict) -> str:
     ("case", "coverage", "grant", "audit", "claude_agy", "codex"),
     [
         ("valid_iso", COVERED, ACCEPTED, ACCEPTED, ACCEPTED, ACCEPTED),
-        ("datetime", COVERED, ACCEPTED, ACCEPTED, ACCEPTED, REFUSED),
+        ("datetime", COVERED, ACCEPTED, ACCEPTED, ACCEPTED, ACCEPTED),
         ("expired", ESCALATE, REFUSED, REFUSED, REFUSED, REFUSED),
         ("missing_expiry", ESCALATE, REFUSED, INVALID, REFUSED, REFUSED),
         ("outside_scope", ESCALATE, ACCEPTED, ACCEPTED, REFUSED, ACCEPTED),
-        ("blank_task", ESCALATE, REFUSED, ACCEPTED, REFUSED, REFUSED),
-        ("blank_root_no_target", ESCALATE, REFUSED, ACCEPTED, ACCEPTED, REFUSED),
+        ("blank_task", ESCALATE, REFUSED, REFUSED, REFUSED, REFUSED),
+        ("blank_root_no_target", ESCALATE, REFUSED, REFUSED, REFUSED, REFUSED),
         ("revoked", ESCALATE, ACCEPTED, REFUSED, REFUSED, REFUSED),
-        ("same_family", ESCALATE, REFUSED, ACCEPTED, REFUSED, REFUSED),
+        ("same_family", ESCALATE, REFUSED, REFUSED, REFUSED, REFUSED),
     ],
     ids=lambda value: value,
 )
+@pytest.mark.parametrize(
+    "caller", ["listing", "coverage", "audit", "grant", "claude", "agy", "codex"]
+)
 def test_mandate_verdicts(
+    caller: str,
     tmp_path: Path,
     case: str,
     *,
@@ -251,9 +257,74 @@ def test_mandate_verdicts(
     mandate, target = _record(edge, case, tmp_path / "scope")
     # The stored case is independent of the grant request.
     store.create_approval_mandate(mandate)
-    assert _coverage(service, edge, target) == coverage
-    assert _audit(service, mandate) == audit
-    assert _grant(service, mandate) == grant
-    assert _claude(mandate, target) == claude_agy
-    assert _agy(mandate, target) == claude_agy
-    assert _codex(mandate) == codex
+    match caller:
+        case "listing":
+            expected = {
+                "valid_iso": "live",
+                "datetime": "live",
+                "outside_scope": "live",
+                "revoked": "revoked",
+            }.get(case, "expired")
+            listing = service.handle_request(
+                Request(
+                    method="list_workers",
+                    caller_presence_id=edge["supervisor_presence_id"],
+                )
+            )
+            assert listing.ok and listing.result, listing
+            [worker] = listing.result["workers"]
+            assert worker["approval_mandate"]["state"] == expected
+            inspected = service.handle_request(
+                Request(
+                    method="inspect_edge",
+                    params={"edge_id": edge["edge_id"], "readable": True},
+                )
+            )
+            assert inspected.ok and inspected.result, inspected
+            [shown] = inspected.result["grants"]
+            assert shown["state"] == expected
+        case "coverage":
+            assert _coverage(service, edge, target) == coverage
+        case "audit":
+            assert _audit(service, mandate) == audit
+        case "grant":
+            assert _grant(service, mandate) == grant
+        case "claude":
+            assert _claude(mandate, target) == claude_agy
+        case "agy":
+            assert _agy(mandate, target) == claude_agy
+        case "codex":
+            assert _codex(mandate) == codex
+
+
+def test_wrong_edge_does_not_resolve_a_held_request():
+    coordinator = HeldPermissionCoordinator()
+    pending = coordinator.register_pending(
+        "request", presence_id="worker", edge_id="original", tool_name="Write"
+    )
+    result = ClaudeAdapter(permission_coordinator=coordinator).approve(
+        {"presence_id": "worker"},
+        request_id="request",
+        decision="accept",
+        approval_mandate={"edge_id": "other"},
+    )
+    assert result.error_code == REFUSED
+    assert result.message == "approval request belongs to another edge"
+    assert pending.state == "pending"
+
+
+def test_codex_reports_expired_datetime(tmp_path: Path):
+    mandate, _ = _record(
+        {"edge_id": "edge", "supervisor_harness": "agy", "supervisee_harness": "codex"},
+        "expired",
+        tmp_path,
+    )
+    mandate["expires_at"] = datetime.fromisoformat(mandate["expires_at"])
+    result = CodexAdapter().approve(
+        {"presence_id": "worker", "vendor_session_id": "thread"},
+        request_id="request",
+        decision="accept",
+        approval_mandate=mandate,
+    )
+    assert result.error_code == REFUSED
+    assert result.message == "approval_mandate has expired"
