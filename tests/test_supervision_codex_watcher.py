@@ -1,9 +1,11 @@
 """Pending offers, reader shutdown and reconnect ownership."""
 
+import threading
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
+from denubis_supervision.adapters.codex import CodexAdapter
 from denubis_supervision.adapters.codex_connection import (
     CodexRpcClient,
     CodexRpcError,
@@ -179,6 +181,26 @@ def test_reconnect_keeps_a_late_report():
     w.stop()
     assert w.stopping()
     assert w.stopped_before_retry()
+
+
+def test_a_report_asked_for_as_the_loop_finishes_is_given(tmp_path):
+    adapter = CodexAdapter()
+    worker = {
+        "endpoint_addr": str(tmp_path / "absent.sock"),
+        "vendor_session_id": "worker",
+    }
+    heard = threading.Event()
+
+    def report(ready):
+        # The loop is still running, so this request starts none of its own.
+        adapter.retry_permission_watch(worker, lambda ready: heard.set() or False)
+        return False
+
+    adapter.retry_permission_watch(worker, report)
+    try:
+        assert heard.wait(5)
+    finally:
+        adapter.close_watchers()
 
 
 def test_runner_identity():

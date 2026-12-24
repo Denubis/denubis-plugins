@@ -226,6 +226,26 @@ def test_missing_git_refuses_review(
     _assert_refusal(source, "No such file or directory")
 
 
+def test_plain_folder_is_known_where_git_speaks_another_language(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    git = tmp_path / "bin/git"
+    git.parent.mkdir()
+    git.write_text(
+        "#!/bin/sh\n"
+        '[ "$LC_ALL" = C ] || { echo "fatal: Kein Git-Repository" >&2; exit 128; }\n'
+        f'exec {shutil.which("git")} "$@"\n'
+    )
+    git.chmod(0o755)
+    monkeypatch.setenv("PATH", str(git.parent), prepend=os.pathsep)
+    monkeypatch.setenv("LC_ALL", "de_DE.UTF-8")
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "visible").write_text("plain")
+    staged, _ = stage_review_tree_with_map(source, staging_parent=tmp_path)
+    assert (staged / "visible").read_text() == "plain"
+
+
 def test_bare_repository_is_not_a_plain_folder(tmp_path: Path) -> None:
     source = tmp_path / "source"
     source.mkdir()

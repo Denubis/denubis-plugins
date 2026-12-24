@@ -1,4 +1,6 @@
-"""Observe writes during daemon assembly, including writes through service setters."""
+"""Building a daemon changes nothing in the service that it receives."""
+
+import copy
 
 import pytest
 from denubis_supervision import daemon
@@ -8,26 +10,46 @@ from denubis_supervision.build import build_service
 from denubis_supervision.service import InMemoryStore, SupervisionService
 
 
+def _state(service):
+    """The attributes of the service and of each part below it, by part."""
+    states = {}
+    waiting = [service]
+    while waiting:
+        part = waiting.pop()
+        ours = type(part).__module__.startswith("denubis_supervision")
+        if id(part) in states or not ours:
+            continue
+        states[id(part)] = {
+            name: copy.copy(value) if isinstance(value, (dict, list, set)) else value
+            for name, value in getattr(part, "__dict__", {}).items()
+        }
+        for value in states[id(part)].values():
+            waiting.extend(value.values() if isinstance(value, dict) else [value])
+    return states
+
+
 @pytest.mark.parametrize(
     "route", ["bare", "adapters", "permission_coordinator", "main"]
 )
 def test_daemon_finishes_wiring_in_constructor(route, tmp_path, monkeypatch):
     built = []
-    writes = []
+    states = []
     init = SupervisionService.__init__
-    assign = SupervisionService.__setattr__
+    init_daemon = daemon.SupervisionDaemon.__init__
 
     def record_construction(self, *args, **kwargs):
         init(self, *args, **kwargs)
+        # Unlike the default, so that a write of the default shows.
+        self.sessions.daemon_epoch = 7
         built.append(self)
 
-    def record_write(self, name, value):
-        if any(self is service for service in built):
-            writes.append(name)
-        assign(self, name, value)
+    def record_change(self, path, service, **kwargs):
+        before = _state(service)
+        init_daemon(self, path, service, **kwargs)
+        states.append((before, _state(service)))
 
     monkeypatch.setattr(SupervisionService, "__init__", record_construction)
-    monkeypatch.setattr(SupervisionService, "__setattr__", record_write)
+    monkeypatch.setattr(daemon.SupervisionDaemon, "__init__", record_change)
     socket = tmp_path / "daemon.sock"
     if route == "main":
         served = []
@@ -59,7 +81,9 @@ def test_daemon_finishes_wiring_in_constructor(route, tmp_path, monkeypatch):
         assert built == [instance.service]
 
     assert len(built) == 1
-    assert writes == []
+    [(before, after)] = states
+    assert len(before) > 1
+    assert before == after
 
 
 @pytest.mark.parametrize(

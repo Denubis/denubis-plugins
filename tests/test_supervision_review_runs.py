@@ -105,8 +105,12 @@ def test_bound_dispatch_failure(reviewer, tmp_path, monkeypatch):
     assert [r["presence_id"] for r in service.store.list_active_presences()] == [caller]
 
 
-@pytest.mark.parametrize("registered", [True, False])
-def test_review_failure_record(reviewer, registered, tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    ("registered", "closes_itself"), [(True, False), (True, True), (False, False)]
+)
+def test_review_failure_record(
+    reviewer, registered, closes_itself, tmp_path, monkeypatch
+):
     service, caller, panes = reviewer
     threads = []
     start = threading.Thread.start
@@ -121,10 +125,12 @@ def test_review_failure_record(reviewer, registered, tmp_path, monkeypatch):
     monkeypatch.setattr(threading.Thread, "start", track)
     monkeypatch.setattr("denubis_supervision.review_runs.execute_review_process", fail)
 
-    def busy(_):
+    def failed_kill(pane):
+        if closes_itself:
+            del panes.panes[pane]
         raise TmuxError("busy")
 
-    monkeypatch.setattr(panes, "kill_pane", busy)
+    monkeypatch.setattr(panes, "kill_pane", failed_kill)
     initial = service.review_runs.review_pass(
         {
             "target_harness": "claude",
@@ -140,8 +146,10 @@ def test_review_failure_record(reviewer, registered, tmp_path, monkeypatch):
     assert result["status"] == "failed"
     if registered:
         assert result["failure"] == "missing_return"
-        assert result["cleanup_errors"] == ["busy"]
-        assert (tmp_path / "denubis-review-output-test").exists()
+        errors = None if closes_itself else ["busy"]
+        assert result.get("cleanup_errors") == errors
+        output = tmp_path / "denubis-review-output-test"
+        assert output.exists() is not closes_itself
     else:
         assert result["review_output"] == {"error": "review unavailable"}
         assert "failure" not in result

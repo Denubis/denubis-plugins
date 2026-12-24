@@ -1201,25 +1201,28 @@ def test_sibling_marker(
     assert pointer.endswith(" siblings_waiting=1") is (waiting is not False)
 
 
-@pytest.mark.parametrize("fail", [True, False])
-def test_workers_layout(store: SupervisionStore, fail: bool) -> None:
+@pytest.mark.parametrize("case", ["arranged", "too small", "caller replaced"])
+def test_workers_layout(store: SupervisionStore, case: str) -> None:
     from denubis_supervision.tmux import TmuxController, TmuxError
 
     commands = []
+    pids = {"%1": 201, "%2": 202}
 
     def runner(cmd: tuple[str, ...]) -> str:
         commands.append(cmd)
         if cmd[1] == "display-message":
             pane = cmd[cmd.index("-t") + 1]
-            return f"100\t$1\t@1\t{pane}\t{200 + int(pane[1:])}"
+            return f"100\t$1\t@1\t{pane}\t{pids[pane]}"
         if cmd[1] == "list-panes":
             return "%2\n%1\n"
-        if fail and cmd[1] == "select-layout":
+        if case == "too small" and cmd[1] == "select-layout":
             raise TmuxError("too small")
         return ""
 
     class Spawn:
         def spawn(self, window: str, **kwargs: Any) -> AdapterResult:
+            if case == "caller replaced":
+                pids["%1"] = 999
             return AdapterResult(ok=True, status="spawned", payload={"pane_id": "%2"})
 
     svc = SupervisionService(
@@ -1234,8 +1237,10 @@ def test_workers_layout(store: SupervisionStore, fail: bool) -> None:
         )
     )
     assert reply.ok and reply.result and reply.result["ok"], reply
-    assert any("swap-pane" in c and "%1" in c and "%2" in c for c in commands)
-    assert any("main-vertical" in c and "@1" in c for c in commands)
+    arranged = case != "caller replaced"
+    swaps = [c for c in commands if "swap-pane" in c and "%1" in c and "%2" in c]
+    layouts = [c for c in commands if "main-vertical" in c and "@1" in c]
+    assert (bool(swaps), bool(layouts)) == (arranged, arranged)
 
 
 def test_workers_read_only(
