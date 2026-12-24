@@ -28,6 +28,7 @@ PLUGIN = Path(__file__).resolve().parents[1] / "plugins/denubis-external-agents"
 PANES = {f"%{n}": ("@1", 200 + n) for n in range(3)}
 SHARED_SERVER = ("app-server", "--listen", "unix://", "--managed-daemon")
 OWN_SERVER = ("app-server", "--listen", "unix:///tmp/codexw.sock")
+CTL = "import sys; from denubis_supervision.cli import main; sys.exit(main())"
 START = {"hook_event_name": "SessionStart", "session_id": "second-window"}
 START_HOOKS = [
     pytest.param("hooks/supervision-codex.py", (), "", id="codex"),
@@ -118,24 +119,29 @@ def test_a_second_window_takes_over_nothing(
     assert len(service.store.list_active_edges()) == 2
 
 
-@pytest.mark.parametrize(("server", "recorded"), [(SHARED_SERVER, 0), (OWN_SERVER, 1)])
+@pytest.mark.parametrize("transcript", ["written", "missing"])
+@pytest.mark.parametrize("server", [SHARED_SERVER, OWN_SERVER])
 def test_a_stop_reaches_no_other_window(
     service: SupervisionService,
     below_codex: Callable[..., Any],
     tmp_path: Path,
     server: tuple[str, ...],
-    recorded: int,
+    transcript: str,
 ) -> None:
-    """The conversation is still registered where `codexw` was quit."""
+    """The conversation is still registered where `codexw` was quit.
+
+    Without a transcript the hook names only the conversation.
+    """
     elsewhere = service.register_presence(
         harness="codex",
         project_realpath="/repo",
         tmux_pane="%0",
         vendor_session_id=START["session_id"],
     )
-    transcript = tmp_path / "rollout.jsonl"
-    transcript.write_text(json.dumps({"payload": {"source": "cli"}}) + "\n")
-    stop = START | {"hook_event_name": "Stop", "transcript_path": str(transcript)}
+    path = tmp_path / "rollout.jsonl"
+    if transcript == "written":
+        path.write_text(json.dumps({"payload": {"source": "cli"}}) + "\n")
+    stop = START | {"hook_event_name": "Stop", "transcript_path": str(path)}
     hook = str(PLUGIN / "hooks/supervision-codex.py")
     stopped = below_codex(server, "-S", hook, stdin=stop)
     assert (stopped.returncode, stopped.stdout, stopped.stderr) == (0, "", "")
@@ -143,7 +149,7 @@ def test_a_stop_reaches_no_other_window(
     events = service.store.list_events_for_presence(
         elsewhere["presence_id"], wake_only=False
     )
-    assert len(events) == recorded
+    assert len(events) == (server == OWN_SERVER)
 
 
 def test_a_codex_with_a_server_of_its_own_registers(
@@ -202,10 +208,19 @@ def test_a_refused_command_says_how_to_get_a_window_of_its_own(
 ) -> None:
     _supervise(service, "codex")
     before = service.store.list_active_presences()
-    ctl = "import sys; from denubis_supervision.cli import main; sys.exit(main())"
-    answered = below_codex(SHARED_SERVER, "-c", ctl, *command, stdin=None)
+    answered = below_codex(SHARED_SERVER, "-c", CTL, *command, stdin=None)
     assert answered.returncode == 1
     error = json.loads(answered.stdout)["error"]
     assert (error["code"], error["message"]) == ("refused", mail_text.PLAIN_CODEX)
     assert service.store.list_active_presences() == before
     assert len(service.store.list_active_edges()) == 2
+
+
+def test_a_command_that_names_no_session_is_answered(
+    service: SupervisionService, below_codex: Callable[..., Any]
+) -> None:
+    """Only what would act for another window's session is refused."""
+    _supervise(service, "codex")
+    asks = ("--no-auto-caller", "status")
+    answered = below_codex(SHARED_SERVER, "-c", CTL, *asks, stdin=None)
+    assert (answered.returncode, json.loads(answered.stdout)["ok"]) == (0, True)

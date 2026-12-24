@@ -8,6 +8,8 @@ from typing import TYPE_CHECKING, Any
 import pytest
 from denubis_supervision import schema
 from denubis_supervision.adapters.base import AdapterResult
+from denubis_supervision.callers import INSIDE_A_SESSION
+from denubis_supervision.event_keys import Key
 from denubis_supervision.mail_caller import calling_process
 from denubis_supervision.mail_store import NewMessage
 from denubis_supervision.protocol import Request
@@ -19,7 +21,14 @@ from denubis_supervision.service import (
 from denubis_supervision.store_memory import InMemoryAddresses
 from supervision_fake_tmux import FakeTmux
 from supervision_postgres import dsn, new_schema
-from test_mail_calling_session import CALLER, PROGRAM, SHELL, _run, processes
+from test_mail_calling_session import (
+    CALLER,
+    PROGRAM,
+    SERVER,
+    SHELL,
+    _run,
+    processes,
+)
 from test_mail_store import Pause, Record, let_go_after, wait_until_blocked
 
 if TYPE_CHECKING:
@@ -322,11 +331,11 @@ def test_no_other_start_ends_an_address(
     assert not has_ended(service, before["address"])
 
 
-@pytest.mark.parametrize("caller", ["in another pane", "another program", "unknown"])
+@pytest.mark.parametrize("caller", ["in another pane", "unknown"])
 def test_a_clear_from_elsewhere_ends_no_address(
     service: SupervisionService, processes: dict[int, Process], caller: str
 ) -> None:
-    _run(processes, "claude" if caller == "another program" else "codex")
+    _run(processes, "codex")
     pane = "%1" if caller == "in another pane" else "%0"
     own, before = register(service, "its own"), register(service, pane=pane)
     with calling_process.set(None if caller == "unknown" else CALLER):
@@ -430,13 +439,275 @@ def test_a_late_stop_does_not_bring_an_ended_conversation_back(
     assert after is not None and after["ended_at"] is not None
 
 
+def command(service: SupervisionService, conversation: str) -> dict[str, Any]:
+    """Run a command in a conversation's shell. Give the session that it acts for."""
+    params = {
+        "caller_harness": "codex",
+        "caller_tmux_pane": "%0",
+        "caller_vendor_session_id": conversation,
+        "caller_cwd": "/repo",
+    }
+    answer, presence_id = service.handle_request_with_context(
+        Request(method="ping", params=params)
+    )
+    assert answer.ok, answer.error
+    assert presence_id is not None
+    session = service.store.get_presence(presence_id)
+    assert session is not None
+    return session
+
+
+def test_a_command_before_the_first_stop_finds_the_clear_that_was_missed(
+    service: SupervisionService, processes: dict[int, Process]
+) -> None:
+    _run(processes, "codex")
+    before = register(service)
+    after = command(service, "two")
+    assert after["vendor_session_id"] == "two"
+    assert after["address"] != before["address"]
+    assert has_ended(service, before["address"])
+    # The stop after it has nothing more to find.
+    assert stop(service, "two").result["presence_id"] == after["presence_id"]
+
+
+def test_a_command_from_outside_the_pane_ends_no_address(
+    service: SupervisionService, processes: dict[int, Process]
+) -> None:
+    _run(processes, "codex")
+    before = register(service)
+    with calling_process.set(None):
+        assert command(service, "two")["vendor_session_id"] == "two"
+    assert not has_ended(service, before["address"])
+
+
+@pytest.mark.parametrize("shell", ["below the program", "left without a parent"])
+@pytest.mark.parametrize("after", ["a clear", "a new program"])
+def test_a_shell_that_outlived_its_conversation_does_not_take_the_pane_back(
+    service: SupervisionService,
+    processes: dict[int, Process],
+    after: str,
+    shell: str,
+) -> None:
+    _run(processes, "codex")
+    ended = register(service)
+    if after == "a clear":
+        register(service, "two", source="clear")
+    else:
+        # A supervisor's `new`. The start hook has not named the conversation yet.
+        service.sessions.begin_conversation(ended["presence_id"], None, pid=SHELL)
+    [running] = service.store.list_active_presences()
+    with calling_process.set(CALLER if shell == "below the program" else None):
+        assert command(service, "one") == running
+    assert service.store.list_active_presences() == [running]
+    assert has_ended(service, ended["address"])
+    assert not has_ended(service, running["address"])
+
+
+def register_as_codexw_does(service: SupervisionService, pane: str) -> Any:
+    """Send the request of `codexw`, which it makes whatever its arguments are."""
+    told = {
+        "harness": "codex",
+        "project_realpath": "/repo",
+        "tmux_server_pid": 100,
+        "tmux_window": "@1",
+        "tmux_pane": pane,
+        "pid": 1,
+        "endpoint_kind": "codex_rpc",
+        "endpoint_addr": "/tmp/codexw.sock",
+        "vendor_session_id": None,
+        "capabilities": [],
+    }
+    return service.handle_request(Request(method="register_presence", params=told))
+
+
+def start_inside(processes: dict[int, Process], *programs: str) -> None:
+    """Put the caller below these programs, each started by the one before it."""
+    parent = SHELL
+    for pid, program in enumerate(programs, start=400):
+        row = replace(processes[SHELL], pid=pid, parent=parent, start_time=pid)
+        processes[pid] = replace(row, name=program, command=(program,))
+        parent = pid
+    processes[CALLER] = replace(processes[CALLER], parent=parent)
+
+
+@pytest.mark.parametrize("asks", ["to register", "a command"])
+@pytest.mark.parametrize(
+    "programs",
+    [("claude", "bash"), ("codex", "bash", "codex"), ("agy", "sh", "claude")],
+)
+def test_a_program_inside_a_session_does_not_take_its_pane(
+    service: SupervisionService,
+    processes: dict[int, Process],
+    programs: tuple[str, ...],
+    asks: str,
+) -> None:
+    """As when a helper of a Claude session ran `codexw --version` in its shell."""
+    session = register(service, harness=programs[0])
+    edge = link(service, session)
+    before = service.store.list_active_presences()
+    start_inside(processes, *programs)
+    if asks == "to register":
+        answer = register_as_codexw_does(service, "%0")
+    else:
+        params = {"caller_harness": "codex", "caller_tmux_pane": "%0"}
+        params["caller_vendor_session_id"] = "two"
+        answer = service.handle_request(Request(method="ping", params=params))
+    assert answer.error is not None
+    assert (answer.error.code, answer.error.message) == ("refused", INSIDE_A_SESSION)
+    assert service.store.list_active_presences() == before
+    assert service.binding.require_active_edge(edge)["edge_id"] == edge
+    assert not has_ended(service, session["address"])
+
+
+@pytest.mark.parametrize(
+    ("programs", "pane"),
+    [
+        pytest.param((), "%0", id="from the shell, after the program was quit"),
+        pytest.param(("claude", "bash"), "%1", id="a supervisor names another pane"),
+        pytest.param(("codex",), "%0", id="the program of the pane"),
+        # A window of Codex 0.180.0 is two processes, seen on 2026-12-25.
+        pytest.param(("codex", "codex"), "%0", id="with its server below it"),
+    ],
+)
+def test_who_still_registers_a_pane(
+    service: SupervisionService,
+    processes: dict[int, Process],
+    programs: tuple[str, ...],
+    pane: str,
+) -> None:
+    register(service, harness="claude")
+    start_inside(processes, *programs)
+    answer = register_as_codexw_does(service, pane)
+    assert answer.ok, answer.error
+    assert (answer.result["harness"], answer.result["tmux_pane"]) == ("codex", pane)
+
+
+def test_an_agent_that_opened_the_pane_does_not_keep_its_program_out(
+    service: SupervisionService, processes: dict[int, Process]
+) -> None:
+    """A teammate or a worker runs in a pane of its own, below no other session."""
+    register(service, harness="claude")
+    opener = replace(processes[SERVER], pid=50, name="claude", command=("claude",))
+    processes[50] = opener
+    processes[SERVER] = replace(processes[SERVER], parent=50)
+    start_inside(processes, "codex")
+    assert register_as_codexw_does(service, "%0").ok
+
+
+class Inbox:
+    """A supervisor that is told by push."""
+
+    def __init__(self) -> None:
+        self.told: list[tuple[str, str]] = []
+
+    def wake(self, presence: dict[str, Any], *, pointer: str) -> AdapterResult:
+        self.told.append((presence["presence_id"], pointer))
+        return AdapterResult(ok=True, status="woken")
+
+
+@pytest.fixture
+def inbox() -> Inbox:
+    return Inbox()
+
+
+@pytest.fixture
+def pushing(
+    store: SupervisionStore, tmux: FakeTmux, inbox: Inbox
+) -> SupervisionService:
+    return SupervisionService(
+        store, tmux=tmux, adapters={"claude": inbox}, sync_push_wake=True
+    )
+
+
+def supervise(service: SupervisionService, worker: dict[str, Any]) -> tuple[str, str]:
+    """Link a worker to a supervisor that can be woken. Name the link and the latter."""
+    edge = link(service, worker)
+    owner = register(
+        service,
+        "the supervisor's",
+        pane="%3",
+        harness="claude",
+        endpoint_kind="claude_inbox",
+        endpoint_addr="/tmp/inbox.sock",
+    )
+    return edge, str(owner["presence_id"])
+
+
+@pytest.mark.parametrize("by", ["a clear", "another program", "a move of its pane"])
+def test_a_supervisor_is_told_once_that_its_link_has_ended(
+    pushing: SupervisionService,
+    processes: dict[int, Process],
+    tmux: FakeTmux,
+    inbox: Inbox,
+    by: str,
+) -> None:
+    """No later event of the worker would tell it: they belong to no link."""
+    start_inside(processes, "codex")
+    edge, owner = supervise(pushing, register(pushing))
+    assert inbox.told == []
+    if by == "a clear":
+        register(pushing, "two", source="clear")
+    if by == "another program":
+        start_inside(processes, "agy")
+        register(pushing, "two", harness="agy")
+    if by == "a move of its pane":
+        tmux.panes["%0"] = ("@7", SHELL)
+        register(pushing)
+    ended = pushing.store.get_edge(edge)
+    assert ended is not None and ended["retired_at"] is not None
+    [(told, pointer)] = inbox.told
+    assert told == owner
+    assert f" edge={edge} kind=link_ended " in pointer
+    # It was told, so its next stop says nothing.
+    stopped = pushing.record_event(
+        producer_key="the supervisor's stop", kind="stop", presence_id=owner
+    )
+    assert "pending_wake" not in stopped
+    assert len(inbox.told) == 1
+
+
+@pytest.mark.parametrize(
+    "case", ["a read-only review", "no supervisor", "a supervisor that was replaced"]
+)
+def test_nobody_is_told_of_these_links(
+    pushing: SupervisionService,
+    processes: dict[int, Process],
+    tmux: FakeTmux,
+    inbox: Inbox,
+    case: str,
+) -> None:
+    start_inside(processes, "codex")
+    worker = register(pushing)
+    edge, _owner = supervise(pushing, worker)
+    if case == "a read-only review":
+        # Its own ending tells the supervisor.
+        pushing.events.record_resolved_event(
+            producer_key=Key.REVIEW_START.build(edge),
+            kind="session_start",
+            resolved_presence=worker["presence_id"],
+            edge_id=edge,
+        )
+    if case == "no supervisor":
+        tmux.kill_pane("%3")
+    if case == "a supervisor that was replaced":
+        register(pushing, "another", pane="%3", harness="claude")
+    else:
+        register(pushing, "two", source="clear")
+    ended = pushing.store.get_edge(edge)
+    assert ended is not None and ended["retired_at"] is not None
+    assert inbox.told == []
+    kinds = {row["kind"] for row in pushing.store.list_events_for_edge(edge, limit=10)}
+    assert kinds <= {"session_start"}
+
+
 @pytest.mark.parametrize("caller", ["in another pane", "another program", "unknown"])
 def test_a_stop_from_elsewhere_reaches_no_registration(
     service: SupervisionService, processes: dict[int, Process], caller: str
 ) -> None:
     _run(processes, "claude" if caller == "another program" else "codex")
     pane = "%1" if caller == "in another pane" else "%0"
-    before = [register(service, "its own"), register(service, pane=pane)]
+    with calling_process.set(None):
+        before = [register(service, "its own"), register(service, pane=pane)]
     active = service.store.list_active_presences()
     with calling_process.set(None if caller == "unknown" else CALLER):
         assert not stop(service, "two", pane).ok

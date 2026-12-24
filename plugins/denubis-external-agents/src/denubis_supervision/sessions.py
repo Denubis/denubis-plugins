@@ -350,6 +350,7 @@ class Sessions:
         self._restart_supervisor(presence_id)
         for edge in self.store.list_active_edges_for_supervisee(presence_id):
             self.store.retire_edge(str(edge["edge_id"]), now_iso(), "pane_gone")
+            self._tell_supervisor(edge, self.tmux, Key.LINK_ENDED, "error")
         self.events.notify_change()
         try:
             self.process_owner.stop_presence(presence_id)
@@ -504,15 +505,19 @@ class Sessions:
     ) -> None:
         edge_id = str(edge["edge_id"])
         self.retire_vanished(edge_id)
-        if (
-            edge["supervisee_presence_id"] == presence_id
-            and self.events.bound_review_start(edge_id) is None
-        ):
-            self._record_pane_gone_crash(edge, tmux)
+        if edge["supervisee_presence_id"] == presence_id:
+            self._tell_supervisor(edge, tmux, Key.PANE_GONE, "crash")
 
-    def _record_pane_gone_crash(
-        self, edge: Mapping[str, Any], tmux: TmuxController
+    def _tell_supervisor(
+        self, edge: Mapping[str, Any], tmux: TmuxController, key: Key, kind: str
     ) -> None:
+        """Tell a supervisor that is there of a worker's link that has ended.
+
+        No later event would: it belongs to no link. A bound review has its own end.
+        """
+        edge_id = str(edge["edge_id"])
+        if self.events.bound_review_start(edge_id) is not None:
+            return
         supervisor = self.store.get_presence(str(edge["supervisor_presence_id"]))
         if supervisor is None or supervisor["ended_at"] is not None:
             return
@@ -523,11 +528,10 @@ class Sessions:
             if exc.code != ErrorCode.SERVICE_UNAVAILABLE:
                 raise
             # The delivery worker retries transient tmux failures.
-        edge_id = str(edge["edge_id"])
         self.events.record_resolved_event(
-            producer_key=Key.PANE_GONE.build(edge_id),
+            producer_key=key.build(edge_id),
             resolved_presence=str(edge["supervisee_presence_id"]),
             edge_id=edge_id,
-            kind="crash",
-            payload_json={"reason": "pane_gone"},
+            kind=kind,
+            payload_json={"reason": key.prefix[:-1]},
         )

@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Any, Self
 
 import pytest
 from denubis_supervision.adapters.codex import CodexAdapter
+from denubis_supervision.callers import INSIDE_A_SESSION
 from denubis_supervision.process_owner import ProcessOwner
 from denubis_supervision.service import InMemoryStore, SupervisionService
 from supervision_fake_tmux import FakeTmux
@@ -28,6 +29,7 @@ if TYPE_CHECKING:
 PLUGIN = Path(__file__).resolve().parents[1] / "plugins/denubis-external-agents"
 SOURCES = ["startup", "resume", "clear", "compact", "fork", "a later word", None]
 SILENT = (0, "")
+NO_LINK = "no such link"
 
 
 class Program:
@@ -82,6 +84,27 @@ class Program:
             environment |= headless
         script = f"hooks/supervision-{self.name}.py"
         return self.run([script], said | told, environment)
+
+    def command(self, conversation: str, *words: str) -> str:
+        """Run `supervision-ctl` in a shell of a conversation. Give what it printed.
+
+        Without words it asks for a link that does not exist.
+        """
+        shell = {
+            "claude": {"CLAUDECODE": "1", "CLAUDE_CODE_SESSION_ID": conversation},
+            "codex": {"CODEX_THREAD_ID": conversation, "CODEX_HOME": str(self.folder)},
+            "agy": {"ANTIGRAVITY_CONVERSATION_ID": conversation},
+        }[self.name]
+        environment = {
+            "PATH": "/usr/bin:/bin",
+            "DENUBIS_SUPERVISION_SOCKET": str(self.folder.parent / "run" / "hub.sock"),
+            "TMUX_PANE": "%0",
+        }
+        asked = words or ("interrupt", "--edge-id", NO_LINK)
+        script = ["scripts/supervision_ctl.py", *asked]
+        _, printed = self.run(script, {}, environment | shell)
+        assert words or NO_LINK in printed
+        return printed
 
     def run(
         self, command: list[str], said: dict[str, Any], environment: dict[str, str]
@@ -144,8 +167,20 @@ def session_in(service: SupervisionService, pane: str = "%0") -> dict[str, Any]:
 
 @pytest.mark.parametrize("source", SOURCES)
 def test_only_a_clear_ends_the_address_of_the_conversation_before(
-    service: SupervisionService, program: Program, tmp_path: Path, source: str | None
+    service: SupervisionService,
+    program: Program,
+    tmp_path: Path,
+    source: str | None,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    told: list[str | None] = []
+    register = service.register_presence
+
+    def listen(**options: Any) -> dict[str, Any]:
+        told.append(options.get("source"))
+        return register(**options)
+
+    monkeypatch.setattr(service, "register_presence", listen)
     with _serving(service, tmp_path):
         assert program.hook("SessionStart", "one", source="startup") == SILENT
         before = session_in(service)
@@ -155,6 +190,8 @@ def test_only_a_clear_ends_the_address_of_the_conversation_before(
     assert (before["vendor_session_id"], after["vendor_session_id"]) == ("one", "two")
     assert after["address"] != before["address"]
     assert has_ended(service, before["address"]) == (source == "clear")
+    # A word that means nothing to the service yet still reaches it.
+    assert told == ["startup", source]
 
 
 def test_a_clear_while_the_service_was_stopped_is_taken_at_the_next_stop(
@@ -178,6 +215,41 @@ def test_a_clear_while_the_service_was_stopped_is_taken_at_the_next_stop(
             after["presence_id"], wake_only=False
         )
         assert stop["kind"] == "stop"
+
+
+def test_a_clear_while_the_service_was_stopped_is_taken_at_the_next_command(
+    service: SupervisionService, tmux: FakeTmux, program: Program, tmp_path: Path
+) -> None:
+    with _serving(service, tmp_path):
+        program.hook("SessionStart", "one", source="startup")
+    before = session_in(service)
+    assert program.hook("SessionStart", "two", source="clear") == SILENT
+    assert isinstance(service.store, InMemoryStore)
+    again = serve_record(service.store, tmux, tmp_path)
+    with _serving(again, tmp_path):
+        program.command("two")
+        after = session_in(again)
+        assert after["vendor_session_id"] == "two"
+        assert after["address"] != before["address"]
+        assert has_ended(again, before["address"])
+        # A shell that outlived the clear acts for the session that runs now.
+        program.command("one")
+        assert session_in(again) == after
+
+
+def test_a_command_inside_a_session_does_not_give_its_pane_to_another_program(
+    service: SupervisionService, program: Program, tmp_path: Path
+) -> None:
+    other = "codex" if program.name == "claude" else "claude"
+    asks = ("register", "--harness", other)
+    with _serving(service, tmp_path):
+        program.hook("SessionStart", "one", source="startup")
+        before = session_in(service)
+        assert INSIDE_A_SESSION in program.command("one", *asks)
+        assert session_in(service) == before
+        # The control: a supervisor may register another pane.
+        program.command("one", *asks, "--pane", "%3")
+        assert session_in(service, "%3")["harness"] == other
 
 
 @pytest.mark.parametrize(

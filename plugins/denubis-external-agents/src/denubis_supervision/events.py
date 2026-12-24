@@ -597,6 +597,11 @@ class Events:
         if kind == "daemon_restart":
             links = " | ".join(event["payload_json"]["links"])
             return f"{render()} Daemon restarted. Links ended: {links}"
+        if kind == "link_ended":
+            return (
+                f"{render()} The worker was cleared, replaced or moved to another "
+                "window, so this link has ended. Bind its pane again to go on."
+            )
         if kind in PERMISSION_KINDS:
             try:
                 return render(

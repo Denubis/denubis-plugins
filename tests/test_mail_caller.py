@@ -51,13 +51,15 @@ def _program(pid: int, name: str, command: str) -> Process:
 
 
 def test_a_command_in_the_humans_shell() -> None:
-    assert _find(TMUX, SHELL, CALLER) == Caller(HUMAN, ((90, 9), (20, 2), (10, 1)))
+    lineage = ((90, 9), (20, 2), (10, 1))
+    assert _find(TMUX, SHELL, CALLER) == Caller(HUMAN, lineage, (None, None, None))
 
 
 @pytest.mark.parametrize("program", ["claude", "codex", "agy"])
 def test_a_command_under_a_program(program: str) -> None:
     caller = _under(_program(30, program, f"/usr/local/bin/{program}"))
-    assert caller == Caller(program, ((90, 9), (30, 3), (20, 2), (10, 1)))
+    lineage = ((90, 9), (30, 3), (20, 2), (10, 1))
+    assert caller == Caller(program, lineage, (None, program, None, None))
 
 
 def test_a_teammate_named_by_its_version() -> None:
@@ -84,7 +86,7 @@ def test_the_nearest_program_writes() -> None:
 def test_a_program_needs_no_terminal() -> None:
     server = replace(_program(30, "codex", "codex"), session=30, has_terminal=False)
     caller = _find(server, replace(CALLER, parent=30, session=90, has_terminal=False))
-    assert caller == Caller("codex", ((90, 9), (30, 3)))
+    assert caller == Caller("codex", ((90, 9), (30, 3)), (None, "codex"))
 
 
 def test_nobody_is_known_without_a_terminal_or_a_program() -> None:

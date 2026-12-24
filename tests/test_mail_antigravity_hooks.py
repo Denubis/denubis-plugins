@@ -386,25 +386,59 @@ def test_a_command_registers_by_the_same_rule(
     """The shell of a sub-agent names the sub-agent's conversation."""
     if parent is not None:
         agy.write_down("two", parent)
-    with _serving(service, tmp_path) as socket:
+    with _serving(service, tmp_path):
         agy.start("one")
         before = session_in(service)
-        environment = {
-            "PATH": "/usr/bin:/bin",
-            "DENUBIS_SUPERVISION_SOCKET": socket,
-            "TMUX_PANE": "%0",
-            "ANTIGRAVITY_CONVERSATION_ID": "two",
-        }
-        command = [
-            "scripts/supervision_ctl.py",
-            "interrupt",
-            "--edge-id",
-            "no such link",
-        ]
-        _, printed = agy.run(command, {}, environment)
-        assert "no such link" in printed
+        agy.command("two")
         assert session_in(service)["vendor_session_id"] == registered
         assert has_ended(service, before["address"]) == (registered == "two")
+
+
+@pytest.mark.parametrize("written_down", [True, False])
+def test_a_shell_that_outlived_a_clear_does_not_take_the_pane_back(
+    service: SupervisionService, agy: Antigravity, tmp_path: Path, written_down: bool
+) -> None:
+    agy.write_down("two")
+    if written_down:
+        agy.write_down("one")
+    with _serving(service, tmp_path):
+        agy.start("one", SERVER)
+        agy.start("two", SERVER)
+        after = session_in(service)
+        assert after["vendor_session_id"] == "two"
+        agy.command("one")
+        assert session_in(service) == after
+        # It is known to be no clear, so nothing is held back.
+        assert service.events.has_push_wake_endpoint(after)
+        if written_down:
+            # The control: a start of the same conversation resumes it.
+            agy.start("one")
+            assert session_in(service)["vendor_session_id"] == "one"
+
+
+@pytest.mark.parametrize(("parent", "named"), [("one", None), (None, "two")])
+def test_a_command_in_a_worker_that_has_named_no_conversation(
+    service: SupervisionService,
+    agy: Antigravity,
+    tmp_path: Path,
+    parent: str | None,
+    named: str | None,
+) -> None:
+    """A sub-agent's stop would take the wakes that wait for the worker."""
+    worker = register(service, None, harness="agy")
+    if parent is not None:
+        agy.write_down("two", parent)
+    with _serving(service, tmp_path):
+        pointer = waiting_event(service, worker)
+        agy.command("two")
+        session = session_in(service)
+        assert session["vendor_session_id"] == named
+        kept = ("presence_id", "address")
+        assert [session[key] for key in kept] == [worker[key] for key in kept]
+        if parent is not None:
+            agy.stop("two")
+        # Where the parent is unknown, it is far more likely the worker's own.
+        assert pointer in agy.tell("Stop", named or parent)[1]
 
 
 def test_the_service_reads_the_record_in_the_home_folder(

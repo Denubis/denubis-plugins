@@ -23,6 +23,7 @@ class Key(Enum):
     HOLD_ENDED = "hold_ended:", False, True, True
     RESTART = "daemon_restart:", True, True, True
     PANE_GONE = "pane_gone:", True, True
+    LINK_ENDED = "link_ended:", True, True, True
     # Reserves the three keys below it too.
     REVIEW = "bound-review:", False, True
     REVIEW_START = "bound-review:start:", False

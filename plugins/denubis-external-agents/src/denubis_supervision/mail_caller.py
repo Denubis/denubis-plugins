@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from contextvars import ContextVar
 from dataclasses import dataclass
+from itertools import groupby
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -29,11 +30,29 @@ class Caller:
     `lineage` holds the number and start time of the caller and of all its parents,
     nearest first, among which a session's pane is found. A Codex that the service
     started runs its commands under an app server outside the pane, so there it holds
-    the app server and no pane.
+    the app server and no pane. `programs` names those of them that are agent
+    programs, in the same places.
     """
 
     writer: str
     lineage: tuple[tuple[int, int], ...]
+    programs: tuple[str | None, ...]
+
+    def started_inside(self, program: str) -> tuple[tuple[int, int], ...]:
+        """Return the lineage from the agent program that this one runs inside.
+
+        Empty if there is none. The nearest program is `program` itself, if it has
+        that name. A window of Codex is two processes, one directly below the other.
+        """
+        itself: str | None = program
+        place = 0
+        for name, processes in groupby(self.programs):
+            if name is not None and name != itself:
+                return self.lineage[place:]
+            if name is not None:
+                itself = None
+            place += len(tuple(processes))
+        return ()
 
 
 def _read(pid: int) -> Process | None:
@@ -59,12 +78,12 @@ def find_caller(
     if parents is None or parents != _parents(pid, read):
         return None
     lineage = tuple((process.pid, process.start_time) for process in parents)
-    for process in parents:
-        if program := _program(process):
-            return Caller(program, lineage)
+    programs = tuple(map(_program, parents))
+    if writer := next(filter(None, programs), None):
+        return Caller(writer, lineage, programs)
     if not parents[0].has_terminal or _is_orphan(parents):
         return None
-    return Caller(HUMAN, lineage)
+    return Caller(HUMAN, lineage, programs)
 
 
 def shares_codex_server(

@@ -176,9 +176,10 @@ their tests, new `tests/test_processes.py`, `tests/test_mail_calling_session.py`
    conversation, a pane or an address.
 6. A process whose command line holds both `app-server` and `--managed-daemon`, anywhere above the caller, means
    a window opened with plain `codex`. `calling_session()` then finds nothing, and every request that names the
-   caller's pane (`caller_tmux_pane` or `tmux_pane`), registration included, is refused with the text for it. Without
+   caller by pane, conversation or `registration`, a registration included, is refused with the text for it. Without
    this a second such window takes over the first one's registration, or ends the registration and links of another
-   program that runs in that pane by then.
+   program that runs in that pane by then. The conversation counts because a stop hook that cannot read its
+   transcript names nothing else.
 
 First tests: a nested program that reports another conversation leaves the pane's registration as it was; the
 start hook of a second plain `codex` window leaves the registration of the pane that it names as it was, and
@@ -239,6 +240,19 @@ new `tests/test_mail_hooks.py` and `tests/test_mail_antigravity_hooks.py`.
    start. Otherwise the event is handled as today. The pane stands inside `registration`, because a `tmux_pane`
    beside it would record a stop from elsewhere on the pane's session. Below the server that windows opened with
    plain `codex` share, such a stop is refused.
+
+   At its first stop, a conversation that was started, resumed or forked while the service was down looks the same
+   as a clear. So the address before it ends and its open deliveries close. Resuming that conversation opens the
+   address again.
+
+   A `supervision-ctl` command registers the conversation of its shell by the same rules, for all three programs, so
+   one that runs before the first stop finds the missed clear. If its conversation has ended, as in a shell that
+   outlived a clear, nothing is registered and the command acts for the pane's session. A command from outside the
+   pane registers its conversation and ends no address.
+
+   A program that runs inside another agent's session does not register that session's pane, with a command or
+   otherwise (`Caller.started_inside`): it is refused, and must be started in a pane of its own. Only `codexw` in the
+   shell of a Codex session is not seen, because the parents of its request are those of that session's own hooks.
 3. `tmux.codex_session(transcript)` replaces `is_codex_child`, for both hooks and `cli.py`. It reads `source` and
    `thread_source` on the transcript's first line:
 
@@ -262,10 +276,10 @@ new `tests/test_mail_hooks.py` and `tests/test_mail_antigravity_hooks.py`.
    |---|---|---|
    | No parent | Counts as a clear | Counts as a clear |
    | A parent | It is a sub-agent's. Nothing changes, and a pane without a registration gets none | The stop is refused. It is not recorded on the pane's session, whose waiting wakes and mail it would take |
-   | No row, or no such file | A pane with a live registration keeps it. A pane without one registers this conversation | Counts as a clear |
+   | No row, or no such file | A live registration keeps its conversation. One that has none yet takes this one, and so does a pane without a registration | Counts as a clear |
 
-   What a stop counts as a clear follows the rules of step 2. A `supervision-ctl` command, which also registers
-   the conversation of its shell, follows the column for a start.
+   What a stop counts as a clear follows the rules of step 2. So does a command whose conversation has ended. Any
+   other command follows the column for a start.
 
    After an unknown start in a pane that kept its registration, `has_push_wake_endpoint` is false for it until
    the next stop in that pane, because a ping could reach a conversation that was cleared. The stop of a

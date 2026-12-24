@@ -207,7 +207,8 @@ either way for one recipient, never for a group. Fresh messages in place of repl
   conversation; after `startup`, `resume` or `fork` it can still be resumed, with its mail. Antigravity
   gives no reason, so a new conversation in its pane counts as a clear, unless it is a sub-agent's.
 - Every Stop hook already names its conversation. Claude's and Codex's will name their pane too, so the
-  service learns at the next stop of a clear it missed while it was down. A session cleared in those seconds
+  service learns at the next stop, or at a `supervision-ctl` command before it, of a clear it missed while it
+  was down. Any other start that it missed then counts as a clear too. A session cleared in those seconds
   that reads mail before its first stop sees the old conversation's mail. Codex runs no Stop
   hook for a sub-agent. A Stop from `codex exec`, from a Codex that serves another program as a tool, or from a
   side chat that Codex stores never counts as a clear: the hook names its pane only when the transcript's first

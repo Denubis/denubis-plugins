@@ -486,9 +486,12 @@ with a request.
 A pane belongs to one session at a time. When you start or resume another interactive
 session there, it replaces the old one, and the old one's links and running reviews end.
 `/clear` does the same, because a new conversation begins. If the service was stopped at
-that moment, it finds out when the session's next turn ends. Antigravity does not say why a
-conversation began. If the service cannot tell a clear from a subagent, it also waits for the
-end of the next turn, and until then starts no turn in that session.
+that moment, it finds out when the session next runs `supervision-ctl` or ends a turn.
+Antigravity does not say why a conversation began. If the service cannot tell a clear from a
+subagent, it waits for the end of the next turn, and until then starts no turn in that session.
+
+When a worker is cleared or replaced, or its pane moves to another window, its supervisor gets
+one `kind=link_ended` wake for each link that ended. To go on, bind the pane again.
 
 A `claude -p` or `codex exec` run started inside a session does not take over its pane,
 and is not registered. If such a run, or a subagent of Codex or Antigravity, uses a
@@ -496,6 +499,9 @@ supervision command, it acts for the session that owns the pane. If that session
 supervisor, the supervisor also receives the permission requests of a `claude -p` run. A
 session that began as `codex exec` stays unregistered if you resume it interactively,
 until it runs `supervision-ctl register`.
+
+Another agent program that is started from a session's shell, such as `codexw` in Claude Code,
+is refused the pane of that session. Start it in a pane of its own.
 
 Windows opened with plain `codex` are not registered. They share one background server, and
 everything that server starts names the pane of the first such window, so the service cannot

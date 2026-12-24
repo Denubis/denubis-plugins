@@ -29,6 +29,9 @@ if TYPE_CHECKING:
     from denubis_supervision.tmux import TmuxController
 
 SUB_AGENT = "a sub-agent's conversation is not its pane's session"
+INSIDE_A_SESSION = (
+    "a program that runs inside another agent's session cannot register its pane"
+)
 
 
 @dataclass
@@ -64,6 +67,8 @@ class Callers:
             row.caller is Caller.CALLING_PROCESS
             or params.get("caller_tmux_pane")
             or params.get("tmux_pane")
+            or params.get("caller_vendor_session_id")
+            or params.get("vendor_session_id")
             or params.get("registration")
         ):
             self._refuse_shared_server()
@@ -132,6 +137,19 @@ class Callers:
             return None
         # The number of a caller that has gone may by now be another process's.
         return None if caller_gone.get()() else found
+
+    def _refuse_inside_a_session(self, told: Registration) -> None:
+        """Refuse a pane to a program that runs inside the session of that pane.
+
+        A helper that runs `codexw --version` in its shell would otherwise take the
+        pane from its own session.
+        """
+        pid = calling_process.get()
+        caller = None if pid is None else find_caller(pid)
+        outside = () if caller is None else caller.started_inside(told.harness)
+        session = self._session_above(outside) if outside else None
+        if session is not None and session["tmux_pane"] == told.tmux_pane:
+            raise ProtocolError(ErrorCode.REFUSED, INSIDE_A_SESSION)
 
     def _session_above(
         self, lineage: tuple[tuple[int, int], ...]
@@ -218,8 +236,9 @@ class Callers:
             capabilities=capabilities or (),
             server_is_new=harness == "agy",
         )
+        self._refuse_inside_a_session(told)
         if harness == "agy" and source is None:
-            registered = self._register_agy(told)
+            registered = self._register_unexplained(told)
             if registered is None:
                 raise ProtocolError(ErrorCode.REFUSED, SUB_AGENT)
             return registered
@@ -229,29 +248,47 @@ class Callers:
             cleared=str(caller["presence_id"]) if clears and caller else None,
         )
 
-    def _register_agy(self, told: Registration) -> dict[str, Any] | None:
-        """Register a conversation of which Antigravity does not say why it began.
+    def _register_unexplained(
+        self, told: Registration, *, by_command: bool = False
+    ) -> dict[str, Any] | None:
+        """Register a conversation of which nobody says why it began.
 
-        A conversation that is new in its pane counts as a clear. A sub-agent's changes
-        nothing, so a pane without a registration then still has none. Nor does an
-        unknown one, but it may be a clear: until the next stop in the pane tells,
-        nothing is pushed into it.
+        Antigravity gives no reason for a start, and a command only names the
+        conversation of its shell. One that is new in its pane counts as a clear, if
+        the pane's own session names it. A command of an ended one changes nothing.
+
+        For Antigravity, a sub-agent's changes nothing either, so a pane without a
+        registration then still has none. An unknown one is taken by a registration
+        that has no conversation. Another keeps its own, but this may be a clear:
+        until the next stop in the pane tells, nothing is pushed into it.
         """
         conversation = told.vendor_session_id
         kept = self._running_in_pane(told)
-        if conversation and (
-            kept is None or kept["vendor_session_id"] not in (None, conversation)
-        ):
+        known = None if kept is None else kept["vendor_session_id"]
+        if not conversation or conversation == known:
+            return self.sessions.register_presence(told)
+        if kept and by_command and self._is_over(told.harness, conversation):
+            return kept
+        if told.harness == "agy":
             parent = self.parent_of(conversation)
             if parent:
                 return kept
-            if parent is None and kept is not None:
+            if parent is None and kept and known:
                 self.events.hold_pushes(str(kept["presence_id"]), conversation)
                 return kept
         caller = self.calling_session()
         return self.sessions.register_presence(
             told, cleared=str(caller["presence_id"]) if caller else None
         )
+
+    def _is_over(self, harness: str, conversation: str) -> bool:
+        """Whether a conversation that is new in its pane has ended before.
+
+        A stop or a command that names one does not take the pane back: Codex
+        completes a turn that ran when its window was given a new conversation, and
+        a shell can outlive a clear.
+        """
+        return self.store.addresses.has_ended(harness, conversation)
 
     def _running_in_pane(self, told: Registration) -> dict[str, Any] | None:
         """Return the registration of the program that runs in this pane now."""
@@ -272,8 +309,7 @@ class Callers:
 
         Return the new registration. None when this conversation is the registered
         one, as at nearly every stop, when the stop comes from outside the pane, or
-        when this conversation has ended: Codex completes a turn that ran when its
-        window was given a new conversation. A sub-agent's stop is refused.
+        when this conversation has ended. A sub-agent's stop is refused.
         """
         pane = registration["tmux_pane"]
         conversation = registration["vendor_session_id"]
@@ -285,7 +321,7 @@ class Callers:
         caller = self.calling_session()
         if caller is None or pane not in ("", caller["tmux_pane"]):
             return None
-        if self.store.addresses.has_ended(registration["harness"], conversation):
+        if self._is_over(registration["harness"], conversation):
             return None
         if registration["harness"] == "agy" and self.parent_of(conversation):
             self.events.release_pushes(str(caller["presence_id"]), conversation)
@@ -354,12 +390,9 @@ class Callers:
             endpoint_addr=str(endpoint_addr) if endpoint_addr else None,
             vendor_session_id=str(vendor_id) if vendor_id else None,
         )
+        self._refuse_inside_a_session(told)
         try:
-            registered = (
-                self._register_agy(told)
-                if harness == "agy"
-                else self.sessions.register_presence(told)
-            )
+            registered = self._register_unexplained(told, by_command=True)
         except ProtocolError as exc:
             if exc.code != ErrorCode.SERVICE_UNAVAILABLE:
                 raise
