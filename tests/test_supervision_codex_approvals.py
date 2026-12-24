@@ -199,7 +199,7 @@ def test_direct_approval_barrier_and_followup():
 
 
 def test_unsubscribed_reader_falls_back_to_direct_empty_thread(monkeypatch):
-    from denubis_supervision.adapters.codex import CodexSocketWatcher
+    from denubis_supervision.adapters.codex_watcher import CodexSocketWatcher
 
     adapter = CodexAdapter()
     watcher = CodexSocketWatcher("sock", "t")

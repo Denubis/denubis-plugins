@@ -1623,7 +1623,7 @@ def test_doctor_reports_nested_expiry(store: SupervisionStore):
 
 @pytest.mark.parametrize("order", ["hook", "adapter", "alone", "detached"])
 def test_permission_wake(store, edge, order):
-    from denubis_supervision.adapters.codex import _event_from_server_message
+    from denubis_supervision.adapters.codex_watcher import _event_from_server_message
 
     pointers = []
     pending = []
@@ -1792,7 +1792,8 @@ def test_recorded_sibling(store, edge, state):
     import time
     from threading import current_thread
 
-    from denubis_supervision.adapters.codex import CodexAdapter, CodexSocketWatcher
+    from denubis_supervision.adapters.codex import CodexAdapter
+    from denubis_supervision.adapters.codex_watcher import CodexSocketWatcher
 
     pointers = []
     release = Event()

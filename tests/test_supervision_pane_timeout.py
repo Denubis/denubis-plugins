@@ -20,13 +20,13 @@ printf '100\\t$1\\t@1\\t%s\\t20%s\\n' "$4" "${4#%}" """,
     )
     monkeypatch.setenv("PATH", str(tmp_path), prepend=os.pathsep)
     waits = []
-    run = tmux._default_runner
+    run = tmux.default_runner
 
     def observe(cmd, *, timeout=None):
         waits.append((cmd[4], timeout))
         return run(cmd, timeout=timeout)
 
-    monkeypatch.setattr(tmux, "_default_runner", observe)
+    monkeypatch.setattr(tmux, "default_runner", observe)
     return waits
 
 

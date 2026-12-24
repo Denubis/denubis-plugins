@@ -155,7 +155,7 @@ def validate_spawn_args(
             raise SpawnPolicyError("unauthorised bypass flag: agy --mode auto")
 
 
-def _default_runner(cmd: tuple[str, ...], *, timeout: float | None = None) -> str:
+def default_runner(cmd: tuple[str, ...], *, timeout: float | None = None) -> str:
     completed = subprocess.run(
         cmd, capture_output=True, text=True, check=False, timeout=timeout
     )
@@ -172,7 +172,7 @@ def query_pane(pane_id: str, *, runner: CommandRunner | None = None) -> PaneMemb
     run = (
         runner
         if runner is not None
-        else partial(_default_runner, timeout=pane_timeout.get())
+        else partial(default_runner, timeout=pane_timeout.get())
     )
     fmt = "#{pid}\t#{session_id}\t#{window_id}\t#{pane_id}\t#{pane_pid}"
     try:
@@ -241,19 +241,19 @@ class TmuxController:
     """Bounded tmux lifecycle wrapper without any screen scraping."""
 
     def __init__(self, runner: CommandRunner | None = None) -> None:
-        self._run = runner or _default_runner
+        self.run = runner or default_runner
 
     def query_pane(self, pane_id: str) -> PaneMembership:
         """Query server PID, session, window, pane ID, and pane PID."""
         return query_pane(
-            pane_id, runner=None if self._run is _default_runner else self._run
+            pane_id, runner=None if self.run is default_runner else self.run
         )
 
     def pane_exited(self, pane_id: str) -> bool:
         """Report retained dead panes and panes tmux no longer has."""
         fmt = "#{pane_id}\t#{pane_dead}"
         try:
-            raw = self._run(("tmux", "display-message", "-p", "-t", pane_id, fmt))
+            raw = self.run(("tmux", "display-message", "-p", "-t", pane_id, fmt))
         except TmuxError as exc:
             if str(exc) == f"can't find pane: {pane_id}":
                 return True
@@ -262,15 +262,15 @@ class TmuxController:
         return raw.rstrip("\n") in {"\t", f"{pane_id}\t1"}
 
     def layout_workers(self, window: str, supervisor: str, worker: str) -> None:
-        panes = self._run(
+        panes = self.run(
             ("tmux", "list-panes", "-t", window, "-F", "#{pane_id}")
         ).splitlines()
         if supervisor not in panes or worker not in panes or worker == supervisor:
             return
         if panes[0] != supervisor:
-            self._run(("tmux", "swap-pane", "-d", "-s", supervisor, "-t", panes[0]))
-        self._run(("tmux", "select-layout", "-t", window, "main-vertical"))
-        self._run(("tmux", "resize-pane", "-t", supervisor, "-x", "60%"))
+            self.run(("tmux", "swap-pane", "-d", "-s", supervisor, "-t", panes[0]))
+        self.run(("tmux", "select-layout", "-t", window, "main-vertical"))
+        self.run(("tmux", "resize-pane", "-t", supervisor, "-x", "60%"))
 
     def split_window(
         self,
@@ -288,7 +288,7 @@ class TmuxController:
         argv = _env_command(command, env)
         # Multiple command arguments make tmux exec directly, bypassing the login shell.
         pane_command = argv if exec_in_pane else (shlex.join(argv),)
-        return self._run(
+        return self.run(
             (
                 "tmux",
                 "split-window",
@@ -317,8 +317,8 @@ class TmuxController:
         """Respawn an existing pane with a fresh session after spawn policy check."""
         validate_spawn_args(harness, command, allow_agy_auto=allow_agy_auto)
         shell_cmd = shlex.join(_env_command(command, env))
-        self._run(("tmux", "respawn-pane", "-k", "-t", pane_id, "-c", cwd, shell_cmd))
+        self.run(("tmux", "respawn-pane", "-k", "-t", pane_id, "-c", cwd, shell_cmd))
 
     def kill_pane(self, pane_id: str) -> None:
         """Terminate an ephemeral worker pane."""
-        self._run(("tmux", "kill-pane", "-t", pane_id))
+        self.run(("tmux", "kill-pane", "-t", pane_id))

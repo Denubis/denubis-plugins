@@ -40,7 +40,7 @@ from denubis_supervision.protocol import ErrorCode
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
 
-    from denubis_supervision.adapters.codex import (
+    from denubis_supervision.adapters.codex_watcher import (
         CodexSocketWatcher,
     )
 

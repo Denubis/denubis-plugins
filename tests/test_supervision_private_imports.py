@@ -11,16 +11,6 @@ ALLOWED = {
     "adapters/agy.py": {
         "from denubis_supervision.adapters.claude import _validate_approval_mandate": 1
     },
-    "adapters/codex.py": {
-        "from denubis_supervision.tmux import _default_runner": 1,
-        "self._tmux._run": 1,
-        "watcher._ended": 1,
-        "watcher._pending": 1,
-        "watcher._reconnecting": 2,
-        "watcher._state_lock": 6,
-        "watcher._stop": 3,
-        "watcher._unseen": 2,
-    },
     "service.py": {
         "from denubis_supervision.adapters.claude import "
         "_approval_mandate_error_reason": 1,

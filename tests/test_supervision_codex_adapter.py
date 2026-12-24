@@ -30,7 +30,6 @@ if TYPE_CHECKING:
 from denubis_supervision.adapters.base import Adapter, AdapterResult, Capability
 from denubis_supervision.adapters.codex import (
     CodexAdapter,
-    CodexSocketWatcher,
     _default_launch_app_server,
     ensure_private_socket_dir,
     pin_model_catalogue,
@@ -40,6 +39,7 @@ from denubis_supervision.adapters.codex_connection import (
     CodexAdapterError,
     CodexRpcClient,
 )
+from denubis_supervision.adapters.codex_watcher import CodexSocketWatcher
 from denubis_supervision.client import SupervisionClient
 from denubis_supervision.daemon import SupervisionDaemon
 from denubis_supervision.process_owner import ProcessOwner
