@@ -59,7 +59,10 @@ def _rollout(thread_id, output):
             "type": "event_msg",
             "payload": {
                 "type": "token_count",
-                "info": {"total_token_usage": {"output_tokens": output}},
+                "info": {
+                    "total_token_usage": {"output_tokens": output, "total_tokens": 900},
+                    "last_token_usage": {"output_tokens": output, "total_tokens": 900},
+                },
             },
         },
     ]

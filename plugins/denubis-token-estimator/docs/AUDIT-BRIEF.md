@@ -54,19 +54,19 @@ how each path class and record type was recognized.
 
 ### 3. Attack Codex counter ownership
 
-For every Codex subagent thread:
+For every Codex thread, root and subagent:
 
-- Locate the first `Message Type: NEW_TASK` record, if present.
-- Separate token events before and after that boundary.
-- Resolve the parent and compute its cumulative value at the child fork time.
-- Compare the child's pre-task replay maximum with that parent value.
-- Determine whether post-task values continue the replay baseline, reset below it, or
-  begin without replay.
-- Test post-task monotonicity.
+- Group its rollout files by thread ID and put them in time order.
+- Rebuild its output from the readings with your own parser, and compare the sum of the
+  responses' own output with the growth of the running counter.
+- List every reading whose response did not begin where the reading before it ended. Say
+  what happened there, and what the design does with it.
+- Resolve the parent, and find what the child's file repeats from the parent's log. Test
+  the design's mark of a copy against a sign of your own choosing.
 
-Separately inspect subagents without a task boundary, repeated own thread IDs, root
-threads with lineage fields, and malformed or missing timestamps. Explain any case
-where owned output cannot be distinguished from replay.
+Separately inspect root threads with lineage fields, threads whose parent log is missing,
+and malformed or missing timestamps. Explain any case where a thread's own output cannot
+be told from a copy.
 
 ### 4. Recompute exact-window behavior
 
@@ -75,8 +75,9 @@ Choose at least one interval that cuts through active Claude and Codex sessions.
 - For Claude, deduplicate globally and assign each complete message to the proposed
   origin timestamp. Identify messages whose later updates or replays cross either
   boundary.
-- For Codex, independently form child-owned cumulative series and subtract the last
-  value before each boundary.
+- For Codex, independently rebuild each thread's own output and take the part that falls
+  between the boundaries. Include a thread that was resumed or restarted inside the
+  interval, and compare each `--month` row with the exact window of that month.
 - Confirm the start is inclusive and the end exclusive with records exactly on each
   boundary.
 - Quantify the uncertainty created by message-level and counter-event granularity.

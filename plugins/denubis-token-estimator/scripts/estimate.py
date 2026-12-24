@@ -35,8 +35,8 @@ from __future__ import annotations
 import argparse
 import collections
 import csv
-import re
 import sys
+from datetime import UTC
 from pathlib import Path
 
 from denubis_agent_logs.claude import deduplicate, text_blocks, usage_record
@@ -51,9 +51,6 @@ def make_attr(roots):
     """Build mapper-aware attribution bound to a specific roots list."""
     aliases = M.load(roots)
     return lambda cwd: M.attribute(cwd, aliases, lambda c: V.attribute(c, roots))
-
-
-_CODEX_MONTH = re.compile(r"rollout-(\d{4}-\d{2})")
 
 
 # leaf key = (source, person, project, month)
@@ -83,7 +80,6 @@ def _remember_claude_user(human_by_uuid, record):
         human_by_uuid[uid] = (
             when,
             record.get("cwd"),
-            record.get("timestamp"),
             text_blocks(record),
         )
 
@@ -100,13 +96,11 @@ def _human_words(blocks):
 
 
 def _add_claude_human_words(leaves, attr, human_by_uuid, start, end):
-    for when, cwd, timestamp, blocks in human_by_uuid.values():
+    for when, cwd, blocks in human_by_uuid.values():
         if not _within(when, start, end):
             continue
         person, project, _ = attr(cwd)
-        month = (
-            "(window)" if start is not None else (timestamp or "")[:7] or "(no-date)"
-        )
+        month = "(window)" if start is not None else _month(when)
         words, pasted_words = _human_words(blocks)
         if words or pasted_words:
             _add(
@@ -141,8 +135,10 @@ def collect_claude(leaves, attr, *, start=None, end=None, report=None):
     Output is counted once per message under the audited rule that
     ``denubis_agent_logs.claude.deduplicate`` implements: the maximum output per
     message id, main when any record of it is main, at the origin of the counted
-    partition, attributed to the working directory and month of the record holding
-    that maximum. Lines and files that could not be read are counted in ``report``.
+    partition, attributed to the working directory of the record holding that maximum.
+    A window and a month both take the message at its origin, and a human turn at its
+    earliest timestamp. Lines and files that could not be read are counted in
+    ``report``.
     """
     human_by_uuid = {}
     usage = _claude_usage(human_by_uuid, ReadReport() if report is None else report)
@@ -153,7 +149,7 @@ def collect_claude(leaves, attr, *, start=None, end=None, report=None):
             continue
         peak = message.peak
         person, project, _ = attr(peak.cwd)
-        month = "(window)" if start is not None else _month(peak.timestamp)
+        month = "(window)" if start is not None else _month(message.origin)
         leaves[("claude", person, project, month)][0 if message.is_main else 1] += (
             peak.output_tokens
         )
@@ -165,32 +161,31 @@ def _within(when, start, end):
 
 
 def _month(when):
-    return when.strftime("%Y-%m") if when is not None else "(no-date)"
-
-
-def _codex_month(file):
-    """Return the month in a rollout's file name."""
-    named = _CODEX_MONTH.search(Path(file).name)
-    return named.group(1) if named else "(no-date)"
+    """Return the calendar month of ``when`` in UTC."""
+    return when.astimezone(UTC).strftime("%Y-%m") if when is not None else "(no-date)"
 
 
 def collect_codex(leaves, attr, *, start=None, end=None):
-    for thread in V.codex_threads():
-        if start is None:
-            month = _codex_month(thread["file"])
-            output = thread["output_tokens"]
-        else:
-            month = "(window)"
-            output = V.windowed_output(thread, start, end)
-        person, project, _ = attr(thread["cwd"])
-        key = ("codex", person, project, month)
-        leaves[key][1 if thread["kind"] == "sub" else 0] += output
-        if thread["kind"] == "main":
-            leaves[key][2] += sum(
-                len(text.split())
-                for when, text in thread["user_texts"]
-                if not V.codex_machine_marker(text) and _within(when, start, end)
-            )
+    """Add Codex output tokens and human words to ``leaves``.
+
+    Each response and each typed turn counts at its own time, in the working directory
+    of the file that records it. A month is therefore what an exact window of that
+    calendar month in UTC holds.
+    """
+    for rollout in V.codex_rollouts():
+        person, project, _ = attr(rollout["cwd"])
+        slot = 1 if rollout["kind"] == "sub" else 0
+        counted = [(each.when, slot, each.output) for each in rollout["responses"]]
+        if rollout["kind"] == "main":
+            counted += [
+                (each.when, 2, len(each.text.split()))
+                for each in rollout["user_texts"]
+                if not V.codex_machine_marker(each.text)
+            ]
+        for when, column, amount in counted:
+            if amount and _within(when, start, end):
+                month = "(window)" if start is not None else _month(when)
+                leaves[("codex", person, project, month)][column] += amount
 
 
 def rollup(leaves, keep_month=False):

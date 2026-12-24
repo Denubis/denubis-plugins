@@ -60,15 +60,16 @@ own words are an upper bound: earlier pastes were recorded as plain text.
 
 Claude assistant output has stable message IDs. Deduplicate globally by `message.id`,
 retain maximum `output_tokens`, and classify an ID as main if it appears in any main
-transcript; otherwise classify it as subagent output. For exact windows, assign the
+transcript; otherwise classify it as subagent output. For windows and months, assign the
 complete retained message to its earliest main occurrence, or its earliest subagent
 occurrence when it never appears in main.
 
-Codex exposes cumulative thread counters rather than message IDs. Read the first
-`session_meta`, then split child files at the first `Message Type: NEW_TASK`. Discard
-pre-task replay. If post-task values continue from the replay maximum, subtract that
-baseline; if they start fresh or reset, retain them unchanged. Root and replay-adjusted
-child totals are additive.
+Codex records a running output counter for each thread. The files that share a thread ID
+are one series in which each response counts once: a repeated reading adds nothing, and
+the next reading makes up for a lost one. A resumed thread is not counted twice and a
+restarted counter loses nothing. A copy of the parent's log at the start of a file adds
+nothing. Root and subagent totals are additive.
+The rule and its cases are in `docs/DESIGN.md`, "Codex output tokens".
 
 Claude human turns come from main transcripts, deduplicate by UUID at their earliest
 timestamp, and exclude records flagged `toolUseResult`, `isMeta`, `isSidechain`, or
@@ -87,9 +88,9 @@ adding a marker; a new marker needs live-log evidence of its exact form.
 
 ## Exact windows and disclosure scope
 
-Claude windows are message-grained at the deduplicated origin time. Codex windows are
-the difference between replay-adjusted cumulative counters immediately before the two
-boundaries. Human turns use their retained event time.
+Claude windows are message-grained at the deduplicated origin time. Codex windows hold
+the responses whose readings fall inside them. Human turns use their retained event time.
+`--month` rows are calendar months in UTC.
 
 This is a structural time slice. If a disclosure excludes unrelated work inside the
 interval, calculate and document that as a separate audited adjustment. Never add
@@ -126,9 +127,10 @@ Run the live implementation checks:
 uv run --script "<skill-dir>/../../scripts/verify.py"
 ```
 
-Require positive population evidence: thread/file inventory, Codex counter modes,
-replay/parent comparisons, monotonicity, and attribution reconciliation. An empty
-defect list without those bounds is not evidence.
+Require positive population evidence: the thread and file inventory, how each Codex
+counter began, and why each Claude ID in two projects is there. An empty defect list
+without those bounds is not evidence. A FAIL lists the IDs that the logs do not account
+for.
 
 The verifier tests the implemented method, not the method's truth. For an independent
 audit, give another engine `docs/AUDIT-BRIEF.md`, `docs/DESIGN.md`,

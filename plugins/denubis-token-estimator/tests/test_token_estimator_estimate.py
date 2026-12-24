@@ -252,6 +252,49 @@ def test_collect_claude_window_uses_message_origin_not_replay_time(
     assert leaves[("claude", "Alice", "ProjX", "(window)")] == [300, 0, 3, 0]
 
 
+def test_a_claude_month_holds_what_an_exact_window_of_that_month_holds(
+    tmp_path, monkeypatch
+):
+    def answer(timestamp, output):
+        usage = {"output_tokens": output}
+        return {
+            "type": "assistant",
+            "cwd": "/r/Alice/ProjX",
+            "timestamp": timestamp,
+            "message": {"id": "A", "model": "claude-opus-4", "usage": usage},
+        }
+
+    typed = {
+        "type": "user",
+        "uuid": "u1",
+        "cwd": "/r/Alice/ProjX",
+        "timestamp": "2026-09-01T09:00:00+10:00",
+        "message": {"content": "still August in UTC"},
+    }
+    root = tmp_path / "projects"
+    _write_jsonl(
+        root / "proj" / "main.jsonl",
+        [
+            typed,
+            answer("2026-08-31T23:59:59Z", 100),
+            answer("2026-09-01T00:00:01Z", 300),
+        ],
+    )
+    monkeypatch.setattr(V, "CLAUDE_ROOT", root)
+    months = collections.defaultdict(E._blank)
+    E.collect_claude(months, _attr_r)
+    window = collections.defaultdict(E._blank)
+    E.collect_claude(
+        window,
+        _attr_r,
+        start=V.parse_timestamp("2026-08-01T00:00:00Z"),
+        end=V.parse_timestamp("2026-09-01T00:00:00Z"),
+    )
+
+    assert window == {("claude", "Alice", "ProjX", "(window)"): [300, 0, 4, 0]}
+    assert months == {("claude", "Alice", "ProjX", "2026-08"): [300, 0, 4, 0]}
+
+
 def test_collect_claude_window_user_dedup_is_traversal_order_independent(
     tmp_path, monkeypatch
 ):
@@ -292,189 +335,6 @@ def test_collect_claude_window_user_dedup_is_traversal_order_independent(
     )
 
     assert leaves[("claude", "Alice", "ProjX", "(window)")] == [0, 0, 3, 0]
-
-
-def test_collect_codex_leaf_grain(tmp_path, monkeypatch):
-    root = tmp_path / "sessions"
-    _write_jsonl(
-        root / "2026" / "06" / "rollout-2026-06-15T09-00-00.jsonl",
-        [
-            {
-                "type": "session_meta",
-                "payload": {"id": "M1", "source": "cli", "cwd": "/r/Alice/ProjX"},
-            },
-            {
-                "type": "event_msg",
-                "payload": {
-                    "type": "token_count",
-                    "info": {"total_token_usage": {"output_tokens": 800}},
-                },
-            },
-            {
-                "type": "response_item",
-                "payload": {
-                    "type": "message",
-                    "role": "user",
-                    "content": [{"type": "text", "text": "two words here"}],
-                },
-            },
-        ],
-    )
-    monkeypatch.setattr(V, "CODEX_ROOT", root)
-    leaves = collections.defaultdict(E._blank)
-    E.collect_codex(leaves, _attr_r)
-    # month comes from the rollout filename; main-thread tokens land in slot 0.
-    assert leaves[("codex", "Alice", "ProjX", "2026-06")] == [800, 0, 3, 0]
-
-
-def test_collect_codex_uses_child_owned_counter_after_replay(tmp_path, monkeypatch):
-    root = tmp_path / "sessions"
-    parent = root / "2026" / "08" / "rollout-2026-08-16-parent.jsonl"
-    child = root / "2026" / "08" / "rollout-2026-08-16-child.jsonl"
-    _write_jsonl(
-        parent,
-        [
-            {
-                "timestamp": "2026-08-16T00:00:00Z",
-                "type": "session_meta",
-                "payload": {
-                    "id": "M1",
-                    "source": "cli",
-                    "cwd": "/r/Alice/ProjX",
-                },
-            },
-            {
-                "timestamp": "2026-08-16T00:00:05Z",
-                "type": "event_msg",
-                "payload": {
-                    "type": "token_count",
-                    "info": {"total_token_usage": {"output_tokens": 5_000}},
-                },
-            },
-        ],
-    )
-    _write_jsonl(
-        child,
-        [
-            {
-                "timestamp": "2026-08-16T00:00:05Z",
-                "type": "session_meta",
-                "payload": {
-                    "id": "S1",
-                    "forked_from_id": "M1",
-                    "source": {
-                        "subagent": {"thread_spawn": {"parent_thread_id": "M1"}}
-                    },
-                    "cwd": "/r/Alice/ProjX",
-                },
-            },
-            {
-                "timestamp": "2026-08-16T00:00:05.100Z",
-                "type": "event_msg",
-                "payload": {
-                    "type": "token_count",
-                    "info": {"total_token_usage": {"output_tokens": 5_000}},
-                },
-            },
-            {
-                "timestamp": "2026-08-16T00:00:06Z",
-                "type": "response_item",
-                "payload": {
-                    "type": "agent_message",
-                    "content": [
-                        {
-                            "type": "input_text",
-                            "text": "Message Type: NEW_TASK\nDo the child work.",
-                        }
-                    ],
-                },
-            },
-            {
-                "timestamp": "2026-08-16T00:00:07Z",
-                "type": "event_msg",
-                "payload": {
-                    "type": "token_count",
-                    "info": {"total_token_usage": {"output_tokens": 6_500}},
-                },
-            },
-        ],
-    )
-    monkeypatch.setattr(V, "CODEX_ROOT", root)
-    leaves = collections.defaultdict(E._blank)
-    E.collect_codex(leaves, _attr_r)
-
-    assert leaves[("codex", "Alice", "ProjX", "2026-08")] == [5_000, 1_500, 0, 0]
-
-
-def test_collect_codex_window_uses_owned_counter_delta(tmp_path, monkeypatch):
-    root = tmp_path / "sessions"
-    _write_jsonl(
-        root / "2026" / "08" / "rollout-2026-08-16-main.jsonl",
-        [
-            {
-                "timestamp": "2026-08-10T00:00:00Z",
-                "type": "session_meta",
-                "payload": {
-                    "id": "M1",
-                    "source": "cli",
-                    "cwd": "/r/Alice/ProjX",
-                },
-            },
-            {
-                "timestamp": "2026-08-10T23:59:59Z",
-                "type": "event_msg",
-                "payload": {
-                    "type": "token_count",
-                    "info": {"total_token_usage": {"output_tokens": 100}},
-                },
-            },
-            {
-                "timestamp": "2026-08-11T01:00:00Z",
-                "type": "event_msg",
-                "payload": {
-                    "type": "token_count",
-                    "info": {"total_token_usage": {"output_tokens": 900}},
-                },
-            },
-            {
-                "timestamp": "2026-08-12T00:00:00Z",
-                "type": "event_msg",
-                "payload": {
-                    "type": "token_count",
-                    "info": {"total_token_usage": {"output_tokens": 1_200}},
-                },
-            },
-            {
-                "timestamp": "2026-08-11T02:00:00Z",
-                "type": "response_item",
-                "payload": {
-                    "type": "message",
-                    "role": "user",
-                    "content": [{"type": "text", "text": "inside human words"}],
-                },
-            },
-            {
-                "timestamp": "2026-08-10T02:00:00Z",
-                "type": "response_item",
-                "payload": {
-                    "type": "message",
-                    "role": "user",
-                    "content": [{"type": "text", "text": "outside human words"}],
-                },
-            },
-        ],
-    )
-    monkeypatch.setattr(V, "CODEX_ROOT", root)
-    leaves = collections.defaultdict(E._blank)
-    E.collect_codex(
-        leaves,
-        _attr_r,
-        start=V.parse_timestamp("2026-08-11T00:00:00Z"),
-        end=V.parse_timestamp("2026-08-12T00:00:00Z"),
-    )
-
-    # Inclusive start, exclusive end: 900 - 100; the 1,200 event is excluded.
-    assert leaves[("codex", "Alice", "ProjX", "(window)")] == [800, 0, 3, 0]
 
 
 def test_rollup_collapses_to_person_project():
@@ -549,47 +409,6 @@ def test_print_project_totals_its_months(capsys):
     assert rows[9] == (
         "TOTAL                1,500         500   25%          45         5"
     )
-
-
-def test_codex_words_and_months_follow_the_window(monkeypatch):
-    """Only a root thread's typed words count; an undated turn is outside a window."""
-    start, end = (V.parse_timestamp(f"2026-06-0{day}T00:00:00Z") for day in (2, 3))
-    inside = V.parse_timestamp("2026-06-02T12:00:00Z")
-
-    def thread(file, kind, output):
-        return {
-            "file": file,
-            "cwd": "/r/Alice/ProjX",
-            "kind": kind,
-            "output_tokens": output,
-            "owned_events": [(inside, output)],
-            "user_texts": [
-                (inside, "two words"),
-                (start, "now"),
-                (end, "too late"),
-                (None, "no date at all"),
-                (inside, "<skill>injected text</skill>"),
-            ],
-        }
-
-    monkeypatch.setattr(
-        V,
-        "codex_threads",
-        lambda: [
-            thread("/s/rollout-2026-06-02T12-00-00-a.jsonl", "main", 70),
-            thread("/s/rollout-2026-06-02T12-00-00-b.jsonl", "sub", 5),
-            thread("/s/rollout-odd.jsonl", "main", 1),
-        ],
-    )
-    leaves = collections.defaultdict(E._blank)
-    E.collect_codex(leaves, _attr_r)
-    assert leaves == {
-        ("codex", "Alice", "ProjX", "2026-06"): [70, 5, 9, 0],
-        ("codex", "Alice", "ProjX", "(no-date)"): [1, 0, 9, 0],
-    }
-    leaves = collections.defaultdict(E._blank)
-    E.collect_codex(leaves, _attr_r, start=start, end=end)
-    assert leaves == {("codex", "Alice", "ProjX", "(window)"): [71, 5, 6, 0]}
 
 
 def test_share():

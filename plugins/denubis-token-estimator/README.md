@@ -9,17 +9,17 @@ disclosure section of a paper. Two real measures, never proxies:
   split into **own** words (the human's authorship) and **pasted** words (paste-wrapper
   bodies and forwarded side-agent notes, counted but kept apart).
 
-Reported per project, rolled up from the directory, optionally by month or by an
-exact timezone-aware interval.
+Reported per project, rolled up from the directory, optionally by calendar month in UTC
+or by an exact timezone-aware interval.
 
 Injected text that is not counted as human: compaction continuation summaries, relays
 from other Claude sessions, Escape boilerplate, and the named wrapper tags. Pastes
 made before Claude Code added its paste wrapper look like typing, so the own-word
 figure is an upper bound for older sessions; the verifier lists the largest blocks.
 
-> **Status: WIP.** Two kinds of Codex thread are counted wrongly (see
-> [Known limits](docs/DESIGN.md#known-limits)), and the independent audit in
-> `docs/AUDIT-BRIEF.md` remains pending. Treat publication numbers as provisional.
+> **Status: WIP.** The independent audit in `docs/AUDIT-BRIEF.md` remains pending. Treat
+> publication numbers as provisional, and read the
+> [known limits](docs/DESIGN.md#known-limits) before you cite one.
 
 **Requirements:** Python ≥3.14 and `uv`. The scripts use the standard library and this
 plugin's own log library, `scripts/agent_logs/` (`denubis-agent-logs`), which
@@ -74,8 +74,9 @@ resolve (the logs already recorded them). After each move, **append** the new pa
 Use the live verifier to check the implementation and a separate audit actor to attack
 the method itself.
 
-- `uv run --script scripts/verify.py` — re-derives every headline figure from the live logs;
-  PASS/FAIL on structural invariants, `[base]` on point-in-time counts that drift.
+- `uv run --script scripts/verify.py` — counts the live logs and prints PASS or FAIL for
+  what must hold of any logs, with the IDs behind each FAIL. `[base]` marks counts that
+  grow with the logs.
 - For a read-only audit, give a different engine `docs/AUDIT-BRIEF.md`,
   `docs/DESIGN.md` and `docs/findings.schema.json`, but not the evaluator-only
   `docs/AUDIT-ORACLE.md`.

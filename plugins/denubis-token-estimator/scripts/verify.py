@@ -6,18 +6,14 @@
 # [tool.uv.sources]
 # denubis-agent-logs = { path = "agent_logs", editable = true }
 # ///
-"""Reproducible audit harness for the token/word estimator methodology.
+"""The counting rules of the token/word estimator, and a check of them on live logs.
 
-Every headline number in DESIGN.md is re-derived here directly from the live logs,
-printed as COMPUTED vs ASSERTED with a PASS/FAIL. This exists because node 2 was
-wrong for weeks: its prose said one thing, its number came from a different (broken)
-computation, and nothing caught the gap. A claim that isn't a runnable probe is a
-claim no one has checked.
+docs/DESIGN.md states the method. A run counts the live logs, prints how large each
+population is, and says PASS or FAIL for what must hold of any logs. The report has five
+nodes: Claude output, Codex output, Claude words, Codex words, and attribution.
 
-This harness encodes OUR assumptions. An auditor must not trust it — re-running it
-just reproduces our possibly-wrong reasoning (that is exactly how node 2 survived).
-Use it as the starting point, then write INDEPENDENT probes to falsify the assumptions
-called out in docs/AUDIT-BRIEF.md.
+This script encodes OUR assumptions. An auditor must not trust it: re-running it only
+repeats our reasoning. docs/AUDIT-BRIEF.md asks for independent probes instead.
 
 Usage:
   uv run --script verify.py          # human report
@@ -37,7 +33,8 @@ import json
 import re
 import sys
 import tomllib
-from itertools import pairwise
+from datetime import UTC, datetime, timedelta
+from itertools import takewhile
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple, TypedDict
 
@@ -54,7 +51,6 @@ from denubis_agent_logs.timestamps import parse_timestamp
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator
-    from datetime import datetime
 
 CLAUDE_ROOT = claude_projects_root()
 CODEX_ROOT = codex_sessions_root()
@@ -200,22 +196,11 @@ def codex_machine_marker(tx):
     return None
 
 
-# ---- what we assert, split by stability ------------------------------------
-# INVARIANTS must hold no matter how the corpus grows. A FAIL here is a real defect.
-INVARIANT = {
-    "node2_no_resumes": True,  # distinct codex ids == file count
-    "node5_cross_person": 0,  # no message.id spans >1 person
-    "node5_cross_person_project_max": 2,  # <=2 ids span >1 (person,project)
-    "node2_counter_boundaries": True,
-}
 # BASELINES are point-in-time snapshots; absolute counts drift UP as logs accrue.
 # Only the ratios (share %) should stay roughly constant. Recorded for reference.
 BASELINE = {
     # 2026-06-18 snapshot; method, not the absolute, is audited
     "node1_share_pct": 20.2,
-    "node2_main_tok": 6_284_838,
-    "node2_sub_tok": 1_641_596,
-    "node2_share_pct": 20.7,
     "node3_human_blocks": 22_049,
     "node4_turns": 1_351,
     "node4_words": 108_027,  # pinned 2026-06-18; no dedup (see node 4)
@@ -300,15 +285,37 @@ def _display_path(fp):
 
 
 # ---------------------------------------------------------------- Claude pass
+def _crossing_reason(leaves, places):
+    """Say what the logs show of a message recorded in several projects, if anything.
+
+    Claude Code stamps each record with the session's folder at that moment. When a
+    session is carried on in a new one, its records are copied there under their old
+    uuids, and the copies can name the new session's folder.
+    """
+    by_file = collections.defaultdict(set)
+    by_record = collections.defaultdict(set)
+    for cwd, path, uid in places:
+        leaf = attribute(cwd)[:2]
+        by_file[path].add(leaf)
+        by_record[uid].add(leaf)
+    if leaves in by_file.values():
+        return "the session changed folder during the message"
+    by_record.pop(None, None)
+    if leaves in by_record.values():
+        return "a copy of the record names another folder"
+    return None
+
+
 class _ClaudeAudit:
     """Running node 1, 3 and 5 state for one pass over the Claude transcripts."""
 
     def __init__(self):
-        # node1/5: per message.id -> max out, occurrences (main/sub), every cwd
+        # node1/5: per message.id -> max out, occurrences (main/sub), and the cwd,
+        # file and uuid of every record
         self.out_max = collections.defaultdict(int)
         self.in_main = collections.defaultdict(bool)
         self.in_sub = collections.defaultdict(bool)
-        self.cwds_all = collections.defaultdict(set)
+        self.places = collections.defaultdict(list)
         # node3
         self.blocks = 0
         self.words = 0
@@ -321,13 +328,13 @@ class _ClaudeAudit:
         # existed are indistinguishable from typing, so these are the hand-check list.
         self.largest = []
 
-    def add_assistant(self, usage):
-        mid, cwd, out = usage.message_id, usage.cwd, usage.output_tokens
+    def add_assistant(self, usage, path, uid):
+        mid, out = usage.message_id, usage.output_tokens
         if usage.is_main:
             self.in_main[mid] = True
         else:
             self.in_sub[mid] = True
-        self.cwds_all[mid].add(cwd)
+        self.places[mid].append((usage.cwd, path, uid))
         self.out_max[mid] = max(self.out_max[mid], out)
 
     def add_user(self, record, path):
@@ -364,17 +371,28 @@ class _ClaudeAudit:
                 self.largest.sort(reverse=True)
                 del self.largest[LARGEST_KEEP:]
 
-    def _cross_attribution(self, ids):
-        # node 5 reconciliation: distinct (person,project)/person per id over ALL
-        # its cwds
-        cross_person = cross_pp = 0
-        for i in ids:
-            pps = {attribute(c)[:2] for c in self.cwds_all[i]}
-            if len({p for p, _ in pps}) > 1:
-                cross_person += 1
-            if len(pps) > 1:
-                cross_pp += 1
-        return cross_person, cross_pp
+    def _cross_attribution(self):
+        """node 5: count the ids recorded in two projects, and say why each one is."""
+        people = projects = 0
+        reasons = collections.Counter()
+        unexplained = []
+        for mid, places in self.places.items():
+            leaves = {attribute(cwd)[:2] for cwd in {cwd for cwd, _, _ in places}}
+            if len(leaves) == 1:
+                continue
+            projects += 1
+            people += len({person for person, _ in leaves}) > 1
+            reason = _crossing_reason(leaves, places)
+            if reason is None:
+                unexplained.append(mid)
+            else:
+                reasons[reason] += 1
+        return {
+            "cross_person": people,
+            "cross_person_project": projects,
+            "crossing_reasons": dict(reasons),
+            "unexplained_crossings": unexplained,
+        }
 
     def _largest_rows(self):
         return [
@@ -388,7 +406,6 @@ class _ClaudeAudit:
         main_tok = sum(out_max[i] for i in ids if in_main[i])
         sub_tok = sum(out_max[i] for i in ids if in_main[i] is False and in_sub[i])
         cross_part = sum(1 for i in ids if in_main[i] and in_sub[i])
-        cross_person, cross_pp = self._cross_attribution(ids)
         return {
             "distinct_ids": len(ids),
             "main_tok": main_tok,
@@ -402,8 +419,7 @@ class _ClaudeAudit:
             "node3_largest": self._largest_rows(),
             "wrap_hist": dict(self.wrap_hist),
             "record_drop_hist": dict(self.record_drop_hist),
-            "cross_person": cross_person,
-            "cross_person_project": cross_pp,
+            **self._cross_attribution(),
         }
 
 
@@ -419,75 +435,93 @@ def claude_pass(report=None):
         if kind == "assistant":
             usage = usage_record(record, transcript)
             if usage is not None:
-                audit.add_assistant(usage)
+                audit.add_assistant(usage, transcript.path, record.data.get("uuid"))
         elif kind == "user" and not transcript.is_subagent:
             audit.add_user(record.data, transcript.path)
     return audit.result()
 
 
 # ----------------------------------------------------------------- Codex pass
-type CounterMode = Literal[
-    "root",
-    "legacy-independent",
-    "fresh-counter",
-    "continued-parent-counter",
-    "fresh-after-replay",
-]
+type CounterStart = Literal["next", "zero", "earlier", "unexplained"]
+
+# How the report names the start of a stretch: for a thread's first response, then for
+# every later one that does not simply go on from the reading before it.
+FIRST_START = {
+    "zero": "opened at zero",
+    "next": "opened at the parent's count",
+    "earlier": "opened at the parent's count",
+}
+LATER_START = {
+    "zero": "restarted from zero",
+    "earlier": "went back to an earlier count",
+}
+# A copied log is written as its file is opened, before any model has answered. Seen on
+# 2026-12-24: copies at most 0.33 seconds after opening, first answers at least 1.6.
+COPY_SPAN = timedelta(seconds=1)
 
 
-class TokenEvent(NamedTuple):
-    """One reading of a thread's cumulative output counter, at a line of its file."""
+class Counts(NamedTuple):
+    """One token_count event: a thread's counter just after a response has ended.
+
+    ``output`` and ``total`` are running sums of the output and of every token;
+    ``response`` is the output of the response that has just ended.
+    """
+
+    output: int
+    response: int
+    total: int
+
+
+class Reading(NamedTuple):
+    """The counts at one line of a rollout file."""
 
     line: int
     when: datetime | None
+    counts: Counts
+
+
+class UserText(NamedTuple):
+    """The text of a user message at one line of a rollout file."""
+
+    line: int
+    when: datetime | None
+    text: str
+
+
+class Response(NamedTuple):
+    """Output that a thread produced itself, and where its counter stood before it."""
+
+    when: datetime | None
     output: int
+    start: CounterStart
 
 
 class CodexRollout(TypedDict):
     """What one rollout file records about its thread, before anything is counted.
 
-    ``kind`` is ``sub`` for a subagent. ``task_seq`` is the line of the first
-    NEW_TASK message, or None in a file without one.
+    ``kind`` is ``sub`` for a subagent. A resumed thread can have several files, all
+    with its ``id``.
     """
 
     id: str
     parent: str | None
     kind: Literal["main", "sub"]
     cwd: str | None
-    start: datetime | None
-    task_seq: int | None
-    events: list[TokenEvent]
-    user_texts: list[tuple[datetime | None, str]]
+    opened: datetime | None
+    readings: list[Reading]
+    user_texts: list[UserText]
     file: str
 
 
-class CodexThread(CodexRollout):
-    """A rollout with the output that the thread itself produced.
+class CountedRollout(CodexRollout):
+    """A rollout with what its own thread did in it.
 
-    ``raw_max``, ``parent_max`` and ``parent_at_fork`` are cumulative counters as
-    recorded: this file's highest, the parent's highest, and the parent's highest by
-    the time this thread started. ``output_tokens`` and ``owned_events`` leave out
-    what was replayed from the parent.
+    The first ``copied`` readings repeat the parent's log. ``responses`` and
+    ``user_texts`` leave out that copy.
     """
 
-    raw_max: int
-    parent_max: int | None
-    parent_at_fork: int | None
-    replay_baseline: int
-    first_output: int | None
-    counter_mode: CounterMode
-    output_tokens: int
-    owned_events: list[tuple[datetime | None, int]]
-    own_counter_monotonic: bool
-
-
-def _is_new_task(payload):
-    return payload.get("type") == "agent_message" and any(
-        isinstance(item, dict)
-        and item.get("type") == "input_text"
-        and "Message Type: NEW_TASK" in item.get("text", "")
-        for item in payload.get("content") or []
-    )
+    copied: int
+    responses: list[Response]
 
 
 def _codex_records(path: Path) -> Iterator[tuple[int, dict[str, Any]]]:
@@ -505,13 +539,21 @@ def _codex_records(path: Path) -> Iterator[tuple[int, dict[str, Any]]]:
             yield seq, record
 
 
-def _cumulative_output(payload) -> int | None:
-    """Return the output counter that a token_count event carries, if it has one."""
-    if payload.get("type") != "token_count":
-        return None
-    usage = (payload.get("info") or {}).get("total_token_usage") or {}
-    output = usage.get("output_tokens")
-    return int(output) if isinstance(output, (int, float)) else None
+def _counts(payload) -> Counts | None:
+    """Return the counts that a token_count event carries, if it has any."""
+    match payload:
+        case {
+            "type": "token_count",
+            "info": {
+                "total_token_usage": {
+                    "output_tokens": int(output),
+                    "total_tokens": int(total),
+                },
+                "last_token_usage": {"output_tokens": int(response)},
+            },
+        }:
+            return Counts(output, response, total)
+    return None
 
 
 def _codex_user_text(payload) -> str:
@@ -528,26 +570,23 @@ def _codex_user_text(payload) -> str:
 def read_codex_rollout(path: Path) -> CodexRollout | None:
     """Read one rollout file, or return None if it never names its thread."""
     session: dict[str, Any] = {}
-    start = None
-    task_seq = None
-    events: list[TokenEvent] = []
-    user_texts: list[tuple[datetime | None, str]] = []
+    opened = None
+    readings: list[Reading] = []
+    user_texts: list[UserText] = []
     for seq, record in _codex_records(path):
         payload = record.get("payload") or {}
         when = parse_timestamp(record.get("timestamp"))
         match record.get("type"):
             case "session_meta" if session.get("id") is None:
-                session, start = payload, when
-            case "response_item" if task_seq is None and _is_new_task(payload):
-                task_seq = seq
+                session, opened = payload, when
             case "response_item":
                 text = _codex_user_text(payload)
                 if text:
-                    user_texts.append((when, text))
+                    user_texts.append(UserText(seq, when, text))
             case "event_msg":
-                output = _cumulative_output(payload)
-                if output is not None:
-                    events.append(TokenEvent(seq, when, output))
+                counts = _counts(payload)
+                if counts is not None:
+                    readings.append(Reading(seq, when, counts))
     if not session.get("id"):
         return None
     return {
@@ -555,134 +594,137 @@ def read_codex_rollout(path: Path) -> CodexRollout | None:
         "parent": session.get("parent_thread_id") or session.get("forked_from_id"),
         "kind": "sub" if isinstance(session.get("source"), dict) else "main",
         "cwd": session.get("cwd"),
-        "start": start,
-        "task_seq": task_seq,
-        "events": events,
+        "opened": opened,
+        "readings": readings,
         "user_texts": user_texts,
         "file": str(path),
     }
 
 
-def _highest(events: Iterable[TokenEvent]) -> int:
-    return max((event.output for event in events), default=0)
+class _ThreadCounter:
+    """Where one thread's running output has stood, reading by reading."""
+
+    def __init__(self, parent_outputs: Iterable[int]) -> None:
+        self.held = {0, *parent_outputs}
+        self.taken: set[Counts] = set()
+        self.last: Counts | None = None
+
+    def advance(self, reading: Reading) -> Response:
+        """Take the next reading, and return the output that it adds.
+
+        ``output - response`` is where the counter stood when the response began. The
+        growth is measured from there if the thread or its parent has held that count.
+        If neither has, readings may be missing, and the growth is measured from the
+        reading before if that is lower. A reading that the thread has already taken is
+        a repeat: Codex writes one before the next response, also of an older count that
+        the thread goes back to.
+        """
+        counts, last = reading.counts, self.last
+        self.last = counts
+        if counts in self.taken:
+            return Response(reading.when, 0, "next" if counts == last else "earlier")
+        began = counts.output - counts.response
+        base = began
+        if last is not None and began not in self.held:
+            base = min(began, last.output)
+        start = self._start(began, last)
+        self.taken.add(counts)
+        self.held.add(counts.output)
+        return Response(reading.when, counts.output - base, start)
+
+    def _start(self, began: int, last: Counts | None) -> CounterStart:
+        if last is not None and began == last.output:
+            return "next"
+        if began == 0:
+            return "zero"
+        return "earlier" if began in self.held else "unexplained"
 
 
-def _counter_mode(
-    rollout: CodexRollout, replay_baseline: int, first_output: int | None
-) -> CounterMode:
-    """Say how a thread's counter relates to its parent's."""
-    if rollout["kind"] == "main":
-        return "root"
-    if rollout["task_seq"] is None:
-        return "legacy-independent"
-    if not replay_baseline:
-        return "fresh-counter"
-    if first_output is not None and first_output >= replay_baseline:
-        return "continued-parent-counter"
-    return "fresh-after-replay"
+def _copied_readings(rollout: CodexRollout, parent_files: list[CodexRollout]) -> int:
+    """Count the leading readings that repeat what the parent's log held at the time.
 
-
-def _parent_at_fork(parent: CodexRollout | None, start: datetime | None) -> int | None:
-    if parent is None or start is None:
-        return None
-    return _highest(
-        event
-        for event in parent["events"]
-        if event.when is not None and event.when <= start
+    They are matched in the parent's order, each to a reading of its own. A thread that
+    types a prompt after the copy can repeat the last copied reading, and that repeat
+    has no partner in the parent's log.
+    """
+    opened = rollout["opened"]
+    held = (
+        reading.counts
+        for parent in parent_files
+        for reading in parent["readings"]
+        if opened is None or reading.when is None or reading.when <= opened
+    )
+    # Looking for a reading in the iterator uses it up as far as the match.
+    return sum(
+        1 for _ in takewhile(lambda each: each.counts in held, rollout["readings"])
     )
 
 
 def count_codex_thread(
-    rollout: CodexRollout, parent: CodexRollout | None
-) -> CodexThread:
-    """Work out which of a rollout's recorded output its own thread produced.
+    files: list[CodexRollout], parent_files: list[CodexRollout]
+) -> list[CountedRollout]:
+    """Work out what one thread itself did in each of its files.
 
-    Newer subagent files replay the parent's cumulative token events before the
-    first NEW_TASK message. After that boundary the child either continues the
-    replay baseline or starts a fresh counter. Older files contain no replay
-    boundary and retain the original per-file MAX rule.
+    ``files`` are in the order they were opened and make one series. A file may open
+    with a copy of the parent's log. The copy moves the counter on, but its output and
+    words are the parent's.
     """
-    events = rollout["events"]
-    task_seq = rollout["task_seq"]
-    after_task = [
-        event for event in events if task_seq is None or event.line > task_seq
-    ]
-    own, replayed = events, []
-    if rollout["kind"] == "sub" and task_seq is not None:
-        own = after_task
-        replayed = [event for event in events if event.line < task_seq]
-
-    replay_baseline = _highest(replayed)
-    first_output = own[0].output if own else None
-    mode = _counter_mode(rollout, replay_baseline, first_output)
-    inherited = replay_baseline if mode == "continued-parent-counter" else 0
-    return {
-        **rollout,
-        "raw_max": _highest(events),
-        "parent_max": _highest(parent["events"]) if parent else None,
-        "parent_at_fork": _parent_at_fork(parent, rollout["start"]),
-        "replay_baseline": replay_baseline,
-        "first_output": first_output,
-        "counter_mode": mode,
-        "output_tokens": max(0, _highest(own) - inherited),
-        "owned_events": [
-            (event.when, max(0, event.output - inherited)) for event in after_task
-        ],
-        "own_counter_monotonic": all(
-            previous.output <= current.output for previous, current in pairwise(own)
-        ),
-    }
+    counter = _ThreadCounter(
+        reading.counts.output
+        for rollout in parent_files
+        for reading in rollout["readings"]
+    )
+    counted: list[CountedRollout] = []
+    for rollout in files:
+        readings = rollout["readings"]
+        copied = _copied_readings(rollout, parent_files)
+        copy_end = readings[copied - 1].line if copied else -1
+        responses = [counter.advance(reading) for reading in readings]
+        counted.append(
+            {
+                **rollout,
+                "copied": copied,
+                "responses": responses[copied:],
+                "user_texts": [
+                    text for text in rollout["user_texts"] if text.line > copy_end
+                ],
+            }
+        )
+    return counted
 
 
-def codex_threads() -> list[CodexThread]:
-    """Return one child-owned output counter per Codex rollout thread."""
+def codex_rollouts() -> list[CountedRollout]:
+    """Return every rollout file, with what its own thread did in it."""
     rollouts = [
         rollout
         for path in codex_files()
         if (rollout := read_codex_rollout(path)) is not None
     ]
-    by_id = {rollout["id"]: rollout for rollout in rollouts}
+    undated = datetime.min.replace(tzinfo=UTC)
+    rollouts.sort(key=lambda rollout: (rollout["opened"] or undated, rollout["file"]))
+    threads: dict[str | None, list[CodexRollout]] = collections.defaultdict(list)
+    for rollout in rollouts:
+        threads[rollout["id"]].append(rollout)
     return [
-        count_codex_thread(rollout, by_id.get(rollout["parent"]))
-        for rollout in rollouts
+        counted
+        for files in threads.values()
+        for counted in count_codex_thread(files, threads.get(files[0]["parent"], []))
     ]
 
 
-def windowed_output(thread: CodexThread, start, end):
-    """Return a cumulative counter's output produced in ``[start, end)``."""
-
-    before_start = max(
-        (
-            value
-            for when, value in thread["owned_events"]
-            if when is not None and when < start
-        ),
-        default=0,
-    )
-    before_end = max(
-        (
-            value
-            for when, value in thread["owned_events"]
-            if when is not None and when < end
-        ),
-        default=0,
-    )
-    return max(0, before_end - before_start)
-
-
-def _codex_human_words(mains: list[CodexThread]) -> dict[str, Any]:
+def _codex_human_words(mains: list[CountedRollout]) -> dict[str, Any]:
     """node 4: count the turns and words a human typed, and name what was left out."""
     n_turns = 0
     n_words = 0
     excl_hist = collections.Counter()
-    for thread in mains:
-        for _when, text in thread["user_texts"]:
-            marker = codex_machine_marker(text)
+    for rollout in mains:
+        for item in rollout["user_texts"]:
+            marker = codex_machine_marker(item.text)
             if marker:
                 excl_hist[marker] += 1
                 continue
             n_turns += 1
-            n_words += len(text.split())
+            n_words += len(item.text.split())
     return {
         "node4_turns": n_turns,
         "node4_words": n_words,
@@ -690,68 +732,76 @@ def _codex_human_words(mains: list[CodexThread]) -> dict[str, Any]:
     }
 
 
-def _doubtful_counters(subs: list[CodexThread]) -> dict[str, list[str]]:
-    """node 2: name the subagent threads that break an assumption of the count."""
-    return {
-        "replay_parent_mismatches": [
-            thread["id"]
-            for thread in subs
-            if thread["replay_baseline"]
-            and thread["parent_at_fork"] is not None
-            and thread["replay_baseline"] != thread["parent_at_fork"]
-        ],
-        "unresolved_replay_parents": [
-            thread["id"]
-            for thread in subs
-            if thread["replay_baseline"] and thread["parent_at_fork"] is None
-        ],
-        "post_task_nonmonotonic": [
-            thread["id"]
-            for thread in subs
-            if thread["task_seq"] is not None and not thread["own_counter_monotonic"]
-        ],
-        # Old files have no NEW_TASK boundary. A large first value would mean the old
-        # independent-counter assumption can no longer distinguish replay safely.
-        "legacy_large_starts": [
-            thread["id"]
-            for thread in subs
-            if thread["counter_mode"] == "legacy-independent"
-            and thread["first_output"] is not None
-            and thread["first_output"] >= 2_000
-        ],
-    }
+def _counter_starts(rollouts: list[CountedRollout]) -> dict[str, Any]:
+    """node 2: say how each stretch of a thread's counter began."""
+    responses = collections.defaultdict(list)
+    for rollout in rollouts:
+        responses[rollout["id"]].extend(rollout["responses"])
+    starts = collections.Counter()
+    unexplained = []
+    for thread, series in responses.items():
+        for place, response in enumerate(series):
+            name = (LATER_START if place else FIRST_START).get(response.start)
+            if name is not None:
+                starts[name] += 1
+        if any(response.start == "unexplained" for response in series):
+            unexplained.append(thread)
+    return {"counter_starts": dict(starts), "unexplained_starts": unexplained}
+
+
+def _copy_is_doubtful(rollout: CountedRollout) -> bool:
+    """Say whether the clock and the parent's log disagree on what a file copied."""
+    opened = rollout["opened"]
+    if rollout["parent"] is None or opened is None:
+        return False
+    at_opening = takewhile(
+        lambda reading: reading.when is not None and reading.when - opened < COPY_SPAN,
+        rollout["readings"],
+    )
+    return sum(1 for _ in at_opening) != rollout["copied"]
 
 
 def codex_pass():
-    """node 2 (tokens) + node 4 (human words), per rollout thread."""
-    threads = codex_threads()
-    mains = [thread for thread in threads if thread["kind"] == "main"]
-    subs = [thread for thread in threads if thread["kind"] == "sub"]
-    main_tok = sum(thread["output_tokens"] for thread in mains)
-    sub_tok = sum(thread["output_tokens"] for thread in subs)
+    """node 2 (tokens) + node 4 (human words), over every rollout file."""
+    rollouts = codex_rollouts()
+    mains = [rollout for rollout in rollouts if rollout["kind"] == "main"]
+    subs = [rollout for rollout in rollouts if rollout["kind"] == "sub"]
+    main_tok, sub_tok = (
+        sum(response.output for rollout in kind for response in rollout["responses"])
+        for kind in (mains, subs)
+    )
+    files = collections.Counter(rollout["id"] for rollout in rollouts)
     return {
-        "files": len(threads),
-        "n_main": len(mains),
-        "n_sub": len(subs),
+        "files": len(rollouts),
+        "n_main": len({rollout["id"] for rollout in mains}),
+        "n_sub": len({rollout["id"] for rollout in subs}),
+        "resumed_threads": sum(1 for count in files.values() if count > 1),
         "main_tok": main_tok,
         "sub_tok": sub_tok,
         "share": pct(sub_tok, main_tok + sub_tok),
-        "distinct_ids": len({thread["id"] for thread in threads}),
-        "sub_all": [
-            (thread["first_output"], thread["raw_max"], thread["parent_max"])
-            for thread in subs
+        **_counter_starts(rollouts),
+        "doubtful_copies": [
+            rollout["id"] for rollout in rollouts if _copy_is_doubtful(rollout)
         ],
-        "counter_modes": dict(
-            collections.Counter(thread["counter_mode"] for thread in subs)
-        ),
-        **_doubtful_counters(subs),
         **_codex_human_words(mains),
     }
 
 
 # --------------------------------------------------------------------- report
-def inv(name, ok, detail=""):
-    return f"  [{'PASS' if ok else '**FAIL**'}] {name:<34} {detail}"
+def checks(claude, codex):
+    """Return what must hold of any corpus, however it grows.
+
+    Each check holds when the logs account for every id, and so no id is listed.
+    """
+    return {
+        "every counter start explained": not codex["unexplained_starts"],
+        "copies agree with the clock": not codex["doubtful_copies"],
+        "every crossing id explained": not claude["unexplained_crossings"],
+    }
+
+
+def inv(held, name, detail):
+    return f"  [{'PASS' if held[name] else '**FAIL**'}] {name:<34} {detail}"
 
 
 def base(name, computed, prior):
@@ -770,6 +820,7 @@ def main():
     sys.stderr.write(summarise("Claude", report))
     sys.stderr.write("scanning Codex logs (one pass)...\n")
     x = codex_pass()
+    held = checks(c, x)
 
     if want_json:
         print(
@@ -777,7 +828,7 @@ def main():
                 {
                     "claude": c,
                     "codex": x,
-                    "invariant": INVARIANT,
+                    "checks": held,
                     "baseline": BASELINE,
                     "prior_node4_unreconciled": PRIOR_NODE4_UNRECONCILED,
                 },
@@ -786,12 +837,6 @@ def main():
         )
         return
 
-    boundary_ok = not (
-        x["replay_parent_mismatches"]
-        or x["unresolved_replay_parents"]
-        or x["post_task_nonmonotonic"]
-        or x["legacy_large_starts"]
-    )
     print("=" * 78)
     print("AUDIT VERIFY — headline numbers re-derived from the live logs")
     print(
@@ -807,29 +852,29 @@ def main():
         f"ids={c['distinct_ids']:,}  cross-partition={c['cross_partition']}"
     )
 
-    print("\nNODE 2 — Codex output tokens (per-thread, replay-aware)")
+    print("\nNODE 2 — Codex output tokens (one series per thread, copies left out)")
     print(
         inv(
-            "node2 no resumes (ids==files)",
-            x["distinct_ids"] == x["files"],
-            f"ids={x['distinct_ids']} files={x['files']}",
+            held,
+            "every counter start explained",
+            f"{x['counter_starts']}; unexplained={x['unexplained_starts']}",
         )
     )
     print(
         inv(
-            "node2 counter boundaries",
-            boundary_ok,
-            f"modes={x['counter_modes']}; "
-            f"unresolved replay parents={len(x['unresolved_replay_parents'])}; "
-            f"replay/parent mismatches={len(x['replay_parent_mismatches'])}; "
-            f"post-task nonmonotonic={len(x['post_task_nonmonotonic'])}; "
-            f"ambiguous legacy starts={len(x['legacy_large_starts'])}",
+            held,
+            "copies agree with the clock",
+            f"in doubt={x['doubtful_copies']}",
         )
     )
-    print(base("subagent share %", round(x["share"], 1), BASELINE["node2_share_pct"]))
-    print(base("main_tok", x["main_tok"], BASELINE["node2_main_tok"]))
-    print(base("sub_tok", x["sub_tok"], BASELINE["node2_sub_tok"]))
-    print(f"        threads {x['n_main']} root / {x['n_sub']} sub")
+    print(
+        f"        main={x['main_tok']:,}  sub={x['sub_tok']:,}  "
+        f"subagent share={x['share']:.1f}%"
+    )
+    print(
+        f"        {x['n_main']} root and {x['n_sub']} subagent threads in "
+        f"{x['files']} files; {x['resumed_threads']} resumed in a further file"
+    )
 
     print("\nNODE 3 — Claude human words")
     print(base("human blocks", c["node3_blocks"], BASELINE["node3_human_blocks"]))
@@ -865,21 +910,15 @@ def main():
     print("\nNODE 5 — attribution reconciliation")
     print(
         inv(
-            "ids crossing >1 person == 0",
-            c["cross_person"] == INVARIANT["node5_cross_person"],
-            f"computed={c['cross_person']}",
+            held,
+            "every crossing id explained",
+            f"{c['crossing_reasons']}; unexplained={c['unexplained_crossings']}",
         )
     )
     print(
-        inv(
-            "ids crossing >1 (person,project) <= 2",
-            c["cross_person_project"] <= INVARIANT["node5_cross_person_project_max"],
-            f"computed={c['cross_person_project']}",
-        )
-    )
-    print(
-        f"        => person rollups reconcile exactly; project to within "
-        f"{c['cross_person_project']} ids of {c['distinct_ids']:,}"
+        f"        {c['cross_person']} of {c['distinct_ids']:,} ids are recorded under "
+        f"two people and {c['cross_person_project']} under two projects; each is "
+        "counted once,\n        in the folder of its largest record"
     )
 
     print("\n" + "=" * 78)

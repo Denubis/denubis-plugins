@@ -1,8 +1,7 @@
 # Token and word estimator design
 
-Status: implemented and fixture-tested. Two kinds of Codex thread are counted wrongly,
-as [Known limits](#known-limits) says, and the live verifier can fail on a corpus that
-holds them. An independent methodological audit remains required before publication.
+Status: implemented and fixture-tested. An independent methodological audit remains
+required before publication.
 
 ## Purpose
 
@@ -45,34 +44,45 @@ message that originated inside the window out of it.
 
 ## Codex output tokens
 
-Codex rollout files contain cumulative output counters but no stable per-message ID.
-The first `session_meta` identifies the rollout thread and its `source` identifies
-root versus subagent.
+After each response, a Codex rollout file records a reading: a `token_count` event with
+the thread's running output and running total of all tokens (`total_token_usage`), and the
+output of the response that has just ended (`last_token_usage`). The file's first
+`session_meta` names the thread and its parent, and its `source` tells a root thread from
+a subagent.
 
-Modern subagent files may replay the parent's cumulative token events before the
-first `Message Type: NEW_TASK` record. The parser therefore derives a child-owned
-cumulative series:
+One rule counts every thread:
 
-1. A root thread uses its recorded cumulative counter unchanged.
-2. A legacy subagent with no `NEW_TASK` boundary retains its per-file cumulative
-   counter. The live verifier flags an initial value of 2,000 or more, because that
-   would make replay indistinguishable from independent work.
-3. A modern subagent with no token events before `NEW_TASK` starts a fresh counter.
-4. A modern subagent with replay before `NEW_TASK` uses the maximum replayed value as
-   its baseline.
-   - If the first post-task value is at least that baseline, the counter continued;
-     subtract the baseline from every post-task value.
-   - If the first post-task value is below the baseline, the runtime reset the
-     counter; use the post-task values unchanged.
+1. The files that share a thread ID are one series, in the order they were opened. Codex
+   can write a further file when a thread is resumed.
+2. The running output less the response's output is where the counter stood when the
+   response began. If that is zero, or a count that the thread or its parent has held, the
+   reading adds the growth from there. Otherwise readings may be missing, and it adds the
+   growth from the reading before it where that is lower.
+3. A reading that the thread has already had, equal on all three numbers, is a repeat and
+   adds nothing. Codex often writes one after a prompt, before the next response, and can
+   write one when a thread goes back to an older count.
+4. A file may open with a copy of its parent's log. The copy is the file's leading
+   readings that the parent's log held, in the same order, when the file was opened. It
+   moves the counter on and adds nothing. A repeat that the thread itself writes after the
+   copy has no partner in the parent's log, so a prompt typed before it is the thread's own.
 
-The replay baseline is independently compared with the parent's cumulative value at
-the fork time. Post-task counters must be monotonic. The verifier reports classifier
-mode counts and fails the boundary check on an unresolved replay parent, a replay
-mismatch, a post-task regression, or an ambiguous legacy start. It checks subagent
-threads only: a root thread whose counter falls is not reported.
+A thread's output is the sum of what its readings add. Each addition has the time of its
+reading and the working directory of its file. Root and subagent totals are additive.
 
-Thread-owned final output is the maximum of the owned cumulative series. Root and
-child totals are additive only after replay removal.
+Where a response began is what tells one case from another:
+
+| The response began at | What happened |
+|---|---|
+| the reading before it | The thread went on. After a copy, it went on from the parent's count. |
+| zero, as the thread's first | The counter opened at zero, whether or not a copy came before it. |
+| zero, later on | The counter restarted inside the thread. The stretch before it stays in the total. |
+| any other count that the thread has already held | The thread went back to an older count, as when it is resumed. |
+| a count that the parent held, with nothing copied | A fork took up the parent's count without its log. |
+| anything else | Readings are missing before it. The verifier names the thread. |
+
+The log gives a second, separate sign of a copy: its readings are stamped as the file is
+opened, before any model has answered. The verifier compares the two signs, and names a
+file where they disagree. That is also how a copy shows when the parent's log is gone.
 
 ## Human input words
 
@@ -109,7 +119,8 @@ original blocks as the hand-check list.
 ### Codex
 
 - Read root threads only.
-- Read `response_item` messages whose role is `user`.
+- Read `response_item` messages whose role is `user`, after the copy of a parent's log in
+  a forked thread.
 - Drop only the named machine markers in `scripts/verify.py`, including injected
   environment, skill, subagent-notification, abort, and `AGENTS.md` payloads.
 - Do not text-deduplicate. Repeated short human messages are distinct sends.
@@ -125,7 +136,7 @@ inclusive/exclusive interval: `[start, end)`. Both arguments are required, `star
 must precede `end`, and exact windows cannot be combined with `--month`.
 
 - Claude output is included by the deduplicated message origin described above.
-- Codex output is `max(owned counter before end) - max(owned counter before start)`.
+- Codex output is the sum of what the readings inside the interval add.
 - Human turns are included by their retained timestamp.
 - Anything without a readable timestamp is left out.
 
@@ -134,17 +145,19 @@ a separately documented audit adjustment; project names, dates, and topic exclus
 must never be hard-coded into the estimator.
 
 Boundary precision is limited by the source logs. Claude assigns a whole assistant
-message to its origin time. Codex assigns increments between emitted cumulative counter
-events. A publication should state those granularities.
+message to its origin time. Codex output has the time of the reading that ends the
+response. A publication should state those granularities.
 
 ## Months
 
-`--month` groups totals more coarsely than an exact window:
+`--month` splits a total by calendar month in UTC, so its rows add up to the total. Each
+month holds what an exact window of that month holds, because both use the same moments:
 
-- A Claude message belongs to the month of the record that supplied its maximum.
-- A Claude human turn belongs to the month of its retained timestamp.
-- A whole Codex thread, output and human words, belongs to the month in its rollout's
-  file name, even if the thread ran into the next month.
+- A Claude message belongs to the month of its origin, and a Claude human turn to the month
+  of its retained timestamp.
+- Codex output belongs to the month of the reading that adds it, and a Codex human turn to
+  the month it was sent. A thread that runs or is resumed across a month is divided.
+- Anything without a readable timestamp is in a `(no-date)` row.
 
 ## Attribution and rollup
 
@@ -152,6 +165,17 @@ People roots come from `~/.token-estimator`; without that configuration the targ
 directory is the only root. Longest-prefix matching maps recorded `cwd` strings to
 person and project. A project-local `.token-estimator` may map current and historical
 paths to one canonical project.
+
+The records of one Claude message can name folders in two projects. The message still
+counts once, in the folder that step 5 of [Claude output tokens](#claude-output-tokens)
+chooses. The logs show two reasons:
+
+- The session changed folder while the message was being written, so the records of one
+  file differ.
+- The session was carried on in a new one. Claude Code copies the earlier records there,
+  under their old UUIDs, and can stamp them with the new session's folder.
+
+The verifier counts each reason and fails on an ID that has neither.
 
 Worktrees remain part of their project. Unrooted paths and person-root activity are
 retained rather than silently dropped. Every retained unit lands in exactly one leaf
@@ -163,32 +187,41 @@ Three different checks serve different purposes:
 
 1. Fixture tests contain small corpora with known answers. They exercise dedupe,
    classification, counter boundaries, window edges, attribution, and word filtering.
-2. `scripts/verify.py` checks the live corpus and emits positive boundary diagnostics.
-   It verifies the implementation of this method; it cannot establish that the method
-   itself is correct.
+2. `scripts/verify.py` runs the method over the live corpus and checks what must hold of
+   any logs: every count at which a Codex counter begins is explained, the two signs of a
+   copy agree, and every Claude ID in two projects has a reason. It verifies the
+   implementation of this method; it cannot establish that the method itself is correct.
 3. `docs/AUDIT-BRIEF.md` gives an independent actor instructions for attacking the raw
    logs. The actor must not receive `docs/AUDIT-ORACLE.md`; an evaluator compares the
    actor's evidence with that separate oracle.
 
 A check that merely finds no matches is not sufficient evidence. The live verifier
-reports the population it examined, classifier modes, and concrete mismatch counts so
-an empty defect list is bounded by a positive inventory.
+reports the threads and files it examined and how many counters began in each way, so an
+empty defect list is bounded by a positive inventory.
 
 ## Known limits
 
 - Log totals grow while sessions are active, so absolute lifetime counts drift.
 - Claude message-origin classification assumes replay flows parent to child under the
   same ID; the external audit must continue trying to falsify that assumption.
-- Legacy Codex children lack an explicit task boundary. Their counters are accepted
-  only while the verifier's ambiguity diagnostic remains clear.
-- A resumed Codex thread is counted twice up to the point where it resumed. The resume
-  writes a second rollout with the same thread ID, whose counter carries on from the
-  first, and the estimator adds both files in full. The verifier's `no resumes` check
-  fails when any ID repeats.
-- A Codex counter can restart from zero inside one thread. The maximum then keeps only
-  the largest stretch, so the total is too low.
-- The Codex pass skips an unreadable file or line, and a rollout that never names its
-  thread, without reporting it. The Claude pass counts what it skips on stderr.
+- Codex's counter leaves out the response that writes a compaction summary, and so does
+  the total. Files written since September 2026 also hold a `token_usage_record` with an
+  ID for each response, and there the compactions can be seen: about 3.5% of the output in
+  those files on 2026-12-24. The estimator does not read those records, because older
+  files have none. Claude Code records no usage with its compaction summaries, so neither
+  total holds them.
+- A copied Codex log is taken to end at its last copied reading. A human message copied
+  after that reading would count again. The corpus of 2026-12-24 had none.
+- A thread forked between a reading and the parent's repeat of it can write the same repeat
+  itself. The parent's log cannot show that this one is its own, so a prompt typed before it
+  is taken for the parent's. The verifier names the thread, because the clock disagrees.
+- If a Codex thread's parent log is gone, a copy of it counts as the thread's own work.
+  The verifier names the thread.
+- Codex threads that have been archived, under `$CODEX_HOME/archived_sessions`, are not
+  read.
+- The Codex pass skips an unreadable file or line, a reading without all three numbers,
+  and a rollout that never names its thread, without reporting it. The Claude pass counts
+  what it skips on stderr.
 - The structural estimator does not decide which project activity is topically in
   scope for a particular disclosure.
 - Claude pastes older than the `pasted_content` wrapper, and every Codex paste, are
