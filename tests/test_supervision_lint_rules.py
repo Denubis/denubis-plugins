@@ -74,7 +74,6 @@ TO_GROUP = {
     "_teardown_review_pass",
     "SupervisionService._register_observed_presence",
     "SupervisionService._execute_live_approval",
-    "SupervisionService._post_record_event_side_effects",
     "SupervisionService._register_spawned_worker",
     "SupervisionService._attach_spawn_presence",
     "SupervisionService._start_bound_review",
