@@ -20,7 +20,8 @@ dev = ["pytest>=8.0"]
 # Read when the package runs outside the workspace, as it does from an installed
 # plugin; uv.lock beside this file is that copy's lock. In the workspace, uv reads
 # both from the repository root. Refresh this lock from a copy of this folder
-# outside the repository: `uv lock`.
+# outside the repository: `uv lock`, with `--upgrade-package <name>` for a dependency
+# that moved in the root lock.
 exclude-newer = "14 days"
 
 [build-system]
