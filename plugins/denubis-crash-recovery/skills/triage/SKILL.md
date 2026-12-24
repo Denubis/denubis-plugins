@@ -101,9 +101,9 @@ Report the resulting path to the user.
 |---|---|
 | "I'll prune without `--dry-run`, `--confirm` is enough." | The dry-run gate is for you, not the CLI. See the list before acting. |
 | "The session looks concluded, I'll add no notes." | A note is the only way to preserve a concluded entry past prune. If you care about a concluded session, add a note. |
-| "I'll skip rerun-scan and prune the stale rows anyway." | Stale-version rows are excluded from prune (AC7.7). Run `scan` first via `triage`. |
+| "I'll skip rerun-scan and prune the stale rows anyway." | Prune leaves out rows that an older version of the rules classified. Run `triage` first, which scans again. |
 | "The user said skip annotations, so I'll skip prune too." | Annotation skip and prune gate are independent decisions. Offer Step 3 even when Step 2 was skipped. |
 
 ## Integration
 
-This skill pairs with the `denubis-plan-and-execute` wrapper patch (Phase 8) that writes the liveness file on session start and removes it on clean exit. Without that wrapper having run before the crash, `hard_crash` and `live` classifications cannot fire — crashed sessions appear under "Needs investigation" as `unknown_tail_kind` or `no_liveness_dangling_*` rather than being identified as crash victims. Retroactive recovery for sessions that ran before the wrapper was installed is tracked in `docs/design-plans/2026-05-19-post-mortem-crash-detection.md`. See `plugins/denubis-crash-recovery/README.md` for the version pin.
+Only a session started with `claudew`, from `denubis-plan-and-execute`, can be classified `hard_crash` or `live`, because `claudew` keeps a liveness file while the session runs. A session started any other way appears under "Needs investigation" as `unknown_tail_kind` or `no_liveness_dangling_*`, even if it crashed. The plugin's [README](../../README.md#install) says which version of `claudew` is needed.

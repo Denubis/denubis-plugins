@@ -1,180 +1,116 @@
 # denubis-crash-recovery
 
-Identify and resume Claude Code sessions that ended abnormally. The plugin
-classifies live, crashed, borderline, concluded, and irrecoverable sessions
-deterministically from local state (liveness files, JSONL tails, live PIDs),
-then renders `~/llm-resume.md` containing the resume command and reason for
-each affected session. The markdown is always regenerated from the SQLite
-database — never edited by hand — so regeneration is byte-identical given the
-same inputs.
+Finds the Claude Code sessions on this computer that ended abnormally, and gives you the
+command that resumes each one. It reads the files that Claude Code and the `claudew`
+launcher leave behind, and calls each session live, crashed, borderline, concluded or
+irrecoverable by fixed rules. The result is kept in a database. `~/llm-resume.md` is
+written from that database, so do not edit the file by hand.
 
-## Installation
+## Install
 
-```bash
-claude plugin install denubis-crash-recovery@denubis-plugins
+```text
+/plugin install denubis-crash-recovery@denubis-plugins
 ```
 
-After installation, verify with `/plugin` — `denubis-crash-recovery` must
-appear with the version recorded in `plugin.json`.
+The [repository README](https://github.com/Denubis/denubis-plugins/blob/main/README.md#install-for-claude-code)
+explains how to add the marketplace first. You also need [`uv`](https://docs.astral.sh/uv/).
 
-## Dependency
+Start your sessions with `claudew`, the launcher in `denubis-plan-and-execute` 2.32.2 or
+later ([how to install it](https://github.com/Denubis/denubis-plugins/blob/main/plugins/denubis-plan-and-execute/README.md#claudew-scriptsclaude-wrappersh)).
+It leaves a small liveness file in `~/.claude/run/` while a session runs, and that file is
+the evidence of a crash. A session started any other way is never reported as a crash, or
+as live. If it stopped in the middle of something, it is listed under "Needs
+investigation"; if its ending is not recognised, the report only counts it.
 
-Requires `denubis-plan-and-execute` >= `2.32.2` for the wrapper
-patch that writes liveness files. Both plugins must be installed, and the
-wrapper must have run before the crash, for crash detection to work.
+## Use
 
-Without the wrapper having run before the crash, `hard_crash` and `live`
-classifications cannot fire — every rule producing them requires a
-liveness file (see `classify.py::RULES`). Crashed sessions appear under
-"Needs investigation" as `unknown_tail_kind` or `no_liveness_dangling_*`,
-not as recoverable crashes. Retroactive recovery for sessions that ran
-before the wrapper was installed is tracked in
-`docs/design-plans/2026-05-19-post-mortem-crash-detection.md`.
+In Claude Code, type `/denubis-crash-recovery:triage`. The skill runs the report, offers to
+add notes and to prune, and writes `~/llm-resume.md`.
 
-## Usage — common flows
+From a terminal, this command prints the report. It finds the newest installed version of
+the plugin, and works in fish, bash and zsh:
 
-- "I think a session just crashed" — invoke the `/denubis-crash-recovery:triage`
-  skill, or run `crash-recovery triage` directly. The skill walks through
-  classification, optional annotation, and the gated prune flow.
-- "I want to clean up the resume file" — run `crash-recovery prune --dry-run`
-  to see candidates, then `crash-recovery prune --confirm` to delete.
-- "I want to know what happened to session X" — run
-  `crash-recovery history <uuid>` to see the classification trail.
+```bash
+uv run --project "$(printf '%s\n' ~/.claude/plugins/cache/denubis-plugins/denubis-crash-recovery/*/ | sort -V | tail -n 1)scripts/crash_recovery" crash-recovery triage
+```
 
-Full subcommand reference is under `crash-recovery --help`. The database lives
-at `~/.claude/crash-recovery.db` (override with `CRASH_RECOVERY_DB`). Run
-`crash-recovery init` once to create the schema; the command is idempotent.
-[docs/database.md](docs/database.md) explains the schema and how to change it.
+For daily use in fish, save it as a function once. It stays right after an update:
 
-Exit codes are the same across subcommands: 0 is success; 1 is a valid call with no
-result, such as `history` for an unrecorded UUID or `prune` without `--confirm`; 2 is a
-call that was refused, such as `note` for an unknown UUID or `scan` on a network
-filesystem.
+```fish
+function crash-recovery --description "Find and resume crashed Claude Code sessions"
+    set -l installed ~/.claude/plugins/cache/denubis-plugins/denubis-crash-recovery/*/
+    uv run --project $installed[-1]scripts/crash_recovery crash-recovery $argv
+end
+funcsave crash-recovery
+```
 
-## UAT scenarios
+The rest of this page uses that short form. Run `crash-recovery init` once before the first
+report.
 
-Run these two checks by hand. One needs a reboot and the other a killed process, and no
-automated test covers either from end to end.
+| Command | What it does |
+|---|---|
+| `crash-recovery init` | Creates the database, or brings an older one up to date. Run it again when a command asks for it. |
+| `crash-recovery triage` | Scans, then prints the report. Sessions that need no action are only counted; `--all` lists them too. |
+| `crash-recovery regenerate` | Scans, then writes every session to `~/llm-resume.md`. |
+| `crash-recovery scan` | Scans and updates the database only. |
+| `crash-recovery render` | Writes `~/llm-resume.md` from the database, without a scan. |
+| `crash-recovery list-live` | Lists the `claudew` sessions running now. `--json` gives JSON. |
+| `crash-recovery history <uuid>` | Shows how a session's classification changed. |
+| `crash-recovery note <uuid> "<text>"` | Puts your note on a session, which also protects it from pruning. `--clear` in place of the text removes the note. |
+| `crash-recovery prune --dry-run` | Lists the concluded sessions whose transcripts are gone. |
+| `crash-recovery prune --confirm` | Deletes those sessions and their history from the database. Nothing records what was deleted. |
 
-### AC5.6 — Boot_id mismatch after reboot
+`crash-recovery <command> --help` describes each command. Exit code 0 is success. 1 is a
+valid call with no result, such as `history` for an unknown session or `prune` without
+`--confirm`. 2 is a refused call, such as `note` for an unknown session.
 
-This UAT verifies that crash-recovery correctly identifies sessions that cannot have
-survived a reboot, regardless of whether a recycled PID happens to match the recorded
-wrapper PID.
+## Settings
 
-1. Start a wrapped Claude session in a known cwd:
-   ```
-   cd ~/some/project && claudew --resume <existing-uuid>
-   ```
-2. Type one or two messages so the JSONL has fresh entries; verify the liveness file
-   exists: `ls ~/.claude/run/`.
-3. Exit Claude cleanly (`/exit` or Ctrl-D). Verify the liveness file is gone:
-   `ls ~/.claude/run/`.
-4. Start the session again the same way (Step 1) and leave Claude running.
-5. **Reboot the machine.** (This is the destructive step — save your work everywhere first.)
-6. After reboot, run: `crash-recovery scan && crash-recovery triage`.
-7. **Expected observation:** the session you had running pre-reboot appears in the
-   "Probable system-crash victims" section with `classification: hard_crash` and `reason: liveness_boot_id_mismatch`.
+An option on the command line wins over the variable.
 
-   It's wrong if: the session is misclassified as `live`, `concluded`, or shows a different
-   reason. A misclassification here means the reboot-safety mechanism didn't engage —
-   investigate `current_boot_id()` and the rule order in `classify.py`.
+| What it sets | Option | Variable | Default |
+|---|---|---|---|
+| Database | `--db` | `CRASH_RECOVERY_DB` | `~/.claude/crash-recovery.db` |
+| Liveness files | `--run-dir` | `CRASH_RECOVERY_RUN_DIR` | `~/.claude/run` |
+| Claude Code transcripts | `--projects-root` | `CRASH_RECOVERY_PROJECTS_ROOT` | `~/.claude/projects` |
+| tmux-resurrect snapshots | `--resurrect-dir` | `CRASH_RECOVERY_RESURRECT_DIR` | `~/.byobu-sessions` |
+| Resume file | `--output` | `CRASH_RECOVERY_RESUME_PATH` | `~/llm-resume.md` |
 
-### AC6.4 — Idle session killed via SIGKILL
+`claudew` reads `CRASH_RECOVERY_RUN_DIR` too. Set it where both `claudew` and
+`crash-recovery` get it, or the scan looks in a folder that `claudew` does not write to.
 
-This UAT verifies the liveness mechanism catches what JSONL-tail-only heuristics
-would miss: a session that looked concluded (clean trailing entries) but whose
-wrapper was killed.
+## Limits
 
-1. Start a wrapped Claude session in a known cwd:
-   ```
-   cd ~/some/project && claudew
-   ```
-2. Have one normal exchange (a message + assistant response). Verify the liveness
-   file exists: `ls ~/.claude/run/`.
-3. Leave the session idle for at least 5 minutes (do NOT type anything — the JSONL
-   should NOT receive new entries during this window).
-4. Kill the wrapper process from another terminal:
-   ```
-   pgrep -af claude-wrapper.sh    # find the wrapper PID
-   kill -9 <wrapper-pid>
-   ```
-5. Confirm the liveness file PERSISTED: `ls ~/.claude/run/` — your wrapper's PID
-   should still have a `.live` file.
-6. Run: `crash-recovery scan && crash-recovery triage`.
-7. **Expected observation:** the session appears in "Needs investigation" with
-   `classification: borderline` and `reason: liveness_dead_pid_concluded_tail`. The
-   liveness file shows that the wrapper never cleaned up, and the finished last turn
-   shows that there is probably nothing to resume, so it is not listed as a crash victim.
+- `scan`, `triage`, `regenerate` and `list-live` run on Linux only, because they read the
+  kernel's boot id to tell whether the computer has restarted. The other commands work on
+  any system that has the database.
+- The folders for the liveness files and the resume file must be on a local filesystem.
+  A network or FUSE filesystem (NFS, CIFS, sshfs) is refused, and the message names the
+  setting to change.
+- `prune` deletes only sessions whose transcripts disappeared since the last scan. The next
+  scan calls such a session irrecoverable, and `prune` leaves it in the database.
 
-   It's wrong if: the session is classified as `concluded`. That would mean the
-   classifier is relying on the JSONL tail alone and ignoring the liveness signal.
-   Check the liveness lookup in `scan.py` and the rule order in `classify.py`.
+## Repair
 
-## Troubleshooting
-
-- **A command exits with `requires Linux` on macOS or BSD.** `scan`, `triage`,
-  and `regenerate` all scan, which reads `/proc/sys/kernel/random/boot_id` and is
-  Linux-only by design. The other subcommands (`init`, `render`, `note`, `history`,
-  `prune`, `list-live`) work cross-platform against an existing DB.
-- **A command exits with `does not provide reliable atomic-rename semantics`.**
-  The folder it names is on a network or FUSE filesystem (NFS, CIFS, sshfs) that
-  cannot guarantee atomic `rename(2)`. Use a local filesystem such as ext4, btrfs,
-  xfs, zfs, or tmpfs:
-  - `scan`, `triage`, and `regenerate` check the liveness folder, which
-    `--run-dir` or `CRASH_RECOVERY_RUN_DIR` sets.
-  - `render` and `regenerate` check the folder of the resume file, which
-    `--output` or `CRASH_RECOVERY_RESUME_PATH` sets.
-
-  The message names the setting to change: the option if you gave one, otherwise
-  the variable.
-
-  Overlayfs and any type that cannot be detected are allowed.
-- **`scan` runs but reports zero sessions.** Check `CRASH_RECOVERY_RUN_DIR`
-  and `CRASH_RECOVERY_PROJECTS_ROOT` env vars; check `~/.claude/run/` exists
-  and that the `denubis-plan-and-execute` wrapper has been invoked at least
-  once since install.
-- **Pruned a session you wanted to keep.** There is no audit trail by design — the prune flow does not log deletions. Preserve future sessions
-  by adding `crash-recovery note <uuid>` before they get pruned.
-- **Schema corruption.** Rebuild from filesystem state:
+- **The scan finds no sessions.** Check that `~/.claude/projects` holds transcripts, and
+  that `CRASH_RECOVERY_PROJECTS_ROOT` does not point elsewhere.
+- **A crash is not reported.** Check that the session was started with `claudew`, and that
+  `CRASH_RECOVERY_RUN_DIR` is the same for `claudew` and the scan.
+- **`claudew` stops with `Permission denied`.** It cannot write its liveness file. Make
+  `~/.claude/run/` writable by you.
+- **Files ending in `.live.tmp` collect in `~/.claude/run/`.** Each is from a launch that was
+  cut short, and the scan ignores them. While no `claudew` is starting, remove them:
+  `find ~/.claude/run/ -name '*.live.tmp' -delete`.
+- **The database is damaged.** Build it again. This loses your notes and the history of
+  each session:
 
   ```bash
-  rm ~/.claude/crash-recovery.db && crash-recovery init && crash-recovery scan
+  rm ~/.claude/crash-recovery.db*
+  crash-recovery init
+  crash-recovery scan
   ```
 
-### Wrapper-side failure modes (writer)
+## For maintainers
 
-The entries above cover the reader side (`crash-recovery scan` and friends).
-The wrapper in `denubis-plan-and-execute` is the writer and has its own
-failure modes:
-
-- **Liveness-file write permission errors (`~/.claude/run/` not writable by
-  the user).** The wrapper's `mkdir -p` or temp-file write fails with
-  `Permission denied`; no liveness file appears for the session.
-  Remediation: `chown -R "$USER" ~/.claude/run/` (or delete the directory and
-  let the wrapper recreate it on next launch).
-- **Wrapper crashed before atomic-rename so a temp file is orphaned
-  (`~/.claude/run/<pid>.live.tmp` left behind).** Symptom: stale `.tmp`
-  files accumulate alongside real `.live` files; `scan` ignores them but
-  they consume inodes. Remediation: `find ~/.claude/run/ -name '*.live.tmp'
-  -delete` (safe to run any time; the wrapper writes the final `.live` name
-  via atomic rename, so a `.tmp` file is by definition not in use).
-- **Writer/reader on different filesystems (NFS-mounted home with
-  local-only `/run`, or the reverse).** The wrapper writes to its
-  `CRASH_RECOVERY_RUN_DIR` (default `~/.claude/run/`); `scan` reads from
-  whatever `CRASH_RECOVERY_RUN_DIR` it sees at scan time. If those resolve
-  to different paths, `scan` sees no liveness files. Remediation: set
-  `CRASH_RECOVERY_RUN_DIR` consistently in both the wrapper's environment
-  and the shell that invokes `scan` (e.g. export it from `~/.bashrc` or
-  `~/.zshrc` so both inherit it).
-- **`boot_id=unknown` in a liveness file written before
-  `/proc/sys/kernel/random/boot_id` was readable.** Indicates the wrapper
-  ran on Linux but the boot-id file was not yet present (early boot, or a
-  pathological container without `/proc`). `scan` will classify such files
-  as `liveness_boot_id_mismatch` against the current kernel's boot_id
-  (which definitionally is not `"unknown"`), so they route to `hard_crash`.
-  Remediation: usually none needed — the classification is correct
-  (the wrapper could not survive a reboot anyway). If `boot_id=unknown`
-  appears repeatedly on a healthy system, verify `/proc` is mounted
-  (`mount | grep proc`) and that `/proc/sys/kernel/random/boot_id` is
-  readable as the wrapper's user.
+[The database](docs/database.md) explains the schema and how to change it.
+[Checks by hand](docs/manual-checks.md) gives the two checks that no automated test covers.

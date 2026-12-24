@@ -1,7 +1,7 @@
 """Tests for the crash-recovery CLI help and error surfaces.
 
-Covers AC2.5 (unknown subcommand exits non-zero and points at ``--help``) and
-seeds the AC2.1 / AC2.2 subcommand-listing test that grows phase-by-phase.
+Covers the list of subcommands, the wording of each help page, and AC2.5: an
+unknown subcommand exits non-zero and points at ``--help``.
 """
 
 from __future__ import annotations
@@ -11,8 +11,8 @@ import re
 import subprocess
 import sys
 
-# Subcommands wired by the current phase. Later phases append entries; the
-# test that consumes this list grows with the CLI surface.
+import pytest
+
 EXPECTED_SUBCOMMANDS: tuple[str, ...] = (
     "init",
     "scan",
@@ -45,6 +45,13 @@ def _run_cli(*args: str) -> subprocess.CompletedProcess[str]:
 _ANSI_SGR_RE = re.compile(r"\x1b\[[0-9;]*m")
 
 
+# Acceptance-criterion and design numbers, plan phases, reST roles, and the CLI
+# library's own names.
+_INTERNAL_REFERENCE_RE = re.compile(
+    r"\b(?:AC|DR)\d[\d.]*|\bphases?\b|:\w+:`|``|\btyper\b", re.IGNORECASE
+)
+
+
 def _strip_ansi(text: str) -> str:
     """Remove ANSI SGR (colour) escape sequences from ``text``."""
     return _ANSI_SGR_RE.sub("", text)
@@ -57,16 +64,22 @@ class TestHelp:
         assert result.returncode == 0, (result.stdout, result.stderr)
 
     def test_help_lists_expected_subcommands(self) -> None:
-        """Each subcommand wired in this phase appears in --help output.
-
-        Phase 1 seeds the list with ``init``; later phases append. Asserts
-        each name appears in stdout (typer renders subcommands in the
-        Commands section of the help page).
-        """
+        """Each subcommand appears in the Commands section of --help."""
         result = _run_cli("--help")
         assert result.returncode == 0, (result.stdout, result.stderr)
         for cmd in EXPECTED_SUBCOMMANDS:
             assert cmd in result.stdout, (cmd, result.stdout)
+
+    @pytest.mark.parametrize("args", [(), *((cmd,) for cmd in EXPECTED_SUBCOMMANDS)])
+    def test_help_names_nothing_internal(self, args: tuple[str, ...]) -> None:
+        """A help page uses no plan reference or source markup.
+
+        A person at a terminal has neither the plan nor the source to look one up.
+        """
+        result = _run_cli(*args, "--help")
+        assert result.returncode == 0, (result.stdout, result.stderr)
+        page = " ".join(_strip_ansi(result.stdout).split())
+        assert _INTERNAL_REFERENCE_RE.findall(page) == [], page
 
 
 class TestUnknownSubcommand:

@@ -4,8 +4,8 @@ Exposes a module-level ``app`` (typer.Typer) so tests can import it without
 invoking the CLI. ``main()`` is the console-script entry point declared in
 ``[project.scripts]``.
 
-Phase 1 wires the ``init`` subcommand. Phase 4 adds ``scan``. Phases 5-6 add
-``render``, ``note``, ``prune``, ``triage``.
+Typer prints each command's docstring as its help page, so those docstrings are
+written for the person at the terminal. Notes for maintainers go in comments.
 """
 
 from __future__ import annotations
@@ -32,16 +32,12 @@ from crash_recovery import scan as _scan
 app = typer.Typer(no_args_is_help=True)
 
 
-# Typer 0.25.1 requires either a command or a callback to dispatch the app.
-# This no-op callback preserves `crash-recovery --help` exit-0 behaviour during
-# phases that have not yet added @app.command() subcommands. Coexists with
-# @app.command() decorators added in Task 5 and later phases.
+# This callback does nothing. Its docstring is the text of `crash-recovery --help`.
 @app.callback()
 def _root() -> None:
-    """Deterministic triage of Claude Code sessions.
+    """Find and resume Claude Code sessions that ended abnormally.
 
-    Run ``crash-recovery <subcommand> --help`` for details. Subcommands are
-    wired by later phases of the implementation plan.
+    Run crash-recovery COMMAND --help for the details of one command.
     """
 
 
@@ -56,11 +52,9 @@ def init(
         ),
     ),
 ) -> None:
-    """Initialise the crash-recovery SQLite database.
+    """Create the crash-recovery database, or bring an older one up to date.
 
-    Idempotent: re-running on an existing DB applies no changes because every
-    DDL statement is guarded by ``CREATE … IF NOT EXISTS``. Exceptions are
-    not caught — typer's default handler prints them to stderr and exits non-zero.
+    Safe to run again: a database that is already up to date is not changed.
     """
     resolved = db_path if db_path is not None else db.default_db_path()
     db.init(resolved)
@@ -143,7 +137,10 @@ def scan(
         ),
     ),
 ) -> None:
-    """Walk the filesystem, classify each session, upsert to the DB."""
+    """Classify every session on this computer and store the result.
+
+    Linux only.
+    """
     if sys.platform != "linux":
         typer.echo(
             "crash-recovery scan requires Linux: reboot detection reads "
@@ -262,11 +259,9 @@ def render(
         ),
     ),
 ) -> None:
-    """Render the crash-recovery DB to a markdown file.
+    """Write the resume file from the database, without a new scan.
 
-    The DB is opened read-only. The output file is written atomically via
-    ``tempfile + os.replace`` so an interrupted write cannot leave a
-    partially-rendered file at the destination path.
+    The file is replaced in one step, so an interrupted write leaves the old one.
     """
     resolved_db = _resolve(db_path, _DB).path
     resolved_out = _resolve(output, _RESUME_PATH)
@@ -317,16 +312,13 @@ def triage(
     show_all: bool = typer.Option(
         False,
         "--all",
-        help="Show the full all-means-all roster. Default is the lean view: "
-        "crash victims and active/ambiguous sessions in full, with concluded, "
-        "irrecoverable, and unrecognised-ending sessions collapsed to counts.",
+        help="List every session. By default, concluded and irrecoverable "
+        "sessions, and those with an unrecognised ending, are only counted.",
     ),
 ) -> None:
-    """Scan the filesystem, then print the rendered report to stdout.
+    """Scan, then print the report. This does not write the resume file.
 
-    Composite of ``scan`` + ``render``-to-stdout. Same Linux + local-filesystem
-    guards as ``scan``. The terminal read is lean by default — "what crashed" is
-    a glance; pass ``--all`` for the full roster (also always in ``~/llm-resume.md``).
+    By default, sessions that need no action are only counted. Linux only.
     """
     ctx = _build_scan_ctx_and_run(db_path, run_dir, projects_root, resurrect_dir)
     content, _ = _render.render(ctx.db_path, show_all=show_all)
@@ -376,11 +368,10 @@ def regenerate(
         ),
     ),
 ) -> None:
-    """Scan the filesystem, then write the rendered report to the output file.
+    """Scan, then write the resume file, which lists every session.
 
-    Composite of ``scan`` + ``render``-to-file. Uses the same atomic-write
-    path as the standalone ``render`` subcommand so an interrupted write
-    cannot leave a partial markdown file at the destination.
+    The file is replaced in one step, so an interrupted write leaves the old one.
+    Linux only.
     """
     ctx = _build_scan_ctx_and_run(db_path, run_dir, projects_root, resurrect_dir)
     resolved_out = _resolve(output, _RESUME_PATH)
@@ -412,12 +403,10 @@ def note(
         ),
     ),
 ) -> None:
-    """Set, overwrite, or clear the user note for a session.
+    """Set, replace or clear your note on a session.
 
-    AC4.5: unknown UUIDs exit with code 2 and a "no session with uuid" error
-    on stderr. The ``--clear`` and positional text arguments are mutually
-    exclusive — supplying both raises ``typer.BadParameter`` so a caller
-    cannot ambiguously request "set this text" and "clear" in one call.
+    A session with a note is never pruned. Give either the text or --clear, not
+    both. A UUID that is not in the database exits with code 2.
     """
     resolved_db = _resolve(db_path, _DB).path
     try:
@@ -450,13 +439,11 @@ def history(
         ),
     ),
 ) -> None:
-    """Show all recorded classifications for a session, chronologically.
+    """Show how a session's classification has changed, oldest first.
 
-    Reads ``classification_history`` joined with ``scan_runs`` so each row
-    carries the originating scan's ``ts`` and the recorded
-    ``classifier_version``. Rows print oldest-first in a plain-text table.
-    A UUID with no history exits 1 with a stderr message; this distinguishes
-    "no rows" from "table fetched and table was empty" for downstream tools.
+    The columns are the scan's number, its Unix time, the classification, the
+    reason, and the version of the rules that gave it (cv). A UUID with no
+    history exits with code 1.
     """
     resolved_db = _resolve(db_path, _DB).path
     entries = _history.fetch_history(resolved_db, uuid)
@@ -489,17 +476,11 @@ def prune(
         ),
     ),
 ) -> None:
-    """Delete concluded sessions whose JSONLs are gone (gated).
+    """Delete concluded sessions whose transcripts are gone.
 
-    Four-condition guard (see :mod:`crash_recovery.prune`): a row is a
-    candidate only if it is concluded, has no user note, its ``jsonl_path``
-    is no longer on disk, and its ``classifier_version`` matches
-    :data:`crash_recovery.classify.CLASSIFIER_VERSION`. ``--dry-run`` and
-    ``--confirm`` are mutually exclusive. Without either flag the command
-    refuses to delete (AC7.3); the user must opt in explicitly.
-
-    Rows excluded only by the AC7.7 ``classifier_version`` guard surface as
-    a stderr warning so the user knows running ``scan`` would unlock them.
+    Give either --dry-run or --confirm; with neither, nothing is deleted and the
+    exit code is 1. A session that has a note is kept. So is one that an older
+    version of the rules classified, and a warning counts those.
     """
     resolved_db = _resolve(db_path, _DB).path
     # Fail-fast on caller error before running survey(). Plan prescribed
@@ -562,14 +543,11 @@ def list_live(
         help="Emit JSON array instead of plain table.",
     ),
 ) -> None:
-    """List currently-running Claude wrappers per liveness data.
+    """List the sessions started through claudew that are running now.
 
-    Reads the per-PID liveness files under ``run_dir`` and prints the
-    subset whose wrapper process is still alive. The ``boot_ok`` column
-    (``--json``: ``boot_id_current``) flags whether each wrapper is
-    running under the current kernel boot id — ``NO`` (or ``false``)
-    indicates a recycled PID whose original wrapper is gone. Empty
-    ``run_dir`` prints ``No live sessions.`` (or ``[]`` under ``--json``).
+    This reads the liveness files, not the database. NO in the boot_ok column
+    (false in boot_id_current with --json) means that the file is from before the
+    last reboot and an unrelated process now has its process number. Linux only.
     """
     resolved_run_dir = _resolve(run_dir, _RUN_DIR).path
     # survey_live deliberately does NOT filter on boot_id_current; it reports
