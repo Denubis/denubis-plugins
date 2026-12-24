@@ -2848,7 +2848,7 @@ def test_claude_busy_supervisor_gets_reminder(service, store, claude_hold):
 @pytest.mark.parametrize("end", ["approve", "native", "retire", "race"])
 def test_claude_hold_outcome(service, store, claude_hold, monkeypatch, end):
     hold, approve, sent, edge, _ = claude_hold
-    wait = service._await_held_permission
+    wait = service.permission_holds._await_held_permission
     gate = Barrier(2, timeout=3)
 
     def synchronise(entry, **kwargs):
@@ -2866,7 +2866,7 @@ def test_claude_hold_outcome(service, store, claude_hold, monkeypatch, end):
             service.retire_edge(edge, kill_pane=False)
         wait(entry, **kwargs)
 
-    monkeypatch.setattr(service, "_await_held_permission", synchronise)
+    monkeypatch.setattr(service.permission_holds, "_await_held_permission", synchronise)
     with ThreadPoolExecutor() as pool:
         job = pool.submit(hold)
         if end == "race":
@@ -3729,7 +3729,7 @@ def test_agy_answer_claims_only_original(service, agy_grant, monkeypatch):
 def test_agy_prompt_evidence(service, agy_grant, monkeypatch, finish):
     from types import SimpleNamespace
 
-    from denubis_supervision import service as module
+    from denubis_supervision import agy_dialogs as module
     from denubis_supervision.tmux import TmuxError
 
     worker, eid, _ = agy_grant
@@ -3863,11 +3863,11 @@ def test_agy_native_escalation_expires_without_post(service, agy_grant, continui
 def test_agy_poll_failure_is_local(service, agy_grant, monkeypatch, caplog):
     from types import SimpleNamespace
 
-    from denubis_supervision import service as module
+    from denubis_supervision import agy_dialogs as module
 
     worker, eid, _ = agy_grant
     owner = service.store.get_edge(eid)["supervisor_presence_id"]
-    original = service._poll_agy_call
+    original = service.agy_dialogs._poll_agy_call
     attempts = []
     elapsed = 0.0
 
@@ -3882,7 +3882,7 @@ def test_agy_poll_failure_is_local(service, agy_grant, monkeypatch, caplog):
             raise RuntimeError("unexpected check failure")
         return original(call, expired)
 
-    monkeypatch.setattr(service, "_poll_agy_call", poll)
+    monkeypatch.setattr(service.agy_dialogs, "_poll_agy_call", poll)
     monkeypatch.setattr(
         module, "time", SimpleNamespace(monotonic=lambda: elapsed, sleep=advance)
     )
@@ -3897,7 +3897,7 @@ def test_agy_poll_failure_is_local(service, agy_grant, monkeypatch, caplog):
             approver_output={"decision": "force_ask"},
             poll_timeout=0,
         )
-    service._poll_agy_dialogs()
+    service.agy_dialogs._poll_agy_dialogs()
     assert [rid for rid, _ in attempts] == ["first", "second", "first", "first"]
     batch = service.events.delivery.collect(owner)
     assert batch.index("/repo/second") < batch.index("/repo/first")
@@ -3933,7 +3933,7 @@ def test_agy_replaces_dead_poller_with_queued_work(service, agy_grant, monkeypat
 
     monkeypatch.setattr(threading.Thread, "start", track)
     with monkeypatch.context() as patch:
-        patch.setattr(service, "_poll_agy_dialogs", lambda: None)
+        patch.setattr(service.agy_dialogs, "_poll_agy_dialogs", lambda: None)
         ask("first")
         threads[0].join(timeout=1)
         assert not threads[0].is_alive()
@@ -3941,7 +3941,7 @@ def test_agy_replaces_dead_poller_with_queued_work(service, agy_grant, monkeypat
     assert len(threads) == 2
     threads[1].join(timeout=2)
     assert not threads[1].is_alive()
-    assert not service._agy_watches
+    assert not service.agy_dialogs._agy_watches
     for rid in ("first", "second"):
         [event] = service.store.list_events_for_edge(eid, limit=None, permission_id=rid)
         assert event["kind"] == "permission_request"

@@ -15,6 +15,14 @@ if TYPE_CHECKING:
     from collections.abc import Iterable
 
 
+def adapter_result_to_dict(result: Any) -> dict[str, Any]:
+    if hasattr(result, "to_dict"):
+        return dict(result.to_dict())
+    if isinstance(result, Mapping):
+        return dict(result)
+    return {"ok": True, "status": "ok", "payload": {"result": result}}
+
+
 def safe_adapter_query(
     fn: Any, presence: dict[str, Any], **kwargs: Any
 ) -> tuple[bool, dict[str, Any], str | None]:

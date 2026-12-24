@@ -740,7 +740,7 @@ OPERATIONS = {
         "hold_permission_request", forward_identity=True
     ),
     "retire_held_permission": Operation(
-        "_handle_retire_held_permission", arguments="mapping"
+        "permission_holds.retire_held_permission", arguments="mapping"
     ),
     "report_agy_pre_tool_use": Operation(
         "report_agy_pre_tool_use", pane_timeout=HOOK_PANE_TIMEOUT, forward_identity=True
@@ -751,10 +751,10 @@ OPERATIONS = {
         forward_identity=True,
     ),
     "list_pending_agy_approvals": Operation(
-        "_handle_list_pending_agy_approvals", arguments="mapping", read_only=True
+        "agy_dialogs.list_pending_agy_approvals", arguments="mapping", read_only=True
     ),
     "human_answer_agy_approval": Operation(
-        "_handle_human_answer_agy_approval", arguments="mapping"
+        "agy_dialogs.answer_tool_call", arguments="mapping"
     ),
     "send_presence_message": Operation(
         "session_messages.send_presence_message", caller=Caller.EXISTING_TARGET

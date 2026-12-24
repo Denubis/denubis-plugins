@@ -379,6 +379,10 @@ messages and approval results use the same evidence and grant checks.
 [Approvals](src/denubis_supervision/approvals.py) records supervisor decisions
 and their audit rows. It also lists requests for people and routes their answers.
 
+[PermissionHolds](src/denubis_supervision/permission_holds.py) waits on the
+Claude hook’s request thread. [AgyDialogs](src/denubis_supervision/agy_dialogs.py)
+shares one background poller across Antigravity dialogs until the last watch ends.
+
 ### Presence messages and human approvals over `hub.sock`
 
 [SessionMessages](src/denubis_supervision/session_messages.py) handles voice

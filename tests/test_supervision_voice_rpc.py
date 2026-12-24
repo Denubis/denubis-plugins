@@ -175,7 +175,7 @@ def agy_voice(tmp_path: Path) -> Iterator[AgyVoiceHarness]:
         yield harness
     finally:
         harness.adapter.approval_coordinator.clear_call()
-        poller = harness.service._agy_poller
+        poller = harness.service.agy_dialogs._agy_poller
         if poller is not None:
             poller.join(timeout=2)
             assert not poller.is_alive()
@@ -788,7 +788,7 @@ def test_agy_native_unbound_waits_for_observed_dialog(
     assert refused.error.code == ErrorCode.REFUSED.value
     assert not agy_voice.sent
     agy_voice.dialog.set()
-    poller = agy_voice.service._agy_poller
+    poller = agy_voice.service.agy_dialogs._agy_poller
     assert poller is not None
     poller.join(timeout=1)
     assert not poller.is_alive()
@@ -1262,13 +1262,15 @@ def test_voice_hook_completion_without_reminder(voice_hub, monkeypatch, ending):
     client, _, worker, _, _, _, blocked, service = voice_hub
     monkeypatch.setattr(service.events, "reminder_edge_active", lambda edge_id: False)
     held = threading.Event()
-    wait = service._await_held_permission
+    wait = service.permission_holds._await_held_permission
 
     def wait_when_held(entry, **kwargs):
         held.set()
         wait(entry, **kwargs)
 
-    monkeypatch.setattr(service, "_await_held_permission", wait_when_held)
+    monkeypatch.setattr(
+        service.permission_holds, "_await_held_permission", wait_when_held
+    )
     with ThreadPoolExecutor() as pool:
         hook = pool.submit(
             client.call,

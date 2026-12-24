@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import contextlib
 import hashlib
 import inspect
 import logging
@@ -24,22 +23,24 @@ from typing import TYPE_CHECKING, Any
 
 import denubis_supervision
 from denubis_supervision.adapters.base import (
+    adapter_result_to_dict,
     require_adapter,
     safe_adapter_query,
 )
+from denubis_supervision.agy_dialogs import AgyDialogs
 from denubis_supervision.approvals import Approvals, normalize_audit_request_ids
 from denubis_supervision.binding import Binding, inactive_reason
 from denubis_supervision.callers import CallerContext, Callers
 from denubis_supervision.codex_defaults import LaunchSettingsError
-from denubis_supervision.delivery import caller_gone, stop_deadline
+from denubis_supervision.delivery import stop_deadline
 from denubis_supervision.dispatches import Dispatches
 from denubis_supervision.event_keys import Key
 from denubis_supervision.events import EventContext, Events, hook_deadline
 from denubis_supervision.pending_requests import (
     PendingRequests,
-    extract_target_path,
     request_answer,
 )
+from denubis_supervision.permission_holds import PermissionHolds
 from denubis_supervision.process_owner import ProcessCleanupError, ProcessOwner
 from denubis_supervision.protocol import ErrorCode, ProtocolError, Request, Response
 from denubis_supervision.requests import OPERATIONS, UNKNOWN, Caller, reviewer_allowed
@@ -77,10 +78,8 @@ from denubis_supervision.tmux import TmuxController, TmuxError, pane_timeout
 from denubis_supervision.wake import grant_fields, listing_request
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Generator
+    from collections.abc import Callable
 
-    from denubis_supervision.adapters.agy_approvals import AgyPendingToolCall
-    from denubis_supervision.adapters.base import AdapterResult
 
 __all__ = [
     "InMemoryStore",
@@ -106,14 +105,6 @@ _CALLER_METADATA_KEYS = _AUTO_CALLER_KEYS | {
     "tmux_pane",
     "caller_harness",
 }
-
-
-def _adapter_result_to_dict(result: Any) -> dict[str, Any]:
-    if hasattr(result, "to_dict"):
-        return dict(result.to_dict())
-    if isinstance(result, Mapping):
-        return dict(result)
-    return {"ok": True, "status": "ok", "payload": {"result": result}}
 
 
 @dataclass(frozen=True)
@@ -237,8 +228,6 @@ def _login_shell_error(shell: str) -> str | None:
 class SupervisionService:
     """Domain service governing presence, edges, mandates, dispatches, and reviews."""
 
-    _agy_poller: threading.Thread | None = None
-
     def __init__(
         self,
         store: SupervisionStore,
@@ -269,8 +258,6 @@ class SupervisionService:
         self.socket_path = socket_path
         self._review_staging_root = review_staging_root
         self._sibling_slots = threading.BoundedSemaphore(8)
-        self._agy_watch_lock = threading.Lock()
-        self._agy_watches: dict[str, tuple[AgyPendingToolCall, float, float]] = {}
         self._review_results_lock = threading.Lock()
         self._bound_review_lock = threading.RLock()
         self._review_results: dict[str, dict[str, Any]] = {}
@@ -335,6 +322,23 @@ class SupervisionService:
             watch_result=self.events.watch_result,
             get_coordinator=lambda: self.permission_coordinator,
         )
+        self.permission_holds = PermissionHolds(
+            callers=self.callers,
+            binding=self.binding,
+            sessions=self.sessions,
+            events=self.events,
+        )
+        self.hold_permission_request = self.permission_holds.hold_permission_request
+        self.agy_dialogs = AgyDialogs(
+            callers=self.callers,
+            binding=self.binding,
+            sessions=self.sessions,
+            events=self.events,
+            adapters=self.adapters,
+            pending=self.pending,
+        )
+        self.report_agy_pre_tool_use = self.agy_dialogs.report_agy_pre_tool_use
+        self.report_agy_post_tool_use = self.agy_dialogs.report_agy_post_tool_use
         self.approvals = Approvals(
             store=store,
             binding=self.binding,
@@ -342,7 +346,7 @@ class SupervisionService:
             events=self.events,
             adapters=self.adapters,
             pending=self.pending,
-            answer_agy=self._human_answer_agy_approval,
+            answer_agy=self.agy_dialogs.answer_occurrence,
         )
         self.record_approval_decision = self.approvals.record_approval_decision
         self.list_human_approvals = self.approvals.list_human_approvals
@@ -350,7 +354,7 @@ class SupervisionService:
         self.events.connect(
             EventContext(
                 adapters=self.adapters,
-                get_coordinator=lambda: self.permission_coordinator,
+                get_coordinator=self.pending.get_coordinator,
                 approvals=lambda pid: self.list_human_approvals(presence_id=pid),
                 audit_ids=normalize_audit_request_ids,
                 pending=self.pending,
@@ -558,7 +562,7 @@ class SupervisionService:
             allow_agy_auto=allow_agy_auto,
             adapter=adapter,
         )
-        result_dict = _adapter_result_to_dict(
+        result_dict = adapter_result_to_dict(
             adapter.spawn(target_window, **spawn_kwargs)
         )
         if result_dict.get("ok"):
@@ -648,7 +652,7 @@ class SupervisionService:
             model=params.get("model"),
             effort=params.get("effort"),
         )
-        res_dict = _adapter_result_to_dict(result)
+        res_dict = adapter_result_to_dict(result)
         payload = res_dict.get("payload")
         if res_dict.get("ok") and isinstance(payload, Mapping):
             new_tid = payload.get("thread_id") or payload.get("vendor_session_id")
@@ -669,7 +673,7 @@ class SupervisionService:
     def _handle_steer_edge(self, params: dict[str, Any]) -> dict[str, Any]:
         _edge, presence, adapter = self._require_edge_and_supervisee(params["edge_id"])
         result = adapter.steer(presence, message=str(params["message"]))
-        return _adapter_result_to_dict(result)
+        return adapter_result_to_dict(result)
 
     def _retire_via_adapter(
         self, retire_fn: Any, presence: dict[str, Any], *, kill_pane: bool
@@ -821,7 +825,7 @@ class SupervisionService:
     def _handle_interrupt_edge(self, params: dict[str, Any]) -> dict[str, Any]:
         _edge, presence, adapter = self._require_edge_and_supervisee(params["edge_id"])
         result = adapter.interrupt(presence)
-        return _adapter_result_to_dict(result)
+        return adapter_result_to_dict(result)
 
     def _handle_compact_edge(self, params: dict[str, Any]) -> dict[str, Any]:
         _edge, presence, adapter = self._require_edge_and_supervisee(params["edge_id"])
@@ -831,451 +835,7 @@ class SupervisionService:
                 ErrorCode.UNSUPPORTED_CAPABILITY,
                 f"compact not supported for harness: {presence['harness']}",
             )
-        return _adapter_result_to_dict(compact_fn(presence))
-
-    def _await_held_permission(
-        self,
-        entry: Any,
-        *,
-        request_id: str,
-        hold_timeout: float,
-    ) -> None:
-        """Wait until the request ends, its hook is stopped or the time is over.
-
-        A closing prompt and the end of a turn may be the parent's when a subagent
-        asks, so neither ends a request.
-        """
-        deadline = time.monotonic() + max(0.05, float(hold_timeout))
-        coordinator = self.permission_coordinator
-        if coordinator is None:
-            return
-        while not entry.resolved.is_set() and time.monotonic() < deadline:
-            if caller_gone.get()():
-                coordinator.withdraw(request_id)
-                return
-            entry.resolved.wait(
-                timeout=min(0.05, max(0.0, deadline - time.monotonic()))
-            )
-
-    def hold_permission_request(
-        self,
-        *,
-        producer_key: str,
-        tool_name: str,
-        presence_id: str | None = None,
-        vendor_session_id: str | None = None,
-        tmux_pane: str | None = None,
-        edge_id: str | None = None,
-        tool_input: dict[str, Any] | None = None,
-        payload_json: dict[str, Any] | None = None,
-        hold_timeout: float = 280.0,
-    ) -> dict[str, Any]:
-        """Hold a bound Claude PermissionRequest until approve or native retirement."""
-        resolved_presence = self.callers.resolve_presence_id(
-            presence_id, vendor_session_id=vendor_session_id, tmux_pane=tmux_pane
-        )
-        if resolved_presence is None or self.permission_coordinator is None:
-            return {"held": False, "decision": None}
-        resolved_edge = edge_id or self.binding.resolve_active_edge_for_supervisee(
-            resolved_presence
-        )
-        if resolved_edge is None:
-            return {"held": False, "decision": None}
-        request_id = str(uuid.uuid7())
-        payload = dict(payload_json or {})
-        call = payload.pop("call", None)
-        target_path = extract_target_path(tool_input)
-        if tool_name == "Bash":
-            target_path = (
-                extract_target_path({"cwd": payload.get("cwd")}) or target_path
-            )
-        entry = self.permission_coordinator.register_pending(
-            request_id,
-            presence_id=resolved_presence,
-            edge_id=resolved_edge,
-            tool_name=tool_name,
-            target_path=target_path,
-            tool_args=tool_input,
-            call=call,
-        )
-        ev_payload = {
-            **payload,
-            "request_id": request_id,
-            "tool_name": tool_name,
-            "tool_input": tool_input or {},
-            "target_path": target_path,
-        }
-        self.record_event(
-            producer_key=producer_key,
-            presence_id=resolved_presence,
-            edge_id=resolved_edge,
-            kind="permission_request",
-            payload_json=ev_payload,
-        )
-        presence = self.sessions.require_live_presence(resolved_presence)
-        self._await_held_permission(
-            entry,
-            request_id=request_id,
-            hold_timeout=hold_timeout,
-        )
-        if (
-            presence["harness"] == "claude"
-            and self.permission_coordinator.expire(request_id)
-            and self.events.reminder_edge_active(resolved_edge)
-        ):
-            self.events.record_resolved_event(
-                producer_key=Key.HOLD_ENDED.build(producer_key),
-                kind="error",
-                resolved_presence=resolved_presence,
-                edge_id=resolved_edge,
-                payload_json={"request_id": request_id},
-            )
-        return {
-            "held": True,
-            "request_id": request_id,
-            "edge_id": resolved_edge,
-            "decision": entry.decision if entry.state == "decided" else None,
-            "reason": entry.reason,
-            "state": entry.state,
-        }
-
-    def _handle_retire_held_permission(self, params: dict[str, Any]) -> dict[str, Any]:
-        if self.permission_coordinator is None:
-            return {"retired": []}
-        retired = self.permission_coordinator.retire_on_native_answer(
-            params.get("claude_state", "running"),
-            presence_id=params.get("presence_id"),
-            request_id=params.get("request_id"),
-        )
-        return {"retired": retired}
-
-    def _watch_agy_ask_dialog(self, call: AgyPendingToolCall, timeout: float) -> None:
-        with self._agy_watch_lock:
-            now = time.monotonic()
-            self._agy_watches.setdefault(call.producer_key, (call, now + timeout, now))
-            if self._agy_poller is None or not self._agy_poller.is_alive():
-                self._agy_poller = threading.Thread(
-                    target=self._poll_agy_dialogs, daemon=True
-                )
-                self._agy_poller.start()
-
-    def _poll_agy_dialogs(self) -> None:
-        """Retry failed checks once a second, reporting once per watched occurrence."""
-        reported: set[str] = set()
-        while True:
-            with self._agy_watch_lock:
-                watches = list(self._agy_watches.values())
-            for call, deadline, due in watches:
-                now = time.monotonic()
-                if now < due:
-                    continue
-                delay = self._agy_retry_delay(call, now >= deadline, reported)
-                with self._agy_watch_lock:
-                    if delay is None:
-                        reported.discard(call.producer_key)
-                        self._agy_watches.pop(call.producer_key, None)
-                        if not self._agy_watches:
-                            self._agy_poller = None
-                            return
-                    else:
-                        self._agy_watches[call.producer_key] = (
-                            call,
-                            deadline,
-                            now + delay,
-                        )
-            time.sleep(0.1)
-
-    def _agy_retry_delay(
-        self, call: AgyPendingToolCall, expired: bool, reported: set[str]
-    ) -> float | None:
-        """Isolate each check so a failing call cannot stop its siblings."""
-        try:
-            if self._poll_agy_call(call, expired):
-                return None
-        except Exception:
-            if call.producer_key not in reported:
-                _LOGGER.exception(
-                    "Cannot check Antigravity request %s, retrying", call.producer_key
-                )
-                reported.add(call.producer_key)
-            return 1.0
-        return 1.0 if expired else 0.1
-
-    def _poll_agy_call(self, call: AgyPendingToolCall, expired: bool) -> bool:
-        adapter = self.adapters["agy"]
-        coordinator = adapter.approval_coordinator
-        if (
-            call.state != "open"
-            or call.answered
-            or coordinator.get(call.tool_call_id) is not call
-        ):
-            return True
-        if (
-            self.binding.resolve_active_edge_for_supervisee(call.presence_id)
-            != call.edge_id
-        ):
-            self._clear_stale_agy_call(call)
-            return True
-        if not expired or not call.forced:
-            try:
-                if not adapter.is_dialog_open(call.pane_id):
-                    return False
-            except OSError, TmuxError:
-                _LOGGER.debug("Cannot observe Antigravity prompt", exc_info=True)
-                return False
-        self._publish_agy_call(call)
-        return True
-
-    def _publish_agy_call(self, call: AgyPendingToolCall) -> None:
-        def publish() -> None:
-            call.awaiting_dialog = False
-            if call.edge_id is not None:
-                self.events.record_resolved_event(
-                    producer_key=call.producer_key,
-                    resolved_presence=call.presence_id,
-                    edge_id=call.edge_id,
-                    kind="permission_request",
-                    payload_json=call.to_summary(),
-                )
-
-        with self.binding.binding_lock(call.presence_id):
-            if call.answered:
-                return
-            if (
-                self.binding.resolve_active_edge_for_supervisee(call.presence_id)
-                != call.edge_id
-            ):
-                self._clear_stale_agy_call(call)
-                return
-            if self.adapters["agy"].approval_coordinator.apply_to_current(
-                call, publish
-            ):
-                self.events.notify_change()
-
-    def _clear_stale_agy_call(self, call: AgyPendingToolCall) -> None:
-        coordinator = self.adapters["agy"].approval_coordinator
-        if coordinator.apply_to_current(
-            call, lambda: coordinator.clear_call(call.tool_call_id)
-        ):
-            self.events.notify_change()
-
-    def report_agy_pre_tool_use(
-        self,
-        *,
-        tool_call_id: str,
-        tool_name: str,
-        effective_decision: str,
-        tool_args: dict[str, Any] | None = None,
-        rewritten_args: dict[str, Any] | None = None,
-        conversation_id: str | None = None,
-        tmux_pane: str | None = None,
-        presence_id: str | None = None,
-        approver_output: dict[str, Any] | None = None,
-        wait_for_dialog: bool = True,
-        poll_timeout: float = 3.0,
-    ) -> dict[str, Any]:
-        """Track identifiable agy approvals and route them to their owner."""
-        resolved_presence = self.callers.resolve_presence_id(
-            presence_id, vendor_session_id=conversation_id, tmux_pane=tmux_pane
-        )
-        agy_adapter = self.adapters.get("agy")
-        coordinator = getattr(agy_adapter, "approval_coordinator", None)
-        if resolved_presence is None or agy_adapter is None or coordinator is None:
-            return {"bound": False, "action": "noop"}
-        presence = self.sessions.require_agy_presence(resolved_presence, tmux_pane)
-        args_map = dict(tool_args or {})
-        target_path = extract_target_path(
-            rewritten_args if rewritten_args is not None else args_map
-        )
-        with self.binding.binding_lock(resolved_presence):
-            if coordinator.moved_on(resolved_presence, conversation_id, tool_call_id):
-                self.events.notify_change()
-            edge_id = self.binding.resolve_active_edge_for_supervisee(resolved_presence)
-            if edge_id is None and effective_decision != "ask":
-                return {"bound": False, "action": "noop"}
-            if effective_decision == "deny":
-                return {"bound": True, "action": "denied_by_approver"}
-            covered = (
-                edge_id is not None
-                and effective_decision == "ask"
-                and self.pending.has_covering_approval_mandate(edge_id, target_path)
-            )
-            escalated = effective_decision == "ask" and not covered
-            call = coordinator.open_call(
-                covered=covered,
-                awaiting_dialog=(
-                    (approver_output or {}).get("decision") != "force_ask"
-                    if edge_id is None
-                    else None
-                ),
-                escalated_to_human=escalated,
-                tool_call_id=tool_call_id,
-                conversation_id=conversation_id,
-                presence_id=resolved_presence,
-                edge_id=edge_id,
-                pane_id=presence["tmux_pane"],
-                tool_name=tool_name,
-                tool_args=args_map,
-                effective_decision=effective_decision,
-                rewritten_args=rewritten_args,
-                approver_output=approver_output,
-                target_path=target_path,
-            )
-            if escalated and not call.awaiting_dialog:
-                self.events.notify_change()
-        return self._route_agy_call(
-            call,
-            covered=covered,
-            wait_for_dialog=wait_for_dialog,
-            poll_timeout=poll_timeout,
-        )
-
-    def _route_agy_call(
-        self,
-        call: AgyPendingToolCall,
-        *,
-        covered: bool,
-        wait_for_dialog: bool,
-        poll_timeout: float,
-    ) -> dict[str, Any]:
-        edge_id = call.edge_id
-        result = {"bound": edge_id is not None, "edge_id": edge_id}
-        if call.effective_decision == "allow":
-            threading.Thread(
-                target=self.adapters["agy"].auto_settle_allowed_call,
-                args=(call,),
-                kwargs={"poll_timeout": poll_timeout},
-                daemon=True,
-            ).start()
-            return result | {"action": "server_auto_settle"}
-        if covered:
-            if call.forced and not wait_for_dialog:
-                self._publish_agy_call(call)
-            else:
-                self._watch_agy_ask_dialog(call, poll_timeout)
-            return result | {"action": "supervisor_wake"}
-        if call.awaiting_dialog:
-            self._watch_agy_ask_dialog(call, poll_timeout)
-        return result | {"action": "escalate_human"}
-
-    def report_agy_post_tool_use(
-        self,
-        *,
-        tool_call_id: str | None = None,
-        conversation_id: str | None = None,
-        tmux_pane: str | None = None,
-        presence_id: str | None = None,
-    ) -> dict[str, Any]:
-        """Clear an open agy PreToolUse tool_call_id on PostToolUse."""
-        agy_adapter = self.adapters.get("agy")
-        coordinator = getattr(agy_adapter, "approval_coordinator", None)
-        if coordinator is None:
-            return {"cleared": []}
-        resolved = self.callers.resolve_presence_id(
-            presence_id, vendor_session_id=conversation_id, tmux_pane=tmux_pane
-        )
-        cleared = coordinator.clear_call(tool_call_id, presence_id=resolved)
-        if cleared:
-            self.events.notify_change()
-        return {"cleared": cleared}
-
-    def _handle_list_pending_agy_approvals(
-        self, params: dict[str, Any]
-    ) -> dict[str, Any]:
-        agy_adapter = self.adapters.get("agy")
-        coordinator = getattr(agy_adapter, "approval_coordinator", None)
-        if coordinator is None:
-            return {"pending": []}
-        return {
-            "pending": coordinator.list_open(
-                edge_id=params.get("edge_id"),
-                presence_id=params.get("presence_id"),
-                escalated_only=bool(params.get("escalated_only", False)),
-                include_unbound=bool(params.get("include_unbound", False)),
-            )
-        }
-
-    def _handle_human_answer_agy_approval(
-        self, params: dict[str, Any]
-    ) -> dict[str, Any]:
-        agy_adapter = require_adapter(self.adapters, "agy")
-        coordinator = getattr(agy_adapter, "approval_coordinator", None)
-        tool_call_id = str(params["tool_call_id"])
-        call = coordinator.get(tool_call_id) if coordinator is not None else None
-        if call is None:
-            raise ProtocolError(
-                ErrorCode.NOT_FOUND, f"no open agy approval: {tool_call_id}"
-            )
-        if (
-            not call.escalated_to_human
-            or call.awaiting_dialog
-            or params.get("presence_id", call.presence_id) != call.presence_id
-            or params.get("edge_id", call.edge_id) != call.edge_id
-        ):
-            raise ProtocolError(ErrorCode.REFUSED, "agy escalation no longer matches")
-        return _adapter_result_to_dict(
-            self._approve_agy_for_human(call, str(params["decision"]))
-        )
-
-    @contextlib.contextmanager
-    def _agy_human_input_context(self, call: AgyPendingToolCall) -> Generator[None]:
-        with self.binding.binding_lock(call.presence_id):
-            if call.edge_id not in (
-                self.binding.active_binding_ids(call.presence_id) or {None}
-            ):
-                raise ProtocolError(ErrorCode.REFUSED, "agy approval binding changed")
-            yield
-
-    def _approve_agy_for_human(
-        self, call: AgyPendingToolCall, decision: str
-    ) -> AdapterResult:
-        presence = self.sessions.require_agy_presence(call.presence_id, call.pane_id)
-        return require_adapter(self.adapters, "agy").approve(
-            presence,
-            request_id=call.tool_call_id,
-            decision=decision,
-            human_override=True,
-            expected_call=call,
-            input_context=self._agy_human_input_context(call),
-            on_approval_change=self.events.notify_change,
-        )
-
-    def _human_answer_agy_approval(
-        self, presence_id: str, request_id: str, decision: str
-    ) -> dict[str, Any]:
-        coordinator = require_adapter(self.adapters, "agy").approval_coordinator
-        occurrence = coordinator.human_occurrence(request_id)
-        if occurrence is None:
-            raise ProtocolError(ErrorCode.NOT_FOUND, "unknown agy approval occurrence")
-        owner, call = occurrence
-        if owner != presence_id:
-            raise ProtocolError(
-                ErrorCode.REFUSED, "agy approval belongs to another presence"
-            )
-        if call is None or call.state != "open":
-            return {
-                "settled": False,
-                "status": "already_settled",
-                "message": "agy approval occurrence was replaced or cleared",
-            }
-        result = self._approve_agy_for_human(call, decision)
-        if result.status == "already_settled":
-            return {
-                "settled": False,
-                "status": result.status,
-                "message": result.message,
-            }
-        if not result.ok:
-            raise ProtocolError(
-                ErrorCode(result.error_code or ErrorCode.REFUSED.value),
-                result.message or "agy approval refused",
-            )
-        return {
-            **result.payload,
-            "settled": True,
-            "status": result.status,
-            "request_id": request_id,
-        }
+        return adapter_result_to_dict(compact_fn(presence))
 
     def _store_review_result(self, record: dict[str, Any]) -> None:
         with self._review_results_lock:
@@ -2278,7 +1838,7 @@ class SupervisionService:
             "events": self.store.list_events_for_edge(edge_id, limit=limit)
         }
         if edge["supervisee_harness"] == "agy":
-            result["pending_approvals"] = self._handle_list_pending_agy_approvals(
+            result["pending_approvals"] = self.agy_dialogs.list_pending_agy_approvals(
                 {"edge_id": edge_id}
             )["pending"]
         live = self._live_supervisee(edge)
