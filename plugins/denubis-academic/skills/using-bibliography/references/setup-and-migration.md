@@ -85,8 +85,16 @@ claude plugin list --json
 claude plugin marketplace list --json
 ```
 
-Use the returned scope, install/cache path, marketplace location, and source as
-primary evidence. Standard user paths are
+The first gives each plugin's `id`, `version`, `scope` and `installPath`. The second
+gives each marketplace's source and `installLocation`, but no revision. For the
+revision, ask Git, and read the version on offer from that folder's
+`.claude-plugin/marketplace.json`:
+
+```bash
+git -C <installLocation> rev-parse HEAD
+```
+
+Use those values as primary evidence. Standard user paths are
 `~/.claude/plugins/installed_plugins.json`,
 `~/.claude/plugins/marketplaces/denubis-plugins/`, and
 `~/.claude/plugins/cache/denubis-plugins/`, but do not assume them when the CLI
@@ -150,31 +158,9 @@ claude plugin install denubis-academic@denubis-plugins --scope user
 ```
 
 Again, substitute the discovered `project` or `local` scope on both commands.
-Use the full `plugin-refresh` branch only when the intended target is the whole
-user-scope marketplace.
-
 Restart Claude Code. Do not diagnose an old process against newly installed
 files. Verify that the current plugin version matches the marketplace and that
 `/denubis-academic:using-bibliography` loads.
-
-## Maintainer refresh script
-
-On machines that carry this repository's marketplace tooling,
-`~/.claude/bin/plugin-refresh` is the authoritative full-refresh command:
-
-```bash
-~/.claude/bin/plugin-refresh denubis-plugins
-```
-
-Run it from a normal terminal, not from the Claude Code process whose plugins it
-will replace, then restart Claude Code. Before running it, Claude must explain
-and obtain confirmation for its effects: it hard-resets the marketplace clone,
-deletes that marketplace's plugin cache, removes installed registry entries,
-and reinstalls every plugin from the marketplace at **user scope**. It will
-discard local edits inside the marketplace clone or cache. Do not use it to
-repair a project/local-scope install. Use the narrower
-update/uninstall/install sequence above when a full user-scope marketplace
-refresh is not intended.
 
 ## Smoke test
 
@@ -184,24 +170,29 @@ After restart, first test skill discovery, then the installed helper path:
 /denubis-academic:using-bibliography
 ```
 
+Take `<installPath>` from the `denubis-academic@denubis-plugins` entry of
+`claude plugin list --json`. Claude Code does not set `CLAUDE_PLUGIN_ROOT` in a
+terminal or for the shell commands that Claude runs, so each block sets the root first.
+
 ```bash
+PLUGIN_ROOT="<installPath>"
 PLUGIN_DIR="${PLUGIN_ROOT:-${CLAUDE_PLUGIN_ROOT:?plugin root unavailable}}"
 BIB="${PLUGIN_DIR}/skills/using-bibliography"
-test -f "$BIB/resolve.py"
 uv run "$BIB/resolve.py" --help
 ```
 
 Then, with Zotero running and config present, resolve one citekey known to exist:
 
 ```bash
+PLUGIN_ROOT="<installPath>"
 PLUGIN_DIR="${PLUGIN_ROOT:-${CLAUDE_PLUGIN_ROOT:?plugin root unavailable}}"
 BIB="${PLUGIN_DIR}/skills/using-bibliography"
 uv run "$BIB/resolve.py" --citekey <known-citekey> --no-render
 ```
 
-Success means the current skill loads, the helper is found through the installed
-plugin root, and the resolver positively returns the known Zotero item. A search
-that merely returns nothing is not a valid smoke test.
+Success means the current skill loads, the helper runs from the installed copy, and
+the resolver exits `0` with the known Zotero item. A search that merely returns
+nothing is not a valid smoke test.
 
 ## Prompt for a colleague's Claude
 
@@ -215,6 +206,6 @@ Use this as the handoff after the release has been pushed:
 > inventory of the exact error source, marketplace source/revision, installed
 > plugin names and versions, stale-name references, and local Zotero/tool
 > capabilities. Do not expose credentials. Show me the evidence and ask before
-> uninstalling, clearing caches, or running `plugin-refresh`. Migrate to
+> uninstalling anything or changing a settings file. Migrate to
 > `denubis-academic@denubis-plugins`, restart Claude Code, and prove
 > `/denubis-academic:using-bibliography` and the installed `resolve.py` path work.
