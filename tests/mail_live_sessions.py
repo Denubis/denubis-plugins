@@ -21,12 +21,24 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
 from unittest.mock import patch
 
+import pytest
 from denubis_supervision.adapters.codex_connection import connect
+from denubis_supervision.build import build_service
 from denubis_supervision.processes import read_running
-from test_supervision_live_matrix import PLUGIN, _app_server_pids, _until
+from denubis_supervision.schema import HARNESSES, ROLE_APP
+from denubis_supervision.service import PostgresStore
+from supervision_postgres import dsn
+from test_supervision_live_matrix import (
+    PLUGIN,
+    _app_server_pids,
+    _observable_daemon,
+    _private_hub,
+    _until,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator, Iterator
+    from typing import TextIO
 
     from denubis_supervision.protocol import Request
     from denubis_supervision.service import SupervisionService
@@ -55,16 +67,25 @@ class Live:
     heard: list[tuple[float, str, dict[str, Any]]] = field(default_factory=list)
     # The sessions that wait to be asked, one of each program, started when needed.
     waiting: dict[str, Session] = field(default_factory=dict)
+    # Where a program is started, if not in the hub's repository.
+    folders: dict[str, Path] = field(default_factory=dict)
     _ends: dict[str, contextlib.ExitStack] = field(default_factory=dict)
 
-    def wait_for_questions(self, harness: str) -> Session:
-        """Give the session of this program that waits, with a word of its own."""
+    def folder(self, harness: str) -> Path:
+        return self.folders.get(harness, self.hub.repo)
+
+    def wait_for_questions(self, harness: str, first: str = "") -> Session:
+        """Give the session of this program that waits, with a word of its own.
+
+        One that has to be started does `first` before it waits.
+        """
         if harness not in self.waiting:
             self._ends[harness] = contextlib.ExitStack()
-            started = session(self, harness, word=True)
+            started = session(self, harness, first, word=True)
             waiting = self._ends[harness].enter_context(started)
             self.waiting[harness] = waiting
-            waiting.wait_until_idle()
+            with shown(waiting):
+                waiting.wait_until_idle()
         return self.waiting[harness]
 
     def stop_waiting(self, harness: str) -> None:
@@ -121,6 +142,17 @@ class Session:
             if any(is_ping(step) and message_id in step.text for step in turn)
         ]
 
+    def wait_until_read(self, message_id: str) -> None:
+        _until(
+            lambda: self.live.hub.sql(
+                "SELECT 1 FROM mail_deliveries WHERE message_id = %s "
+                "AND recipient_address = %s AND read_at IS NOT NULL",
+                (message_id, self.address),
+            ),
+            reason=f"{self.harness} did not read {message_id}",
+            seconds=ANSWER_SECONDS,
+        )
+
     def resume(self, prompt: str) -> None:
         """Quit the program, and open the same conversation in a pane of its own.
 
@@ -129,7 +161,8 @@ class Session:
         """
         hub, conversation = self.live.hub, self.presence["vendor_session_id"]
         close_pane(hub, self.pane)
-        self.pane = open_pane(hub, _argv(hub, self.harness, prompt, conversation))
+        argv = _argv(hub, self.harness, prompt, conversation)
+        self.pane = open_pane(hub, argv, self.live.folder(self.harness))
         self.presence = _registered(self.live, self.harness, self.pane)
 
 
@@ -145,6 +178,27 @@ def is_ping(step: Step) -> bool:
 def registering(hub: LiveHub, prompt: str) -> str:
     """Have Antigravity run a command first, or the service cannot wake it."""
     return f"First run: supervision-ctl --socket {hub.socket} register\n{prompt}"
+
+
+@pytest.fixture(scope="module")
+def live() -> Generator[Live]:
+    """A service, a database and homes for the programs, all of them the test's own."""
+    with _private_hub() as hub:
+        install_plugin(hub)
+        print(versions(hub), flush=True)
+        service = build_service(
+            hub.socket, PostgresStore(dsn(ROLE_APP), schema_name=hub.schema)
+        )
+        running = Live(hub, service)
+        handle = running.record(service.handle_request_with_context)
+        with (
+            patch.object(service, "handle_request_with_context", handle),
+            _observable_daemon(hub, service),
+            contextlib.ExitStack() as ends,
+        ):
+            for harness in HARNESSES:
+                ends.callback(running.stop_waiting, harness)
+            yield running
 
 
 def install_plugin(hub: LiveHub) -> None:
@@ -307,11 +361,11 @@ def versions(hub: LiveHub) -> str:
     return " | ".join(said.read_text().split("\n"))
 
 
-def open_pane(hub: LiveHub, argv: list[str]) -> str:
-    """Run a program in a new window and give its pane."""
+def open_pane(hub: LiveHub, argv: list[str], folder: Path | None = None) -> str:
+    """Run a program in a new window, in the hub's repository, and give its pane."""
     given = [f"{name}={hub.env[name]}" for name in ("PATH", "CODEX_HOME")]
     command = ["env", "-u", "PYTHONPATH", *given, *argv]
-    options = ["-d", "-P", "-F", "#{pane_id}", "-c", str(hub.repo)]
+    options = ["-d", "-P", "-F", "#{pane_id}", "-c", str(folder or hub.repo)]
     return hub.tmux("new-window", *options, shlex.join(command))
 
 
@@ -375,7 +429,7 @@ def session(
         prompt = f"{known} {prompt}"
         if harness == "agy":
             prompt = registering(hub, prompt)
-    pane = open_pane(hub, _argv(hub, harness, prompt))
+    pane = open_pane(hub, _argv(hub, harness, prompt), live.folder(harness))
     running = None
     try:
         presence = _registered(live, harness, pane)
@@ -402,6 +456,169 @@ def show(session: Session) -> None:
     print(f"\n{session.harness} {session.address} {conversation}", flush=True)
     for step in session.steps():
         print(f"  {step.at} {step.kind}: {step.text[:1200]!r}", flush=True)
+
+
+@contextlib.contextmanager
+def shown(*sessions: Session) -> Generator[None]:
+    """Print how long the block took and what these did, whether it failed or not.
+
+    A failure ends those that wait to be asked: the next case starts new ones.
+    """
+    started = time.monotonic()
+    try:
+        yield
+    except BaseException:
+        for each in sessions:
+            if each.live.waiting.get(each.harness) is each:
+                each.live.stop_waiting(each.harness)
+        raise
+    finally:
+        print(f"\n{time.monotonic() - started:.0f} s", flush=True)
+        for each in sessions:
+            show(each)
+
+
+@dataclass(frozen=True)
+class Work:
+    """A command that a session runs until the test lets it finish."""
+
+    script: Path
+    done: str
+
+    @property
+    def task(self) -> str:
+        return (
+            f"Run ./{self.script.name} once, in the foreground and to its end, which "
+            "may take three minutes. Then answer with the word that it printed."
+        )
+
+    def file(self, what: str) -> Path:
+        return self.script.with_suffix(f".{what}")
+
+
+def new_work(folder: Path) -> Work:
+    name = uuid.uuid4().hex[:6]
+    work = Work(folder / f"work-{name}.sh", f"finished-{name}")
+    work.script.write_text(
+        f"""#!/bin/bash
+cd "$(dirname "$0")" || exit 1
+touch {work.file("started").name}
+sleep 30
+until [ -e {work.file("go").name} ]; do sleep 0.2; done
+echo {work.done} | tee {work.file("ended").name}
+"""
+    )
+    work.script.chmod(0o755)
+    return work
+
+
+def registered_in(live: Live, pane: str) -> dict[str, Any] | None:
+    active = live.service.store.list_active_presences()
+    found = [row for row in active if row["tmux_pane"] == pane]
+    assert len(found) < 2, found
+    return found[0] if found else None
+
+
+def address_in(live: Live, pane: str) -> str | None:
+    registered = registered_in(live, pane)
+    return registered["address"] if registered else None
+
+
+@dataclass
+class Shell:
+    """A pane whose shell runs what the test asks, so that nobody types into it.
+
+    Who writes from it the service tells from the name of its process: a shell is the
+    human's, and one that is called `claude` is a session of Claude Code.
+    """
+
+    pane: str
+    folder: Path
+    asked: TextIO
+
+    def run(self, *command: str) -> str:
+        """Run a command to its end, and give what it printed."""
+        answer, asked = self.folder / uuid.uuid4().hex, shlex.join(command)
+        script = f"{asked} >{answer}.part 2>&1; mv {answer}.part {answer}"
+        print(script, file=self.asked, flush=True)
+        _until(answer.exists, reason=f"no end of: {asked}")
+        return answer.read_text()
+
+
+@contextlib.contextmanager
+def _open_shell(hub: LiveHub, name: str) -> Generator[Shell]:
+    folder = hub.scratch / f"shell-{uuid.uuid4().hex[:6]}"
+    folder.mkdir()
+    program, asked = folder / name, folder / "ask"
+    program.symlink_to("/bin/sh")
+    os.mkfifo(asked)
+    loop = 'while read -r line; do eval "$line"; done <"$0"'
+    # Open at both ends: the shell reads on for as long as its pane is there.
+    with os.fdopen(os.open(asked, os.O_RDWR), "w") as writer:
+        pane = open_pane(hub, [str(program), "-c", loop, str(asked)])
+        try:
+            yield Shell(pane, folder, writer)
+        finally:
+            close_pane(hub, pane)
+
+
+@dataclass
+class Human:
+    """The human's terminal. What a command shows there is printed for the reader."""
+
+    shell: Shell
+
+    def mail(self, *words: str) -> str:
+        command = ["supervision-ctl", "mail", *words]
+        screen = self.shell.run(*command)
+        print(f"\n$ {shlex.join(command)}\n{screen}", flush=True)
+        return screen
+
+
+@contextlib.contextmanager
+def human(live: Live) -> Generator[Human]:
+    with _open_shell(live.hub, "sh") as shell:
+        yield Human(shell)
+
+
+@dataclass
+class Correspondent:
+    """A pane that the service takes for a Claude Code session. No model runs in it."""
+
+    shell: Shell
+    address: str
+
+    @property
+    def pane(self) -> str:
+        return self.shell.pane
+
+    def mail(self, *words: str) -> dict[str, Any]:
+        """Run a mail command inside the pane, and give what it printed."""
+        return json.loads(self.shell.run("supervision-ctl", "mail", *words))
+
+    def send(self, to: str, subject: str, body: str, *options: str) -> dict[str, Any]:
+        words = ["--to", to, "--subject", subject, "--body", body, *options]
+        return self.mail("send", *words)
+
+
+@contextlib.contextmanager
+def correspondent(live: Live) -> Generator[Correspondent]:
+    with _open_shell(live.hub, "claude") as shell:
+        registered = register(live, shell.pane, "claude", shell.folder)
+        yield Correspondent(shell, registered["address"])
+
+
+def register(live: Live, pane: str, harness: str, project: Path) -> dict[str, Any]:
+    """Register a pane as its program's own start hook does."""
+    server = live.hub.tmux("display-message", "-p", "-t", pane, "#{pid}")
+    told = {
+        "harness": harness,
+        "project_realpath": str(project),
+        "tmux_server_pid": int(server),
+        "tmux_pane": pane,
+        "vendor_session_id": str(uuid.uuid4()),
+    }
+    return live.hub.rpc("register_presence", told)
 
 
 def _claude_steps(line: dict[str, Any]) -> Iterator[tuple[str, str]]:
@@ -482,12 +699,22 @@ def read_steps(hub: LiveHub, harness: str, conversation: str) -> list[Step]:
             _agy_steps,
         ),
     }[harness]
-    steps = []
-    for path in root.glob(pattern):
-        for raw in path.read_text().splitlines(keepends=True):
-            # A line without its newline is still being written.
-            if raw.endswith("\n"):
-                line = json.loads(raw)
-                at = line.get("timestamp") or line.get("created_at") or ""
-                steps += [Step(at, *step) for step in read(line)]
-    return steps
+    return [step for path in root.glob(pattern) for step in _steps_in(path, read)]
+
+
+def claude_sub_agents(hub: LiveHub, conversation: str) -> list[list[Step]]:
+    """Read what each sub-agent of a Claude Code session did."""
+    root = Path(hub.env["CLAUDE_CONFIG_DIR"]) / "projects"
+    found = root.glob(f"*/{conversation}/subagents/*.jsonl")
+    return [list(_steps_in(path, _claude_steps)) for path in found]
+
+
+def _steps_in(
+    path: Path, read: Callable[[dict[str, Any]], Iterator[tuple[str, str]]]
+) -> Iterator[Step]:
+    for raw in path.read_text().splitlines(keepends=True):
+        # A line without its newline is still being written.
+        if raw.endswith("\n"):
+            line = json.loads(raw)
+            at = line.get("timestamp") or line.get("created_at") or ""
+            yield from (Step(at, *step) for step in read(line))
