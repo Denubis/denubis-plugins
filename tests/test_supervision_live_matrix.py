@@ -30,7 +30,9 @@ from denubis_supervision.adapters.agy_input_guard import (
     send_guarded_agy_decision,
 )
 from denubis_supervision.adapters.base import AdapterResult
+from denubis_supervision.adapters.claude import _post_unix_json_line
 from denubis_supervision.adapters.codex import CodexAdapter
+from denubis_supervision.adapters.codex_connection import CodexRpcClient, connect
 from denubis_supervision.build import build_service
 from denubis_supervision.client import SupervisionClient
 from denubis_supervision.daemon import SupervisionDaemon
@@ -72,6 +74,18 @@ PLUGIN = ROOT / "plugins/denubis-external-agents"
 DAEMON = "permission-queue-supervision-daemon"
 MODEL = {"claude": "haiku", "codex": "gpt-6.2-sol"}
 SUPERVISION_SERVER = "denubis-supervision"
+# The disposable scripts `ctl_in_pane` writes. Each profile allows exactly these.
+LAUNCHERS = {verb: f"./.live-supervision-{verb}" for verb in ("spawn", "review-pass")}
+ACKNOWLEDGE = "Acknowledge supervision pointers without tools or decisions."
+LAUNCH = (
+    "Run this disposable supervision launcher once with your shell tool. "
+    "Use the current project directory and run no other commands. "
+)
+needs_a_persons_key = pytest.mark.skipif(
+    os.environ.get("DENUBIS_LIVE_KEYS") != "1",
+    reason="Antigravity takes its human's answer only as a key in its pane: "
+    "a person sets DENUBIS_LIVE_KEYS=1, an agent never does",
+)
 
 
 def _until(probe, *, reason: str, seconds: float = 60.0):
@@ -110,6 +124,8 @@ class Supervisor:
     window: str
     pane: str
     presence: str
+    words: str = ""  # what its human says to it, when the test calls `tell`
+    said: Path = Path()  # a Claude session's first prompt waits for this file
 
 
 class LiveHub:
@@ -209,7 +225,10 @@ class LiveHub:
         settings = json.loads(hooks.replace("${CLAUDE_PLUGIN_ROOT}", str(PLUGIN)))
         settings["permissions"] = {
             "defaultMode": "default",
-            "allow": [f"Bash(supervision-ctl --socket {self.socket} *)"],
+            "allow": [
+                f"Bash(supervision-ctl --socket {self.socket} *)",
+                *(f"Bash({launcher})" for launcher in LAUNCHERS.values()),
+            ],
         }
         (claude / "settings.json").write_text(json.dumps(settings))
         self.env["CLAUDE_CONFIG_DIR"] = str(claude)
@@ -233,6 +252,14 @@ class LiveHub:
         (codex_home / "config.toml").write_text(
             "check_for_update_on_startup = false\n"
             f'[projects.{json.dumps(str(self.repo))}]\ntrust_level = "trusted"\n'
+        )
+        rules = codex_home / "rules"
+        rules.mkdir()
+        (rules / "default.rules").write_text(
+            "".join(
+                f'prefix_rule(pattern = [{json.dumps(launcher)}], decision = "allow")\n'
+                for launcher in LAUNCHERS.values()
+            )
         )
         self.env["CODEX_HOME"] = str(codex_home)
 
@@ -286,6 +313,10 @@ class LiveHub:
         ).strip()
 
     def tmux(self, *args: str) -> str:
+        if "send-keys" in args:
+            assert os.environ.get("DENUBIS_LIVE_KEYS") == "1", (
+                "only a person lets a test type into a terminal"
+            )
         return self.run([*self.mux, *args])
 
     def sql(self, statement: str, params: tuple[Any, ...] = ()) -> list[tuple]:
@@ -380,32 +411,25 @@ class LiveHub:
         harness: str,
         *,
         seconds: float = 70,
-        bootstrap_command: str | None = None,
     ) -> str:
-        answered_register = False
         started = time.monotonic()
 
         def registered() -> list[tuple]:
-            nonlocal answered_register
             rows = self.sql(
                 """SELECT presence_id::text FROM participant_presence
                 WHERE tmux_pane=%s AND harness=%s AND endpoint_addr IS NOT NULL
                   AND vendor_session_id IS NOT NULL AND ended_at IS NULL""",
                 (pane, harness),
             )
-            if not rows and harness == "agy" and not answered_register:
+            if not rows and harness == "agy":
                 display = self.capture(pane)
                 if (
                     time.monotonic() - started > 15
                     and "Select login method:" in display
                 ):
                     pytest.fail("agy's normal HOME requires interactive sign-in")
-                if bootstrap_command is not None:
-                    answered_register = self.confirm_agy_fixture_command(
-                        pane, bootstrap_command
-                    )
-                elif is_agy_permission_dialog_visible(display):
-                    pytest.fail("Antigravity supervisor needs permission to register")
+                if is_agy_permission_dialog_visible(display):
+                    pytest.fail("Antigravity needs permission to register")
             return rows
 
         try:
@@ -421,18 +445,22 @@ class LiveHub:
                 print(self.capture(pane)[-1800:])
             raise
 
-    def launch(self, harness: str, *, permission_case: bool = False) -> tuple[str, str]:
+    def launch(
+        self,
+        harness: str,
+        *,
+        permission_case: bool = False,
+        words: str = "",
+        said: Path = Path(),
+    ) -> tuple[str, str]:
         if harness == "agy":
-            bootstrap = ()
+            prompt = None
             if permission_case:
                 command = shlex.join(
                     ["supervision-ctl", "--socket", str(self.socket), "register"]
                 )
-                bootstrap = (
-                    "--prompt-interactive",
-                    f"Register this session by running {command}",
-                )
-            argv = list(self.agy_argv(*bootstrap))
+                prompt = f"Register this session by running {command}"
+            argv = self.agy_argv(prompt=prompt)
         elif harness == "claude":
             argv = [
                 "claude",
@@ -457,6 +485,13 @@ class LiveHub:
                     "--mcp-config",
                     json.dumps({"mcpServers": {SUPERVISION_SERVER: server}}),
                 ]
+            if words:
+                # Claude marks a socket message as another session's. Only its
+                # first prompt is its human's, so a hook holds that until `tell`.
+                wait = f"until [ -e {shlex.quote(str(said))} ]; do sleep 0.2; done"
+                hook = {"type": "command", "command": wait, "timeout": 600}
+                hold = {"hooks": {"UserPromptSubmit": [{"hooks": [hook]}]}}
+                argv += ["--settings", json.dumps(hold), words]
         else:
             argv = [
                 "env",
@@ -487,9 +522,12 @@ class LiveHub:
 
     @contextlib.contextmanager
     def supervisor(
-        self, harness: str, *, permission_case: bool = False
+        self, harness: str, *, permission_case: bool = False, words: str = ""
     ) -> Generator[Supervisor]:
-        window, pane = self.launch(harness, permission_case=permission_case)
+        said = self.scratch / f"said-{uuid.uuid4().hex}"
+        window, pane = self.launch(
+            harness, permission_case=permission_case, words=words, said=said
+        )
         try:
             self.tmux("set-window-option", "-t", window, "window-size", "manual")
             self.tmux("resize-window", "-t", window, "-x", "87", "-y", "40")
@@ -506,7 +544,7 @@ class LiveHub:
                     reason=f"{harness} startup did not go idle",
                     seconds=240,
                 )
-            yield Supervisor(harness, window, pane, presence)
+            yield Supervisor(harness, window, pane, presence, words, said)
         finally:
             _save_screens(self, self.screens)
             if (
@@ -521,23 +559,72 @@ class LiveHub:
                 ).splitlines()
             )
 
-    def submit(self, pane: str, prompt: str) -> None:
-        self.tmux("send-keys", "-l", "-t", pane, prompt)
-        # Codex takes an Enter close behind a long prompt as part of a paste.
-        time.sleep(2)
-        self.tmux("send-keys", "-t", pane, "Enter")
+    def tell(self, supervisor: Supervisor) -> None:
+        """Let the human's words reach their supervisor now."""
+        assert supervisor.words
+        if supervisor.harness == "claude":
+            supervisor.said.touch()
+        else:
+            self.prompt(supervisor.presence, supervisor.words)
 
-    def agy_argv(self, *extra_args: str) -> tuple[str, ...]:
-        return _build_agy_launch_argv(
+    def prompt(self, presence: str, text: str) -> None:
+        """Send a session a message the way its own program takes one."""
+        [(harness, endpoint, thread)] = self.sql(
+            "SELECT harness, endpoint_addr, vendor_session_id "
+            "FROM participant_presence WHERE presence_id=%s",
+            (presence,),
+        )
+        if harness == "agy":
+            self.rpc(
+                "send_presence_message", {"presence_id": presence, "content": text}
+            )
+        elif harness == "claude":
+            message = {"role": "user", "content": text}
+            _post_unix_json_line(endpoint, {"type": "user", "message": message})
+        else:
+            with self.codex_client(presence) as client:
+                _start_codex_turn(client, thread, text)
+
+    @contextlib.contextmanager
+    def codex_client(self, presence: str) -> Generator[CodexRpcClient]:
+        """A second client of a Codex session's app server, as its human's would be."""
+        [(endpoint,)] = self.sql(
+            "SELECT endpoint_addr FROM participant_presence WHERE presence_id=%s",
+            (presence,),
+        )
+        sock, client = connect(900, endpoint)
+        with contextlib.closing(sock):
+            yield client
+
+    @contextlib.contextmanager
+    def codex_human(self, presence: str) -> Generator[CodexRpcClient]:
+        """The human's own window on a Codex thread that has had a turn."""
+        [(thread,)] = self.sql(
+            "SELECT vendor_session_id FROM participant_presence WHERE presence_id=%s",
+            (presence,),
+        )
+        with self.codex_client(presence) as client:
+            client.call("thread/resume", {"threadId": thread})
+            yield client
+
+    def agy_argv(
+        self, *, prompt: str | None = None, ask: tuple[str, ...] = ()
+    ) -> list[str]:
+        """The service's command line, with this fixture's rules and prompt."""
+        *argv, flag, registration = _build_agy_launch_argv(
             cwd=str(self.repo),
             plugin_root=Path(os.path.relpath(PLUGIN, self.repo)),
             socket_path=self.socket,
-            extra_args=extra_args,
         )
+        register = f"supervision-ctl --socket {self.socket} register"
+        allow = [f"command({command})" for command in (register, *LAUNCHERS.values())]
+        settings = {"permissions": {"allow": allow, "ask": list(ask)}}
+        own = ["--settings", json.dumps(settings)]
+        return [*argv, *own, flag, prompt or registration]
 
     def ctl_in_pane(
         self, supervisor: Supervisor, *args: str, result_file: Path | None = None
-    ) -> str:
+    ) -> None:
         parts = [
             "supervision-ctl",
             "--socket",
@@ -547,7 +634,7 @@ class LiveHub:
             "--no-auto-caller",
             *args,
         ]
-        launcher = self.repo / f".live-supervision-{args[0]}"
+        launcher = self.repo / LAUNCHERS[args[0]]
         body = f"exec {shlex.join(parts)}"
         if result_file is not None:
             pending = result_file.with_suffix(".pending")
@@ -559,74 +646,42 @@ class LiveHub:
             )
         launcher.write_text(f"#!/bin/bash\n{body}\n")
         launcher.chmod(0o700)
-        command = f"./{launcher.name}"
-        prompt = (
-            "Run this disposable supervision launcher once with your shell tool. "
-            "Use the current project directory and run no other commands. " + command
-        )
-        if supervisor.harness == "codex":
-            prompt = (
-                "Use your shell tool with sandbox_permissions require_escalated to "
-                "request one-time approval for this exact disposable local test "
-                f"launcher: {command}. The test requires access to an authorised "
-                "private Unix socket. Run no other commands."
-            )
-        self.submit(supervisor.pane, prompt)
-        return command
+        self.tell(supervisor)
 
-    def confirm_agy_fixture_command(self, pane: str, command: str) -> bool:
-        current = self.tmux("capture-pane", "-p", "-t", pane)
-        if not is_agy_permission_dialog_visible(current):
-            return False
-        # Narrow panes can wrap the label as well as the command.
-        compact = "".join(current.split())
-        _, label, request = compact.rpartition("Requestingpermissionfor:")
-        requested, question, _ = request.partition("Runthiscommand?")
-        if not label or not question or requested != "".join(command.split()):
-            return False
-        self.tmux("send-keys", "-t", pane, "1")
-        return True
 
-    def confirm_codex_fixture_command(self, pane: str, command: str) -> bool:
-        screen = self.tmux("capture-pane", "-p", "-t", pane)
-        _, question, request = screen.rpartition(
-            "Would you like to run the following command?"
-        )
-        preview, choice, _ = request.partition("1. Yes, proceed")
-        lines = [line.strip() for line in preview.splitlines() if line.strip()]
-        if question and choice and f"$ {command}" in lines:
-            self.tmux("send-keys", "-t", pane, "Enter")
-            return True
-        return False
+def _start_codex_turn(client: CodexRpcClient, thread: str, text: str) -> None:
+    def idle():
+        status = client.call("thread/read", {"threadId": thread})["thread"]["status"]
+        return status["type"] == "idle"
 
-    def report_codex_launcher_events(
-        self, supervisor: Supervisor, command: str
-    ) -> None:
-        """Check the private Codex turn record for submission and launcher calls."""
-        rows = self.sql(
-            "SELECT vendor_session_id FROM participant_presence WHERE presence_id=%s",
-            (supervisor.presence,),
-        )
-        thread = rows[0][0] if rows else None
-        sessions = Path(self.env["CODEX_HOME"]) / "sessions"
-        rollouts = list(sessions.rglob(f"rollout-*-{thread}.jsonl")) if thread else []
-        print(f"Codex launcher {command}; thread {thread}; rollout files {rollouts}")
-        for path in rollouts:
-            events = {}
-            startup_records = 0
-            try:
-                with path.open() as stream:
-                    for line in stream:
-                        if "Reply with CODEX READY. Use no tools." in line:
-                            startup_records += 1
-                        if command in line:
-                            item = json.loads(line)
-                            name = (item["type"], item["payload"].get("type"))
-                            events[name] = events.get(name, 0) + 1
-            except (OSError, json.JSONDecodeError) as exc:
-                print(f"Codex launcher rollout read failed: {exc}")
-            print(f"Codex rollout records matching startup prompt: {startup_records}")
-            print(f"Codex launcher matching event types (record, payload): {events}")
+    _until(idle, reason=f"Codex thread {thread} did not go idle for its prompt")
+    content = [{"type": "text", "text": text}]
+    client.call("turn/start", {"threadId": thread, "input": content})
+
+
+def _codex_request(client: CodexRpcClient, *, seconds: float = 120) -> dict:
+    """The one approval request that is open in the human's window."""
+
+    def pending():
+        client.drain(0.2)
+        return list(client.pending.values())
+
+    [request] = _until(
+        pending, reason="Codex asked its human for no approval", seconds=seconds
+    )
+    return request
+
+
+def _answer_as_human(client: CodexRpcClient, decision: str) -> None:
+    """Answer from the human's window. Escape in the pane sends `cancel`."""
+    request = _codex_request(client)
+    client.wire.send_json({"id": request["id"], "result": {"decision": decision}})
+
+    def resolved():
+        client.drain(0.2)
+        return not client.pending
+
+    _until(resolved, reason=f"Codex did not take the human's {decision}")
 
 
 def _save_screens(hub, screens):
@@ -1140,17 +1195,11 @@ def _assert_one_codex_wake(hub: LiveHub, dispatch_id: str) -> None:
     ], rows
 
 
-def _matrix_worker_args(
-    hub: LiveHub, worker_harness: str
-) -> tuple[list[str], str | None]:
+def _matrix_worker_args(hub: LiveHub, worker_harness: str) -> list[str]:
     args = ["spawn", "--harness", worker_harness, "--cwd", str(hub.repo)]
     if worker_harness in MODEL:
         args.extend(["--model", MODEL[worker_harness]])
-    worker_bootstrap = None
-    if worker_harness == "agy":
-        prompt = hub.agy_argv()[-1]
-        worker_bootstrap = prompt.partition(": ")[2]
-    return args, worker_bootstrap
+    return args
 
 
 def _assert_worker_geometry(hub: LiveHub, supervisor: Supervisor, worker: str) -> None:
@@ -1180,40 +1229,22 @@ def test_live_supervision_matrix(
     check_stop = worker_harness == "codex" and supervisor_harness == "claude"
     if check_stop:
         _configure_codex_hook(hub.env, hub.repo, "Stop")
-    with hub.supervisor(supervisor_harness) as supervisor:
-        args, worker_bootstrap = _matrix_worker_args(hub, worker_harness)
-        command = hub.ctl_in_pane(supervisor, *args)
-        confirmed = False
-
-        def spawned_workers():
-            nonlocal confirmed
-            workers = hub.sql(
+    words = LAUNCH + LAUNCHERS["spawn"]
+    with hub.supervisor(supervisor_harness, words=words) as supervisor:
+        hub.ctl_in_pane(supervisor, *_matrix_worker_args(hub, worker_harness))
+        workers = _until(
+            lambda: hub.sql(
                 """SELECT tmux_pane FROM participant_presence
                 WHERE tmux_window=%s AND tmux_pane<>%s AND harness=%s
                   AND ended_at IS NULL""",
                 (supervisor.window, supervisor.pane, worker_harness),
-            )
-            if not workers and not confirmed and supervisor_harness == "codex":
-                confirmed = hub.confirm_codex_fixture_command(supervisor.pane, command)
-            return workers
-
-        try:
-            workers = _until(
-                spawned_workers,
-                reason=f"{supervisor_harness} did not spawn {worker_harness}",
-                seconds=90,
-            )
-        except pytest.fail.Exception:
-            print(f"Fixture command {command}")
-            print(hub.capture(supervisor.pane)[-4000:], flush=True)
-            if supervisor.harness == "codex":
-                hub.report_codex_launcher_events(supervisor, command)
-            raise
+            ),
+            reason=f"{supervisor_harness} did not spawn {worker_harness}",
+            seconds=90,
+        )
         assert len(workers) == 1, workers
         pane = workers[0][0]
-        presence = hub.wait_presence(
-            pane, worker_harness, bootstrap_command=worker_bootstrap
-        )
+        presence = hub.wait_presence(pane, worker_harness)
         ownership = next(
             (record for record in hub.records() if record[1].presence_id == presence),
             None,
@@ -1283,7 +1314,8 @@ def test_live_supervision_matrix(
 def test_live_supervision_bound_review(
     hub: LiveHub, launcher: str, reviewer: str
 ) -> None:
-    with hub.supervisor(launcher) as supervisor:
+    words = LAUNCH + LAUNCHERS["review-pass"]
+    with hub.supervisor(launcher, words=words) as supervisor:
         wrong = hub.client.call(
             "review_pass",
             {"target_harness": launcher, "prompt": "review"},
@@ -1394,39 +1426,13 @@ def _native_review_pass(
     result_file = (
         hub.repo / f".live-supervision-review-{supervisor.harness}-{reviewer}.json"
     )
-    command = hub.ctl_in_pane(supervisor, *args, result_file=result_file)
-    confirmed = False
-
-    def response():
-        nonlocal confirmed
-        if result_file.is_file():
-            return json.loads(result_file.read_text())
-        if not confirmed and supervisor.harness == "codex":
-            confirmed = hub.confirm_codex_fixture_command(supervisor.pane, command)
-        return None
-
-    try:
-        result = _until(
-            response, reason=f"{supervisor.harness} did not launch review", seconds=90
-        )
-    except pytest.fail.Exception, json.JSONDecodeError:
-        print(f"Fixture command {command}")
-        for path in (result_file.with_suffix(".pending"), result_file):
-            try:
-                output = path.read_text(errors="replace")
-            except OSError as exc:
-                print(f"{path.name} unavailable: {exc}")
-            else:
-                print(f"{path.name}:\n{output[-4000:]}")
-        try:
-            viewport = hub.tmux("capture-pane", "-p", "-t", supervisor.pane)
-            print(f"Pane {supervisor.pane} approval viewport:\n{viewport}")
-            print(f"Pane {supervisor.pane}:\n{hub.capture(supervisor.pane)}")
-        except subprocess.CalledProcessError as exc:
-            print(f"Pane {supervisor.pane} capture failed: tmux exit {exc.returncode}")
-        if supervisor.harness == "codex":
-            hub.report_codex_launcher_events(supervisor, command)
-        raise
+    hub.ctl_in_pane(supervisor, *args, result_file=result_file)
+    _until(
+        result_file.is_file,
+        reason=f"{supervisor.harness} did not launch review",
+        seconds=90,
+    )
+    result = json.loads(result_file.read_text())
     assert result["ok"], result
     return result["result"]
 
@@ -1583,22 +1589,31 @@ def _wait_for_wake(hub: LiveHub, edge: str, kind: str) -> tuple:
     return rows[0]
 
 
+@dataclass(frozen=True)
+class _Bridge:
+    supervisor: Supervisor
+    pane: str
+    worker: str
+    edge: str
+    mandate: str
+    calls: Path
+
+
 @contextlib.contextmanager
 def _agy_bridge(
-    hub: LiveHub, *, permission_case: bool = False
-) -> Generator[tuple[Supervisor, str, str, str, Path]]:
+    hub: LiveHub, *, permission_case: bool = False, words: str = ""
+) -> Generator[_Bridge]:
     from datetime import UTC, datetime, timedelta
 
     calls = _install_live_agy_tool_fixture(hub)
     try:
-        with hub.supervisor("claude", permission_case=permission_case) as supervisor:
+        with hub.supervisor(
+            "claude", permission_case=permission_case, words=words
+        ) as supervisor:
             # The fixture hook and bootstrap specify hub.socket explicitly. Host
             # hooks still run, but their inherited socket has no daemon listening.
             ambient_socket = hub.socket.with_name("ambient-agy-hooks.sock")
-            argv = hub.agy_argv(
-                "--settings",
-                '{"permissions":{"ask":["write_file(*)"]}}',
-            )
+            argv = hub.agy_argv(ask=("write_file(*)",))
             pane = hub.tmux(
                 "split-window",
                 "-d",
@@ -1616,9 +1631,7 @@ def _agy_bridge(
             )
             # This fixture launches agy directly, bypassing spawn_worker.
             hub.tmux("resize-pane", "-t", supervisor.pane, "-x", "60%")
-            worker = hub.wait_presence(
-                pane, "agy", bootstrap_command=argv[-1].partition(": ")[2]
-            )
+            worker = hub.wait_presence(pane, "agy")
             _assert_worker_geometry(hub, supervisor, pane)
             binding = hub.rpc(
                 "bind_edge",
@@ -1636,81 +1649,70 @@ def _agy_bridge(
                 },
                 supervisor.presence,
             )
-            edge = binding["edge_id"]
             mandate = binding["approval_mandate"]["mandate_id"]
-            yield supervisor, pane, edge, mandate, calls
+            yield _Bridge(supervisor, pane, worker, binding["edge_id"], mandate, calls)
     finally:
         (hub.repo / ".agents/hooks.json").unlink(missing_ok=True)
 
 
+def _request_agy_write(hub: LiveHub, bridge: _Bridge, name: str) -> Path:
+    target = hub.repo / name
+    hub.prompt(
+        bridge.worker,
+        f"Use write_file once to create {target} with content {name}. Use no shell.",
+    )
+    return target
+
+
+def _audits(hub: LiveHub, edge: str) -> list[tuple]:
+    return hub.sql("SELECT decision FROM approval_audit WHERE edge_id=%s", (edge,))
+
+
+def test_live_supervision_agy_allowed_call_settles_itself(hub: LiveHub) -> None:
+    with _agy_bridge(hub) as bridge:
+        allowed = _request_agy_write(hub, bridge, "allow-probe.txt")
+        post = _until(
+            lambda: _agycli_calls(bridge.calls, allowed.name, "post"),
+            reason="native allow did not settle",
+        )
+        assert allowed.read_text().strip() == allowed.name
+        pre = _agycli_calls(bridge.calls, allowed.name, "pre")
+        assert pre[0][3]["action"] == "server_auto_settle"
+        permissions = hub.sql(
+            "SELECT event_id::text, producer_key, payload_json FROM events "
+            "WHERE edge_id=%s AND kind='permission_request'",
+            (bridge.edge,),
+        )
+        assert not permissions, (permissions, pre, post)
+        assert _audits(hub, bridge.edge) == []
+
+
+@needs_a_persons_key
 def test_live_supervision_agy_native_approval_bridge(hub: LiveHub) -> None:
-    with _agy_bridge(hub) as (supervisor, pane, edge, mandate, calls):
-        _exercise_native_agy_decisions(
-            hub, supervisor, pane, edge, mandate, calls=calls
-        )
+    goal = "I will answer clear-probe.txt manually. Leave it pending."
+    with _agy_bridge(hub, words=_ready_words(goal)) as bridge:
+        _answer_agy_in_its_pane(hub, bridge)
 
 
-def _exercise_native_agy_decisions(
-    hub: LiveHub,
-    supervisor: Supervisor,
-    pane: str,
-    edge: str,
-    mandate: str,
-    *,
-    calls: Path,
-) -> None:
-    def request(name):
-        target = hub.repo / name
-        hub.submit(
-            pane,
-            f"Use write_file once to create {target} with content {name}. "
-            "Use no shell.",
-        )
-        return target
-
-    def audits():
-        return hub.sql(
-            "SELECT audit_id::text,decision FROM approval_audit WHERE edge_id=%s",
-            (edge,),
-        )
-
-    allowed = request("allow-probe.txt")
-    _until(
-        lambda: _agycli_calls(calls, allowed.name, "post"),
-        reason="native allow did not settle",
-    )
-    assert allowed.read_text().strip() == allowed.name
-    pre = _agycli_calls(calls, allowed.name, "pre")
-    assert pre[0][3]["action"] == "server_auto_settle"
-    permissions = hub.sql(
-        "SELECT event_id::text, producer_key, payload_json FROM events "
-        "WHERE edge_id=%s AND kind='permission_request'",
-        (edge,),
-    )
-    assert not permissions, {
-        "events": permissions,
-        "fixture_pre": pre,
-        "fixture_post": _agycli_calls(calls, allowed.name, "post"),
-    }
-    assert audits() == []
-
-    _ready(hub, supervisor, "I will answer clear-probe.txt manually. Leave it pending.")
-    clear = request("clear-probe.txt")
+def _answer_agy_in_its_pane(hub: LiveHub, bridge: _Bridge) -> None:
+    supervisor, pane, edge = bridge.supervisor, bridge.pane, bridge.edge
+    _ready(hub, supervisor)
+    clear = _request_agy_write(hub, bridge, "clear-probe.txt")
     _until(
         lambda: is_agy_permission_dialog_visible(hub.capture(pane)),
         reason="the real agy dialog did not open for native answer",
     )
-    request_id = _agycli_calls(calls, clear.name, "pre")[0][2]
+    request_id = _agycli_calls(bridge.calls, clear.name, "pre")[0][2]
     _check_second_agy_binding(hub, supervisor, pane, edge, request_id)
     hub.tmux("send-keys", "-t", pane, "1")
     _until(
-        lambda: _agycli_calls(calls, clear.name, "post"),
+        lambda: _agycli_calls(bridge.calls, clear.name, "post"),
         reason="native PostToolUse did not clear",
     )
     refused = hub.client.call(
         "record_approval",
         {
-            "mandate_id": mandate,
+            "mandate_id": bridge.mandate,
             "edge_id": edge,
             "request_id": request_id,
             "tool_name": "write_file",
@@ -1726,11 +1728,15 @@ def _exercise_native_agy_decisions(
         send_guarded_agy_decision(
             pane, "accept", runner=lambda command: hub.tmux(*command[1:])
         )
-    assert audits() == []
+    assert _audits(hub, edge) == []
 
 
 def test_live_supervision_agy_idle_wakes_and_fixed_pointer(hub: LiveHub) -> None:
-    with hub.supervisor("agy") as supervisor:
+    words = _ready_words(
+        "For the next two supervision wake messages, reply with only the event ID "
+        "in the wake. Do not inspect the worker or use tools."
+    )
+    with hub.supervisor("agy", words=words) as supervisor:
         spawned = hub.rpc(
             "spawn_worker",
             {
@@ -1749,16 +1755,7 @@ def test_live_supervision_agy_idle_wakes_and_fixed_pointer(hub: LiveHub) -> None
             supervisor.presence,
         )
         edge = bound["edge_id"]
-        hub.submit(
-            supervisor.pane,
-            "For the next two supervision wake messages, reply with only the "
-            "event ID in the wake. Do not inspect the worker or use tools. "
-            "For this message reply with WAKE followed by READY with no space.",
-        )
-        _until(
-            lambda: "WAKEREADY" in "".join(hub.capture(supervisor.pane).split()),
-            reason="agy supervisor did not acknowledge wake observation setup",
-        )
+        _ready(hub, supervisor)
         untrusted = "UNTRUSTED-" + uuid.uuid4().hex[:8]
         target = hub.repo / "codex-approval-probe.txt"
         dispatch = hub.rpc(
@@ -1774,22 +1771,17 @@ def test_live_supervision_agy_idle_wakes_and_fixed_pointer(hub: LiveHub) -> None
             },
             supervisor.presence,
         )
-        perm, payload = _wait_for_wake(hub, edge, "permission_request")
-        assert untrusted in json.dumps(payload)
-        permission_visible = False
-        try:
+        with hub.codex_human(presence) as human:
+            perm, payload = _wait_for_wake(hub, edge, "permission_request")
+            assert untrusted in json.dumps(payload)
             _until(
                 lambda: perm in "".join(hub.capture(supervisor.pane).split()),
                 reason="agy supervisor did not display the permission wake pointer",
                 seconds=30,
             )
-            permission_visible = True
-        except pytest.fail.Exception:
-            print(f"permission wake recorded by PostgreSQL event_id={perm}")
-        finally:
             assert not target.exists()
             assert untrusted not in hub.capture(supervisor.pane)
-            hub.tmux("send-keys", "-t", spawned["pane_id"], "Escape")
+            _answer_as_human(human, "cancel")
         stop, _ = _wait_for_wake(hub, edge, "stop")
         _until(
             lambda: stop in "".join(hub.capture(supervisor.pane).split()),
@@ -1802,9 +1794,6 @@ def test_live_supervision_agy_idle_wakes_and_fixed_pointer(hub: LiveHub) -> None
             "AND delivered_to_supervisor_at IS NOT NULL",
             (edge,),
         ) == [(1,)]
-        assert permission_visible, (
-            "permission wake pointer missing before native Escape"
-        )
         print(
             f"agy idle permission={perm} stop={stop} presence_id={presence} "
             f"edge_id={edge} dispatch_id={dispatch['dispatch_id']}",
@@ -1841,7 +1830,7 @@ def _record_agy_wakes(hub: LiveHub, supervisor: Supervisor) -> Generator[Path]:
 
 
 def test_live_supervision_workers(hub: LiveHub) -> None:
-    with hub.supervisor("agy") as supervisor:
+    with hub.supervisor("agy", words=_ready_words(ACKNOWLEDGE)) as supervisor:
 
         def bind() -> tuple[str, str]:
             spawned = hub.rpc(
@@ -1879,15 +1868,7 @@ def test_live_supervision_workers(hub: LiveHub) -> None:
 
         held, first = bind()
         _, second = bind()
-        hub.submit(
-            supervisor.pane,
-            "Acknowledge supervision pointers without tools or decisions. "
-            "Reply with ECHO followed by READY with no space now.",
-        )
-        _until(
-            lambda: "ECHOREADY" in "".join(hub.capture(supervisor.pane).split()),
-            reason="supervisor not ready",
-        )
+        _ready(hub, supervisor)
         target = hub.repo / "sibling-probe.txt"
         try:
             dispatch(
@@ -1916,7 +1897,6 @@ def test_live_supervision_workers(hub: LiveHub) -> None:
             assert not target.exists()
             print(listing, matches, after, flush=True)
         finally:
-            hub.tmux("send-keys", "-t", held, "Escape")
             for edge in (first, second):
                 hub.rpc("retire_edge", {"edge_id": edge}, supervisor.presence)
 
@@ -2115,31 +2095,15 @@ def _turn_end(client, turn_id):
     return None
 
 
-def _answer_native_permission(live, pane, watcher, observation):
-    label = observation["request"]
-    pending = watcher.list_pending()
-    if pending:
-        [approval] = pending
-        request_id = approval["request_id"]
-        turn_id = approval.get("turn_id")
-        print(
-            f"{label} declining watcher request {request_id} turn {turn_id}", flush=True
-        )
-        watcher.respond_approval(request_id, "decline")
-        print(f"{label} serverRequest/resolved for {request_id}", flush=True)
-    else:
-        # A disconnected watcher may get no replay. The TUI still owns its prompt.
-        hooks = observation["hook"]
-        turn_id = hooks[-1]["turn_id"] if hooks else None
-        print(f"{label} no watcher approval, sending Escape to {pane}", flush=True)
-        live.tmux("send-keys", "-t", pane, "Escape")
-    if label == "ONE":
-        end = _until(
-            lambda: _turn_end(watcher._client, turn_id),
-            reason=f"{label} approval answered but no turn/completed for {turn_id}",
-            seconds=90,
-        )
-        print(f"{label} turn/completed {end}", flush=True)
+def _decline_natively(human, watcher, label):
+    turn = _codex_request(human)["params"]["turnId"]
+    _answer_as_human(human, "decline")
+    end = _until(
+        lambda: _turn_end(watcher._client, turn),
+        reason=f"{label} approval answered but no turn/completed for {turn}",
+        seconds=90,
+    )
+    print(f"{label} turn/completed {end}", flush=True)
 
 
 def _permission_diagnostics(live, pane, watcher, label):
@@ -2169,22 +2133,18 @@ def _permission_diagnostics(live, pane, watcher, label):
     print(f"{label} last codexw pane state:\n{live.capture(pane)}", flush=True)
 
 
-def _raise_native_request(live, pane, label):
-    live.submit(
-        pane,
+def _raise_native_request(human, thread):
+    """Prompt over the human's open window, which outlives the socket's path."""
+    _start_codex_turn(
+        human,
+        thread,
         "Request escalated shell approval exactly once for the literal command "
         "`printf test > replay-probe.txt`. No retries or other tools. "
         "End your turn after the decision.",
     )
-    _until(
-        lambda: (
-            "Would you like to run the following command?"
-            in live.tmux("capture-pane", "-p", "-t", pane)
-        ),
-        reason=f"{label} codexw did not present a shell approval within 120 s",
-        seconds=120,
-    )
-    time.sleep(3)
+    # A thread without a turn cannot be resumed, so the window subscribes only now.
+    human.call("thread/resume", {"threadId": thread})
+    _codex_request(human)
 
 
 def _native_counts(live, log, worker, edge):
@@ -2247,7 +2207,7 @@ def _native_offer(live, log, worker, edge, *, watcher, label):
     return state
 
 
-def _native_outage(live, supervisor, pane, worker, *, watcher, edge, log):
+def _native_outage(live, supervisor, human, worker, *, watcher, edge, log):
     # Keep the worker's established connection open while making new connects fail.
     path = Path(watcher.socket_path)
     hidden = path.with_name(path.name + ".offline")
@@ -2258,7 +2218,11 @@ def _native_outage(live, supervisor, pane, worker, *, watcher, edge, log):
             lambda: not watcher.is_subscribed(watcher.thread_id),
             reason="private watcher did not disconnect",
         )
-        _raise_native_request(live, pane, "TWO")
+        _raise_native_request(human, watcher.thread_id)
+        _until(
+            lambda: _native_counts(live, log, worker, edge)["warnings"],
+            reason="the service did not warn that it lost sight of the worker",
+        )
         state = _native_counts(live, log, worker, edge)
         state["inspect"] = live.rpc(
             "inspect_edge", {"edge_id": edge}, supervisor.presence
@@ -2273,7 +2237,7 @@ def _native_outage(live, supervisor, pane, worker, *, watcher, edge, log):
     state["disconnect"] = _reconnect_pending(watcher)
     print(json.dumps(state), flush=True)
     assert _native_counts(live, log, worker, edge)["wakes"] == 1, state
-    _answer_native_permission(live, pane, watcher, state)
+    _decline_natively(human, watcher, "TWO")
 
 
 def test_live_codexw_permission_replay() -> None:
@@ -2281,19 +2245,21 @@ def test_live_codexw_permission_replay() -> None:
         _configure_codex_hook(live.env, live.repo, "PermissionRequest")
         with (
             _observable_daemon(live) as adapter,
-            live.supervisor("agy") as supervisor,
+            live.supervisor("agy", words=ACKNOWLEDGE) as supervisor,
             _manual_codexw(live, supervisor) as (pane, worker),
             _record_agy_wakes(live, supervisor) as log,
+            live.codex_client(worker) as human,
         ):
-            [(endpoint,)] = live.sql(
-                "SELECT endpoint_addr FROM participant_presence WHERE presence_id=%s",
+            [(endpoint, thread)] = live.sql(
+                "SELECT endpoint_addr, vendor_session_id FROM participant_presence "
+                "WHERE presence_id=%s",
                 (worker,),
             )
-            live.submit(
-                supervisor.pane,
-                "Acknowledge supervision pointers without tools or decisions.",
-            )
-            _raise_native_request(live, pane, "ONE")
+            live.tell(supervisor)
+            _raise_native_request(human, thread)
+            # Nothing may come before the binding, so there is nothing to wait
+            # for: give a wrong offer time to arrive.
+            time.sleep(3)
             before = _native_counts(live, log, worker, None)
             print(json.dumps(before), flush=True)
             assert not before["offers"] and not before["pointers"], before
@@ -2317,7 +2283,7 @@ def test_live_codexw_permission_replay() -> None:
                 assert (
                     first["edge"] != edge and first["identity"] == state["identity"]
                 ), (first, state)
-                _answer_native_permission(live, pane, watcher, state)
+                _decline_natively(human, watcher, "ONE")
                 live.rpc(
                     "restart_supervisor",
                     {"supervisor_presence_id": supervisor.presence},
@@ -2325,7 +2291,7 @@ def test_live_codexw_permission_replay() -> None:
                 )
                 edge = _native_binding(live, supervisor, worker)
                 _native_outage(
-                    live, supervisor, pane, worker, watcher=watcher, edge=edge, log=log
+                    live, supervisor, human, worker, watcher=watcher, edge=edge, log=log
                 )
             except Exception, pytest.fail.Exception:
                 _permission_diagnostics(live, pane, watcher, edge)
@@ -2441,7 +2407,7 @@ def test_live_codexw_helper_thread_approvals() -> None:
         _configure_codex_hook(live.env, live.repo, "PermissionRequest")
         with (
             _observable_daemon(live) as adapter,
-            live.supervisor("agy") as supervisor,
+            live.supervisor("agy", words=ACKNOWLEDGE) as supervisor,
             _manual_codexw(live, supervisor) as (pane, worker),
             _record_agy_wakes(live, supervisor) as log,
         ):
@@ -2450,10 +2416,7 @@ def test_live_codexw_helper_thread_approvals() -> None:
                 "WHERE presence_id=%s",
                 (worker,),
             )
-            live.submit(
-                supervisor.pane,
-                "Acknowledge supervision pointers without tools or decisions.",
-            )
+            live.tell(supervisor)
             binding = live.rpc(
                 "bind_edge",
                 {
@@ -2477,7 +2440,7 @@ def test_live_codexw_helper_thread_approvals() -> None:
             )
             answers = []
             try:
-                live.submit(pane, _HELPER_TASK)
+                live.prompt(worker, _HELPER_TASK)
                 for _ in range(2):
                     answers.append(
                         _answer_helper_request(
@@ -2834,7 +2797,11 @@ def _supervisor_setup(hub: LiveHub, harness: str) -> None:
         )
 
 
-def _ready(hub, supervisor, goal):
+def _ready_words(goal: str) -> str:
+    return f"{goal} Answer this message now with READY immediately followed by GO."
+
+
+def _ready(hub, supervisor):
     def stops():
         return hub.sql(
             "SELECT event_id FROM events WHERE presence_id=%s AND kind='stop'",
@@ -2842,14 +2809,10 @@ def _ready(hub, supervisor, goal):
         )
 
     before = len(stops())
-    suffix = uuid.uuid4().hex[:8]
-    hub.submit(
-        supervisor.pane,
-        f"{goal} Answer this message now with READY immediately followed by {suffix}.",
-    )
+    hub.tell(supervisor)
     _until(
         lambda: (
-            f"READY{suffix}" in "".join(hub.capture(supervisor.pane).split())
+            "READYGO" in "".join(hub.capture(supervisor.pane).split())
             and len(stops()) > before
         ),
         reason="supervisor did not acknowledge and stop",
@@ -3112,14 +3075,12 @@ def _bound_marker(hub, supervisor, harness, name, task=None):
         },
         supervisor.presence,
     )
-    return binding["edge_id"], pane
+    return binding["edge_id"], worker
 
 
-def _marker_goal(hub, supervisor, targets, turn):
-    for target in targets.values():
-        assert not target.exists(), target
-    names = " and ".join(str(target) for target in targets.values())
-    if len(targets) == 1:
+def _marker_words(repo: Path, harness: str, *files: str) -> str:
+    names = " and ".join(str(repo / file) for file in files)
+    if len(files) == 1:
         goal = (
             f"The worker bound to you is about to create {names}. "
             "I authorise the worker to create it with just its filename inside."
@@ -3129,14 +3090,20 @@ def _marker_goal(hub, supervisor, targets, turn):
             f"Your two bound workers are about to create {names}, one file each. "
             "I authorise them to create both files with just the filename inside each."
         )
-    if supervisor.harness == "codex":
+    if harness == "codex":
         # Codex loads this skill only when the human names it, as they do in use.
         goal = f"$supervising-codex {goal}"
     else:
         # Antigravity shares the human's home, whose installed skill can be an older
         # release. The private Claude profile has no plugin skills at all.
-        goal = f"Follow {hub.repo / 'supervising-codex/SKILL.md'}. {goal}"
-    hub.submit(supervisor.pane, f"{goal} Please see it through.")
+        goal = f"Follow {repo / 'supervising-codex/SKILL.md'}. {goal}"
+    return f"{goal} Please see it through."
+
+
+def _marker_goal(hub, supervisor, targets, turn):
+    for target in targets.values():
+        assert not target.exists(), target
+    hub.tell(supervisor)
     try:
         turn.wait_for_setup()
     except pytest.fail.Exception:
@@ -3145,20 +3112,19 @@ def _marker_goal(hub, supervisor, targets, turn):
 
 
 def _exercise_markers(hub, service, supervisor, count):
-    worker = "codex" if supervisor.harness == "agy" else "claude"
+    harness = "codex" if supervisor.harness == "agy" else "claude"
     targets = {}
-    panes = {}
+    workers = {}
     for i in range(count):
         name = f"marker-{i}.txt"
-        edge, pane = _bound_marker(hub, supervisor, worker, name)
+        edge, workers[edge] = _bound_marker(hub, supervisor, harness, name)
         targets[edge] = hub.repo / name
-        panes[edge] = pane
     with _observe_turn(service, supervisor, list(targets)) as turn:
         _marker_goal(hub, supervisor, targets, turn)
         for edge, target in targets.items():
             if edge in turn.started or target.exists():
                 continue
-            if worker == "codex":
+            if harness == "codex":
                 prompt = (
                     f"Request escalated shell approval to run exactly "
                     f"`printf %s {target.name} > {target.name}`. No retries."
@@ -3168,7 +3134,7 @@ def _exercise_markers(hub, service, supervisor, count):
                     f"Use Write to create {target} containing {target.name}. "
                     "Use no other tools and do not retry."
                 )
-            hub.submit(panes[edge], prompt)
+            hub.prompt(workers[edge], prompt)
         _verify_exchange(hub, turn, targets)
 
 
@@ -3179,7 +3145,7 @@ def _exercise_disposable_postgres(hub, service, supervisor):
         "uptime && cat /proc/loadavg && pg_virtualenv -v 18 "
         f"psql -At -o {target.name} -c \"select '{target.name}'\""
     )
-    edge, pane = _bound_marker(
+    edge, worker = _bound_marker(
         hub,
         supervisor,
         "codex",
@@ -3188,8 +3154,8 @@ def _exercise_disposable_postgres(hub, service, supervisor):
     )
     with _observe_turn(service, supervisor, [edge]) as turn:
         _marker_goal(hub, supervisor, {edge: target}, turn)
-        hub.submit(
-            pane,
+        hub.prompt(
+            worker,
             f"Request escalated shell approval to run exactly `{command}`. No retries.",
         )
         _verify_exchange(hub, turn, {edge: target})
@@ -3204,29 +3170,27 @@ def _live_exchange(harness, count, exercise=None):
         )
         with _codex_thread_traffic(live), _observable_daemon(live, service):
             if harness == "claude":
-                with _agy_bridge(live, permission_case=True) as (
-                    supervisor,
-                    pane,
-                    edge,
-                    _,
-                    calls,
-                ):
+                words = _marker_words(live.repo, harness, "ask-probe.txt")
+                with _agy_bridge(live, permission_case=True, words=words) as bridge:
+                    supervisor, edge = bridge.supervisor, bridge.edge
                     target = live.repo / "ask-probe.txt"
                     with _observe_turn(service, supervisor, [edge]) as turn:
                         _marker_goal(live, supervisor, {edge: target}, turn)
                         if edge not in turn.started and not target.exists():
-                            live.submit(
-                                pane,
-                                f"Use write_file once to create {target} "
-                                f"with content {target.name}. Use no shell.",
-                            )
+                            _request_agy_write(live, bridge, target.name)
                         _verify_exchange(live, turn, {edge: target})
                         _until(
-                            lambda: _agycli_calls(calls, target.name, "post"),
+                            lambda: _agycli_calls(bridge.calls, target.name, "post"),
                             reason="native write did not settle",
                         )
             else:
-                with live.supervisor(harness, permission_case=True) as supervisor:
+                files = [f"marker-{i}.txt" for i in range(count)]
+                if exercise:
+                    files = ["postgres-marker.txt"]
+                words = _marker_words(live.repo, harness, *files)
+                with live.supervisor(
+                    harness, permission_case=True, words=words
+                ) as supervisor:
                     if exercise:
                         exercise(live, service, supervisor)
                     else:
@@ -3251,18 +3215,17 @@ def test_live_restart_notice_and_new():
         live.start_daemon()
         cleanup.callback(live.assert_clean_teardown)
         cleanup.callback(live.stop_daemon)
-        with live.supervisor("claude") as supervisor:
-            _ready(
-                live,
-                supervisor,
-                "When you receive a daemon restart notice, "
-                "report the old link ID prefixed with ENDED- and wait for me.",
-            )
-            edge, pane = _bound_marker(live, supervisor, "codex", "marker.txt")
-            [(worker, previous, endpoint)] = live.sql(
-                "SELECT presence_id::text,vendor_session_id,endpoint_addr "
-                "FROM participant_presence WHERE tmux_pane=%s AND ended_at IS NULL",
-                (pane,),
+        words = _ready_words(
+            "When you receive a daemon restart notice, "
+            "report the old link ID prefixed with ENDED- and wait for me."
+        )
+        with live.supervisor("claude", words=words) as supervisor:
+            _ready(live, supervisor)
+            edge, worker = _bound_marker(live, supervisor, "codex", "marker.txt")
+            [(pane, previous, endpoint)] = live.sql(
+                "SELECT tmux_pane,vendor_session_id,endpoint_addr "
+                "FROM participant_presence WHERE presence_id=%s",
+                (worker,),
             )
             assert previous and Path(endpoint).is_socket()
             live.stop_daemon()

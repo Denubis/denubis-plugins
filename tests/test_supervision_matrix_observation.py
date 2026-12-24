@@ -309,6 +309,18 @@ def test_private_claude_asks_for_permission(tmp_path, monkeypatch):
     assert json.loads(settings.read_text())["permissions"]["defaultMode"] == "default"
 
 
+def test_only_a_person_lets_a_live_test_type(monkeypatch):
+    monkeypatch.delenv("DENUBIS_LIVE_KEYS", raising=False)
+    hub = Mock(mux=["tmux"])
+    keys = ("send-keys", "-t", "%1", "Escape")
+    with pytest.raises(AssertionError, match="person"):
+        matrix.LiveHub.tmux(hub, *keys)
+    hub.run.assert_not_called()
+    monkeypatch.setenv("DENUBIS_LIVE_KEYS", "1")
+    matrix.LiveHub.tmux(hub, *keys)
+    hub.run.assert_called_once_with(["tmux", *keys])
+
+
 def test_private_cli(tmp_path, monkeypatch):
     monkeypatch.setenv("PYTHONPATH", "/unreadable")
     monkeypatch.setattr(matrix.LiveHub, "_configure_native_profiles", lambda self: None)
@@ -356,7 +368,6 @@ def test_supervisor_registration_never_confirms():
     with pytest.raises(pytest.fail.Exception, match="permission to register"):
         matrix.LiveHub.wait_presence(hub, "%1", "agy", seconds=0.1)
     hub.tmux.assert_not_called()
-    hub.confirm_agy_fixture_command.assert_not_called()
 
 
 def _edge_call(turn, method, edge, result, caller="sup"):
@@ -386,8 +397,10 @@ def test_supervisor_dispatch_is_not_repeated(early):
     turn = matrix._Turn("sup")
     supervisor = matrix.Supervisor("claude", "@1", "%1", "sup")
 
-    def submit(pane, goal):
-        assert pane == "%1" and "ask-probe.txt" in goal
+    def tell(told):
+        assert told is supervisor
+        goal = matrix._marker_words(hub.repo, "claude", "ask-probe.txt")
+        assert "ask-probe.txt" in goal
         assert all(
             word not in goal.lower()
             for word in ("ready", "poll", "inspect", "supervision-ctl")
@@ -398,7 +411,7 @@ def test_supervisor_dispatch_is_not_repeated(early):
             _call(turn, "record_approval", _accepted("a"))
         _stop(turn)
 
-    hub.submit.side_effect = submit
+    hub.tell.side_effect = tell
     matrix._marker_goal(hub, supervisor, {"a": Path("ask-probe.txt")}, turn)
     assert turn.first_stop.is_set() and "a" in turn.started
     if not early:
@@ -512,25 +525,25 @@ def test_marker_prompts_only_undispatched_worker(tmp_path, monkeypatch, dispatch
     turn = matrix._Turn("sup")
     monkeypatch.setattr(matrix, "_observe_turn", Mock(return_value=nullcontext(turn)))
     monkeypatch.setattr(
-        matrix, "_bound_marker", Mock(side_effect=[("a", "%2"), ("b", "%3")])
+        matrix, "_bound_marker", Mock(side_effect=[("a", "one"), ("b", "two")])
     )
     monkeypatch.setattr(matrix, "_verify_exchange", Mock())
 
-    def submit(pane, goal):
-        if pane == "%1":
-            assert "marker-0.txt" in goal and "marker-1.txt" in goal
-            if dispatched:
-                _edge_call(
-                    turn, "create_dispatch", "a", {"delivery_state": "confirmed"}
-                )
-            _stop(turn)
-        else:
-            assert turn.first_stop.is_set()
+    def tell(told):
+        goal = matrix._marker_words(tmp_path, "codex", "marker-0.txt", "marker-1.txt")
+        assert "marker-0.txt" in goal and "marker-1.txt" in goal
+        if dispatched:
+            _edge_call(turn, "create_dispatch", "a", {"delivery_state": "confirmed"})
+        _stop(turn)
 
-    hub.submit.side_effect = submit
+    def prompt(presence, text):
+        assert turn.first_stop.is_set()
+
+    hub.tell.side_effect = tell
+    hub.prompt.side_effect = prompt
     matrix._exercise_markers(hub, Mock(), supervisor, 2)
-    assert [c.args[0] for c in hub.submit.call_args_list] == (
-        ["%1", "%3"] if dispatched else ["%1", "%2", "%3"]
+    assert [c.args[0] for c in hub.prompt.call_args_list] == (
+        ["two"] if dispatched else ["one", "two"]
     )
 
 
@@ -542,11 +555,11 @@ def test_marker_completed_during_setup_still_needs_wake(tmp_path, monkeypatch, b
     supervisor = matrix.Supervisor("codex", "@1", "%1", "sup")
     turn = matrix._Turn("sup")
     monkeypatch.setattr(matrix, "_observe_turn", Mock(return_value=nullcontext(turn)))
-    monkeypatch.setattr(matrix, "_bound_marker", Mock(return_value=("a", "%2")))
+    monkeypatch.setattr(matrix, "_bound_marker", Mock(return_value=("a", "one")))
     target = tmp_path / "marker-0.txt"
 
-    def submit(pane, goal):
-        assert pane == "%1"
+    def tell(told):
+        assert told is supervisor
         if bound:
             _edge_call(turn, "create_dispatch", "a", {"delivery_state": "confirmed"})
             turn.wake(f"event=p edge=a kind=permission_request request={target.name}")
@@ -554,7 +567,7 @@ def test_marker_completed_during_setup_still_needs_wake(tmp_path, monkeypatch, b
         target.write_text(target.name)
         _stop(turn)
 
-    hub.submit.side_effect = submit
+    hub.tell.side_effect = tell
     hub.sql.side_effect = [[("audit", "accept")], [("p", target.name, True)]]
     if bound:
         matrix._exercise_markers(hub, Mock(), supervisor, 1)
@@ -563,8 +576,8 @@ def test_marker_completed_during_setup_still_needs_wake(tmp_path, monkeypatch, b
         monkeypatch.setattr(turn.idle, "wait", lambda seconds: False)
         with pytest.raises(AssertionError, match="wakes"):
             matrix._exercise_markers(hub, Mock(), supervisor, 1)
-    hub.submit.assert_called_once()
-    assert "bound" in hub.submit.call_args.args[1]
+    hub.tell.assert_called_once()
+    hub.prompt.assert_not_called()
 
 
 def test_supervision_read_only_annotations():
@@ -583,11 +596,11 @@ def test_supervision_read_only_annotations():
 
 @pytest.mark.parametrize("harness", ["codex", "agy"])
 def test_permission_startup_finishes_before_goal(harness, monkeypatch):
-    hub = Mock(env={"PATH": "/private/bin"}, screens={})
+    hub = Mock(env={"PATH": "/private/bin"}, screens={}, scratch=Path("/private"))
     hub.tmux.side_effect = lambda command, *args: (
         "@1\t%1" if command == "new-window" else ""
     )
-    hub.agy_argv.side_effect = lambda *args: ("agy", *args)
+    hub.agy_argv.side_effect = lambda prompt: ("agy", prompt)
     hub.launch.side_effect = lambda name, **kwargs: matrix.LiveHub.launch(
         hub, name, **kwargs
     )

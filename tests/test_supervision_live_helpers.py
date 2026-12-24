@@ -5,7 +5,6 @@ from __future__ import annotations
 import contextlib
 import json
 import os
-import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -32,7 +31,7 @@ def _bound_worker():
         matrix._configure_codex_hook(live.env, live.repo, "PermissionRequest")
         with (
             matrix._observable_daemon(live) as adapter,
-            live.supervisor("agy") as supervisor,
+            live.supervisor("agy", words=matrix.ACKNOWLEDGE) as supervisor,
             matrix._manual_codexw(live, supervisor) as (pane, worker),
             matrix._record_agy_wakes(live, supervisor) as log,
         ):
@@ -41,10 +40,7 @@ def _bound_worker():
                 "WHERE presence_id=%s",
                 (worker,),
             )
-            live.submit(
-                supervisor.pane,
-                "Acknowledge supervision pointers without tools or decisions.",
-            )
+            live.tell(supervisor)
             expires = datetime.now(UTC) + timedelta(minutes=15)
             binding = live.rpc(
                 "bind_edge",
@@ -95,16 +91,6 @@ def _bound_worker():
                 live.rpc("retire_edge", {"edge_id": case.edge}, supervisor.presence)
 
 
-def _submit(case, prompt: str) -> None:
-    case.live.submit(case.pane, prompt)
-    # A long paste can swallow Enter. Press it again until the turn starts.
-    for _ in range(5):
-        time.sleep(4)
-        if "esc to interrupt" in case.live.tmux("capture-pane", "-p", "-t", case.pane):
-            return
-        case.live.tmux("send-keys", "-t", case.pane, "Enter")
-
-
 def _wakes(case) -> int:
     return matrix._native_counts(case.live, case.log, case.worker, case.edge)["wakes"]
 
@@ -146,18 +132,10 @@ def _accept(case, request) -> None:
     case.live.rpc("record_approval", _approval(case, request), case.supervisor.presence)
 
 
-def _accept_in_pane(case, command: str) -> None:
-    """Answer the helper's prompt the way the human would, in the worker's pane."""
-    matrix._until(
-        lambda: case.live.confirm_codex_fixture_command(case.pane, command),
-        reason="the worker's pane showed no answerable prompt for the helper",
-    )
-
-
 def test_live_nested_helper_request_is_answered() -> None:
     with _bound_worker() as case:
-        _submit(
-            case,
+        case.live.prompt(
+            case.worker,
             "This tests nested agents. Use spawn_agent exactly once to start agent A, "
             "then wait for it. Do no other work yourself. Give A exactly this task: "
             "'Use spawn_agent exactly once to start agent B, then wait for it. Do no "
@@ -173,13 +151,14 @@ def test_live_nested_helper_request_is_answered() -> None:
         matrix._until(marker.exists, reason="nested helper wrote nothing")
 
 
-def test_live_helper_request_hidden_by_reconnect_is_answered_in_the_pane() -> None:
-    with _bound_worker() as case:
-        _submit(
-            case,
+def test_live_helper_request_hidden_by_reconnect_is_answered_natively() -> None:
+    with _bound_worker() as case, case.live.codex_client(case.worker) as human:
+        case.live.prompt(
+            case.worker,
             "Use spawn_agent exactly once to start one helper, then wait for it. Do no "
             f"other work yourself. Give the helper exactly this task: '{_COMMAND}'",
         )
+        human.call("thread/resume", {"threadId": case.thread})
         request = _shown_request(case)
         result = matrix._reconnect_pending(case.watcher)
         print(json.dumps({"reconnect": result}), flush=True)
@@ -196,9 +175,9 @@ def test_live_helper_request_hidden_by_reconnect_is_answered_in_the_pane() -> No
         )
         print(json.dumps({"refused": str(refused.error)}), flush=True)
         assert not refused.ok and row["not_visible"] in str(refused.error), refused
-        _accept_in_pane(case, "printf helper > helper-command.txt")
+        matrix._answer_as_human(human, "accept")
         marker = case.live.repo / "helper-command.txt"
-        matrix._until(marker.exists, reason="helper wrote nothing after the pane")
+        matrix._until(marker.exists, reason="helper wrote nothing after the answer")
         assert _wakes(case) == 1
 
 
@@ -208,8 +187,8 @@ def test_live_helper_file_move() -> None:
         old.write_text("first\nsecond\n")
         # Worded as an ordinary edit, like _HELPER_TASK. A helper told that the
         # call tests a read-only sandbox declined to make it.
-        _submit(
-            case,
+        case.live.prompt(
+            case.worker,
             "Use spawn_agent exactly once to start one helper, then wait for it. Do no "
             "other work yourself. Give the helper exactly this task: 'Rename "
             "old-name.txt to new-name.txt and change its line second to third. The "
