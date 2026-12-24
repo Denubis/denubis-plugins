@@ -84,6 +84,127 @@ _REGEX_KEYWORDS = frozenset(
 )
 
 
+class _NonCodeMasker:
+    """One scan of a source, blanking the bodies of its literals and comments.
+
+    Each ``_skip_*`` method takes the offset where its construct opens, blanks the
+    body, and returns the offset after the construct. It raises ``ValueError`` when
+    the construct never closes.
+    """
+
+    def __init__(self, source: str) -> None:
+        self._source = source
+        self._masked = list(source)
+
+    def mask(self) -> str:
+        self._scan_code(0, closes_substitution=False)
+        return "".join(self._masked)
+
+    def _blank(self, start: int, end: int) -> None:
+        for index in range(start, end):
+            if self._masked[index] != "\n":
+                self._masked[index] = " "
+
+    def _regex_allowed(self, index: int) -> bool:
+        before = self._source[:index].rstrip()
+        if not before:
+            return True
+        last = before[-1]
+        if last in _REGEX_PRECEDERS:
+            return not before.endswith("<")  # `</` closes a JSX tag
+        word = before[len(before.rstrip("abcdefghijklmnopqrstuvwxyz")) :]
+        return word in _REGEX_KEYWORDS
+
+    def _skip_quoted(self, index: int) -> int:
+        quote = self._source[index]
+        cursor = index + 1
+        while cursor < len(self._source):
+            char = self._source[cursor]
+            if char == "\\":
+                cursor += 2
+            elif char == quote:
+                self._blank(index + 1, cursor)
+                return cursor + 1
+            elif char == "\n":
+                break
+            else:
+                cursor += 1
+        raise ValueError(f"unterminated {quote} literal at offset {index}")
+
+    def _skip_regex(self, index: int) -> int:
+        cursor = index + 1
+        in_class = False
+        while cursor < len(self._source) and self._source[cursor] != "\n":
+            char = self._source[cursor]
+            if char == "\\":
+                cursor += 2
+                continue
+            if char == "[":
+                in_class = True
+            elif char == "]":
+                in_class = False
+            elif char == "/" and not in_class:
+                self._blank(index + 1, cursor)
+                return cursor + 1
+            cursor += 1
+        raise ValueError(f"unterminated regular expression at offset {index}")
+
+    def _skip_template(self, index: int) -> int:
+        cursor = index + 1
+        text_start = cursor
+        while cursor < len(self._source):
+            if self._source[cursor] == "\\":
+                cursor += 2
+            elif self._source[cursor] == "`":
+                self._blank(text_start, cursor)
+                return cursor + 1
+            elif self._source.startswith("${", cursor):
+                self._blank(text_start, cursor)
+                cursor = self._scan_code(cursor + 2, closes_substitution=True)
+                text_start = cursor
+            else:
+                cursor += 1
+        raise ValueError(f"unterminated template literal at offset {index}")
+
+    def _skip_line_comment(self, index: int) -> int:
+        line_end = self._source.find("\n", index)
+        line_end = len(self._source) if line_end == -1 else line_end
+        self._blank(index, line_end)
+        return line_end
+
+    def _skip_block_comment(self, index: int) -> int:
+        comment_end = self._source.find("*/", index + 2)
+        if comment_end == -1:
+            raise ValueError(f"unterminated comment at offset {index}")
+        self._blank(index, comment_end + 2)
+        return comment_end + 2
+
+    def _scan_code(self, index: int, *, closes_substitution: bool) -> int:
+        """Scan code to the end of the source, or of the ``${...}`` it is in."""
+        braces = 0
+        cursor = index
+        while cursor < len(self._source):
+            char = self._source[cursor]
+            if char in "'\"":
+                cursor = self._skip_quoted(cursor)
+            elif char == "`":
+                cursor = self._skip_template(cursor)
+            elif self._source.startswith("//", cursor):
+                cursor = self._skip_line_comment(cursor)
+            elif self._source.startswith("/*", cursor):
+                cursor = self._skip_block_comment(cursor)
+            elif char == "/" and self._regex_allowed(cursor):
+                cursor = self._skip_regex(cursor)
+            elif char == "}" and braces == 0 and closes_substitution:
+                return cursor + 1
+            else:
+                braces += {"{": 1, "}": -1}.get(char, 0)
+                cursor += 1
+        if closes_substitution:
+            raise ValueError(f"unterminated template substitution at offset {index}")
+        return cursor
+
+
 def _mask_non_code(source: str) -> str:
     """Blank string, template-text, comment and regex bodies to spaces.
 
@@ -94,107 +215,7 @@ def _mask_non_code(source: str) -> str:
     divides. JSX text is outside this scanner: a quote or ``/`` in it fails the
     scan with ``ValueError`` rather than passing silently.
     """
-    masked = list(source)
-    end_of_source = len(source)
-
-    def blank(start: int, end: int) -> None:
-        for index in range(start, end):
-            if masked[index] != "\n":
-                masked[index] = " "
-
-    def regex_allowed(index: int) -> bool:
-        before = source[:index].rstrip()
-        if not before:
-            return True
-        last = before[-1]
-        if last in _REGEX_PRECEDERS:
-            return not before.endswith("<")  # `</` closes a JSX tag
-        word = before[len(before.rstrip("abcdefghijklmnopqrstuvwxyz")) :]
-        return word in _REGEX_KEYWORDS
-
-    def quoted(index: int, quote: str) -> int:
-        cursor = index + 1
-        while cursor < end_of_source:
-            char = source[cursor]
-            if char == "\\":
-                cursor += 2
-            elif char == quote:
-                blank(index + 1, cursor)
-                return cursor + 1
-            elif char == "\n":
-                break
-            else:
-                cursor += 1
-        raise ValueError(f"unterminated {quote} literal at offset {index}")
-
-    def regex(index: int) -> int:
-        cursor = index + 1
-        in_class = False
-        while cursor < end_of_source and source[cursor] != "\n":
-            char = source[cursor]
-            if char == "\\":
-                cursor += 2
-                continue
-            if char == "[":
-                in_class = True
-            elif char == "]":
-                in_class = False
-            elif char == "/" and not in_class:
-                blank(index + 1, cursor)
-                return cursor + 1
-            cursor += 1
-        raise ValueError(f"unterminated regular expression at offset {index}")
-
-    def template(index: int) -> int:
-        cursor = index + 1
-        text_start = cursor
-        while cursor < end_of_source:
-            if source[cursor] == "\\":
-                cursor += 2
-            elif source[cursor] == "`":
-                blank(text_start, cursor)
-                return cursor + 1
-            elif source.startswith("${", cursor):
-                blank(text_start, cursor)
-                cursor = code(cursor + 2, closes_substitution=True)
-                text_start = cursor
-            else:
-                cursor += 1
-        raise ValueError(f"unterminated template literal at offset {index}")
-
-    def code(index: int, *, closes_substitution: bool) -> int:
-        braces = 0
-        cursor = index
-        while cursor < end_of_source:
-            char = source[cursor]
-            if char in "'\"":
-                cursor = quoted(cursor, char)
-            elif char == "`":
-                cursor = template(cursor)
-            elif source.startswith("//", cursor):
-                line_end = source.find("\n", cursor)
-                line_end = end_of_source if line_end == -1 else line_end
-                blank(cursor, line_end)
-                cursor = line_end
-            elif source.startswith("/*", cursor):
-                comment_end = source.find("*/", cursor + 2)
-                if comment_end == -1:
-                    raise ValueError(f"unterminated comment at offset {cursor}")
-                blank(cursor, comment_end + 2)
-                cursor = comment_end + 2
-            elif char == "/" and regex_allowed(cursor):
-                cursor = regex(cursor)
-            elif char == "}" and braces == 0 and closes_substitution:
-                return cursor + 1
-            else:
-                braces += {"{": 1, "}": -1}.get(char, 0)
-                cursor += 1
-        if closes_substitution:
-            raise ValueError(f"unterminated template substitution at offset {index}")
-        return cursor
-
-    code(0, closes_substitution=False)
-    return "".join(masked)
+    return _NonCodeMasker(source).mask()
 
 
 _OPENERS = {"(": ")", "[": "]", "{": "}"}
@@ -487,9 +508,7 @@ def test_every_mod_allowance_names_a_current_delivery() -> None:
 
 def test_observation_only_mod_is_read_and_delivers_nothing() -> None:
     """Non-match control: agent-notice-log's prompt hook passes the prompt on."""
-    hooks = [
-        hook for hook in _marketplace_module_hooks() if hook.plugin == NOTICE_LOG
-    ]
+    hooks = [hook for hook in _marketplace_module_hooks() if hook.plugin == NOTICE_LOG]
 
     assert ModuleHook(NOTICE_LOG, "prompt.submit", delivers=False) in hooks
     assert not [hook for hook in hooks if hook.delivers]
@@ -560,7 +579,9 @@ def test_module_parse_classifies_delivery(
 
 
 _APPENDS_A_ROW = """\
-const note = (text: string) => ({ message: { type: 'user', content: [{ type: 'text', text }] } })
+const note = (text: string) => ({
+  message: { type: 'user', content: [{ type: 'text', text }] },
+})
 const tell = async ($: EngineInterface, text: string): Promise<void> => {
   await $.session.append(note(text))
 }
@@ -575,7 +596,8 @@ export const register: Register = on => {
 _REWRITES_A_ROW = """\
 export const register: Register = on => {
   on('session.append', async ($, e, next) => {
-    const content = [...e.message.content, { type: 'text', text: 'Remember to run the gates.' }]
+    const reminder = { type: 'text', text: 'Remember to run the gates.' }
+    const content = [...e.message.content, reminder]
     return next({ ...e, message: { ...e.message, content } })
   })
 }

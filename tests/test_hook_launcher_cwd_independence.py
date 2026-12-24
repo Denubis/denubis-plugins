@@ -63,8 +63,8 @@ _FLOOR = tomllib.loads((_REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8
 ]["requires-python"]
 
 # uv's configuration-discovery failure signature. Present when uv chokes on the
-# caller's malformed pyproject; absent once `--no-config` takes it out of the
-# discovery path. This exact phrase is uv's, not any hook's.
+# caller's malformed pyproject; absent once `--project` starts discovery at the
+# plugin root. This exact phrase is uv's, not any hook's.
 _WEDGE_SIGNATURE = "during settings discovery"
 
 # A pyproject.toml a merge left mid-conflict: unmergeable markers plus the
@@ -169,7 +169,31 @@ def _launcher_id(entry: tuple[str, Path]) -> str:
 _LAUNCHERS = _uv_run_launchers()
 
 
-def _run_from(cwd: Path, command: str, plugin_root: Path) -> subprocess.CompletedProcess[str]:
+def _spawn_hook(
+    command: str, *, cwd: Path, env: dict[str, str], event: dict[str, str]
+) -> subprocess.CompletedProcess[str]:
+    """Run a hook command as Claude Code does: ``/bin/sh -c <command>``.
+
+    Observed in the process table under Claude Code 2.1.354 on 2026-12-24, and
+    documented as the shell form at https://code.claude.com/docs/en/hooks. Codex
+    runs ``$SHELL -lc <command>`` and falls back to ``/bin/sh``; the tests keep one
+    shell so that a developer's login profile cannot change a result.
+    """
+    return subprocess.run(
+        ["/bin/sh", "-c", command],
+        cwd=cwd,
+        env=env,
+        input=json.dumps(event),
+        capture_output=True,
+        text=True,
+        timeout=_TIMEOUT_S,
+        check=False,
+    )
+
+
+def _run_from(
+    cwd: Path, command: str, plugin_root: Path
+) -> subprocess.CompletedProcess[str]:
     """Run a launcher command from ``cwd`` with a neutralised hook environment.
 
     ``${CLAUDE_PLUGIN_ROOT}`` and the Codex ``${PLUGIN_ROOT}`` are expanded by
@@ -180,7 +204,7 @@ def _run_from(cwd: Path, command: str, plugin_root: Path) -> subprocess.Complete
     empty = cwd / "_empty"
     empty.mkdir(exist_ok=True)
     env = {
-        "PATH": _os_path(),
+        "PATH": os.environ.get("PATH", ""),
         "HOME": str(cwd),
         "CLAUDE_PLUGIN_ROOT": str(plugin_root),
         "PLUGIN_ROOT": str(plugin_root),
@@ -189,23 +213,12 @@ def _run_from(cwd: Path, command: str, plugin_root: Path) -> subprocess.Complete
         "DISPATCHER_SETTINGS_FILE": str(cwd / "settings.json"),
         "DISPATCHER_CACHE_FILE": str(cwd / "cache"),
     }
-    return subprocess.run(
+    return _spawn_hook(
         command,
-        shell=True,
-        cwd=str(cwd),
+        cwd=cwd,
         env=env,
-        input=json.dumps({"hook_event_name": "PreToolUse", "tool_name": "Bash"}),
-        capture_output=True,
-        text=True,
-        timeout=_TIMEOUT_S,
-        check=False,
+        event={"hook_event_name": "PreToolUse", "tool_name": "Bash"},
     )
-
-
-def _os_path() -> str:
-    import os
-
-    return os.environ.get("PATH", "")
 
 
 def test_at_least_one_uv_launcher_discovered() -> None:
@@ -292,8 +305,8 @@ def test_launcher_runs_hook_in_callers_cwd(
     (caller / "pyproject.toml").write_text(_CONFLICTED_PYPROJECT, encoding="utf-8")
     (caller / "uv.toml").write_text(_MALFORMED_UV_TOML, encoding="utf-8")
     record = tmp_path / "cwd.txt"
-    proc = subprocess.run(
-        ["/bin/sh", "-c", command],
+    proc = _spawn_hook(
+        command,
         cwd=caller,
         env={
             **os.environ,
@@ -301,11 +314,7 @@ def test_launcher_runs_hook_in_callers_cwd(
             "PLUGIN_ROOT": str(copy),
             "HOOK_FIXTURE_CWD": str(record),
         },
-        input="{}",
-        capture_output=True,
-        text=True,
-        timeout=_TIMEOUT_S,
-        check=False,
+        event={},
     )
     assert proc.returncode == 0, proc
     assert record.read_text(encoding="utf-8") == str(caller)
@@ -352,7 +361,9 @@ def test_launcher_survives_malformed_uv_toml(
 
 
 @pytest.mark.parametrize("entry", _LAUNCHERS, ids=_launcher_id)
-def test_launcher_survives_conflicted_pyproject(entry: tuple[str, Path], tmp_path: Path) -> None:
+def test_launcher_survives_conflicted_pyproject(
+    entry: tuple[str, Path], tmp_path: Path
+) -> None:
     """Each launcher runs from a conflict-marked cwd without dying in discovery."""
     _require_uv()
     (tmp_path / "pyproject.toml").write_text(_CONFLICTED_PYPROJECT, encoding="utf-8")
@@ -360,6 +371,6 @@ def test_launcher_survives_conflicted_pyproject(entry: tuple[str, Path], tmp_pat
     proc = _run_from(tmp_path, command, plugin_root)
     assert _WEDGE_SIGNATURE not in proc.stderr, (
         f"{_launcher_id(entry)} died in uv settings discovery when launched from a "
-        f"directory with a malformed pyproject.toml. Add `--no-project --no-config` "
-        f"to the launcher.\nstderr:\n{proc.stderr}"
+        f"directory with a malformed pyproject.toml. Pass `--project` with the plugin "
+        f"root, and `--no-project`.\nstderr:\n{proc.stderr}"
     )

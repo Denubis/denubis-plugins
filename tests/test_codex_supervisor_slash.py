@@ -1438,11 +1438,11 @@ def test_no_process_table_is_no_answer_rather_than_no_sessions(
     assert watch.held_sessions(_CODEX_PGID) is None
 
 
+@pytest.mark.usefixtures("utc")
 def test_the_quota_is_read_from_the_session_file_without_typing(
     watch: ModuleType,
     monkeypatch: pytest.MonkeyPatch,
     proc: _Proc,
-    utc: None,
 ) -> None:
     """The figures come from Codex's last model call, so the reading carries its age."""
     pid = _CODEX_PGID + 7
@@ -1463,11 +1463,11 @@ def test_the_quota_is_read_from_the_session_file_without_typing(
     assert pane.keys == [], "a file reading must not type into the pane"
 
 
+@pytest.mark.usefixtures("utc")
 def test_the_newest_rate_limit_record_is_the_reading(
     watch: ModuleType,
     monkeypatch: pytest.MonkeyPatch,
     proc: _Proc,
-    utc: None,
 ) -> None:
     """Later records follow later model calls; a half-written last line is skipped."""
     pid = _CODEX_PGID + 7
@@ -1492,11 +1492,11 @@ def test_the_newest_rate_limit_record_is_the_reading(
     assert "90%" not in result, result
 
 
+@pytest.mark.usefixtures("utc")
 def test_the_main_thread_is_read_when_sub_agents_hold_sessions_too(
     watch: ModuleType,
     monkeypatch: pytest.MonkeyPatch,
     proc: _Proc,
-    utc: None,
 ) -> None:
     """Long-running panes held four sessions each: one main thread, three sub-agents.
 
@@ -1530,11 +1530,11 @@ def test_the_main_thread_is_read_when_sub_agents_hold_sessions_too(
     assert pane.keys == [], "a file reading must not type into the pane"
 
 
+@pytest.mark.usefixtures("utc")
 def test_a_sub_agent_of_another_thread_is_ignored_rather_than_refused(
     watch: ModuleType,
     monkeypatch: pytest.MonkeyPatch,
     proc: _Proc,
-    utc: None,
 ) -> None:
     """Brian, 2026-09-28: "we don't care about codex's own subagents"."""
     pid = _CODEX_PGID + 7
@@ -1553,11 +1553,11 @@ def test_a_sub_agent_of_another_thread_is_ignored_rather_than_refused(
     assert pane.keys == []
 
 
+@pytest.mark.usefixtures("utc")
 def test_a_newer_record_of_another_allowance_is_not_the_weekly_figure(
     watch: ModuleType,
     monkeypatch: pytest.MonkeyPatch,
     proc: _Proc,
-    utc: None,
 ) -> None:
     """Pane %6, 2026-09-28: the newest record was a reserve allowance at 0% used,
     which would have reported an untouched week while the plain weekly limit stood at
@@ -1597,11 +1597,11 @@ def test_a_newer_record_of_another_allowance_is_not_the_weekly_figure(
     assert "resets 16:58 on 3 Oct" in result, result
 
 
+@pytest.mark.usefixtures("utc")
 def test_a_reading_from_a_window_that_has_reset_gives_way_to_a_current_one(
     watch: ModuleType,
     monkeypatch: pytest.MonkeyPatch,
     proc: _Proc,
-    utc: None,
 ) -> None:
     """A record whose reset has passed describes a week that is over."""
     pid = _CODEX_PGID + 7

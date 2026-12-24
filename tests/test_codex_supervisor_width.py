@@ -183,10 +183,10 @@ def test_incomplete_discovery_never_qualifies_as_fresh(
         proc.hold_lock(_PID, _NEW)
         original_stat = Path.stat
 
-        def unreadable_stat(path: Path, **kwargs: object):
+        def unreadable_stat(path: Path, *, follow_symlinks: bool = True):
             if path == proc.codex_home / "sessions":
                 raise PermissionError("unreadable session store")
-            return original_stat(path, **kwargs)
+            return original_stat(path, follow_symlinks=follow_symlinks)
 
         monkeypatch.setattr(Path, "stat", unreadable_stat)
     elif state == "deleted_rollout":
