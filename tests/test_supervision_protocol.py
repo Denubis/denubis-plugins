@@ -71,9 +71,10 @@ def test_required_error_codes_present() -> None:
 
 
 def test_decode_request_rejects_bad_version_and_malformed_json() -> None:
-    with pytest.raises(ProtocolError) as exc_bad_json:
-        decode_request("{not-json\n")
-    assert exc_bad_json.value.code is ErrorCode.INVALID_REQUEST
+    for bad_text in ("{not-json\n", b"\xff\n"):
+        with pytest.raises(ProtocolError) as exc_bad_text:
+            decode_request(bad_text)
+        assert exc_bad_text.value.code is ErrorCode.INVALID_REQUEST
 
     bad_ver = json.dumps({"version": 999, "request_id": "r1", "method": "ping"})
     with pytest.raises(ProtocolError) as exc_bad_ver:

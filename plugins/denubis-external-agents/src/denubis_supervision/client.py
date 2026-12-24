@@ -1,4 +1,4 @@
-"""Single-call Unix-socket NDJSON client with <500 ms fail-open timeout."""
+"""Single-call Unix-socket NDJSON client for commands and fail-open hooks."""
 
 from __future__ import annotations
 
@@ -135,7 +135,7 @@ def call_fail_open(
     io_timeout: float = 0.5,
     caller_presence_id: str | None = None,
 ) -> dict[str, Any] | None:
-    """Single-call hook helper returning result dict or None within <500 ms."""
+    """Return the result or None using the supplied socket timeouts."""
     client = SupervisionClient(
         socket_path,
         connect_timeout=min(connect_timeout, 0.49),

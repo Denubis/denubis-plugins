@@ -6,11 +6,12 @@ import shutil
 import socket
 import subprocess
 import sys
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
-from denubis_supervision.protocol import decode_request
+from denubis_supervision.protocol import Response, decode_request, encode_message
 
 PLUGIN = Path(__file__).resolve().parents[1] / "plugins/denubis-external-agents"
 INTAKE = "scripts/agy_approver_intake.py"
@@ -79,7 +80,7 @@ def run_hook(
 
 
 def serve_once(
-    script: Path, path: Path, reply: bytes | None
+    script: Path, path: Path, reply: bytes | None, *, split_wake: bool = False
 ) -> subprocess.CompletedProcess[bytes]:
     with (
         socket.socket(socket.AF_UNIX) as server,
@@ -100,7 +101,20 @@ def serve_once(
             else:
                 assert request.method == "record_event"
                 assert request.params["kind"] == "stop"
-            if reply is not None:
+            if split_wake:
+                response = Response.success(
+                    request.request_id, {"pending_wake": "Check worker"}
+                )
+                line = encode_message(response).encode()
+                middle = len(line) // 2
+                conn.sendall(line[:middle])
+                time.sleep(0.05)
+                try:
+                    conn.sendall(line[middle:])
+                except BrokenPipeError:
+                    # A hook that stopped reading early must fail on its missing output.
+                    return process.result()
+            elif reply is not None:
                 conn.sendall(reply)
                 conn.shutdown(socket.SHUT_WR)
             return process.result()
@@ -147,3 +161,12 @@ def test_intake_without_package_keeps_approver_result(
         ANSWER,
         b"diagnostic",
     )
+
+
+@pytest.mark.parametrize(
+    "hook", ["hooks/supervision-claude.py", "hooks/supervision-codex.py"]
+)
+def test_stop_prints_wake_split_across_reads(tmp_path: Path, hook: str) -> None:
+    result = serve_once(PLUGIN / hook, tmp_path / "hub", None, split_wake=True)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == b'{"decision": "block", "reason": "Check worker"}\n'

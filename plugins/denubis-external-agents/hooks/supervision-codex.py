@@ -18,20 +18,26 @@ from __future__ import annotations
 import importlib
 import json
 import os
-import socket
 import sys
-import tempfile
 import uuid
+from functools import partial
 from pathlib import Path
 from typing import Any
 
 _PLUGIN_SRC = str(Path(__file__).resolve().parents[1] / "src")
 if _PLUGIN_SRC not in sys.path:
     sys.path.insert(0, _PLUGIN_SRC)
+_client = importlib.import_module("denubis_supervision.client")
 _tmux = importlib.import_module("denubis_supervision.tmux")
 
 _CONNECT_TIMEOUT = 0.35
 _IO_TIMEOUT = 0.45
+_call = partial(
+    _client.call_fail_open,
+    None,
+    connect_timeout=_CONNECT_TIMEOUT,
+    io_timeout=_IO_TIMEOUT,
+)
 _EVENT_KIND_MAP: dict[str, str] = {
     "SessionStart": "session_start",
     "Stop": "stop",
@@ -51,50 +57,6 @@ _CODEX_CAPABILITIES: list[str] = [
     "quota",
     "context",
 ]
-
-
-def _socket_path() -> Path:
-    override = os.environ.get("DENUBIS_SUPERVISION_SOCKET")
-    if override and override.strip():
-        return Path(override.strip())
-    return (
-        Path(tempfile.gettempdir()) / f"denubis-supervision-{os.getuid()}" / "hub.sock"
-    )
-
-
-def _send_ndjson_once(method: str, params: dict[str, Any]) -> dict[str, Any] | None:
-    """Single-call Unix-socket NDJSON client (<500 ms connect, fail-open)."""
-    req = {
-        "version": 1,
-        "request_id": str(uuid.uuid7()),
-        "method": method,
-        "params": params,
-    }
-    line = (
-        json.dumps(req, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
-        + "\n"
-    ).encode("utf-8")
-    sock_path = _socket_path()
-    try:
-        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
-            sock.settimeout(_CONNECT_TIMEOUT)
-            sock.connect(str(sock_path))
-            sock.settimeout(_IO_TIMEOUT)
-            sock.sendall(line)
-            sock.shutdown(socket.SHUT_WR)
-            raw = sock.recv(65536)
-    except OSError:
-        return None
-    if not raw:
-        return None
-    try:
-        parsed = json.loads(raw.decode("utf-8"))
-    except UnicodeDecodeError, json.JSONDecodeError:
-        return None
-    if not isinstance(parsed, dict) or not parsed.get("ok"):
-        return None
-    result = parsed.get("result")
-    return result if isinstance(result, dict) else None
 
 
 def _read_stdin_payload() -> dict[str, Any] | None:
@@ -118,7 +80,7 @@ def _handle_session_start(payload: dict[str, Any], session_id: str) -> None:
     if not target["tmux_pane"]:
         return
     cwd = payload.get("cwd") or str(Path.cwd())
-    _send_ndjson_once(
+    _call(
         "register_presence",
         {
             "harness": "codex",
@@ -175,7 +137,7 @@ def main() -> int:
         return 0
     kind = _EVENT_KIND_MAP[event_name]
     params = _build_event_params(payload, kind=kind, session_id=raw_sid)
-    result = _send_ndjson_once("record_event", params)
+    result = _call("record_event", params)
     if kind == "stop" and isinstance(result, dict):
         pending_wake = result.get("pending_wake")
         if isinstance(pending_wake, str) and pending_wake.strip():

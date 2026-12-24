@@ -19,20 +19,26 @@ import hashlib
 import importlib
 import json
 import os
-import socket
 import sys
-import tempfile
 import uuid
+from functools import partial
 from pathlib import Path
 from typing import Any
 
 _PLUGIN_SRC = str(Path(__file__).resolve().parents[1] / "src")
 if _PLUGIN_SRC not in sys.path:
     sys.path.insert(0, _PLUGIN_SRC)
+_client = importlib.import_module("denubis_supervision.client")
 _tmux = importlib.import_module("denubis_supervision.tmux")
 
 _CONNECT_TIMEOUT = 0.35
 _IO_TIMEOUT = 0.45
+_call = partial(
+    _client.call_fail_open,
+    None,
+    connect_timeout=_CONNECT_TIMEOUT,
+    io_timeout=_IO_TIMEOUT,
+)
 _PERMISSION_IO_TIMEOUT = 295.0
 
 _CLAUDE_CAPABILITIES: list[str] = [
@@ -62,55 +68,6 @@ _DECISION_MAP: dict[str, str] = {
 }
 
 
-def _socket_path() -> Path:
-    override = os.environ.get("DENUBIS_SUPERVISION_SOCKET")
-    if override and override.strip():
-        return Path(override.strip())
-    return (
-        Path(tempfile.gettempdir()) / f"denubis-supervision-{os.getuid()}" / "hub.sock"
-    )
-
-
-def _send_ndjson_once(
-    method: str,
-    params: dict[str, Any],
-    *,
-    io_timeout: float = _IO_TIMEOUT,
-) -> dict[str, Any] | None:
-    """Single-call Unix-socket NDJSON client (<500 ms connect, fail-open)."""
-    req = {
-        "version": 1,
-        "request_id": str(uuid.uuid7()),
-        "method": method,
-        "params": params,
-    }
-    line = (
-        json.dumps(req, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
-        + "\n"
-    ).encode("utf-8")
-    sock_path = _socket_path()
-    try:
-        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
-            sock.settimeout(_CONNECT_TIMEOUT)
-            sock.connect(str(sock_path))
-            sock.settimeout(io_timeout)
-            sock.sendall(line)
-            sock.shutdown(socket.SHUT_WR)
-            raw = sock.recv(65536)
-    except OSError:
-        return None
-    if not raw:
-        return None
-    try:
-        parsed = json.loads(raw.decode("utf-8"))
-    except UnicodeDecodeError, json.JSONDecodeError:
-        return None
-    if not isinstance(parsed, dict) or not parsed.get("ok"):
-        return None
-    result = parsed.get("result")
-    return result if isinstance(result, dict) else None
-
-
 def _read_stdin_payload() -> dict[str, Any] | None:
     try:
         raw = sys.stdin.read()
@@ -136,7 +93,7 @@ def _handle_session_start(payload: dict[str, Any], session_id: str) -> None:
         "endpoint_addr": os.environ.get("CLAUDE_CODE_MESSAGING_SOCKET"),
         "capabilities": list(_CLAUDE_CAPABILITIES),
     }
-    _send_ndjson_once("register_presence", params)
+    _call("register_presence", params)
 
 
 def _is_compaction_handover(
@@ -220,7 +177,7 @@ def _handle_permission_request(
         "tool_input": tool_input if isinstance(tool_input, dict) else {},
         "payload_json": params["payload_json"] | {"call": _call_key(payload)},
     }
-    result = _send_ndjson_once(
+    result = _call(
         "hold_permission_request", hold_params, io_timeout=_PERMISSION_IO_TIMEOUT
     )
     if isinstance(result, dict):
@@ -245,7 +202,7 @@ def _dispatch_event(payload: dict[str, Any], event_name: str, session_id: str) -
     if event_name == "PermissionRequest":
         _handle_permission_request(payload, params, session_id)
         return
-    result = _send_ndjson_once("record_event", params, io_timeout=_IO_TIMEOUT)
+    result = _call("record_event", params)
     if not isinstance(result, dict) or event_name != "Stop":
         return
     if _is_compaction_handover(payload, result):

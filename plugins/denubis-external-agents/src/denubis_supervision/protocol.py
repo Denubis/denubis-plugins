@@ -143,9 +143,11 @@ def encode_message(message: Request | Response) -> str:
 
 
 def _parse_json_object(raw: str | bytes) -> dict[str, Any]:
-    text = raw.decode("utf-8") if isinstance(raw, bytes) else raw
     try:
+        text = raw.decode("utf-8") if isinstance(raw, bytes) else raw
         parsed = json.loads(text)
+    except UnicodeDecodeError as exc:
+        raise ProtocolError(ErrorCode.INVALID_REQUEST, "message must be UTF-8") from exc
     except json.JSONDecodeError as exc:
         raise ProtocolError(
             ErrorCode.INVALID_REQUEST, f"malformed JSON: {exc.msg}"
