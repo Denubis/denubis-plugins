@@ -643,6 +643,7 @@ def test_a_claude_command_names_its_conversation(supervising, moved: bool) -> No
     ("source", "replaced"),
     [
         ("exec", False),
+        ("mcp", False),
         ({"subagent": {"thread_spawn": {"depth": 1}}}, False),
         ("cli", True),
         (None, True),

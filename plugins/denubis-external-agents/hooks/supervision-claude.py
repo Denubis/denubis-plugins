@@ -9,8 +9,10 @@
 
 Correlates events strictly by `session_id` from stdin JSON (never
 `$CLAUDE_CODE_SESSION_ID`). On `SessionStart`, registers live presence with
-`supervision-daemon`. Suppresses `compact-nag` wake prompts during active
-compaction/handover so ~80 s compaction is not nudged prematurely.
+`supervision-daemon`, and says why the session started. `Stop` describes the session
+again, so that the service finds a `/clear` that it missed. Suppresses `compact-nag`
+wake prompts during active compaction/handover so ~80 s compaction is not nudged
+prematurely.
 """
 
 from __future__ import annotations
@@ -79,12 +81,13 @@ def _read_stdin_payload() -> dict[str, Any] | None:
     return parsed if isinstance(parsed, dict) else None
 
 
-def _handle_session_start(payload: dict[str, Any], session_id: str) -> None:
+def _registration(payload: dict[str, Any], session_id: str) -> dict[str, Any] | None:
+    """Describe the session of this pane, or return None for one that has no pane."""
     target = _tmux.registration_target(os.environ)
     if not target["tmux_pane"]:
-        return
+        return None
     cwd = payload.get("cwd") or str(Path.cwd())
-    params: dict[str, Any] = {
+    return {
         "harness": "claude",
         "vendor_session_id": session_id,
         "project_realpath": os.path.realpath(str(cwd)),
@@ -93,7 +96,6 @@ def _handle_session_start(payload: dict[str, Any], session_id: str) -> None:
         "endpoint_addr": os.environ.get("CLAUDE_CODE_MESSAGING_SOCKET"),
         "capabilities": list(_CLAUDE_CAPABILITIES),
     }
-    _call("register_presence", params)
 
 
 def _is_compaction_handover(
@@ -188,7 +190,8 @@ def _handle_permission_request(
 
 def _dispatch_event(payload: dict[str, Any], event_name: str, session_id: str) -> None:
     if event_name == "SessionStart":
-        _handle_session_start(payload, session_id)
+        if registration := _registration(payload, session_id):
+            _call("register_presence", registration | {"source": payload.get("source")})
         return
     kind = _EVENT_KIND_MAP.get(event_name)
     if kind is None:
@@ -202,6 +205,8 @@ def _dispatch_event(payload: dict[str, Any], event_name: str, session_id: str) -
     if event_name == "PermissionRequest":
         _handle_permission_request(payload, params, session_id)
         return
+    if event_name == "Stop" and (registration := _registration(payload, session_id)):
+        params["registration"] = registration
     result = _call("record_event", params)
     if not isinstance(result, dict) or event_name != "Stop":
         return

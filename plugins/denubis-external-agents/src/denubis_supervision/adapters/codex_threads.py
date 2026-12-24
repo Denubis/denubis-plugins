@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from denubis_supervision.adapters.codex_connection import CodexRpcClient, CodexRpcError
+if TYPE_CHECKING:
+    from denubis_supervision.adapters.codex_connection import CodexRpcClient
 
 _MAX_LINEAGE_DEPTH = 64
 
@@ -81,20 +82,10 @@ class ThreadLineage:
         return self._walk(thread_id, bound)[1]
 
 
-def read_thread(client: CodexRpcClient, thread_id: str) -> Any:
-    """Codex's record of one thread; None when the app-server has none."""
-    try:
-        return client.call("thread/read", {"threadId": thread_id}).get("thread")
-    except CodexRpcError as exc:
-        if exc.status != "rpc_error":
-            raise
-        return None
-
-
 def belongs_on_connection(
     client: CodexRpcClient, lineage: ThreadLineage, thread_id: Any, bound: str
 ) -> bool:
     """Read every missing link on a direct connection, then answer."""
     while (link := lineage.unread_link(thread_id, bound)) is not None:
-        lineage.record(link, read_thread(client, link))
+        lineage.record(link, client.read_thread(link))
     return lineage.belongs(thread_id, bound) is True

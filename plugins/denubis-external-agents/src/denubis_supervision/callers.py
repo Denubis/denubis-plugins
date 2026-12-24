@@ -60,6 +60,7 @@ class Callers:
             row.caller is Caller.CALLING_PROCESS
             or params.get("caller_tmux_pane")
             or params.get("tmux_pane")
+            or params.get("registration")
         ):
             self._refuse_shared_server()
         if row.caller is Caller.CALLING_PROCESS:
@@ -189,12 +190,19 @@ class Callers:
         """Register the session that a request names.
 
         `source` is the program's reason for a start: `startup`, `resume`, `clear`,
-        `compact` or `fork`.
+        `compact` or `fork`. A hook below a server that the service started knows no
+        pane and sends an empty one.
         """
         # Older clients also supplied window and pane PID. Always observe both.
         del tmux_window, pid
-        # A clear that comes from elsewhere ends no conversation of this pane.
-        caller = self.calling_session() if source == "clear" else None
+        clears = source == "clear"
+        caller = self.calling_session() if clears or not tmux_pane else None
+        if not tmux_pane and caller is not None:
+            tmux_pane = str(caller["tmux_pane"])
+            if not endpoint_addr:
+                # Nor does it know the address of that server.
+                endpoint_kind = str(caller["endpoint_kind"])
+                endpoint_addr = caller["endpoint_addr"]
         return self.sessions.register_presence(
             Registration(
                 harness=harness,
@@ -206,8 +214,32 @@ class Callers:
                 vendor_session_id=vendor_session_id,
                 capabilities=capabilities or (),
             ),
-            cleared=str(caller["presence_id"]) if caller is not None else None,
+            # A clear that comes from elsewhere ends no conversation of this pane.
+            cleared=str(caller["presence_id"]) if clears and caller else None,
         )
+
+    def take_missed_clear(self, registration: Mapping[str, Any]) -> str | None:
+        """Register the conversation that a stop reports, if a clear began it unseen.
+
+        Return the new registration. None when this conversation is the registered
+        one, as at nearly every stop, when the stop comes from outside the pane, or
+        when this conversation has ended: Codex completes a turn that ran when its
+        window was given a new conversation.
+        """
+        pane = registration["tmux_pane"]
+        conversation = registration["vendor_session_id"]
+        if any(
+            row["vendor_session_id"] == conversation and pane in ("", row["tmux_pane"])
+            for row in self.store.list_active_presences()
+        ):
+            return None
+        caller = self.calling_session()
+        if caller is None or pane not in ("", caller["tmux_pane"]):
+            return None
+        if self.store.addresses.has_ended(registration["harness"], conversation):
+            return None
+        registered = self.register_presence(**registration, source="clear")
+        return str(registered["presence_id"])
 
     def _best_effort(self, session: str | None, pane: str | None) -> str | None:
         if session:

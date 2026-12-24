@@ -80,3 +80,8 @@ class PostgresAddresses:
     def end(self, address: str) -> None:
         with self.transaction() as run:
             run(END_ADDRESS, me=address)
+
+    def has_ended(self, harness: str, conversation: str) -> bool:
+        with self.transaction() as run:
+            found = run(_ADDRESS_OF, harness=harness, conversation=conversation)
+        return bool(found) and found[0]["ended_at"] is not None

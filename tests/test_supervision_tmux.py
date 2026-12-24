@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
 from denubis_supervision.tmux import (
     SpawnPolicyError,
     TmuxController,
+    codex_session,
     scrub_antigravity_env,
     validate_spawn_args,
 )
@@ -183,3 +185,39 @@ def test_closing_bound_reviewer_pane_stops_review_process_group(
     finally:
         tmux.close()
         assert owner.shutdown() == []
+
+
+@pytest.mark.parametrize(
+    ("began", "answer"),
+    [
+        ({"source": "cli"}, "pane"),
+        ({"source": "vscode", "thread_source": None}, "pane"),
+        ({"source": "cli", "thread_source": "user"}, "pane"),
+        ({"source": "exec"}, "other"),
+        ({"source": "exec", "thread_source": "user"}, "other"),
+        ({"source": "mcp", "thread_source": "user"}, "other"),
+        ({"source": {"subagent": "review"}}, "other"),
+        ({"source": {"subagent": {"thread_spawn": {"depth": 1}}}}, "other"),
+        ({"source": "vscode", "thread_source": "carry_on_review"}, "other"),
+        ({"thread_source": "user"}, "unknown"),
+        ({"source": None}, "unknown"),
+        ("no session", "unknown"),
+    ],
+)
+def test_whose_conversation_a_codex_transcript_holds(
+    tmp_path: Path, began: object, answer: str
+) -> None:
+    transcript = tmp_path / "rollout.jsonl"
+    transcript.write_text(json.dumps({"payload": began}) + "\n{}\n")
+    assert codex_session(str(transcript)) == answer
+
+
+@pytest.mark.parametrize("line", [None, b"", b"[]\n", b"\xff\n", b'{"payload": '])
+def test_a_transcript_that_cannot_be_read_leaves_it_unknown(
+    tmp_path: Path, line: bytes | None
+) -> None:
+    transcript = tmp_path / "rollout.jsonl"
+    if line is not None:
+        transcript.write_bytes(line)
+    assert codex_session(transcript) == "unknown"
+    assert codex_session(None) == "unknown"

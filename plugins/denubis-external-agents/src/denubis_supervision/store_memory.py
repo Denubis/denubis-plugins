@@ -53,6 +53,14 @@ class InMemoryAddresses:
             row = self.rows[address]
             row["ended_at"] = row["ended_at"] or now_iso()
 
+    def has_ended(self, harness: str, conversation: str) -> bool:
+        with self._lock:
+            return any(
+                (row["harness"], row["conversation_id"]) == (harness, conversation)
+                and row["ended_at"] is not None
+                for row in self.rows.values()
+            )
+
     def _add(self, address: str, harness: str) -> dict[str, Any]:
         row = {
             "address": address,

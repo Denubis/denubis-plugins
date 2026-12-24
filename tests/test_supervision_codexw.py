@@ -29,10 +29,12 @@ def wrapper(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("registered", [True, False])
-def test_register_latest_thread(wrapper, tmp_path, monkeypatch, registered):
+def test_register_the_users_conversation(wrapper, tmp_path, monkeypatch, registered):
+    """The server may load a helper's conversation after it, or before there is one."""
     owner, handlers, tui = wrapper
     rpc = Mock()
-    rpc.loaded_threads.side_effect = [OSError("busy"), [], ["old", "new"]]
+    rpc.loaded_threads.return_value = ["old", "new", "helper"]
+    rpc.user_conversations.side_effect = [OSError("busy"), [], ["old", "new"]]
     monkeypatch.setattr(codexw, "CodexRpcClient", lambda _: rpc)
     monkeypatch.setattr(codexw, "CodexRpcWire", Mock())
     monkeypatch.setattr(codexw.socket, "socket", Mock(return_value=MagicMock()))

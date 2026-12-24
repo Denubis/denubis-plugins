@@ -211,8 +211,7 @@ either way for one recipient, never for a group. Fresh messages in place of repl
   that reads mail before its first stop sees the old conversation's mail. Codex runs no Stop
   hook for a sub-agent. A Stop from `codex exec`, from a Codex that serves another program as a tool, or from a
   side chat that Codex stores never counts as a clear: the hook names its pane only when the transcript's first
-  line can be read and shows none of these. Only its SessionStart makes such a test today
-  (`is_codex_child`, `tmux.py:79`).
+  line can be read and shows none of these (`codex_session` in `tmux.py`).
 - Codex may not report a clear until the next prompt
   ([ADR 0007](../architecture/decisions/0007-supervisor-reads-codex-session-files.md), line 72). Before
   waking it, the service asks its app server which conversations are loaded. If there is one that is neither

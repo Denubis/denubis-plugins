@@ -10,7 +10,9 @@
 Correlates Stop/PermissionRequest strictly by `session_id` (Codex thread ID)
 from stdin JSON; never trusts `TMUX_PANE` from hook environment for event
 correlation under a shared daemon. On `SessionStart`, asks the service to register
-the session of the pane in `TMUX_PANE`. The service refuses that below a shared daemon.
+the session of the pane in `TMUX_PANE`, and says why the session started. `Stop`
+describes the session again, so that the service finds a `/clear` that it missed. The
+service refuses both below a shared daemon.
 """
 
 from __future__ import annotations
@@ -70,28 +72,30 @@ def _read_stdin_payload() -> dict[str, Any] | None:
     return parsed if isinstance(parsed, dict) else None
 
 
+def _registration(payload: dict[str, Any], session_id: str) -> dict[str, Any]:
+    """Describe this session. Below a server that the service started it has no pane."""
+    codex_socket = os.environ.get("DENUBIS_CODEX_SOCKET")
+    cwd = payload.get("cwd") or str(Path.cwd())
+    return {
+        "harness": "codex",
+        "vendor_session_id": session_id,
+        "project_realpath": os.path.realpath(str(cwd)),
+        **_tmux.registration_target(os.environ),
+        "endpoint_kind": "codex_rpc" if codex_socket else "none",
+        "endpoint_addr": codex_socket,
+        "capabilities": list(_CODEX_CAPABILITIES),
+    }
+
+
 def _handle_session_start(payload: dict[str, Any], session_id: str) -> None:
     transcript = payload.get("transcript_path", "")
+    session = _tmux.codex_session(transcript)
     # Codex sends null for a run that keeps no transcript, such as `exec --ephemeral`.
-    if transcript is None or _tmux.is_codex_child(transcript):
+    if transcript is None or session == "other":
         return
-    codex_socket = os.environ.get("DENUBIS_CODEX_SOCKET")
-    target = _tmux.registration_target(os.environ)
-    if not target["tmux_pane"]:
-        return
-    cwd = payload.get("cwd") or str(Path.cwd())
-    _call(
-        "register_presence",
-        {
-            "harness": "codex",
-            "vendor_session_id": session_id,
-            "project_realpath": os.path.realpath(str(cwd)),
-            **target,
-            "endpoint_kind": "codex_rpc" if codex_socket else "none",
-            "endpoint_addr": codex_socket,
-            "capabilities": list(_CODEX_CAPABILITIES),
-        },
-    )
+    registration = _registration(payload, session_id)
+    if registration["tmux_pane"] or session == "pane":
+        _call("register_presence", registration | {"source": payload.get("source")})
 
 
 def _build_event_params(
@@ -137,6 +141,8 @@ def main() -> int:
         return 0
     kind = _EVENT_KIND_MAP[event_name]
     params = _build_event_params(payload, kind=kind, session_id=raw_sid)
+    if kind == "stop" and _tmux.codex_session(payload.get("transcript_path")) == "pane":
+        params["registration"] = _registration(payload, raw_sid)
     result = _call("record_event", params)
     if kind == "stop" and isinstance(result, dict):
         pending_wake = result.get("pending_wake")

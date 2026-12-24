@@ -225,14 +225,19 @@ that names another pane (no address ends); `new`.
 
 **For:** the hooks' half of AC5 and AC6.
 **Files:** `hooks/supervision-claude.py`, `hooks/supervision-codex.py`, `scripts/agy_hook.py`, `tmux.py`,
-`cli.py`, `callers.py`, `events.py`, `sessions.py`, `agy_transcript.py`, `adapters/codex_connection.py`,
-`codexw.py`; the hooks' tests.
+`cli.py`, `callers.py`, `events.py`, `store.py` and both stores' addresses, `process_owner.py`,
+`agy_transcript.py`, `adapters/codex_connection.py`, `codexw.py`; the hooks' tests, new `tests/test_mail_hooks.py`.
 
 1. The start hooks of Claude and Codex pass on `source`, which both programs give in the same five words.
-2. Their Stop hooks send the fields that the start hook sends. If the pane's registered conversation is another
-   one, `record_event` first registers this one through `Callers.register_presence` with `source` `clear`: that
-   is a clear the service missed. It does so only for a process that `calling_session()` finds in that pane.
-   Otherwise the event is handled as today.
+2. Their Stop hooks send what the start hook sends, without `source`, in one field `registration`. If the pane's
+   registered conversation is another one, `Callers.take_missed_clear` first registers this one through
+   `Callers.register_presence` with `source` `clear`: that is a clear the service missed. It does so only for a
+   process that `calling_session()` finds in that pane, and not for a conversation whose address has ended: Codex's
+   server completes a turn that ran when its window was given a `new`, and that late stop must not take the pane
+   back. So a conversation that was cleared, and resumed while the service was down, is registered at its next
+   start. Otherwise the event is handled as today. The pane stands inside `registration`, because a `tmux_pane`
+   beside it would record a stop from elsewhere on the pane's session. Below the server that windows opened with
+   plain `codex` share, such a stop is refused.
 3. `tmux.codex_session(transcript)` replaces `is_codex_child`, for both hooks and `cli.py`. It reads `source` and
    `thread_source` on the transcript's first line:
 
@@ -243,8 +248,9 @@ that names another pane (no address ends); `new`.
    | `unknown` | The line cannot be read | Registers, as now | Names no pane |
 
    Under an app server that the service started, a hook's environment has no pane. With the answer `pane` both
-   hooks then send an empty one, and the service takes the pane of the registration that `calling_session()`
-   finds.
+   hooks then send an empty one, and the service takes the pane and the server's address of the registration that
+   `calling_session()` finds. The server's owner record then names the new registration, also when an earlier
+   service started it (`ProcessOwner.assign_socket`): a clean-up stops a server whose session has ended.
 
 4. Antigravity gives no source. For a conversation that is not the pane's registered one, the service asks
    `agy_transcript.parent_of(conversation)`, which reads `parent_conversation_id` in

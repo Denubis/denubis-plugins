@@ -1410,7 +1410,33 @@
   "rpc": {
     "caller_parameter_routing": [
       {
-        "kept": [],
+        "kept": [
+          "caller_harness",
+          "registration",
+          "tmux_pane",
+          "vendor_session_id"
+        ],
+        "stripped": [
+          "caller_cwd",
+          "caller_endpoint_addr",
+          "caller_endpoint_kind",
+          "caller_tmux_pane",
+          "caller_vendor_session_id"
+        ],
+        "verbs": [
+          "bind_edge",
+          "hold_permission_request",
+          "record_event",
+          "register_presence",
+          "report_agy_post_tool_use",
+          "report_agy_pre_tool_use",
+          "spawn_worker"
+        ]
+      },
+      {
+        "kept": [
+          "registration"
+        ],
         "stripped": [
           "caller_cwd",
           "caller_endpoint_addr",
@@ -1456,29 +1482,6 @@
           "wait_event",
           "wait_presence_event"
         ]
-      },
-      {
-        "kept": [
-          "caller_harness",
-          "tmux_pane",
-          "vendor_session_id"
-        ],
-        "stripped": [
-          "caller_cwd",
-          "caller_endpoint_addr",
-          "caller_endpoint_kind",
-          "caller_tmux_pane",
-          "caller_vendor_session_id"
-        ],
-        "verbs": [
-          "bind_edge",
-          "hold_permission_request",
-          "record_event",
-          "register_presence",
-          "report_agy_post_tool_use",
-          "report_agy_pre_tool_use",
-          "spawn_worker"
-        ]
       }
     ],
     "caller_parameters": [
@@ -1510,6 +1513,11 @@
       {
         "default": null,
         "name": "caller_vendor_session_id",
+        "required": false
+      },
+      {
+        "default": null,
+        "name": "registration",
         "required": false
       },
       {
@@ -1923,6 +1931,11 @@
         {
           "name": "producer_key",
           "required": true
+        },
+        {
+          "default": null,
+          "name": "registration",
+          "required": false
         },
         {
           "default": true,

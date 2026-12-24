@@ -118,6 +118,34 @@ def test_a_second_window_takes_over_nothing(
     assert len(service.store.list_active_edges()) == 2
 
 
+@pytest.mark.parametrize(("server", "recorded"), [(SHARED_SERVER, 0), (OWN_SERVER, 1)])
+def test_a_stop_reaches_no_other_window(
+    service: SupervisionService,
+    below_codex: Callable[..., Any],
+    tmp_path: Path,
+    server: tuple[str, ...],
+    recorded: int,
+) -> None:
+    """The conversation is still registered where `codexw` was quit."""
+    elsewhere = service.register_presence(
+        harness="codex",
+        project_realpath="/repo",
+        tmux_pane="%0",
+        vendor_session_id=START["session_id"],
+    )
+    transcript = tmp_path / "rollout.jsonl"
+    transcript.write_text(json.dumps({"payload": {"source": "cli"}}) + "\n")
+    stop = START | {"hook_event_name": "Stop", "transcript_path": str(transcript)}
+    hook = str(PLUGIN / "hooks/supervision-codex.py")
+    stopped = below_codex(server, "-S", hook, stdin=stop)
+    assert (stopped.returncode, stopped.stdout, stopped.stderr) == (0, "", "")
+    assert service.store.list_active_presences() == [elsewhere]
+    events = service.store.list_events_for_presence(
+        elsewhere["presence_id"], wake_only=False
+    )
+    assert len(events) == recorded
+
+
 def test_a_codex_with_a_server_of_its_own_registers(
     service: SupervisionService, below_codex: Callable[..., Any]
 ) -> None:

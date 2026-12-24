@@ -485,6 +485,8 @@ with a request.
 
 A pane belongs to one session at a time. When you start or resume another interactive
 session there, it replaces the old one, and the old one's links and running reviews end.
+`/clear` in Claude Code or Codex does the same, because a new conversation begins. If the
+service was stopped at that moment, it finds out when the session's next turn ends.
 
 A `claude -p` or `codex exec` run started inside a session does not take over its pane,
 and is not registered. If such a run, or a Codex subagent, uses a supervision command, it

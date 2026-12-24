@@ -60,6 +60,13 @@ def _not_stored(presence_id: str, kind: str) -> dict[str, Any]:
     return {"presence_id": presence_id, "kind": kind, "stored": False}
 
 
+def _check_report(producer_key: str, kind: str) -> None:
+    if reserved(producer_key):
+        raise ProtocolError(ErrorCode.REFUSED, "reserved producer key")
+    if kind not in schema.EVENT_KINDS:
+        raise ProtocolError(ErrorCode.INVALID_REQUEST, f"invalid event kind: {kind}")
+
+
 @dataclass(kw_only=True, eq=False)
 class EventContext:
     """Dependencies shared with sessions and binding, which both publish events."""
@@ -293,30 +300,6 @@ class Events:
             return
         self.schedule_push_wake(stored)
 
-    def _report_presence(
-        self,
-        producer_key: str,
-        kind: str,
-        presence_id: str | None,
-        vendor_session_id: str | None,
-        tmux_pane: str | None,
-    ) -> str:
-        if reserved(producer_key):
-            raise ProtocolError(ErrorCode.REFUSED, "reserved producer key")
-        if kind not in schema.EVENT_KINDS:
-            raise ProtocolError(
-                ErrorCode.INVALID_REQUEST, f"invalid event kind: {kind}"
-            )
-        resolved_presence = self.context.callers.resolve_presence_id(
-            presence_id, vendor_session_id, tmux_pane
-        )
-        if resolved_presence is None:
-            raise ProtocolError(
-                ErrorCode.INVALID_REQUEST,
-                "presence_id could not be resolved from hook payload",
-            )
-        return resolved_presence
-
     def _permission_lock(self, pid: str) -> threading.Lock:
         with self._permission_guard:
             return self._permission_locks.setdefault(pid, threading.Lock())
@@ -420,17 +403,30 @@ class Events:
         vendor_session_id: str | None = None,
         tmux_pane: str | None = None,
         payload_json: dict[str, Any] | None = None,
+        registration: dict[str, Any] | None = None,
         schedule_wake: bool = True,
     ) -> dict[str, Any]:
         """Record a deduplicated event and return its wake message.
+
+        A stop hook sends the `registration` that its start hook sent, in which the
+        service finds a clear that it missed.
 
         A Claude tool call ends its own held request and is not stored. Nor is an
         unsupervised session's event that no wait can return.
         """
         deadline = hook_deadline.get() or stop_deadline()
-        resolved_presence = self._report_presence(
-            producer_key, kind, presence_id, vendor_session_id, tmux_pane
+        _check_report(producer_key, kind)
+        callers = self.context.callers
+        if registration:
+            presence_id = callers.take_missed_clear(registration) or presence_id
+        resolved_presence = callers.resolve_presence_id(
+            presence_id, vendor_session_id, tmux_pane
         )
+        if resolved_presence is None:
+            raise ProtocolError(
+                ErrorCode.INVALID_REQUEST,
+                "presence_id could not be resolved from hook payload",
+            )
         if is_tool_call(producer_key, kind):
             self._end_finished_call(resolved_presence, (payload_json or {}).get("call"))
             return _not_stored(resolved_presence, kind)

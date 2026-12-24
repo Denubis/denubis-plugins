@@ -770,7 +770,9 @@ class CodexAdapter:
     def record_presence_owner(self, endpoint: str, presence_id: str) -> None:
         """Associate a newly registered presence with its app-server."""
         proc = self._launch.server_for(endpoint)
-        if proc is not None:
+        if proc is None:
+            self._launch.process_owner.assign_socket(Path(endpoint), presence_id)
+        else:
             proc.set_presence(presence_id)
 
     def _cleanup_spawn_server(

@@ -541,17 +541,34 @@ class ProcessOwner:
         for child in children:
             self.stop(child)
 
-    def stop_socket(self, socket: Path) -> None:
-        absolute = socket.absolute()
+    def _child_on(self, socket: Path) -> OwnedProcess | None:
         with self._lock:
-            child = next(
+            return next(
                 (
                     child
                     for child in self._owned
-                    if str(absolute) in child.record.socket_paths
+                    if str(socket) in child.record.socket_paths
                 ),
                 None,
             )
+
+    def assign_socket(self, socket: Path, presence_id: str) -> None:
+        """Record whose server listens here, also when an earlier service started it."""
+        absolute = socket.absolute()
+        if child := self._child_on(absolute):
+            child.set_presence(presence_id)
+            return
+        for path in self.records():
+            try:
+                record = read_owner_record(path)
+            except ProcessCleanupError:
+                continue  # It names no server. `diagnostics` reports the file.
+            if str(absolute) in record.socket_paths:
+                _write_record(path, replace(record, presence_id=presence_id))
+
+    def stop_socket(self, socket: Path) -> None:
+        absolute = socket.absolute()
+        child = self._child_on(absolute)
         if child is not None:
             self.stop(child)
             return

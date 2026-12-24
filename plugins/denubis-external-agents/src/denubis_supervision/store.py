@@ -81,6 +81,10 @@ class Addresses(Protocol):
         """Let an address take no more mail, until its conversation is resumed."""
         ...
 
+    def has_ended(self, harness: str, conversation: str) -> bool:
+        """Whether this conversation had an address, and it has ended."""
+        ...
+
 
 class SupervisionStore(Protocol):
     """Storage boundary implemented by InMemoryStore and PostgresStore."""

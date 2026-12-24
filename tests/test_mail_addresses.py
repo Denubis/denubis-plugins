@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -9,6 +10,7 @@ from denubis_supervision import schema
 from denubis_supervision.adapters.base import AdapterResult
 from denubis_supervision.mail_caller import calling_process
 from denubis_supervision.mail_store import NewMessage
+from denubis_supervision.protocol import Request
 from denubis_supervision.service import (
     InMemoryStore,
     PostgresStore,
@@ -17,7 +19,7 @@ from denubis_supervision.service import (
 from denubis_supervision.store_memory import InMemoryAddresses
 from supervision_fake_tmux import FakeTmux
 from supervision_postgres import dsn, new_schema
-from test_mail_calling_session import CALLER, _run, processes
+from test_mail_calling_session import CALLER, PROGRAM, SHELL, _run, processes
 from test_mail_store import Pause, Record, let_go_after, wait_until_blocked
 
 if TYPE_CHECKING:
@@ -334,6 +336,113 @@ def test_a_clear_from_elsewhere_ends_no_address(
     assert replaced is not None and replaced["ended_at"] is not None
     assert not has_ended(service, before["address"])
     assert not has_ended(service, own["address"])
+
+
+def stop(
+    service: SupervisionService, conversation: str, pane: str | None = "%0"
+) -> Any:
+    """Record a stop as the hooks report it. One without a pane describes nothing."""
+    told: dict[str, Any] = {
+        "producer_key": f"codex:{conversation}:stop:{pane}",
+        "kind": "stop",
+        "vendor_session_id": conversation,
+    }
+    if pane is not None:
+        told["registration"] = {
+            "harness": "codex",
+            "project_realpath": "/repo",
+            "tmux_pane": pane,
+            "vendor_session_id": conversation,
+        }
+    return service.handle_request(Request(method="record_event", params=told))
+
+
+def test_a_stop_of_another_conversation_is_a_clear_that_was_missed(
+    service: SupervisionService, processes: dict[int, Process]
+) -> None:
+    _run(processes, "codex")
+    before = register(service)
+    recorded = stop(service, "two")
+    assert recorded.ok, recorded.error
+    after = service.store.get_presence(recorded.result["presence_id"])
+    assert after is not None and after["vendor_session_id"] == "two"
+    assert after["address"] != before["address"]
+    assert has_ended(service, before["address"])
+
+
+def test_a_stop_teaches_a_registration_its_conversation(
+    service: SupervisionService, processes: dict[int, Process]
+) -> None:
+    """The service missed the start, and nothing was cleared."""
+    _run(processes, "codex")
+    before = register(service, None)
+    assert stop(service, "one").ok
+    after = service.store.get_presence(before["presence_id"])
+    assert after is not None and after["vendor_session_id"] == "one"
+    assert after["address"] == before["address"]
+    assert not has_ended(service, before["address"])
+
+
+def test_a_stop_of_the_registered_conversation_registers_nothing(
+    service: SupervisionService,
+    processes: dict[int, Process],
+    tmux: FakeTmux,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Nearly every stop is one, so it may cost no question to tmux and no lock."""
+    _run(processes, "codex")
+    presence_id = register(service)["presence_id"]
+    before = service.store.get_presence(presence_id)
+    asked: list[str] = []
+    query = tmux.query_pane
+    monkeypatch.setattr(
+        tmux, "query_pane", lambda pane: asked.append(pane) or query(pane)
+    )
+    assert stop(service, "one", pane=None).ok
+    plain = asked.copy()
+    asked.clear()
+    assert stop(service, "one").ok
+    assert asked == plain
+    # Registering would have set the time at which it was last seen.
+    assert service.store.get_presence(presence_id) == before
+
+
+def test_a_late_stop_does_not_bring_an_ended_conversation_back(
+    service: SupervisionService, processes: dict[int, Process], program: Program
+) -> None:
+    """Codex completes the turn that ran when its worker was given a `new`."""
+    _run(processes, "codex")
+    worker = register(service, endpoint_addr="a.sock")
+    edge = link(service, worker)
+    program.conversation = "two"
+    assert service.workers.handle_new_session({"edge_id": edge, "cwd": "/repo"})["ok"]
+    begun = service.store.get_presence(worker["presence_id"])
+    assert begun is not None
+    processes[begun["pid"]] = replace(processes[SHELL], pid=begun["pid"])
+    processes[PROGRAM] = replace(processes[PROGRAM], parent=begun["pid"])
+    assert not stop(service, "one").ok
+    assert service.store.get_presence(worker["presence_id"]) == begun
+    assert has_ended(service, worker["address"])
+    assert service.binding.require_active_edge(edge)["edge_id"] == edge
+    # The control: a conversation that has not ended is a clear that was missed.
+    assert stop(service, "three").ok
+    after = service.store.get_presence(worker["presence_id"])
+    assert after is not None and after["ended_at"] is not None
+
+
+@pytest.mark.parametrize("caller", ["in another pane", "another program", "unknown"])
+def test_a_stop_from_elsewhere_reaches_no_registration(
+    service: SupervisionService, processes: dict[int, Process], caller: str
+) -> None:
+    _run(processes, "claude" if caller == "another program" else "codex")
+    pane = "%1" if caller == "in another pane" else "%0"
+    before = [register(service, "its own"), register(service, pane=pane)]
+    active = service.store.list_active_presences()
+    with calling_process.set(None if caller == "unknown" else CALLER):
+        assert not stop(service, "two", pane).ok
+    assert service.store.list_active_presences() == active
+    for row in before:
+        assert not has_ended(service, row["address"])
 
 
 @pytest.mark.live

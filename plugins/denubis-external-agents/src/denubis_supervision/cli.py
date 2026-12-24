@@ -14,8 +14,8 @@ from denubis_supervision.inspection import format_inspection
 from denubis_supervision.requests import OPERATIONS, Command
 from denubis_supervision.review_pass import parse_review_timeout
 from denubis_supervision.tmux import (
+    codex_session,
     in_headless_claude,
-    is_codex_child,
     registration_target,
 )
 
@@ -135,7 +135,9 @@ def _automatic_caller(env: Mapping[str, str]) -> dict[str, Any]:
     """Name the caller, or the pane's session when the caller is a run inside it."""
     found = _discover_caller_env(env)
     pane = found.get("caller_tmux_pane")
-    if pane and (in_headless_claude(env) or is_codex_child(_codex_transcript(env))):
+    if pane and (
+        in_headless_claude(env) or codex_session(_codex_transcript(env)) == "other"
+    ):
         # Act for the pane's session, as the MCP server does, without replacing it.
         return {"caller_harness": found.get("caller_harness"), "tmux_pane": pane}
     return found

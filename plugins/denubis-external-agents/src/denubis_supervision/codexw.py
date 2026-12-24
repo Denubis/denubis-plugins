@@ -123,12 +123,12 @@ def _poll_and_register_thread(
                 wire.handshake()
                 client = CodexRpcClient(wire)
                 client.initialize()
-                threads = client.loaded_threads()
+                conversations = client.user_conversations()
                 wire.close()
-            if threads:
+            if conversations:
                 presence_id = _register_presence(
                     session=session,
-                    thread_id=threads[-1],
+                    thread_id=conversations[-1],
                 )
                 if presence_id is not None:
                     server.set_presence(presence_id)

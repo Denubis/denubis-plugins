@@ -107,6 +107,33 @@ def test_unending_loaded_list(monkeypatch, pages, reason):
             rpc.CodexRpcClient(wire).loaded_threads()
 
 
+def test_only_a_persons_conversations_are_the_users():
+    """A server also holds its sub-agents, and what other plugins start in it."""
+    threads = {
+        "old": {},
+        "user": {"threadSource": "user", "parentThreadId": None},
+        "helper": {"threadSource": "carry_on_review"},
+        "agent": {"threadSource": "subagent", "parentThreadId": "user"},
+        "child": {"threadSource": "user", "parentThreadId": "x"},
+        "closed": None,
+        "last": {"threadSource": None},
+    }
+    with connection() as (wire, peer):
+        answers = [{"result": {"data": list(threads)}}] + [
+            {"error": {"message": "thread not loaded"}}
+            if thread is None
+            else {"result": {"thread": thread | {"id": name}}}
+            for name, thread in threads.items()
+        ]
+        for number, answer in enumerate(answers, start=1):
+            peer.sendall(frame({"id": f"sup-{number}"} | answer))
+        assert rpc.CodexRpcClient(wire).user_conversations() == [
+            "old",
+            "user",
+            "last",
+        ]
+
+
 def test_requests_survive_unrelated_resolution_while_waiting():
     with connection() as (wire, peer):
         client = rpc.CodexRpcClient(wire)

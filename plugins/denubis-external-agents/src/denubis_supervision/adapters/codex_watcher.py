@@ -42,7 +42,7 @@ from denubis_supervision.adapters.codex_paths import (
     file_change_identity,
     matching_file_change,
 )
-from denubis_supervision.adapters.codex_threads import ThreadLineage, read_thread
+from denubis_supervision.adapters.codex_threads import ThreadLineage
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -310,7 +310,7 @@ class CodexSocketWatcher:
             link = next(iter(unread.values()))[1]
             before = len(client.events)
             client.wire.deadline = time.monotonic() + self._rpc_timeout
-            thread = read_thread(client, str(link))
+            thread = client.read_thread(str(link))
             with self._state_lock:
                 self._lineage.record(str(link), thread)
             self._notify_approval_change()

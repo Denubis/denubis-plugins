@@ -259,12 +259,12 @@ def test_reader_replays_interleaved_lineage_events():
     w = reader()
     events = []
 
-    def read(method, params):
-        assert method == "thread/read"
+    def read(thread_id):
+        assert thread_id == "helper"
         events.extend([{"method": "other"}, request()])
-        return {"thread": {"id": "helper", "parentThreadId": "worker"}}
+        return {"id": "helper", "parentThreadId": "worker"}
 
-    w._client = SimpleNamespace(wire=SimpleNamespace(), events=events, call=read)
+    w._client = SimpleNamespace(wire=SimpleNamespace(), events=events, read_thread=read)
     w._record_request({**request("helper"), "id": 2})
     assert [e["vendor_request_id"] for e in w._read_lineage_locked()] == ["1", "2"]
     assert w.belongs("helper", "worker")

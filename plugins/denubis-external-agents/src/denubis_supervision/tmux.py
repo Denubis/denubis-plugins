@@ -10,7 +10,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
@@ -91,17 +91,23 @@ def in_headless_claude(env: Mapping[str, str]) -> bool:
     )
 
 
-def is_codex_child(transcript: str | Path | None) -> bool:
-    """Whether `codex exec` or a subagent began this session in another's pane.
+def codex_session(
+    transcript: str | Path | None,
+) -> Literal["pane", "other", "unknown"]:
+    """Whether a Codex conversation is that of its pane, or a run inside another's.
 
-    Codex writes a session's source on the first line of its transcript.
+    Codex writes who began a conversation on the first line of its transcript. A run
+    of `codex exec`, a Codex that serves another program as a tool, a sub-agent and a
+    helper thread all stand in the pane of the session that began them.
     """
     try:
         with Path(transcript or "").open(encoding="utf-8") as lines:
-            source = json.loads(lines.readline())["payload"]["source"]
-            return source == "exec" or "subagent" in source
-    except KeyError, TypeError, OSError, ValueError:
-        return False
+            began = json.loads(lines.readline())["payload"]
+            source, thread = began["source"], began.get("thread_source")
+            nested = source in ("exec", "mcp") or "subagent" in source
+    except KeyError, TypeError, AttributeError, OSError, ValueError:
+        return "unknown"
+    return "other" if nested or thread not in (None, "user") else "pane"
 
 
 def registration_target(

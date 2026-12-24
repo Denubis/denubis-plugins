@@ -333,6 +333,28 @@ class CodexRpcClient:
             seen.add(cursor)
         raise CodexRpcError("protocol_error", "loaded-list page limit exceeded")
 
+    def read_thread(self, thread_id: str) -> Any:
+        """Return Codex's record of one thread, or None when the server has none."""
+        try:
+            return self.call("thread/read", {"threadId": thread_id}).get("thread")
+        except CodexRpcError as exc:
+            if exc.status != "rpc_error":
+                raise
+            return None
+
+    def user_conversations(self) -> list[str]:
+        """Return the loaded threads that a person began, in the order of loading.
+
+        The server also holds sub-agents and what other plugins start in it.
+        """
+        return [
+            thread_id
+            for thread_id in self.loaded_threads()
+            if isinstance(thread := self.read_thread(thread_id), Mapping)
+            and thread.get("threadSource") in (None, "user")
+            and thread.get("parentThreadId") is None
+        ]
+
 
 def connect(
     rpc_timeout: float, socket_path: str
