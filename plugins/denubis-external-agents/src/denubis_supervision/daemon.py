@@ -36,15 +36,14 @@ from denubis_supervision.protocol import (
 )
 from denubis_supervision.retention import EventPruner
 from denubis_supervision.schema import DEFAULT_SCHEMA
-from denubis_supervision.service import (
-    InMemoryStore,
-    PostgresStore,
-    SupervisionService,
-    SupervisionStore,
-)
+from denubis_supervision.service import SupervisionService
+from denubis_supervision.store_memory import InMemoryStore
+from denubis_supervision.store_postgres import PostgresStore
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
+
+    from denubis_supervision.store import SupervisionStore
 
 EPHEMERAL_SECRET_KEYS = frozenset({"antigravity_csrf_token", "antigravity_project_id"})
 

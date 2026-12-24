@@ -1,10 +1,9 @@
-"""Pure domain service, in-memory store, and lazy-psycopg Postgres store."""
+"""Supervision domain service."""
 
 from __future__ import annotations
 
 import contextlib
 import hashlib
-import importlib
 import inspect
 import json
 import logging
@@ -24,7 +23,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import TYPE_CHECKING, Any
 from weakref import WeakValueDictionary
 
 import denubis_supervision
@@ -43,7 +42,6 @@ from denubis_supervision.delivery import WakeDelivery, caller_gone, stop_deadlin
 from denubis_supervision.process_owner import ProcessCleanupError, ProcessOwner
 from denubis_supervision.protocol import ErrorCode, ProtocolError, Request, Response
 from denubis_supervision.retention import (
-    REVIEW_RESULT_PREFIX,
     SESSION_WAIT_KINDS,
     is_tool_call,
 )
@@ -65,6 +63,16 @@ from denubis_supervision.review_pass import (
     stage_review_tree_with_map,
     stop_bound_reviewer,
 )
+from denubis_supervision.store import (
+    WAIT_EVENT_KINDS,
+    Sibling,
+    SupervisionStore,
+    now_iso,
+    parse_dt,
+    wake_owner,
+)
+from denubis_supervision.store_memory import InMemoryStore
+from denubis_supervision.store_postgres import PostgresStore
 from denubis_supervision.tmux import (
     PaneMembership,
     SpawnPolicyError,
@@ -85,10 +93,17 @@ from denubis_supervision.wake import (
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Sequence
-    from typing import LiteralString
 
     from denubis_supervision.adapters.agy import AgyPendingToolCall
     from denubis_supervision.adapters.base import AdapterResult
+
+__all__ = [
+    "InMemoryStore",
+    "PostgresStore",
+    "SupervisionService",
+    "SupervisionStore",
+    "generate_address",
+]
 
 _BASE32_ALPHABET = "abcdefghijklmnopqrstuvwxyz234567"
 _LOGGER = logging.getLogger(__name__)
@@ -153,42 +168,11 @@ _AUTO_CALLER_KEYS = frozenset(
         "caller_pid",
     }
 )
-_WAIT_EVENT_KINDS = frozenset(
-    {"permission_request", "stop", "completion", "error", "crash"}
-)
 _HARNESS_ENDPOINT_KIND: dict[str, str] = {
     "codex": "codex_rpc",
     "agy": "agy_agentapi",
     "claude": "claude_inbox",
 }
-
-
-def _normalize_value(value: Any) -> Any:
-    if isinstance(value, uuid.UUID):
-        return str(value)
-    if isinstance(value, datetime):
-        return value.isoformat()
-    return value
-
-
-def _normalize_row(row: Mapping[str, Any]) -> dict[str, Any]:
-    """Normalize Postgres UUID and datetime columns to JSON-safe strings."""
-    return {
-        key: _normalize_value(value)
-        for key, value in row.items()
-        if key != "wake_suppressed"
-    }
-
-
-def _now_iso() -> str:
-    return datetime.now(UTC).isoformat()
-
-
-def _parse_dt(value: datetime | str) -> datetime:
-    if isinstance(value, datetime):
-        return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
-    parsed = datetime.fromisoformat(value)
-    return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=UTC)
 
 
 def generate_address() -> str:
@@ -213,1857 +197,6 @@ def _can_receive_wakes(producer_key: str, payload: Mapping[str, Any]) -> bool:
         or payload.get("compacting")
         or (isinstance(reason, str) and "compact" in reason.casefold())
     )
-
-
-def _stop_key(event: Mapping[str, Any]) -> tuple[str, str, str] | None:
-    if event["kind"] == "stop" and event.get("edge_id") and event.get("vendor_turn_id"):
-        return event["presence_id"], event["edge_id"], event["vendor_turn_id"]
-    return None
-
-
-@dataclass(frozen=True)
-class _Sibling:
-    edge_id: str
-    worker: dict[str, Any]
-    pending_wake: bool
-
-
-def _wake_owner(event: Mapping[str, Any], edge: Mapping[str, Any] | None) -> str | None:
-    key = event["producer_key"]
-    if event.get("edge_id") is None and key == f"unbound-review:{event['event_id']}":
-        return event["presence_id"]
-    if not edge or event["presence_id"] == edge["supervisor_presence_id"]:
-        return None
-    eid = edge["edge_id"]
-    if edge["retired_at"] and key not in {
-        f"daemon_restart:{eid}",
-        f"pane_gone:{eid}",
-        f"bound-review:end:{eid}",
-    }:
-        return None
-    return edge["supervisor_presence_id"]
-
-
-class SupervisionStore(Protocol):
-    """Storage boundary implemented by InMemoryStore and PostgresStore."""
-
-    read_errors: tuple[type[Exception], ...]
-
-    def database_versions(self) -> list[int] | None: ...
-    def effective_role(self) -> str | None: ...
-    def wake_pending(self, event_id: str) -> bool: ...
-
-    def create_participant(self, address: str, harness: str) -> dict[str, Any]: ...
-    def get_participant(self, address: str) -> dict[str, Any] | None: ...
-    def create_presence(self, record: dict[str, Any]) -> dict[str, Any]: ...
-    def get_presence(self, presence_id: str) -> dict[str, Any] | None: ...
-    def find_active_presence(
-        self,
-        *,
-        presence_id: str | None = None,
-        vendor_session_id: str | None = None,
-        tmux_pane: str | None = None,
-        tmux_server_pid: int | None = None,
-    ) -> dict[str, Any] | None: ...
-    def list_active_presences(self) -> list[dict[str, Any]]: ...
-    def update_presence_vendor_session_id(
-        self, presence_id: str, vendor_session_id: str
-    ) -> None: ...
-    def find_matching_presence_for_upsert(
-        self,
-        *,
-        harness: str,
-        tmux_server_pid: int,
-        tmux_window: str,
-        tmux_pane: str,
-        vendor_session_id: str | None = None,
-    ) -> dict[str, Any] | None: ...
-    def update_presence(
-        self,
-        presence_id: str,
-        *,
-        vendor_session_id: str | None = None,
-        endpoint_kind: str | None = None,
-        endpoint_addr: str | None = None,
-        pid: int | None = None,
-        capabilities: list[str] | None = None,
-        seen_at: str | None = None,
-    ) -> dict[str, Any]: ...
-    def create_supervisor_instance(self, record: dict[str, Any]) -> dict[str, Any]: ...
-    def get_supervisor_instance(self, instance_id: str) -> dict[str, Any] | None: ...
-    def list_active_supervisor_instances(self) -> list[dict[str, Any]]: ...
-    def get_max_daemon_epoch(self) -> int: ...
-    def retire_supervisor_and_edges(
-        self, supervisor_presence_id: str, ended_at: str, reason: str
-    ) -> tuple[int, int]: ...
-    def retire_all_instances_and_edges(self, ended_at: str, reason: str) -> None: ...
-    def create_edge(self, record: dict[str, Any]) -> dict[str, Any]: ...
-    def get_edge(self, edge_id: str) -> dict[str, Any] | None: ...
-    def retire_edge(
-        self, edge_id: str, retired_at: str, reason: str
-    ) -> dict[str, Any] | None: ...
-    def sibling_workers(self, edge_id: str) -> list[_Sibling]: ...
-
-    def linked_panes(self) -> list[dict[str, Any]]: ...
-    def list_active_edges(self) -> list[dict[str, Any]]: ...
-    def list_active_edges_for_supervisee(
-        self, supervisee_presence_id: str
-    ) -> list[dict[str, Any]]: ...
-    def create_approval_mandate(
-        self, record: dict[str, Any], *, replace: bool = False
-    ) -> dict[str, Any]: ...
-    def get_approval_mandate(self, mandate_id: str) -> dict[str, Any] | None: ...
-    def list_active_approval_mandates_for_edge(
-        self, edge_id: str, *, include_revoked: bool = False
-    ) -> list[dict[str, Any]]: ...
-    def prior_decision(
-        self, edge: str, rid: str, vendor: str | None, since: str, until: str
-    ) -> str | None: ...
-    def create_approval_audit(self, record: dict[str, Any]) -> dict[str, Any]: ...
-    def create_dispatch(self, record: dict[str, Any]) -> dict[str, Any]: ...
-    def get_dispatch(self, dispatch_id: str) -> dict[str, Any] | None: ...
-    def update_dispatch_state(
-        self,
-        dispatch_id: str,
-        delivery_state: str,
-        settled_at: str,
-        vendor_turn_id: str | None = None,
-    ) -> dict[str, Any]: ...
-    def count_returns_for_dispatch(self, dispatch_id: str) -> int: ...
-    def count_lineage_rejections(self, dispatch_id: str) -> int: ...
-    def has_pending_return(self, edge_id: str) -> bool: ...
-    def create_return(self, record: dict[str, Any]) -> dict[str, Any]: ...
-    def get_return(self, return_id: str) -> dict[str, Any] | None: ...
-    def finish_review_event(
-        self, event: dict[str, Any], returned: dict[str, Any] | None
-    ) -> bool: ...
-    def end_review_presence(self, presence_id: str, ended_at: str) -> None: ...
-    def update_return_review(
-        self,
-        return_id: str,
-        disposition: str,
-        demonstrated_gap: str | None,
-    ) -> dict[str, Any]: ...
-    def get_event(self, event_id: str) -> dict[str, Any] | None: ...
-    def get_event_by_producer_key(self, producer_key: str) -> dict[str, Any] | None: ...
-    def create_event_or_get(
-        self, record: dict[str, Any]
-    ) -> tuple[dict[str, Any], bool]: ...
-    def list_events_for_edge(
-        self,
-        edge_id: str,
-        *,
-        limit: int | None = 20,
-        wake_only: bool = False,
-        permission_turn: str | None = None,
-        permission_id: str | int | None = None,
-    ) -> list[dict[str, Any]]: ...
-    def list_events_for_presence(
-        self,
-        presence_id: str,
-        *,
-        kinds: Sequence[str] | None = None,
-        after_event_id: str | None = None,
-        wake_only: bool = True,
-        limit: int = 50,
-        oldest_first: bool = False,
-    ) -> list[dict[str, Any]]:
-        """Read newest first by default. Cursor reads always run forwards."""
-        ...
-
-    def pending_wakes(self, owner: str) -> list[dict[str, Any]]: ...
-    def pop_undelivered_event_for_supervisor(
-        self,
-        supervisor_presence_id: str,
-        delivered_at: str,
-        *,
-        exclude_event_ids: Sequence[str] = (),
-    ) -> dict[str, Any] | None:
-        for event in self.pending_wakes(supervisor_presence_id):
-            eid = event["event_id"]
-            if eid not in exclude_event_ids and self.claim_event_for_supervisor(
-                eid, delivered_at
-            ):
-                return dict(event, delivered_to_supervisor_at=delivered_at)
-        return None
-
-    def claim_stop_batch(
-        self, owner: str, event_ids: list[str], delivered_at: str, *, deadline: float
-    ) -> set[str]: ...
-
-    def claim_event_for_supervisor(self, event_id: str, delivered_at: str) -> bool: ...
-    def delete_events_ended_before(self, moment: datetime) -> int: ...
-
-
-class InMemoryStore(SupervisionStore):
-    """Thread-safe in-memory SupervisionStore for tests and ephemeral runs."""
-
-    def __init__(self) -> None:
-        self._lock = threading.RLock()
-        self.read_errors: tuple[type[Exception], ...] = (OSError,)
-        self.participants: dict[str, dict[str, Any]] = {}
-        self.presences: dict[str, dict[str, Any]] = {}
-        self.instances: dict[str, dict[str, Any]] = {}
-        self.edges: dict[str, dict[str, Any]] = {}
-        self.mandates: dict[str, dict[str, Any]] = {}
-        self.audits: dict[str, dict[str, Any]] = {}
-        self.dispatches: dict[str, dict[str, Any]] = {}
-        self.returns: dict[str, dict[str, Any]] = {}
-        self.events: dict[str, dict[str, Any]] = {}
-        self._silent_events: set[str] = set()
-        self._stop_owners: dict[tuple[str, str, str], str] = {}
-        self._events_by_key: dict[str, str] = {}
-
-    def database_versions(self) -> None:
-        return None
-
-    def effective_role(self) -> None:
-        return None
-
-    def create_participant(self, address: str, harness: str) -> dict[str, Any]:
-        with self._lock:
-            rec = {"address": address, "harness": harness}
-            self.participants[address] = rec
-            return dict(rec)
-
-    def get_participant(self, address: str) -> dict[str, Any] | None:
-        with self._lock:
-            rec = self.participants.get(address)
-            return dict(rec) if rec is not None else None
-
-    def create_presence(self, record: dict[str, Any]) -> dict[str, Any]:
-        with self._lock:
-            for old in self.presences.values():
-                if (
-                    old["ended_at"] is None
-                    and old["tmux_server_pid"] == record["tmux_server_pid"]
-                    and old["tmux_pane"] == record["tmux_pane"]
-                ):
-                    old["ended_at"] = record["seen_at"]
-            self.presences[record["presence_id"]] = dict(record)
-            return dict(record)
-
-    def get_presence(self, presence_id: str) -> dict[str, Any] | None:
-        with self._lock:
-            rec = self.presences.get(presence_id)
-            return dict(rec) if rec is not None else None
-
-    def find_active_presence(
-        self,
-        *,
-        presence_id: str | None = None,
-        vendor_session_id: str | None = None,
-        tmux_pane: str | None = None,
-        tmux_server_pid: int | None = None,
-    ) -> dict[str, Any] | None:
-        active = self.list_active_presences()
-        if presence_id:
-            exact = next(
-                (row for row in active if row["presence_id"] == presence_id), None
-            )
-            if exact is not None:
-                return exact
-        if vendor_session_id:
-            exact = next(
-                (
-                    row
-                    for row in active
-                    if row["vendor_session_id"] == vendor_session_id
-                ),
-                None,
-            )
-            if exact is not None:
-                return exact
-        return next(
-            (
-                row
-                for row in active
-                if (row["tmux_pane"], row["tmux_server_pid"])
-                == (tmux_pane, tmux_server_pid)
-            ),
-            None,
-        )
-
-    def list_active_presences(self) -> list[dict[str, Any]]:
-        with self._lock:
-            return sorted(
-                (
-                    dict(rec)
-                    for rec in self.presences.values()
-                    if rec.get("ended_at") is None
-                ),
-                key=lambda rec: (
-                    datetime.fromisoformat(rec["seen_at"]),
-                    rec["presence_id"],
-                ),
-                reverse=True,
-            )
-
-    def update_presence_vendor_session_id(
-        self, presence_id: str, vendor_session_id: str
-    ) -> None:
-        with self._lock:
-            rec = self.presences.get(presence_id)
-            if rec is not None:
-                rec["vendor_session_id"] = vendor_session_id
-                rec["seen_at"] = _now_iso()
-
-    def find_matching_presence_for_upsert(
-        self,
-        *,
-        harness: str,
-        tmux_server_pid: int,
-        tmux_window: str,
-        tmux_pane: str,
-        vendor_session_id: str | None = None,
-    ) -> dict[str, Any] | None:
-        with self._lock:
-            for rec in reversed(list(self.presences.values())):
-                if rec.get("ended_at") is not None:
-                    continue
-                if (
-                    rec.get("harness") != harness
-                    or rec.get("tmux_server_pid") != tmux_server_pid
-                    or rec.get("tmux_window") != tmux_window
-                    or rec.get("tmux_pane") != tmux_pane
-                ):
-                    continue
-                existing_vid = rec.get("vendor_session_id")
-                if (
-                    vendor_session_id
-                    and existing_vid
-                    and existing_vid != vendor_session_id
-                ):
-                    continue
-                return dict(rec)
-            return None
-
-    def update_presence(
-        self,
-        presence_id: str,
-        *,
-        vendor_session_id: str | None = None,
-        endpoint_kind: str | None = None,
-        endpoint_addr: str | None = None,
-        pid: int | None = None,
-        capabilities: list[str] | None = None,
-        seen_at: str | None = None,
-    ) -> dict[str, Any]:
-        with self._lock:
-            rec = self.presences.get(presence_id)
-            if rec is None:
-                raise ProtocolError(
-                    ErrorCode.NOT_FOUND, f"presence not found: {presence_id}"
-                )
-            if vendor_session_id:
-                rec["vendor_session_id"] = vendor_session_id
-            if endpoint_kind and endpoint_kind != "none":
-                rec["endpoint_kind"] = endpoint_kind
-            if endpoint_addr:
-                rec["endpoint_addr"] = endpoint_addr
-            if pid and pid > 0:
-                rec["pid"] = pid
-            if capabilities:
-                rec["capabilities"] = list(capabilities)
-            rec["seen_at"] = seen_at or _now_iso()
-            return dict(rec)
-
-    def create_supervisor_instance(self, record: dict[str, Any]) -> dict[str, Any]:
-        with self._lock:
-            self.instances[record["instance_id"]] = dict(record)
-            return dict(record)
-
-    def get_supervisor_instance(self, instance_id: str) -> dict[str, Any] | None:
-        with self._lock:
-            rec = self.instances.get(instance_id)
-            return dict(rec) if rec is not None else None
-
-    def list_active_supervisor_instances(self) -> list[dict[str, Any]]:
-        with self._lock:
-            return sorted(
-                (
-                    dict(rec)
-                    for rec in self.instances.values()
-                    if rec.get("ended_at") is None
-                ),
-                key=lambda rec: (
-                    datetime.fromisoformat(rec["started_at"]),
-                    rec["instance_id"],
-                ),
-                reverse=True,
-            )
-
-    def get_max_daemon_epoch(self) -> int:
-        with self._lock:
-            return max(
-                (int(inst["daemon_epoch"]) for inst in self.instances.values()),
-                default=0,
-            )
-
-    def retire_supervisor_and_edges(
-        self, supervisor_presence_id: str, ended_at: str, reason: str
-    ) -> tuple[int, int]:
-        with self._lock:
-            retired_instances = 0
-            for inst in self.instances.values():
-                if (
-                    inst["supervisor_presence_id"] == supervisor_presence_id
-                    and inst["ended_at"] is None
-                ):
-                    inst["ended_at"] = ended_at
-                    retired_instances += 1
-            retired_edges = 0
-            for edge in self.edges.values():
-                if (
-                    edge["supervisor_presence_id"] == supervisor_presence_id
-                    and edge["retired_at"] is None
-                ):
-                    edge["retired_at"] = ended_at
-                    edge["retire_reason"] = reason
-                    retired_edges += 1
-            return retired_instances, retired_edges
-
-    def retire_all_instances_and_edges(self, ended_at: str, reason: str) -> None:
-        with self._lock:
-            for inst in self.instances.values():
-                if inst["ended_at"] is None:
-                    inst["ended_at"] = ended_at
-            for edge in self.edges.values():
-                if edge["retired_at"] is None:
-                    edge["retired_at"] = ended_at
-                    edge["retire_reason"] = reason
-
-    def create_edge(self, record: dict[str, Any]) -> dict[str, Any]:
-        with self._lock:
-            self.edges[record["edge_id"]] = dict(record)
-            return dict(record)
-
-    def get_edge(self, edge_id: str) -> dict[str, Any] | None:
-        with self._lock:
-            rec = self.edges.get(edge_id)
-            return dict(rec) if rec is not None else None
-
-    def retire_edge(
-        self, edge_id: str, retired_at: str, reason: str
-    ) -> dict[str, Any] | None:
-        with self._lock:
-            rec = self.edges.get(edge_id)
-            if rec is None:
-                return None
-            if rec.get("retired_at") is None:
-                rec["retired_at"] = retired_at
-                rec["retire_reason"] = reason
-            return dict(rec)
-
-    def sibling_workers(self, edge_id: str) -> list[_Sibling]:
-        with self._lock:
-            source = self.edges.get(edge_id)
-            if not source:
-                return []
-            pending = {
-                event["edge_id"]
-                for event in self.events.values()
-                if event["kind"] == "permission_request"
-                and event["delivered_to_supervisor_at"] is None
-                and self._owns_wake(event)
-            }
-            return [
-                _Sibling(
-                    sibling["edge_id"], dict(worker), sibling["edge_id"] in pending
-                )
-                for sibling in self.edges.values()
-                if sibling["instance_id"] == source["instance_id"]
-                and sibling["edge_id"] != edge_id
-                and sibling["retired_at"] is None
-                and (worker := self.presences[sibling["supervisee_presence_id"]])[
-                    "ended_at"
-                ]
-                is None
-            ]
-
-    def linked_panes(self) -> list[dict[str, Any]]:
-        with self._lock:
-            return [
-                self.presences[e["supervisee_presence_id"]]
-                | e
-                | {
-                    "supervisor_pane": self.presences[e["supervisor_presence_id"]][
-                        "tmux_pane"
-                    ]
-                }
-                for e in self.edges.values()
-            ]
-
-    def list_active_edges(self) -> list[dict[str, Any]]:
-        with self._lock:
-            return sorted(
-                (
-                    dict(edge)
-                    for edge in self.edges.values()
-                    if edge.get("retired_at") is None
-                ),
-                key=lambda edge: (
-                    datetime.fromisoformat(edge["created_at"]),
-                    edge["edge_id"],
-                ),
-                reverse=True,
-            )
-
-    def list_active_edges_for_supervisee(
-        self, supervisee_presence_id: str
-    ) -> list[dict[str, Any]]:
-        with self._lock:
-            active = [
-                dict(edge)
-                for edge in self.edges.values()
-                if edge["supervisee_presence_id"] == supervisee_presence_id
-                and edge["retired_at"] is None
-            ]
-        active.sort(
-            key=lambda edge: (str(edge.get("created_at") or ""), str(edge["edge_id"])),
-            reverse=True,
-        )
-        return active
-
-    def create_approval_mandate(
-        self, record: dict[str, Any], *, replace: bool = False
-    ) -> dict[str, Any]:
-        with self._lock:
-            if replace:
-                for old in self.mandates.values():
-                    if old["edge_id"] == record["edge_id"] and not old.get(
-                        "revoked_at"
-                    ):
-                        old["revoked_at"] = _now_iso()
-            self.mandates[record["mandate_id"]] = dict(record)
-            return dict(record)
-
-    def get_approval_mandate(self, mandate_id: str) -> dict[str, Any] | None:
-        with self._lock:
-            rec = self.mandates.get(mandate_id)
-            return dict(rec) if rec is not None else None
-
-    def list_active_approval_mandates_for_edge(
-        self, edge_id: str, *, include_revoked: bool = False
-    ) -> list[dict[str, Any]]:
-        with self._lock:
-            return [
-                dict(rec)
-                for rec in self.mandates.values()
-                if rec.get("edge_id") == edge_id
-                and (include_revoked or rec.get("revoked_at") is None)
-            ]
-
-    def prior_decision(
-        self, edge: str, rid: str, vendor: str | None, since: str, until: str
-    ) -> str | None:
-        with self._lock:
-            for row in reversed(self.audits.values()):
-                key = row["edge_id"], row["request_id"], row["vendor_request_id"]
-                if key == (edge, rid, vendor) and since <= row["created_at"] < until:
-                    return row["decision"]
-        return None
-
-    def create_approval_audit(self, record: dict[str, Any]) -> dict[str, Any]:
-        with self._lock:
-            self.audits[record["audit_id"]] = dict(record)
-            return dict(record)
-
-    def create_dispatch(self, record: dict[str, Any]) -> dict[str, Any]:
-        with self._lock:
-            self.dispatches[record["dispatch_id"]] = dict(record)
-            return dict(record)
-
-    def get_dispatch(self, dispatch_id: str) -> dict[str, Any] | None:
-        with self._lock:
-            rec = self.dispatches.get(dispatch_id)
-            return dict(rec) if rec is not None else None
-
-    def update_dispatch_state(
-        self,
-        dispatch_id: str,
-        delivery_state: str,
-        settled_at: str,
-        vendor_turn_id: str | None = None,
-    ) -> dict[str, Any]:
-        with self._lock:
-            rec = self.dispatches.get(dispatch_id)
-            if rec is None:
-                raise ProtocolError(
-                    ErrorCode.NOT_FOUND, f"dispatch not found: {dispatch_id}"
-                )
-            rec["delivery_state"] = delivery_state
-            rec["settled_at"] = settled_at
-            if vendor_turn_id is not None:
-                rec["vendor_turn_id"] = vendor_turn_id
-            return dict(rec)
-
-    def count_returns_for_dispatch(self, dispatch_id: str) -> int:
-        with self._lock:
-            return sum(
-                1 for ret in self.returns.values() if ret["dispatch_id"] == dispatch_id
-            )
-
-    def count_lineage_rejections(self, dispatch_id: str) -> int:
-        with self._lock:
-            lineage: set[str] = set()
-            cur: str | None = dispatch_id
-            while cur and cur not in lineage:
-                lineage.add(cur)
-                disp = self.dispatches.get(cur)
-                cur = disp.get("predecessor_dispatch_id") if disp is not None else None
-            return sum(
-                1
-                for ret in self.returns.values()
-                if ret["dispatch_id"] in lineage
-                and ret.get("review_disposition") == "changes_requested"
-            )
-
-    def has_pending_return(self, edge_id: str) -> bool:
-        with self._lock:
-            for ret in self.returns.values():
-                if ret.get("review_disposition") != "pending":
-                    continue
-                disp = self.dispatches.get(ret["dispatch_id"])
-                if disp is not None and disp.get("edge_id") == edge_id:
-                    return True
-            return False
-
-    def create_return(self, record: dict[str, Any]) -> dict[str, Any]:
-        with self._lock:
-            self.returns[record["return_id"]] = dict(record)
-            return dict(record)
-
-    def get_return(self, return_id: str) -> dict[str, Any] | None:
-        with self._lock:
-            rec = self.returns.get(return_id)
-            return dict(rec) if rec is not None else None
-
-    def finish_review_event(
-        self, event: dict[str, Any], returned: dict[str, Any] | None
-    ) -> bool:
-        with self._lock:
-            _, created = self.create_event_or_get(event)
-            if created and returned is not None:
-                self.create_return(returned)
-            return created
-
-    def end_review_presence(self, presence_id: str, ended_at: str) -> None:
-        with self._lock:
-            record = self.presences.get(presence_id)
-            if record is not None and record.get("ended_at") is None:
-                record["ended_at"] = ended_at
-
-    def update_return_review(
-        self,
-        return_id: str,
-        disposition: str,
-        demonstrated_gap: str | None,
-    ) -> dict[str, Any]:
-        with self._lock:
-            rec = self.returns.get(return_id)
-            if rec is None:
-                raise ProtocolError(
-                    ErrorCode.NOT_FOUND, f"return not found: {return_id}"
-                )
-            rec["review_disposition"] = disposition
-            rec["demonstrated_gap"] = demonstrated_gap
-            return dict(rec)
-
-    def get_event(self, event_id: str) -> dict[str, Any] | None:
-        with self._lock:
-            event = self.events.get(event_id)
-            return dict(event) if event else None
-
-    def get_event_by_producer_key(self, producer_key: str) -> dict[str, Any] | None:
-        with self._lock:
-            event_id = self._events_by_key.get(producer_key)
-            if event_id is None:
-                return None
-            return dict(self.events[event_id])
-
-    def _helper_stop(self, producer: str, key: tuple[str, str, str]) -> bool:
-        presence, edge, turn = key
-        if (
-            not producer.startswith("adapter:")
-            or self.presences.get(presence, {}).get("harness") != "codex"
-        ):
-            return False
-        rows = [row for row in self.dispatches.values() if row["edge_id"] == edge]
-        return bool(rows) and all(
-            row.get("settled_at")
-            and row.get("vendor_turn_id")
-            and row["vendor_turn_id"] != turn
-            for row in rows
-        )
-
-    def create_event_or_get(
-        self, record: dict[str, Any]
-    ) -> tuple[dict[str, Any], bool]:
-        with self._lock:
-            existing_id = self._events_by_key.get(record["producer_key"])
-            if existing_id is not None:
-                return dict(self.events[existing_id]), False
-            if (key := _stop_key(record)) and not self._helper_stop(
-                record["producer_key"], key
-            ):
-                self._stop_owners.setdefault(key, record["event_id"])
-            record = dict(record)
-            if record.pop("wake_suppressed", False):
-                self._silent_events.add(record["event_id"])
-            self.events[record["event_id"]] = dict(record)
-            self._events_by_key[record["producer_key"]] = record["event_id"]
-            return dict(record), True
-
-    def list_events_for_edge(
-        self,
-        edge_id: str,
-        *,
-        limit: int | None = 20,
-        wake_only: bool = False,
-        permission_turn: str | None = None,
-        permission_id: str | int | None = None,
-    ) -> list[dict[str, Any]]:
-        with self._lock:
-            matched = [
-                dict(ev)
-                for ev in self.events.values()
-                if ev.get("edge_id") == edge_id
-                and (
-                    permission_turn is None
-                    or (
-                        ev["kind"] == "permission_request"
-                        and (
-                            ev.get("vendor_turn_id")
-                            or ev["payload_json"].get("turn_id")
-                        )
-                        == permission_turn
-                    )
-                )
-                and (
-                    permission_id is None
-                    or (
-                        ev["kind"] == "permission_request"
-                        and ev["payload_json"].get("request_id") == permission_id
-                    )
-                )
-                and (not wake_only or self._owns_wake(ev))
-            ]
-            matched.sort(
-                key=lambda row: (row["received_at"], row["event_id"]), reverse=True
-            )
-            return matched[:limit]
-
-    def list_events_for_presence(
-        self,
-        presence_id: str,
-        *,
-        kinds: Sequence[str] | None = None,
-        after_event_id: str | None = None,
-        wake_only: bool = True,
-        limit: int = 50,
-        oldest_first: bool = False,
-    ) -> list[dict[str, Any]]:
-        def order_key(event: Mapping[str, Any]) -> tuple[datetime, str]:
-            return _parse_dt(event["received_at"]), event["event_id"]
-
-        with self._lock:
-            boundary = None
-            if after_event_id is not None:
-                cursor = self.events.get(after_event_id)
-                if cursor is None or cursor["presence_id"] != presence_id:
-                    raise ProtocolError(
-                        ErrorCode.NOT_FOUND, "event cursor not found for presence"
-                    )
-                boundary = order_key(cursor)
-            matched = [
-                event
-                for event in self.events.values()
-                if event["presence_id"] == presence_id
-                and (kinds is None or event["kind"] in kinds)
-                and (not wake_only or self._owns_wake(event))
-                and (boundary is None or order_key(event) > boundary)
-            ]
-            matched.sort(key=order_key, reverse=boundary is None and not oldest_first)
-            return [dict(event) for event in matched[:limit]]
-
-    def pending_wakes(self, owner: str) -> list[dict[str, Any]]:
-        with self._lock:
-            rows = [
-                dict(event)
-                for event in self.events.values()
-                if self.wake_pending(event["event_id"])
-                and event["kind"] in _WAIT_EVENT_KINDS
-                and _wake_owner(event, self.edges.get(event.get("edge_id", "")))
-                == owner
-            ]
-        return sorted(rows, key=lambda row: (row["received_at"], row["event_id"]))
-
-    def _owns_wake(self, event: Mapping[str, Any]) -> bool:
-        if event["event_id"] in self._silent_events:
-            return False
-        key = _stop_key(event)
-        return key is None or self._stop_owners.get(key) == event["event_id"]
-
-    def wake_pending(self, event_id: str) -> bool:
-        with self._lock:
-            ev = self.events.get(event_id)
-            return (
-                ev is not None
-                and self._owns_wake(ev)
-                and ev.get("delivered_to_supervisor_at") is None
-            )
-
-    def claim_stop_batch(
-        self, owner: str, event_ids: list[str], delivered_at: str, *, deadline: float
-    ) -> set[str]:
-        with self._lock:
-            if time.monotonic() >= deadline:
-                return set()
-            return {
-                eid
-                for eid in event_ids
-                if (row := self.events.get(eid))
-                and _wake_owner(row, self.edges.get(row.get("edge_id", ""))) == owner
-                and self.claim_event_for_supervisor(eid, delivered_at)
-            }
-
-    def claim_event_for_supervisor(self, event_id: str, delivered_at: str) -> bool:
-        with self._lock:
-            ev = self.events.get(event_id)
-            if (
-                ev is None
-                or not self._owns_wake(ev)
-                or ev.get("delivered_to_supervisor_at") is not None
-            ):
-                return False
-            ev["delivered_to_supervisor_at"] = delivered_at
-            return True
-
-    def delete_events_ended_before(self, moment: datetime) -> int:
-        def ended(record: Mapping[str, Any] | None, key: str) -> bool:
-            when = record.get(key) if record else None
-            return when is not None and _parse_dt(when) < moment
-
-        with self._lock:
-            old = [
-                event
-                for event in self.events.values()
-                if not event["producer_key"].startswith(REVIEW_RESULT_PREFIX)
-                and (
-                    ended(self.edges.get(event.get("edge_id") or ""), "retired_at")
-                    or ended(self.presences.get(event["presence_id"]), "ended_at")
-                )
-            ]
-            for event in old:
-                del self.events[event["event_id"]]
-                del self._events_by_key[event["producer_key"]]
-                self._silent_events.discard(event["event_id"])
-                if key := _stop_key(event):
-                    self._stop_owners.pop(key, None)
-            return len(old)
-
-
-_PENDING_WAKE_SQL: LiteralString = (
-    "FROM {s}.events e "
-    "LEFT JOIN {s}.supervision_edges se ON se.edge_id = e.edge_id "
-    "WHERE NOT e.wake_suppressed "
-    "AND e.delivered_to_supervisor_at IS NULL "
-    "AND e.kind = ANY(%s) AND ("
-    "(se.supervisor_presence_id = %s AND e.presence_id <> %s AND "
-    "(se.retired_at IS NULL OR e.producer_key = ANY(ARRAY["
-    "'daemon_restart:' || se.edge_id::text, "
-    "'pane_gone:' || se.edge_id::text, "
-    "'bound-review:end:' || se.edge_id::text]))) OR "
-    "(e.edge_id IS NULL AND e.presence_id = %s AND "
-    "e.producer_key = 'unbound-review:' || e.event_id::text)) "
-)
-
-
-class PostgresStore(SupervisionStore):
-    """Postgres SupervisionStore backed by agent_record (lazy-imports psycopg)."""
-
-    def __init__(self, dsn: str, *, schema_name: str = schema.DEFAULT_SCHEMA) -> None:
-        self._dsn = dsn
-        self._schema = schema._validate_identifier(schema_name)
-        self._psycopg = importlib.import_module("psycopg")
-        self.read_errors: tuple[type[Exception], ...] = (OSError, self._psycopg.Error)
-        self._dict_row = importlib.import_module("psycopg.rows").dict_row
-        self._sql = importlib.import_module("psycopg.sql")
-        self._schema_id = self._sql.Identifier(self._schema)
-
-    def _q(self, template: LiteralString) -> Any:
-        return self._sql.SQL(template).format(s=self._schema_id)
-
-    def effective_role(self) -> str:
-        with self._connect() as conn:
-            return str(conn.execute("SELECT current_user").fetchone()["current_user"])
-
-    def _connect(self) -> Any:
-        return self._psycopg.Connection[dict[str, Any]].connect(
-            self._dsn, autocommit=False, row_factory=self._dict_row
-        )
-
-    def _fetch_one(self, query: Any, params: tuple[Any, ...]) -> dict[str, Any] | None:
-        with self._connect() as conn, conn.cursor() as cur:
-            cur.execute(query, params)
-            row = cur.fetchone()
-            return _normalize_row(row) if row is not None else None
-
-    def _execute(self, query: Any, params: tuple[Any, ...]) -> int:
-        with self._connect() as conn, conn.cursor() as cur:
-            cur.execute(query, params)
-            count = cur.rowcount
-            conn.commit()
-            return count
-
-    def _execute_returning_one(
-        self, query: Any, params: tuple[Any, ...]
-    ) -> dict[str, Any] | None:
-        with self._connect() as conn, conn.cursor() as cur:
-            cur.execute(query, params)
-            row = cur.fetchone()
-            conn.commit()
-            return _normalize_row(row) if row is not None else None
-
-    def create_participant(self, address: str, harness: str) -> dict[str, Any]:
-        row = self._execute_returning_one(
-            self._q(
-                "INSERT INTO {s}.participants (address, harness) "
-                "VALUES (%s, %s) RETURNING *"
-            ),
-            (address, harness),
-        )
-        if row is None:
-            raise ProtocolError(ErrorCode.INTERNAL_ERROR, "participant insert failed")
-        return row
-
-    def get_participant(self, address: str) -> dict[str, Any] | None:
-        return self._fetch_one(
-            self._q("SELECT * FROM {s}.participants WHERE address = %s"),
-            (address,),
-        )
-
-    def create_presence(self, record: dict[str, Any]) -> dict[str, Any]:
-        pane = (record["tmux_server_pid"], record["tmux_pane"])
-        with self._connect() as conn, conn.cursor() as cur:
-            cur.execute("SELECT pg_advisory_xact_lock(%s, hashtext(%s))", pane)
-            cur.execute(
-                self._q(
-                    "UPDATE {s}.participant_presence SET ended_at = now() "
-                    "WHERE tmux_server_pid = %s AND tmux_pane = %s AND ended_at IS NULL"
-                ),
-                pane,
-            )
-            cur.execute(
-                self._q(
-                    "INSERT INTO {s}.participant_presence ("
-                    "presence_id, address, harness, vendor_session_id, "
-                    "project_realpath, "
-                    "tmux_server_pid, tmux_window, tmux_pane, pid, "
-                    "endpoint_kind, endpoint_addr, capabilities"
-                    ") VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, "
-                    "%s::jsonb)"
-                ),
-                (
-                    record["presence_id"],
-                    record["address"],
-                    record["harness"],
-                    record.get("vendor_session_id"),
-                    record["project_realpath"],
-                    record["tmux_server_pid"],
-                    record["tmux_window"],
-                    record["tmux_pane"],
-                    record["pid"],
-                    record["endpoint_kind"],
-                    record.get("endpoint_addr"),
-                    json.dumps(record.get("capabilities", [])),
-                ),
-            )
-        return dict(record)
-
-    def get_presence(self, presence_id: str) -> dict[str, Any] | None:
-        return self._fetch_one(
-            self._q("SELECT * FROM {s}.participant_presence WHERE presence_id = %s"),
-            (presence_id,),
-        )
-
-    def database_versions(self) -> list[int]:
-        try:
-            with self._connect() as conn, conn.cursor() as cur:
-                cur.execute(
-                    self._q(
-                        "SELECT version FROM {s}.schema_migrations ORDER BY version"
-                    )
-                )
-                return [row["version"] for row in cur.fetchall()]
-        except self._psycopg.errors.UndefinedTable:
-            return []
-
-    def _migration_instructions(self) -> str:
-        conninfo = importlib.import_module("psycopg.conninfo")
-        params = conninfo.conninfo_to_dict(self._dsn)
-        # Only copy connection routing and transport settings into the journal.
-        # In particular, the daemon's options may force the restricted app role.
-        public = (
-            "dbname",
-            "host",
-            "hostaddr",
-            "port",
-            "user",
-            "service",
-            "sslmode",
-            "sslrootcert",
-            "sslcert",
-            "gssencmode",
-            "channel_binding",
-            "target_session_attrs",
-            "connect_timeout",
-            "load_balance_hosts",
-        )
-        target = conninfo.make_conninfo(
-            **{k: str(params[k]) for k in public if params.get(k) is not None}
-        )
-        # libpq quoting and the shell's double quotes are separate layers.
-        quoted = target.translate(str.maketrans({c: "\\" + c for c in '\\"$`'}))
-        notice = (
-            "Password omitted. "
-            if "password" in params or "sslpassword" in params
-            else ""
-        )
-        return (
-            f"{notice}Run from the plugins checkout: "
-            "uv run --frozen --all-packages --all-extras "
-            f'supervision-migrate --dsn "{quoted}" --schema {self._schema}'
-        )
-
-    def ping_database(self) -> None:
-        """Fail closed unless PostgreSQL is reachable and core schema is migrated."""
-        missing = schema.missing_versions(self._schema, set(self.database_versions()))
-        if missing:
-            raise schema.SchemaVersionError(
-                f"Schema {self._schema} is missing migrations {missing}. "
-                f"Stop the daemon. {self._migration_instructions()}"
-            )
-        with self._connect() as conn, conn.cursor() as cur:
-            cur.execute(self._q("SELECT 1 FROM {s}.participant_presence LIMIT 0"))
-
-    def find_active_presence(
-        self,
-        *,
-        presence_id: str | None = None,
-        vendor_session_id: str | None = None,
-        tmux_pane: str | None = None,
-        tmux_server_pid: int | None = None,
-    ) -> dict[str, Any] | None:
-        return self._fetch_one(
-            self._q(
-                "SELECT * FROM {s}.participant_presence "
-                "WHERE ended_at IS NULL AND ("
-                "presence_id::text = %s OR vendor_session_id = %s OR "
-                "(tmux_pane = %s AND tmux_server_pid = %s)"
-                ") ORDER BY CASE WHEN presence_id::text = %s THEN 0 "
-                "WHEN vendor_session_id = %s THEN 1 ELSE 2 END, "
-                "seen_at DESC, presence_id DESC LIMIT 1"
-            ),
-            (
-                presence_id or None,
-                vendor_session_id or None,
-                tmux_pane or None,
-                tmux_server_pid,
-                presence_id or None,
-                vendor_session_id or None,
-            ),
-        )
-
-    def list_active_presences(self) -> list[dict[str, Any]]:
-        with self._connect() as conn, conn.cursor() as cur:
-            cur.execute(
-                self._q(
-                    "SELECT * FROM {s}.participant_presence "
-                    "WHERE ended_at IS NULL ORDER BY seen_at DESC, presence_id DESC"
-                )
-            )
-            return [_normalize_row(row) for row in cur.fetchall()]
-
-    def update_presence_vendor_session_id(
-        self, presence_id: str, vendor_session_id: str
-    ) -> None:
-        self._execute(
-            self._q(
-                "UPDATE {s}.participant_presence "
-                "SET vendor_session_id = %s, seen_at = now() "
-                "WHERE presence_id = %s"
-            ),
-            (vendor_session_id, presence_id),
-        )
-
-    def find_matching_presence_for_upsert(
-        self,
-        *,
-        harness: str,
-        tmux_server_pid: int,
-        tmux_window: str,
-        tmux_pane: str,
-        vendor_session_id: str | None = None,
-    ) -> dict[str, Any] | None:
-        return self._fetch_one(
-            self._q(
-                "SELECT * FROM {s}.participant_presence "
-                "WHERE ended_at IS NULL "
-                "AND harness = %s AND tmux_server_pid = %s "
-                "AND tmux_window = %s AND tmux_pane = %s "
-                "AND (%s::text IS NULL OR NULLIF(vendor_session_id, '') IS NULL "
-                "OR vendor_session_id = %s) "
-                "ORDER BY seen_at DESC LIMIT 1"
-            ),
-            (
-                harness,
-                tmux_server_pid,
-                tmux_window,
-                tmux_pane,
-                vendor_session_id or None,
-                vendor_session_id or None,
-            ),
-        )
-
-    def update_presence(
-        self,
-        presence_id: str,
-        *,
-        vendor_session_id: str | None = None,
-        endpoint_kind: str | None = None,
-        endpoint_addr: str | None = None,
-        pid: int | None = None,
-        capabilities: list[str] | None = None,
-        seen_at: str | None = None,
-    ) -> dict[str, Any]:
-        eff_kind = endpoint_kind if endpoint_kind and endpoint_kind != "none" else None
-        eff_pid = pid if pid and pid > 0 else None
-        eff_caps = json.dumps(capabilities) if capabilities else None
-        row = self._execute_returning_one(
-            self._q(
-                "UPDATE {s}.participant_presence SET "
-                "vendor_session_id = COALESCE(%s::text, vendor_session_id), "
-                "endpoint_kind = COALESCE(%s::text, endpoint_kind), "
-                "endpoint_addr = COALESCE(%s::text, endpoint_addr), "
-                "pid = COALESCE(%s::integer, pid), "
-                "capabilities = COALESCE(%s::jsonb, capabilities), "
-                "seen_at = COALESCE(%s::timestamptz, now()) "
-                "WHERE presence_id = %s RETURNING *"
-            ),
-            (
-                vendor_session_id or None,
-                eff_kind,
-                endpoint_addr or None,
-                eff_pid,
-                eff_caps,
-                seen_at,
-                presence_id,
-            ),
-        )
-        if row is None:
-            raise ProtocolError(
-                ErrorCode.NOT_FOUND, f"presence not found: {presence_id}"
-            )
-        return row
-
-    def create_supervisor_instance(self, record: dict[str, Any]) -> dict[str, Any]:
-        self._execute(
-            self._q(
-                "INSERT INTO {s}.supervisor_instances ("
-                "instance_id, supervisor_presence_id, supervisor_harness, "
-                "tmux_server_pid, tmux_window, daemon_epoch, granted_by"
-                ") VALUES (%s, %s, %s, %s, %s, %s, %s)"
-            ),
-            (
-                record["instance_id"],
-                record["supervisor_presence_id"],
-                record["supervisor_harness"],
-                record["tmux_server_pid"],
-                record["tmux_window"],
-                record["daemon_epoch"],
-                record["granted_by"],
-            ),
-        )
-        return dict(record)
-
-    def get_supervisor_instance(self, instance_id: str) -> dict[str, Any] | None:
-        return self._fetch_one(
-            self._q("SELECT * FROM {s}.supervisor_instances WHERE instance_id = %s"),
-            (instance_id,),
-        )
-
-    def list_active_supervisor_instances(self) -> list[dict[str, Any]]:
-        with self._connect() as conn, conn.cursor() as cur:
-            cur.execute(
-                self._q(
-                    "SELECT * FROM {s}.supervisor_instances "
-                    "WHERE ended_at IS NULL ORDER BY started_at DESC"
-                )
-            )
-            return [_normalize_row(row) for row in cur.fetchall()]
-
-    def get_max_daemon_epoch(self) -> int:
-        row = self._fetch_one(
-            self._q(
-                "SELECT COALESCE(MAX(daemon_epoch), 0) AS max_epoch "
-                "FROM {s}.supervisor_instances"
-            ),
-            (),
-        )
-        return int(row["max_epoch"]) if row is not None else 0
-
-    def retire_supervisor_and_edges(
-        self, supervisor_presence_id: str, ended_at: str, reason: str
-    ) -> tuple[int, int]:
-        with self._connect() as conn, conn.cursor() as cur:
-            cur.execute(
-                self._q(
-                    "UPDATE {s}.supervisor_instances SET ended_at = %s "
-                    "WHERE supervisor_presence_id = %s AND ended_at IS NULL"
-                ),
-                (ended_at, supervisor_presence_id),
-            )
-            retired_instances = cur.rowcount
-            cur.execute(
-                self._q(
-                    "UPDATE {s}.supervision_edges "
-                    "SET retired_at = %s, retire_reason = %s "
-                    "WHERE supervisor_presence_id = %s AND retired_at IS NULL"
-                ),
-                (ended_at, reason, supervisor_presence_id),
-            )
-            retired_edges = cur.rowcount
-            conn.commit()
-            return retired_instances, retired_edges
-
-    def retire_all_instances_and_edges(self, ended_at: str, reason: str) -> None:
-        with self._connect() as conn, conn.cursor() as cur:
-            cur.execute(
-                self._q(
-                    "UPDATE {s}.supervisor_instances SET ended_at = %s "
-                    "WHERE ended_at IS NULL"
-                ),
-                (ended_at,),
-            )
-            cur.execute(
-                self._q(
-                    "UPDATE {s}.supervision_edges "
-                    "SET retired_at = %s, retire_reason = %s "
-                    "WHERE retired_at IS NULL"
-                ),
-                (ended_at, reason),
-            )
-            conn.commit()
-
-    def create_edge(self, record: dict[str, Any]) -> dict[str, Any]:
-        self._execute(
-            self._q(
-                "INSERT INTO {s}.supervision_edges ("
-                "edge_id, instance_id, supervisor_presence_id, supervisor_harness, "
-                "supervisee_presence_id, supervisee_harness, tmux_server_pid, "
-                "tmux_window, mandate, allowed_scope"
-                ") VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)"
-            ),
-            (
-                record["edge_id"],
-                record["instance_id"],
-                record["supervisor_presence_id"],
-                record["supervisor_harness"],
-                record["supervisee_presence_id"],
-                record["supervisee_harness"],
-                record["tmux_server_pid"],
-                record["tmux_window"],
-                record["mandate"],
-                record.get("allowed_scope"),
-            ),
-        )
-        return dict(record)
-
-    def get_edge(self, edge_id: str) -> dict[str, Any] | None:
-        return self._fetch_one(
-            self._q("SELECT * FROM {s}.supervision_edges WHERE edge_id = %s"),
-            (edge_id,),
-        )
-
-    def retire_edge(
-        self, edge_id: str, retired_at: str, reason: str
-    ) -> dict[str, Any] | None:
-        return self._execute_returning_one(
-            self._q(
-                "UPDATE {s}.supervision_edges "
-                "SET retired_at = COALESCE(retired_at, %s), "
-                "retire_reason = COALESCE(retire_reason, %s) "
-                "WHERE edge_id = %s RETURNING *"
-            ),
-            (retired_at, reason, edge_id),
-        )
-
-    def sibling_workers(self, edge_id: str) -> list[_Sibling]:
-        with self._connect() as conn, conn.cursor() as cur:
-            cur.execute(
-                self._q(
-                    "SELECT p.*, sibling.edge_id, EXISTS ("
-                    "SELECT 1 FROM {s}.events e "
-                    "WHERE e.edge_id = sibling.edge_id "
-                    "AND e.kind = 'permission_request' "
-                    "AND NOT e.wake_suppressed AND e.delivered_to_supervisor_at IS NULL"
-                    ") AS pending_wake FROM {s}.supervision_edges source "
-                    "JOIN {s}.supervision_edges sibling USING (instance_id) "
-                    "JOIN {s}.participant_presence p "
-                    "ON p.presence_id = sibling.supervisee_presence_id "
-                    "WHERE source.edge_id = %s AND sibling.edge_id <> source.edge_id "
-                    "AND sibling.retired_at IS NULL AND p.ended_at IS NULL"
-                ),
-                (edge_id,),
-            )
-            workers = []
-            for row in cur.fetchall():
-                pending = row.pop("pending_wake")
-                sibling = str(row.pop("edge_id"))
-                workers.append(_Sibling(sibling, _normalize_row(row), pending))
-            return workers
-
-    def linked_panes(self) -> list[dict[str, Any]]:
-        with self._connect() as conn, conn.cursor() as cur:
-            cur.execute(
-                self._q(
-                    "SELECT p.tmux_pane, s.tmux_pane AS supervisor_pane, e.* "
-                    "FROM {s}.supervision_edges e "
-                    "JOIN {s}.participant_presence s "
-                    "ON s.presence_id=e.supervisor_presence_id "
-                    "JOIN {s}.participant_presence p "
-                    "ON p.presence_id=e.supervisee_presence_id"
-                )
-            )
-            return [_normalize_row(row) for row in cur.fetchall()]
-
-    def list_active_edges(self) -> list[dict[str, Any]]:
-        with self._connect() as conn, conn.cursor() as cur:
-            cur.execute(
-                self._q(
-                    "SELECT * FROM {s}.supervision_edges "
-                    "WHERE retired_at IS NULL ORDER BY created_at DESC"
-                )
-            )
-            return [_normalize_row(row) for row in cur.fetchall()]
-
-    def list_active_edges_for_supervisee(
-        self, supervisee_presence_id: str
-    ) -> list[dict[str, Any]]:
-        with self._connect() as conn, conn.cursor() as cur:
-            cur.execute(
-                self._q(
-                    "SELECT * FROM {s}.supervision_edges "
-                    "WHERE supervisee_presence_id = %s AND retired_at IS NULL "
-                    "ORDER BY created_at DESC, edge_id DESC"
-                ),
-                (supervisee_presence_id,),
-            )
-            return [_normalize_row(row) for row in cur.fetchall()]
-
-    def create_approval_mandate(
-        self, record: dict[str, Any], *, replace: bool = False
-    ) -> dict[str, Any]:
-        with self._connect() as conn, conn.cursor() as cur:
-            if replace:
-                cur.execute(
-                    self._q(
-                        "UPDATE {s}.approval_mandates SET revoked_at = now() "
-                        "WHERE edge_id = %s AND revoked_at IS NULL"
-                    ),
-                    (record["edge_id"],),
-                )
-            cur.execute(
-                self._q(
-                    "INSERT INTO {s}.approval_mandates ("
-                    "mandate_id, edge_id, supervisor_harness, supervisee_harness, "
-                    "task_statement, cwd_root, expires_at, granted_by, revoked_at"
-                    ") VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)"
-                ),
-                (
-                    record["mandate_id"],
-                    record["edge_id"],
-                    record["supervisor_harness"],
-                    record["supervisee_harness"],
-                    record["task_statement"],
-                    record["cwd_root"],
-                    record["expires_at"],
-                    record["granted_by"],
-                    record.get("revoked_at"),
-                ),
-            )
-        return dict(record)
-
-    def get_approval_mandate(self, mandate_id: str) -> dict[str, Any] | None:
-        return self._fetch_one(
-            self._q("SELECT * FROM {s}.approval_mandates WHERE mandate_id = %s"),
-            (mandate_id,),
-        )
-
-    def list_active_approval_mandates_for_edge(
-        self, edge_id: str, *, include_revoked: bool = False
-    ) -> list[dict[str, Any]]:
-        with self._connect() as conn, conn.cursor() as cur:
-            cur.execute(
-                self._q(
-                    "SELECT * FROM {s}.approval_mandates "
-                    "WHERE edge_id = %s AND (%s OR revoked_at IS NULL)"
-                ),
-                (edge_id, include_revoked),
-            )
-            return [_normalize_row(row) for row in cur.fetchall()]
-
-    def prior_decision(
-        self, edge: str, rid: str, vendor: str | None, since: str, until: str
-    ) -> str | None:
-        row = self._fetch_one(
-            self._q(
-                "SELECT decision FROM {s}.approval_audit WHERE edge_id=%s "
-                "AND request_id=%s AND vendor_request_id IS NOT DISTINCT FROM %s "
-                "AND created_at >= %s AND created_at < %s LIMIT 1"
-            ),
-            (edge, rid, vendor, since, until),
-        )
-        return row["decision"] if row else None
-
-    def create_approval_audit(self, record: dict[str, Any]) -> dict[str, Any]:
-        self._execute(
-            self._q(
-                "INSERT INTO {s}.approval_audit ("
-                "audit_id, mandate_id, edge_id, request_id, vendor_request_id, "
-                "tool_name, request_summary, task_statement, decision, "
-                "one_line_reason, post_approval_message"
-                ") VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)"
-            ),
-            (
-                record["audit_id"],
-                record["mandate_id"],
-                record["edge_id"],
-                record["request_id"],
-                record.get("vendor_request_id"),
-                record["tool_name"],
-                record["request_summary"],
-                record["task_statement"],
-                record["decision"],
-                record["one_line_reason"],
-                record.get("post_approval_message"),
-            ),
-        )
-        return dict(record)
-
-    def create_dispatch(self, record: dict[str, Any]) -> dict[str, Any]:
-        self._execute(
-            self._q(
-                "INSERT INTO {s}.dispatches ("
-                "dispatch_id, edge_id, mandate, subject, prompt_text, "
-                "predecessor_dispatch_id, vendor_turn_id, delivery_state"
-                ") VALUES (%s, %s, %s, %s, %s, %s, %s, %s)"
-            ),
-            (
-                record["dispatch_id"],
-                record["edge_id"],
-                record["mandate"],
-                record["subject"],
-                record["prompt_text"],
-                record.get("predecessor_dispatch_id"),
-                record.get("vendor_turn_id"),
-                record["delivery_state"],
-            ),
-        )
-        return dict(record)
-
-    def get_dispatch(self, dispatch_id: str) -> dict[str, Any] | None:
-        return self._fetch_one(
-            self._q("SELECT * FROM {s}.dispatches WHERE dispatch_id = %s"),
-            (dispatch_id,),
-        )
-
-    def update_dispatch_state(
-        self,
-        dispatch_id: str,
-        delivery_state: str,
-        settled_at: str,
-        vendor_turn_id: str | None = None,
-    ) -> dict[str, Any]:
-        row = self._execute_returning_one(
-            self._q(
-                "UPDATE {s}.dispatches SET delivery_state = %s, settled_at = %s, "
-                "vendor_turn_id = COALESCE(%s, vendor_turn_id) "
-                "WHERE dispatch_id = %s RETURNING *"
-            ),
-            (delivery_state, settled_at, vendor_turn_id, dispatch_id),
-        )
-        if row is None:
-            raise ProtocolError(ErrorCode.NOT_FOUND, f"dispatch {dispatch_id} missing")
-        return row
-
-    def count_returns_for_dispatch(self, dispatch_id: str) -> int:
-        row = self._fetch_one(
-            self._q("SELECT count(*) AS cnt FROM {s}.returns WHERE dispatch_id = %s"),
-            (dispatch_id,),
-        )
-        return int(row["cnt"]) if row is not None else 0
-
-    def count_lineage_rejections(self, dispatch_id: str) -> int:
-        row = self._fetch_one(
-            self._q(
-                "WITH RECURSIVE lineage AS ("
-                "SELECT dispatch_id, predecessor_dispatch_id "
-                "FROM {s}.dispatches WHERE dispatch_id = %s "
-                "UNION ALL "
-                "SELECT d.dispatch_id, d.predecessor_dispatch_id "
-                "FROM {s}.dispatches d "
-                "JOIN lineage l ON d.dispatch_id = l.predecessor_dispatch_id"
-                ") "
-                "SELECT count(*) AS cnt FROM {s}.returns r "
-                "JOIN lineage l ON l.dispatch_id = r.dispatch_id "
-                "WHERE r.review_disposition = 'changes_requested'"
-            ),
-            (dispatch_id,),
-        )
-        return int(row["cnt"]) if row is not None else 0
-
-    def has_pending_return(self, edge_id: str) -> bool:
-        row = self._fetch_one(
-            self._q(
-                "SELECT 1 AS has_pending FROM {s}.returns r "
-                "JOIN {s}.dispatches d ON d.dispatch_id = r.dispatch_id "
-                "WHERE d.edge_id = %s AND r.review_disposition = 'pending' "
-                "LIMIT 1"
-            ),
-            (edge_id,),
-        )
-        return row is not None
-
-    def create_return(self, record: dict[str, Any]) -> dict[str, Any]:
-        with self._connect() as conn, conn.cursor() as cur:
-            self._insert_return(cur, record)
-        return dict(record)
-
-    def _insert_return(self, cursor: Any, record: dict[str, Any]) -> None:
-        cursor.execute(
-            self._q(
-                "INSERT INTO {s}.returns ("
-                "return_id, dispatch_id, vendor_turn_id, review_round, summary, "
-                "artifact_refs, artifact_manifest_sha256, review_disposition, "
-                "demonstrated_gap"
-                ") VALUES (%s, %s, %s, %s, %s, %s::jsonb, %s, %s, %s)"
-            ),
-            (
-                record["return_id"],
-                record["dispatch_id"],
-                record.get("vendor_turn_id"),
-                record["review_round"],
-                record["summary"],
-                json.dumps(record.get("artifact_refs", [])),
-                record["artifact_manifest_sha256"],
-                record["review_disposition"],
-                record.get("demonstrated_gap"),
-            ),
-        )
-
-    def finish_review_event(
-        self, event: dict[str, Any], returned: dict[str, Any] | None
-    ) -> bool:
-        with self._connect() as conn, conn.cursor() as cur:
-            created = self._insert_event(cur, event) is not None
-            if created and returned is not None:
-                self._insert_return(cur, returned)
-            return created
-
-    def end_review_presence(self, presence_id: str, ended_at: str) -> None:
-        self._execute(
-            self._q(
-                "UPDATE {s}.participant_presence SET ended_at = %s "
-                "WHERE presence_id = %s AND ended_at IS NULL"
-            ),
-            (ended_at, presence_id),
-        )
-
-    def get_return(self, return_id: str) -> dict[str, Any] | None:
-        return self._fetch_one(
-            self._q("SELECT * FROM {s}.returns WHERE return_id = %s"),
-            (return_id,),
-        )
-
-    def update_return_review(
-        self,
-        return_id: str,
-        disposition: str,
-        demonstrated_gap: str | None,
-    ) -> dict[str, Any]:
-        row = self._execute_returning_one(
-            self._q(
-                "UPDATE {s}.returns SET review_disposition = %s, demonstrated_gap = %s "
-                "WHERE return_id = %s RETURNING *"
-            ),
-            (disposition, demonstrated_gap, return_id),
-        )
-        if row is None:
-            raise ProtocolError(ErrorCode.NOT_FOUND, f"return {return_id} missing")
-        return row
-
-    def get_event(self, event_id: str) -> dict[str, Any] | None:
-        return self._fetch_one(
-            self._q("SELECT * FROM {s}.events WHERE event_id = %s"), (event_id,)
-        )
-
-    def get_event_by_producer_key(self, producer_key: str) -> dict[str, Any] | None:
-        return self._fetch_one(
-            self._q("SELECT * FROM {s}.events WHERE producer_key = %s"),
-            (producer_key,),
-        )
-
-    def create_event_or_get(
-        self, record: dict[str, Any]
-    ) -> tuple[dict[str, Any], bool]:
-        with self._connect() as conn, conn.cursor() as cur:
-            inserted = self._insert_event(cur, record)
-            if inserted is not None:
-                conn.commit()
-                return _normalize_row(inserted), True
-            cur.execute(
-                self._q("SELECT * FROM {s}.events WHERE producer_key = %s"),
-                (record["producer_key"],),
-            )
-            existing = cur.fetchone()
-            conn.commit()
-            if existing is None:
-                raise ProtocolError(
-                    ErrorCode.INTERNAL_ERROR,
-                    f"event conflict for {record['producer_key']} returned no row",
-                )
-            return _normalize_row(existing), False
-
-    def _suppress_stop(self, cursor: Any, record: dict[str, Any]) -> bool:
-        key = _stop_key(record)
-        if key is None:
-            return False
-        # Serialise competing inserts before taking the next READ COMMITTED snapshot.
-        cursor.execute(
-            self._q(
-                "SELECT edge_id FROM {s}.supervision_edges "
-                "WHERE edge_id = %s FOR NO KEY UPDATE"
-            ),
-            (record["edge_id"],),
-        )
-        cursor.execute(
-            self._q(
-                "SELECT 1 FROM {s}.events WHERE presence_id = %s AND edge_id = %s "
-                "AND vendor_turn_id = %s AND kind = 'stop' AND NOT wake_suppressed"
-            ),
-            key,
-        )
-        if cursor.fetchone() is not None:
-            return True
-        if not record["producer_key"].startswith("adapter:"):
-            return False
-        presence, edge, turn = key
-        # No dispatches gives NULL, so a turn without evidence still wakes.
-        cursor.execute(
-            self._q(
-                "SELECT 1 FROM {s}.participant_presence WHERE presence_id = %s "
-                "AND harness = 'codex' AND (SELECT bool_and(settled_at IS NOT NULL "
-                "AND vendor_turn_id IS NOT NULL AND vendor_turn_id <> '' "
-                "AND vendor_turn_id <> %s) FROM {s}.dispatches WHERE edge_id = %s)"
-            ),
-            (presence, turn, edge),
-        )
-        return cursor.fetchone() is not None
-
-    def _insert_event(self, cursor: Any, record: dict[str, Any]) -> Any:
-        cursor.execute(
-            self._q(
-                "INSERT INTO {s}.events ("
-                "event_id, producer_key, presence_id, edge_id, kind, "
-                "vendor_turn_id, payload_json, delivered_to_supervisor_at, "
-                "wake_suppressed"
-                ") VALUES (%s, %s, %s, %s, %s, %s, %s::jsonb, %s, %s) "
-                "ON CONFLICT (producer_key) DO NOTHING RETURNING *"
-            ),
-            (
-                record["event_id"],
-                record["producer_key"],
-                record["presence_id"],
-                record.get("edge_id"),
-                record["kind"],
-                record.get("vendor_turn_id"),
-                json.dumps(record.get("payload_json", {})),
-                record.get("delivered_to_supervisor_at"),
-                record.get("wake_suppressed", False)
-                or self._suppress_stop(cursor, record),
-            ),
-        )
-        return cursor.fetchone()
-
-    def list_events_for_edge(
-        self,
-        edge_id: str,
-        *,
-        limit: int | None = 20,
-        wake_only: bool = False,
-        permission_turn: str | None = None,
-        permission_id: str | int | None = None,
-    ) -> list[dict[str, Any]]:
-        with self._connect() as conn, conn.cursor() as cur:
-            cur.execute(
-                self._q(
-                    "SELECT * FROM {s}.events WHERE edge_id = %s "
-                    "AND (%s::text IS NULL OR (kind='permission_request' "
-                    "AND COALESCE(vendor_turn_id,payload_json->>'turn_id')=%s)) "
-                    "AND (%s::text IS NULL OR (kind='permission_request' "
-                    "AND payload_json->'request_id'=%s::jsonb)) "
-                    "AND (NOT %s OR NOT wake_suppressed) "
-                    "ORDER BY received_at DESC, event_id DESC LIMIT %s"
-                ),
-                (
-                    edge_id,
-                    permission_turn,
-                    permission_turn,
-                    permission_id,
-                    json.dumps(permission_id),
-                    wake_only,
-                    limit,
-                ),
-            )
-            return [_normalize_row(row) for row in cur.fetchall()]
-
-    def list_events_for_presence(
-        self,
-        presence_id: str,
-        *,
-        kinds: Sequence[str] | None = None,
-        after_event_id: str | None = None,
-        wake_only: bool = True,
-        limit: int = 50,
-        oldest_first: bool = False,
-    ) -> list[dict[str, Any]]:
-        try:
-            cursor_id = (
-                uuid.UUID(after_event_id) if after_event_id is not None else None
-            )
-        except ValueError as exc:
-            raise ProtocolError(
-                ErrorCode.NOT_FOUND, "event cursor not found for presence"
-            ) from exc
-        direction = self._sql.SQL(
-            "ASC" if cursor_id is not None or oldest_first else "DESC"
-        )
-        kinds_param = list(kinds) if kinds is not None else None
-        with self._connect() as conn, conn.cursor() as cur:
-            received_at = None
-            if cursor_id is not None:
-                cur.execute(
-                    self._q(
-                        "SELECT received_at FROM {s}.events "
-                        "WHERE presence_id = %s AND event_id = %s"
-                    ),
-                    (presence_id, cursor_id),
-                )
-                cursor = cur.fetchone()
-                if cursor is None:
-                    raise ProtocolError(
-                        ErrorCode.NOT_FOUND, "event cursor not found for presence"
-                    )
-                received_at = cursor["received_at"]
-            cur.execute(
-                self._sql.SQL(
-                    "SELECT * FROM {s}.events WHERE presence_id = %s "
-                    "AND (%s::text[] IS NULL OR kind = ANY(%s::text[])) "
-                    "AND (NOT %s OR NOT wake_suppressed) "
-                    "AND (%s::timestamptz IS NULL OR "
-                    "(received_at, event_id) > (%s, %s)) "
-                    "ORDER BY received_at {direction}, event_id {direction} LIMIT %s"
-                ).format(s=self._schema_id, direction=direction),
-                (
-                    presence_id,
-                    kinds_param,
-                    kinds_param,
-                    wake_only,
-                    received_at,
-                    received_at,
-                    cursor_id,
-                    limit,
-                ),
-            )
-            return [_normalize_row(row) for row in cur.fetchall()]
-
-    def pending_wakes(self, owner: str) -> list[dict[str, Any]]:
-        with self._connect() as conn, conn.cursor() as cur:
-            cur.execute(
-                self._q(
-                    "SELECT e.* "
-                    + _PENDING_WAKE_SQL
-                    + "ORDER BY e.received_at, e.event_id"
-                ),
-                (list(_WAIT_EVENT_KINDS), owner, owner, owner),
-            )
-            return [_normalize_row(row) for row in cur.fetchall()]
-
-    def wake_pending(self, event_id: str) -> bool:
-        return (
-            self._fetch_one(
-                self._q(
-                    "SELECT event_id FROM {s}.events WHERE event_id = %s "
-                    "AND NOT wake_suppressed AND delivered_to_supervisor_at IS NULL"
-                ),
-                (event_id,),
-            )
-            is not None
-        )
-
-    def claim_stop_batch(
-        self, owner: str, event_ids: list[str], delivered_at: str, *, deadline: float
-    ) -> set[str]:
-        """One conditional update, rolling back if the reply window has closed."""
-        with self._connect() as conn, conn.cursor() as cur:
-            remaining_ms = int((deadline - time.monotonic()) * 1000)
-            if remaining_ms <= 0:
-                return set()
-            cur.execute(
-                "SELECT set_config('statement_timeout', %s, true)", (str(remaining_ms),)
-            )
-            cur.execute(
-                self._sql.SQL(
-                    "UPDATE {s}.events SET delivered_to_supervisor_at = %s "
-                    "WHERE delivered_to_supervisor_at IS NULL AND NOT wake_suppressed "
-                    "AND event_id IN (SELECT e.event_id {pending}"
-                    " AND e.event_id = ANY(%s::uuid[])) RETURNING event_id"
-                ).format(s=self._schema_id, pending=self._q(_PENDING_WAKE_SQL)),
-                (delivered_at, list(_WAIT_EVENT_KINDS), owner, owner, owner, event_ids),
-            )
-            claimed = {str(row["event_id"]) for row in cur.fetchall()}
-            if time.monotonic() >= deadline:
-                conn.rollback()
-                return set()
-            return claimed
-
-    def claim_event_for_supervisor(self, event_id: str, delivered_at: str) -> bool:
-        row = self._execute_returning_one(
-            self._q(
-                "UPDATE {s}.events SET delivered_to_supervisor_at = %s "
-                "WHERE event_id = %s AND NOT wake_suppressed "
-                "AND delivered_to_supervisor_at IS NULL "
-                "RETURNING event_id"
-            ),
-            (delivered_at, event_id),
-        )
-        return row is not None
-
-    def delete_events_ended_before(self, moment: datetime) -> int:
-        return self._execute(
-            self._q(
-                "DELETE FROM {s}.events e "
-                "WHERE NOT starts_with(e.producer_key, %s) AND ("
-                "EXISTS (SELECT 1 FROM {s}.supervision_edges se "
-                "WHERE se.edge_id = e.edge_id AND se.retired_at < %s) "
-                "OR EXISTS (SELECT 1 FROM {s}.participant_presence p "
-                "WHERE p.presence_id = e.presence_id AND p.ended_at < %s))"
-            ),
-            (REVIEW_RESULT_PREFIX, moment, moment),
-        )
 
 
 def _not_stored(presence_id: str, kind: str) -> dict[str, Any]:
@@ -2166,7 +299,7 @@ def _extract_target_path(tool_input: Mapping[str, Any] | None) -> str | None:
 def _inactive_reason(mandate: Mapping[str, Any]) -> str | None:
     if mandate["revoked_at"] is not None:
         return "revoked"
-    if _parse_dt(mandate["expires_at"]) <= datetime.now(UTC):
+    if parse_dt(mandate["expires_at"]) <= datetime.now(UTC):
         return "expired"
     return None
 
@@ -2298,7 +431,7 @@ def _mandate_covers_path(
         and mandate.get("supervisor_harness") != mandate.get("supervisee_harness")
         and bool(str(mandate.get("task_statement") or "").strip())
         and isinstance(expires_raw, datetime | str)
-        and _parse_dt(expires_raw) > now
+        and parse_dt(expires_raw) > now
         and isinstance(cwd_root, str)
         and bool(cwd_root.strip())
     )
@@ -2356,7 +489,7 @@ def _validate_approval_mandate_fields(
         raise ProtocolError(ErrorCode.MANDATE_VIOLATION, "cwd_root is required")
     if expires_at is None:
         raise ProtocolError(ErrorCode.MANDATE_VIOLATION, "expires_at is required")
-    exp_dt = _parse_dt(expires_at)
+    exp_dt = parse_dt(expires_at)
     if exp_dt <= datetime.now(UTC):
         raise ProtocolError(
             ErrorCode.MANDATE_VIOLATION, "expires_at must be in the future"
@@ -2532,13 +665,13 @@ class SupervisionService:
     def _wake_relevant(self, owner: str, event: dict[str, Any]) -> bool | None:
         eid = event["event_id"]
         edge = self.store.get_edge(event["edge_id"]) if event.get("edge_id") else None
-        if _wake_owner(event, edge) != owner or not self.store.wake_pending(eid):
+        if wake_owner(event, edge) != owner or not self.store.wake_pending(eid):
             return False
         if _pointer_kind(event) not in PERMISSION_KINDS:
             return True
         waiting = self._request_waiting(event)
         if waiting is False:
-            self.store.claim_event_for_supervisor(eid, _now_iso())
+            self.store.claim_event_for_supervisor(eid, now_iso())
         return waiting
 
     def _offer_state(self, event: dict[str, Any]) -> str | None:
@@ -2596,7 +729,7 @@ class SupervisionService:
                 if stored.get("edge_id")
                 else None
             )
-            owner = _wake_owner(stored, edge)
+            owner = wake_owner(stored, edge)
             if owner and self._has_push_wake_endpoint(self.store.get_presence(owner)):
                 self._wakes.notify(owner)
         except self.store.read_errors:
@@ -2764,7 +897,7 @@ class SupervisionService:
             for edge in self.store.list_active_edges():
                 groups.setdefault(edge["supervisor_presence_id"], []).append(edge)
             reviews = set(self._expire_bound_reviews())
-            self.store.retire_all_instances_and_edges(_now_iso(), "daemon_restart")
+            self.store.retire_all_instances_and_edges(now_iso(), "daemon_restart")
         self.reconcile_live_panes(skip_unavailable=True)
         for supervisor, links in groups.items():
             if self._live_presence(supervisor, allow_unverified=True) is None:
@@ -2823,7 +956,7 @@ class SupervisionService:
                 max(self.daemon_epoch, self.store.get_max_daemon_epoch()) + 1
             )
             self._expire_bound_reviews()
-            self.store.retire_all_instances_and_edges(_now_iso(), "daemon_restarted")
+            self.store.retire_all_instances_and_edges(now_iso(), "daemon_restarted")
         self._notify_change()
         return self.daemon_epoch
 
@@ -2944,7 +1077,7 @@ class SupervisionService:
             "endpoint_kind": endpoint_kind,
             "endpoint_addr": endpoint_addr,
             "capabilities": list(capabilities or []),
-            "seen_at": _now_iso(),
+            "seen_at": now_iso(),
             "ended_at": None,
         }
         with self._presence_lock:
@@ -2957,7 +1090,7 @@ class SupervisionService:
             try:
                 record_owner(registered["endpoint_addr"], presence_id)
             except OSError as exc:
-                self.store.end_review_presence(presence_id, _now_iso())
+                self.store.end_review_presence(presence_id, now_iso())
                 raise ProtocolError(
                     ErrorCode.SERVICE_UNAVAILABLE,
                     f"could not record process owner: {exc}",
@@ -3007,7 +1140,7 @@ class SupervisionService:
         presence_id = str(previous["presence_id"])
         self._restart_supervisor(presence_id)
         for edge in self.store.list_active_edges_for_supervisee(presence_id):
-            self.store.retire_edge(str(edge["edge_id"]), _now_iso(), "pane_gone")
+            self.store.retire_edge(str(edge["edge_id"]), now_iso(), "pane_gone")
         self._notify_change()
         try:
             self._process_owner.stop_presence(presence_id)
@@ -3029,7 +1162,7 @@ class SupervisionService:
             "tmux_window": presence["tmux_window"],
             "daemon_epoch": self.daemon_epoch,
             "granted_by": granted_by,
-            "started_at": _now_iso(),
+            "started_at": now_iso(),
             "ended_at": None,
         }
         return self.store.create_supervisor_instance(record)
@@ -3049,7 +1182,7 @@ class SupervisionService:
             }
             reviewed = self._expire_bound_reviews(supervisor_presence_id)
             retired_instances, retired_edges = self.store.retire_supervisor_and_edges(
-                supervisor_presence_id, _now_iso(), "supervisor_restarted"
+                supervisor_presence_id, now_iso(), "supervisor_restarted"
             )
         for pid in affected:
             worker = self.store.get_presence(pid)
@@ -3185,7 +1318,7 @@ class SupervisionService:
             "tmux_window": inst["tmux_window"],
             "mandate": mandate,
             "allowed_scope": allowed_scope,
-            "created_at": _now_iso(),
+            "created_at": now_iso(),
             "retired_at": None,
             "retire_reason": None,
         }
@@ -3419,7 +1552,7 @@ class SupervisionService:
             )
             event_id = next((event["event_id"] for event in events), None)
         if event_id:
-            self.store.claim_event_for_supervisor(event_id, _now_iso())
+            self.store.claim_event_for_supervisor(event_id, now_iso())
 
     def _remaining_requests(
         self,
@@ -3616,7 +1749,7 @@ class SupervisionService:
                 "decision": decision,
                 "one_line_reason": one_line_reason.strip(),
                 "post_approval_message": post_approval_message,
-                "created_at": _now_iso(),
+                "created_at": now_iso(),
             }
             audit = self.store.create_approval_audit(record)
             if agy_call is not None:
@@ -3784,7 +1917,7 @@ class SupervisionService:
                 ErrorCode.NOT_FOUND, f"dispatch not found: {dispatch_id}"
             )
         return self.store.update_dispatch_state(
-            dispatch_id, delivery_state, _now_iso(), vendor_turn_id
+            dispatch_id, delivery_state, now_iso(), vendor_turn_id
         )
 
     def replay_dispatch(self, dispatch_id: str) -> dict[str, Any]:
@@ -3877,7 +2010,7 @@ class SupervisionService:
             "artifact_manifest_sha256": digest_clean,
             "review_disposition": "pending",
             "demonstrated_gap": None,
-            "created_at": _now_iso(),
+            "created_at": now_iso(),
         }
         stored = self.store.create_return(record)
         if findings is not None:
@@ -4225,7 +2358,7 @@ class SupervisionService:
             "kind": kind,
             "vendor_turn_id": vendor_turn_id,
             "payload_json": dict(payload_json or {}),
-            "received_at": _now_iso(),
+            "received_at": now_iso(),
             "delivered_to_supervisor_at": None,
         }
         if kind == "permission_request" and producer_key.startswith("codex:"):
@@ -4429,11 +2562,7 @@ class SupervisionService:
     ) -> None:
         if created:
             self._notify_change()
-            if (
-                schedule_wake
-                and resolved_edge is not None
-                and kind in _WAIT_EVENT_KINDS
-            ):
+            if schedule_wake and resolved_edge is not None and kind in WAIT_EVENT_KINDS:
                 self._schedule_push_wake(stored)
 
     def _end_finished_call(self, presence_id: str, call: str | None) -> None:
@@ -4761,7 +2890,7 @@ class SupervisionService:
         matched = [
             ev
             for ev in events
-            if ev.get("kind") in _WAIT_EVENT_KINDS
+            if ev.get("kind") in WAIT_EVENT_KINDS
             and not (
                 after_event_id
                 and ev["kind"] == "permission_request"
@@ -5178,7 +3307,7 @@ class SupervisionService:
             edge["approval_mandate"] = self._grant(edge_id, replace=True, **spec)
         except Exception:
             if created:
-                self.store.retire_edge(edge_id, _now_iso(), "bind_mandate_failed")
+                self.store.retire_edge(edge_id, now_iso(), "bind_mandate_failed")
             raise
 
     def _handle_new_session(self, params: dict[str, Any]) -> dict[str, Any]:
@@ -5276,11 +3405,11 @@ class SupervisionService:
         if status in {"live", "identity-mismatch"}:
             return [f"pane {presence['tmux_pane']} is still open"]
         if not presence["ended_at"]:
-            self.store.end_review_presence(str(presence["presence_id"]), _now_iso())
+            self.store.end_review_presence(str(presence["presence_id"]), now_iso())
         return []
 
     def _record_edge_retirement(self, edge_id: str, reason: str) -> None:
-        self.store.retire_edge(edge_id, _now_iso(), reason)
+        self.store.retire_edge(edge_id, now_iso(), reason)
         self._notify_change()
 
     def retire_edge(
@@ -5954,7 +4083,7 @@ class SupervisionService:
                 shutil.rmtree(output, ignore_errors=True)
             if staging.parent == parent and staging.name.startswith("denubis-review-"):
                 shutil.rmtree(staging, ignore_errors=True)
-        now = _now_iso()
+        now = now_iso()
         edge_id = str(start["edge_id"])
         if cleanup_errors:
             self.store.create_event_or_get(
@@ -6003,7 +4132,7 @@ class SupervisionService:
                     "artifact_manifest_sha256": digest
                     or hashlib.sha256(b"").hexdigest(),
                     "review_disposition": "accepted" if stored["ok"] else "halted",
-                    "created_at": _now_iso(),
+                    "created_at": now_iso(),
                 }
                 stored["return_id"] = dispatch_id
             event_id = str(uuid.uuid7())
@@ -6015,7 +4144,7 @@ class SupervisionService:
                 "kind": "completion" if stored["ok"] else "error",
                 "payload_json": stored,
                 "wake_suppressed": not wake,
-                "received_at": _now_iso(),
+                "received_at": now_iso(),
                 "delivered_to_supervisor_at": None,
             }
             created = self.store.finish_review_event(event, returned)
@@ -6196,7 +4325,7 @@ class SupervisionService:
                 "staging_dir": str(staging),
                 "locator_map": locators,
             }
-            now = _now_iso()
+            now = now_iso()
             start, _ = self.store.create_event_or_get(
                 {
                     "event_id": str(uuid.uuid7()),
@@ -6216,10 +4345,10 @@ class SupervisionService:
         except BaseException:
             self._cleanup_unstarted_review(reviewer, staging)
             if worker is not None:
-                self.store.end_review_presence(str(worker["presence_id"]), _now_iso())
+                self.store.end_review_presence(str(worker["presence_id"]), now_iso())
             if edge is not None:
                 self.store.retire_edge(
-                    str(edge["edge_id"]), _now_iso(), "review_start_failed"
+                    str(edge["edge_id"]), now_iso(), "review_start_failed"
                 )
             raise
         return self._launch_bound_review(start, reviewer, timeout=timeout)
@@ -6342,7 +4471,7 @@ class SupervisionService:
                     "edge_id": None,
                     "kind": "completion",
                     "payload_json": {"edge_id": edge_id},
-                    "received_at": _now_iso(),
+                    "received_at": now_iso(),
                     "delivered_to_supervisor_at": None,
                 }
             )
@@ -6544,7 +4673,7 @@ class SupervisionService:
             current = self.store.get_presence(presence_id)
             if current is None or current["ended_at"] is not None:
                 return
-            self.store.end_review_presence(presence_id, _now_iso())
+            self.store.end_review_presence(presence_id, now_iso())
             edges = [
                 edge
                 for edge in self.store.list_active_edges()
@@ -6962,7 +5091,7 @@ class SupervisionService:
                 unknown.append(sibling)
         return recorded + self._probe_unknown_siblings(unknown, deadline)
 
-    def _probe_unknown_siblings(self, workers: list[_Sibling], deadline: float) -> int:
+    def _probe_unknown_siblings(self, workers: list[Sibling], deadline: float) -> int:
         probes: list[Future[bool]] = []
         for sibling in workers:
             remaining = deadline - time.monotonic()
@@ -6980,7 +5109,7 @@ class SupervisionService:
         done, _ = wait(probes, timeout=max(0, deadline - time.monotonic()))
         return sum(f.result() for f in done)
 
-    def _probe_sibling(self, sibling: _Sibling, result: Future[bool]) -> None:
+    def _probe_sibling(self, sibling: Sibling, result: Future[bool]) -> None:
         try:
             result.set_result(self._sibling_waiting(sibling))
         except Exception:
@@ -6989,7 +5118,7 @@ class SupervisionService:
         finally:
             self._sibling_slots.release()
 
-    def _sibling_waiting(self, sibling: _Sibling) -> bool:
+    def _sibling_waiting(self, sibling: Sibling) -> bool:
         worker = sibling.worker
         harness = worker["harness"]
         adapter = self.adapters.get(harness)

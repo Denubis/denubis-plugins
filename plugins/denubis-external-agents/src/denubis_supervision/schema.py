@@ -383,6 +383,42 @@ class SchemaVersionError(RuntimeError):
     """The installed daemon cannot use the selected record."""
 
 
+def migration_instructions(dsn: str, schema_name: str) -> str:
+    conninfo = importlib.import_module("psycopg.conninfo")
+    params = conninfo.conninfo_to_dict(dsn)
+    # Only copy connection routing and transport settings into the journal.
+    # In particular, the daemon's options may force the restricted app role.
+    public = (
+        "dbname",
+        "host",
+        "hostaddr",
+        "port",
+        "user",
+        "service",
+        "sslmode",
+        "sslrootcert",
+        "sslcert",
+        "gssencmode",
+        "channel_binding",
+        "target_session_attrs",
+        "connect_timeout",
+        "load_balance_hosts",
+    )
+    target = conninfo.make_conninfo(
+        **{k: str(params[k]) for k in public if params.get(k) is not None}
+    )
+    # libpq quoting and the shell's double quotes are separate layers.
+    quoted = target.translate(str.maketrans({c: "\\" + c for c in '\\"$`'}))
+    notice = (
+        "Password omitted. " if "password" in params or "sslpassword" in params else ""
+    )
+    return (
+        f"{notice}Run from the plugins checkout: "
+        "uv run --frozen --all-packages --all-extras "
+        f'supervision-migrate --dsn "{quoted}" --schema {schema_name}'
+    )
+
+
 def missing_versions(name: str, applied: set[int]) -> list[int]:
     required = {m.version for m in MIGRATIONS}
     unknown = sorted(applied - required)

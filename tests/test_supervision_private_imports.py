@@ -35,6 +35,7 @@ ALLOWED = {
         "self.service._request_waiting": 1,
         "self.service._wake_relevant": 1,
     },
+    "store_postgres.py": {"schema._validate_identifier": 1},
     "service.py": {
         "from denubis_supervision.adapters.claude import "
         "_approval_mandate_error_reason": 1,
@@ -43,7 +44,6 @@ ALLOWED = {
         "from denubis_supervision.adapters.codex import _parse_vendor_request_id": 1,
         "from denubis_supervision.review_pass import _default_execute_review": 1,
         "from denubis_supervision.review_pass import _evaluate_review_output": 1,
-        "schema._validate_identifier": 1,
         "getattr(adapter, '_secret_store', None)": 1,
     },
 }

@@ -387,7 +387,7 @@ def test_tail_keeps_durable_events_and_adds_live_assistant_items() -> None:
 
 def test_handle_request_catches_bad_params_and_normalize_row() -> None:
     from denubis_supervision.protocol import Request
-    from denubis_supervision.service import _normalize_row
+    from denubis_supervision.store import normalize_row
 
     svc = SupervisionService(InMemoryStore())
     # Missing required key ("edge_id") in tail_edge triggers KeyError -> INVALID_REQUEST
@@ -404,10 +404,10 @@ def test_handle_request_catches_bad_params_and_normalize_row() -> None:
     assert resp_val.error is not None
     assert resp_val.error.code == ErrorCode.INVALID_REQUEST.value
 
-    # _normalize_row converts UUID and datetime to JSON-safe strings
+    # normalize_row converts UUID and datetime to JSON-safe strings
     sample_id = uuid.uuid7()
     sample_dt = datetime(2026, 12, 6, 5, 0, tzinfo=UTC)
-    normalized = _normalize_row(
+    normalized = normalize_row(
         {"edge_id": sample_id, "created_at": sample_dt, "mandate": "execute"}
     )
     assert normalized == {

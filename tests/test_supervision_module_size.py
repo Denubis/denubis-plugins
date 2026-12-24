@@ -7,7 +7,7 @@ import denubis_supervision
 PACKAGE = Path(denubis_supervision.__file__).parent
 LIMIT = 1000
 CEILINGS = {
-    "service.py": 7297,
+    "service.py": 5426,
     "adapters/codex.py": 3729,
     "adapters/agy.py": 1059,
     "review_pass.py": 1048,
