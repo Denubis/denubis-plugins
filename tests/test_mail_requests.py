@@ -113,6 +113,8 @@ def new(message_id: str = FIRST, **fields: Any) -> dict[str, Any]:
 ASKED: dict[str, dict[str, Any]] = {
     "mail_sessions": {},
     "send_mail": new(to="ag-aaaaaaaaaa"),
+    "list_mail": {},
+    "show_mail": {"message_id": FIRST},
     "read_mail": {},
     "confirm_mail": {"message_ids": [FIRST]},
     "withdraw_mail": {"message_id": FIRST, "reason": "r"},

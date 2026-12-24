@@ -300,6 +300,45 @@
       ],
       "rpc": "interrupt_edge"
     },
+    "mail": {
+      "arguments": [
+        {
+          "choices": null,
+          "default": false,
+          "dest": "closed_too",
+          "option_strings": [
+            "--all"
+          ],
+          "required": false
+        },
+        {
+          "choices": null,
+          "default": "==SUPPRESS==",
+          "dest": "json",
+          "option_strings": [
+            "--json"
+          ],
+          "required": false
+        },
+        {
+          "choices": [
+            "sessions",
+            "show",
+            "send",
+            "read",
+            "withdraw"
+          ],
+          "default": null,
+          "dest": "==SUPPRESS==",
+          "option_strings": [],
+          "required": false
+        }
+      ],
+      "parameter_keys": [
+        "closed_too"
+      ],
+      "rpc": "list_mail"
+    },
     "mail read": {
       "arguments": [
         {
@@ -311,7 +350,7 @@
         },
         {
           "choices": null,
-          "default": false,
+          "default": "==SUPPRESS==",
           "dest": "json",
           "option_strings": [
             "--json"
@@ -400,7 +439,7 @@
         },
         {
           "choices": null,
-          "default": false,
+          "default": "==SUPPRESS==",
           "dest": "json",
           "option_strings": [
             "--json"
@@ -432,7 +471,7 @@
       "arguments": [
         {
           "choices": null,
-          "default": false,
+          "default": "==SUPPRESS==",
           "dest": "json",
           "option_strings": [
             "--json"
@@ -442,6 +481,30 @@
       ],
       "parameter_keys": [],
       "rpc": "mail_sessions"
+    },
+    "mail show": {
+      "arguments": [
+        {
+          "choices": null,
+          "default": null,
+          "dest": "message_id",
+          "option_strings": [],
+          "required": true
+        },
+        {
+          "choices": null,
+          "default": "==SUPPRESS==",
+          "dest": "json",
+          "option_strings": [
+            "--json"
+          ],
+          "required": false
+        }
+      ],
+      "parameter_keys": [
+        "message_id"
+      ],
+      "rpc": "show_mail"
     },
     "mail withdraw": {
       "arguments": [
@@ -463,7 +526,7 @@
         },
         {
           "choices": null,
-          "default": false,
+          "default": "==SUPPRESS==",
           "dest": "json",
           "option_strings": [
             "--json"
@@ -1710,6 +1773,7 @@
           "inspect_edge",
           "interrupt_edge",
           "list_human_approvals",
+          "list_mail",
           "list_pending_agy_approvals",
           "list_workers",
           "mail_sessions",
@@ -1731,6 +1795,7 @@
           "send_mail",
           "send_presence_message",
           "settle_dispatch",
+          "show_mail",
           "start_supervisor",
           "status",
           "steer_edge",
@@ -1874,6 +1939,11 @@
         {
           "name": "message_ids",
           "required": true
+        },
+        {
+          "default": null,
+          "name": "no_answer",
+          "required": false
         }
       ],
       "create_dispatch": [
@@ -2059,6 +2129,13 @@
         {
           "default": null,
           "name": "presence_id",
+          "required": false
+        }
+      ],
+      "list_mail": [
+        {
+          "default": false,
+          "name": "closed_too",
           "required": false
         }
       ],
@@ -2609,6 +2686,12 @@
           "default": null,
           "name": "vendor_turn_id",
           "required": false
+        }
+      ],
+      "show_mail": [
+        {
+          "name": "message_id",
+          "required": true
         }
       ],
       "spawn_worker": [

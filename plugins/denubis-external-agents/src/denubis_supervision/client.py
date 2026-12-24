@@ -113,9 +113,14 @@ class SupervisionClient:
         if row.names_message:
             return self._send_message(req, read_timeout)
         response = self._try(req, read_timeout).response
-        messages = (response.result or {}).get("messages")
-        if row.confirm_with and messages:
-            held = {"message_ids": [message["message_id"] for message in messages]}
+        result = response.result or {}
+        messages, no_answer = result.get("messages"), result.get("no_answer")
+        if row.confirm_with and (messages or no_answer):
+            held = {
+                "message_ids": [message["message_id"] for message in messages or ()]
+            }
+            if no_answer:
+                held["no_answer"] = no_answer
             # If this fails, the mail stays unread, and its reader gets it once more.
             self._try(Request(row.confirm_with, held), read_timeout)
         return response

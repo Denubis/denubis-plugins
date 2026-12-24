@@ -14,6 +14,7 @@ import sys
 import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from os import terminal_size
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -374,7 +375,7 @@ def test_the_human_sees_who_is_running(
     lines = terminal.mail("sessions").screen.split("\n")
     shown = {
         asker.address: [
-            f"{asker.address}  claude  claude, main:2, waiting for the human",
+            f"{asker.address}  claude  claude, main:2, waiting for you",
             " " * 23 + "\u2733 AGENTS.md audit",
         ],
         third.address: [f"{third.address}  agy     agy, main:3, cannot be woken"],
@@ -467,10 +468,14 @@ def _where_the_human_lives(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     time.tzset()
 
 
+def screen(width: int, height: int = 24) -> terminal_size:
+    return terminal_size((width, height))
+
+
 def read(*messages: dict[str, Any], width: int = 80, **more: Any) -> str:
     reply = {"messages": list(messages), "left": 0} | more
     return mail_view.shown(
-        "mail read", {"message_id": None}, reply, width=width, now=NOW
+        "mail read", {"message_id": None}, reply, size=screen(width), now=NOW
     )
 
 
@@ -607,13 +612,13 @@ def test_a_withdrawal_says_whom_it_came_too_late_for(
     closed: dict[str, str], said: str
 ) -> None:
     reply = {"message": REPLY | {"from": "human"}, "recipients": closed}
-    shown = mail_view.shown("mail withdraw", {}, reply, width=80, now=NOW)
+    shown = mail_view.shown("mail withdraw", {}, reply, size=screen(80), now=NOW)
     assert shown == f"Withdrawn: m-p5d3r7ka.{said}"
 
 
 def test_no_session_is_running() -> None:
     reply = {"address": "human", "sessions": []}
-    shown = mail_view.shown("mail sessions", {}, reply, width=80, now=NOW)
+    shown = mail_view.shown("mail sessions", {}, reply, size=screen(80), now=NOW)
     assert shown == "No session that takes mail is running."
 
 
@@ -632,8 +637,8 @@ def test_a_folder_may_have_any_name() -> None:
 @pytest.mark.parametrize(
     ("width", "facts"),
     [
-        (80, ["brian-ed3d-plugins, main:2, waiting for the human"]),
-        (60, ["brian-ed3d-plugins, main:2, waiting", "for the human"]),
+        (80, ["brian-ed3d-plugins, main:2, waiting for you"]),
+        (60, ["brian-ed3d-plugins, main:2, waiting", "for you"]),
     ],
 )
 def test_the_title_of_a_session_is_cut_to_one_line(
@@ -658,7 +663,7 @@ def test_the_title_of_a_session_is_cut_to_one_line(
 def sessions(row: dict[str, Any], *, width: int = 80) -> list[str]:
     """Show one session, without how to write to it."""
     reply = {"address": "human", "sessions": [row]}
-    shown = mail_view.shown("mail sessions", {}, reply, width=width, now=NOW)
+    shown = mail_view.shown("mail sessions", {}, reply, size=screen(width), now=NOW)
     return shown.split("\n\n")[0].split("\n")
 
 

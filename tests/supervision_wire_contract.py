@@ -509,14 +509,17 @@ def _one_of(parser: argparse.ArgumentParser) -> list[list[str]]:
 
 
 def cli_commands(parser: argparse.ArgumentParser) -> dict[str, argparse.ArgumentParser]:
-    """Return the parser of each command by its words, one or two."""
+    """Return the parser of each command by its words, one or two.
+
+    The first of two words can be a command alone.
+    """
     found = {}
     for action in parser._actions:
         if isinstance(action, argparse._SubParsersAction):
             for word, child in action.choices.items():
                 below = cli_commands(child)
                 found |= {f"{word} {rest}": leaf for rest, leaf in below.items()}
-                if not below:
+                if not below or child.get_default("command") is not None:
                     found[word] = child
     return found
 

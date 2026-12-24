@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Any
 from denubis_supervision.mail_text import HUMAN
 
 if TYPE_CHECKING:
-    from collections.abc import Collection, Sequence
+    from collections.abc import Collection, Mapping, Sequence
     from datetime import datetime
 
     from denubis_supervision.store_postgres import PostgresStore, Run
@@ -104,20 +104,24 @@ WHERE d.message_id = %(reply_to)s AND d.recipient_address = %(me)s
 RETURNING d.message_id
 """
 
-# The sender's folder is that of its latest registration, a closed one too. There is
-# none when the session has begun another conversation since.
-_WAITING = """
-SELECT m.message_id, m.sender_address, m.subject, m.wants_answer, m.wakes,
-    d.announced_at, d.read_at,
-    sender.harness AS sender_harness,
+# The folder is that of the latest registration, a closed one too. There is none when
+# the session has begun another conversation since.
+_PEOPLE = """
+SELECT p.address, p.harness,
     (SELECT r.project_realpath
         FROM {s}.participant_presence r
-        WHERE r.address = m.sender_address
+        WHERE r.address = p.address
         ORDER BY r.seen_at DESC
-        LIMIT 1) AS sender_project
+        LIMIT 1) AS project
+FROM {s}.participants p
+WHERE p.address = ANY(%(addresses)s)
+"""
+
+_WAITING = """
+SELECT m.message_id, m.sender_address, m.subject, m.wants_answer, m.wakes,
+    d.announced_at, d.read_at
 FROM {s}.mail_deliveries d
 JOIN {s}.mail_messages m USING (message_id)
-JOIN {s}.participants sender ON sender.address = m.sender_address
 WHERE d.recipient_address = %(me)s AND d.closed_at IS NULL
 ORDER BY m.sent_at, m.message_id
 """
@@ -161,14 +165,16 @@ WHERE d.message_id = untold.message_id
     AND d.recipient_address = untold.recipient_address
 """
 
+# A client names these questions, so each must be the caller's own.
 _MARK_TOLD = """
 WITH told AS (
-    SELECT message_id, recipient_address
-    FROM {s}.mail_deliveries
-    WHERE message_id = ANY(%(ids)s) AND close_reason = 'ended'
-        AND sender_told_at IS NULL
-    ORDER BY message_id, recipient_address
-    FOR UPDATE
+    SELECT d.message_id, d.recipient_address
+    FROM {s}.mail_deliveries d
+    JOIN {s}.mail_messages m USING (message_id)
+    WHERE d.message_id = ANY(%(ids)s) AND m.sender_address = %(me)s
+        AND d.close_reason = 'ended' AND d.sender_told_at IS NULL
+    ORDER BY d.message_id, d.recipient_address
+    FOR UPDATE OF d
 )
 UPDATE {s}.mail_deliveries d
 SET sender_told_at = now()
@@ -199,6 +205,44 @@ LEFT JOIN {s}.mail_deliveries d
     ON d.message_id = m.message_id AND d.recipient_address = %(me)s
 WHERE m.message_id = %(id)s
     AND (%(me)s IN ('human', m.sender_address) OR d.recipient_address IS NOT NULL)
+"""
+
+# Otherwise each statement would see what was committed before it, so that an answer
+# could stand beside its question as unanswered.
+_ONE_MOMENT = "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"
+
+# The sender and the human see every delivery of a message, and a recipient its own. A
+# message is open for each as long as one of those is.
+_OVERVIEW = """
+SELECT m.message_id, m.sender_address, m.sent_at, m.audience, m.audience_name,
+    m.subject, m.wants_answer, d.recipient_address, d.read_at, d.closed_at,
+    d.close_reason
+FROM {s}.mail_messages m
+JOIN {s}.mail_deliveries d USING (message_id)
+WHERE (%(me)s = 'human' OR %(me)s IN (m.sender_address, d.recipient_address))
+    AND (%(closed_too)s OR d.closed_at IS NULL
+        OR (%(me)s IN ('human', m.sender_address) AND m.message_id IN (
+            SELECT message_id FROM {s}.mail_deliveries WHERE closed_at IS NULL)))
+ORDER BY m.sent_at, m.message_id, d.recipient_address
+"""
+
+_DELIVERIES = """
+SELECT m.*, d.recipient_address, d.announced_at, d.read_at, d.closed_at, d.close_reason
+FROM {s}.mail_messages m
+JOIN {s}.mail_deliveries d USING (message_id)
+WHERE m.message_id = %(id)s
+    AND %(me)s IN ('human', m.sender_address, d.recipient_address)
+ORDER BY d.recipient_address
+"""
+
+# The replies to a group message are between their writers and its sender.
+_ANSWERS = """
+SELECT a.message_id
+FROM {s}.mail_messages a
+JOIN {s}.mail_messages m ON m.message_id = a.reply_to
+WHERE a.reply_to = %(id)s
+    AND %(me)s IN ('human', a.sender_address, m.sender_address)
+ORDER BY a.sent_at, a.message_id
 """
 
 _AWAITING_ANSWER = """
@@ -324,6 +368,9 @@ RETURNING m.message_id
 """
 
 
+_BOTH_ENDS = ("sender_address", "recipient_address")
+
+
 class Refusal(StrEnum):
     NO_SENDER = "no_sender"
     RECIPIENT_ENDED = "recipient_ended"
@@ -332,6 +379,7 @@ class Refusal(StrEnum):
     UNKNOWN_MESSAGE = "unknown_message"
     WITHDRAWN = "withdrawn"
     ID_IN_USE = "id_in_use"
+    HUMAN_ASKED = "human_asked"
 
 
 class RefusedError(Exception):
@@ -379,6 +427,19 @@ class Untold:
 
     mail: list[dict[str, Any]] = field(repr=False)
     ended_questions: list[str]
+
+
+@dataclass(frozen=True)
+class Overview:
+    """Deliveries with their message's fields, and who the people in them are."""
+
+    rows: list[dict[str, Any]] = field(repr=False)
+    # The program and the last known folder of each address.
+    people: dict[str, dict[str, Any]]
+    # The replies to the one message that was asked for.
+    answers: list[str] = field(default_factory=list)
+    # The questions of the address that asks, of which it has yet to be told.
+    ended_questions: list[str] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -434,9 +495,13 @@ class MailStore:
     def untold(self, address: str, *, deadline: float | None = None) -> Untold:
         """Return what this address may have to be told, oldest first."""
         with self._transaction(deadline) as run:
-            return Untold(
-                run(_WAITING, me=address), _ids(run(_ENDED_QUESTIONS, me=address))
-            )
+            mail = run(_WAITING, me=address)
+            senders = _people(run, mail, "sender_address")
+            for row in mail:
+                sender = senders[row["sender_address"]]
+                row["sender_harness"] = sender["harness"]
+                row["sender_project"] = sender["project"]
+            return Untold(mail, _ids(run(_ENDED_QUESTIONS, me=address)))
 
     def mark_told(
         self, address: str, told: Untold, *, deadline: float | None = None
@@ -444,7 +509,7 @@ class MailStore:
         """Record that the address has been told of exactly this."""
         with self._transaction(deadline) as run:
             run(_MARK_ANNOUNCED, me=address, ids=_ids(told.mail))
-            run(_MARK_TOLD, ids=told.ended_questions)
+            run(_MARK_TOLD, me=address, ids=told.ended_questions)
 
     def announce_again(self, address: str, *, deadline: float | None = None) -> None:
         """Have open mail told once more, to a session whose context lost it."""
@@ -476,6 +541,25 @@ class MailStore:
         """Mark mail as read, now that its reader holds it. Return how much was new."""
         with self._transaction() as run:
             return len(run(_CONFIRM_READ, me=address, ids=list(message_ids)))
+
+    def overview(self, address: str, *, closed_too: bool = False) -> Overview:
+        """Return the mail this address sent or got, the human's being all there is."""
+        with self._transaction() as run:
+            run(_ONE_MOMENT)
+            rows = run(_OVERVIEW, me=address, closed_too=closed_too)
+            ended = _ids(run(_ENDED_QUESTIONS, me=address))
+            people = _people(run, rows, *_BOTH_ENDS)
+            return Overview(rows, people, ended_questions=ended)
+
+    def deliveries(self, address: str, message_id: str) -> Overview:
+        """Return one message, what became of it, and the ids of its answers."""
+        with self._transaction() as run:
+            run(_ONE_MOMENT)
+            rows = run(_DELIVERIES, me=address, id=message_id)
+            if not rows:
+                raise RefusedError(Refusal.UNKNOWN_MESSAGE)
+            answers = _ids(run(_ANSWERS, me=address, id=message_id))
+            return Overview(rows, _people(run, rows, *_BOTH_ENDS), answers)
 
     def withdraw(
         self, address: str, message_id: str, reason: str
@@ -517,6 +601,16 @@ def _ids(rows: Any) -> list[str]:
     return [row["message_id"] for row in rows]
 
 
+def _people(
+    run: Run, rows: list[dict[str, Any]], *named: str
+) -> dict[str, dict[str, Any]]:
+    """Return the program and folder of the addresses in these columns."""
+    addresses = {row[column] for row in rows for column in named}
+    if not addresses:
+        return {}
+    return {row["address"]: row for row in run(_PEOPLE, addresses=list(addresses))}
+
+
 def _reviewing(run: Run) -> set[str]:
     """Return the addresses that neither send nor get mail, being on a review."""
     return {row["address"] for row in run(_ON_REVIEW)}
@@ -538,6 +632,8 @@ def _send(run: Run, message: NewMessage) -> Sent:
     _check_addresses(locked, message.sender, recipients)
     if not _reviewing(run).isdisjoint(recipients):
         raise RefusedError(Refusal.ON_REVIEW)
+    if message.wants_answer and HUMAN.address in recipients:
+        raise RefusedError(Refusal.HUMAN_ASKED)
     if not recipients:
         return Sent([], wakes=False)
     # Closed before the reply is stored, because `wakes` depends on it.
@@ -584,10 +680,10 @@ def _closings(run: Run, address: str, message_id: str) -> dict[str, str | None]:
     owners = {row["sender_address"] for row in stored} | {HUMAN.address}
     if not stored or address not in owners:
         raise RefusedError(Refusal.UNKNOWN_MESSAGE)
-    return {row["recipient_address"]: _closing(row) for row in stored}
+    return {row["recipient_address"]: closing(row) for row in stored}
 
 
-def _closing(row: dict[str, Any]) -> str | None:
+def closing(row: Mapping[str, Any]) -> str | None:
     """Say `read` of a withdrawn question that was read: it may be acted on."""
     if row["close_reason"] == "withdrawn" and row["read_at"] is not None:
         return "read"

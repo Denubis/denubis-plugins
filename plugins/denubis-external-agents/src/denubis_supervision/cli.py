@@ -95,14 +95,19 @@ def build_parser() -> argparse.ArgumentParser:
         default=False,
         help="Disable automatic caller presence discovery from environment",
     )
+    parser.set_defaults(json=False)
     sub = parser.add_subparsers(dest="command", required=True)
-    groups = {
-        name: sub.add_parser(name, help=text).add_subparsers(
-            metavar="COMMAND", required=True
-        )
-        for name, text in COMMAND_GROUPS.items()
-    }
-    for _, command in _commands().values():
+    commands = {command.name: command for _, command in _commands().values()}
+    groups = {}
+    for name, text in COMMAND_GROUPS.items():
+        # The word may be a command of its own. A later word then replaces it.
+        own = commands.pop(name, None)
+        begins = sub.add_parser(name, help=text, description=own.help if own else None)
+        if own is not None:
+            begins.set_defaults(command=name)
+            _add_options(begins, own)
+        groups[name] = begins.add_subparsers(metavar="COMMAND", required=own is None)
+    for command in commands.values():
         group, _, word = command.name.rpartition(" ")
         child = groups.get(group, sub).add_parser(word, help=command.help)
         child.set_defaults(command=command.name)
@@ -278,15 +283,19 @@ def command_to_rpc(
     return method, params
 
 
-def _validate_approval(
-    parser: argparse.ArgumentParser, args: argparse.Namespace
+def _check_options(
+    parser: argparse.ArgumentParser, args: argparse.Namespace, *, approval: bool
 ) -> None:
-    if not args.event_id and not (
-        args.request_id and args.tool_name and args.request_summary
+    """Refuse options that are each allowed, but not together."""
+    if approval and not (
+        args.event_id or (args.request_id and args.tool_name and args.request_summary)
     ):
         parser.error(
             "use --event-id or --request-id, --tool-name and --request-summary"
         )
+    # In `mail --all read` the later word has replaced the command that takes it.
+    if args.command != "mail" and getattr(args, "closed_too", False):
+        parser.error(f"--all is not an option of `{args.command}`")
 
 
 def _shown(response: Response, command: Command, args: argparse.Namespace) -> str:
@@ -305,13 +314,14 @@ def _reads_as_human(response: Response, args: argparse.Namespace) -> bool:
 
 
 def _show_human(response: Response, command: Command, params: dict[str, Any]) -> None:
-    width = shutil.get_terminal_size().columns
+    size = shutil.get_terminal_size()
     if response.error is not None:
-        sys.stderr.write(mail_view.refusal(response.error.message, width=width) + "\n")
+        refusal = mail_view.refusal(response.error.message, width=size.columns)
+        sys.stderr.write(refusal + "\n")
         return
     now = datetime.now(UTC)
     text = mail_view.shown(
-        command.name, params, response.result or {}, width=width, now=now
+        command.name, params, response.result or {}, size=size, now=now
     )
     sys.stdout.write(text + "\n")
 
@@ -322,8 +332,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     method, command = _commands()[args.command]
     row = OPERATIONS[method]
-    if row.approval:
-        _validate_approval(parser, args)
+    _check_options(parser, args, approval=row.approval)
     _, params = command_to_rpc(args, os.environ)
     if not args.no_auto_caller and command.builder != "registration":
         discovered = _automatic_caller(os.environ)

@@ -156,6 +156,8 @@ def _observations(monkeypatch):
 IDENTITY = ("caller_harness", "tmux_pane", "vendor_session_id")
 EXPECTED = {
     "mail_sessions": ("process", False, (), 30.0, 30.0),
+    "list_mail": ("process", False, (), 30.0, None),
+    "show_mail": ("process", False, (), 30.0, None),
     "send_mail": ("process", False, (), 5.0, 5.0),
     "read_mail": ("process", False, (), 5.0, 5.0),
     "confirm_mail": ("process", False, (), None, None),

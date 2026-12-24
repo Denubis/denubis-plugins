@@ -42,8 +42,25 @@ another window, and loses it with `/clear`.
 | `mail_send` | `supervision-ctl mail send` | Writes to an address (`--to`) or answers a message (`--reply-to`). The body comes from `--body TEXT` or `--body-file FILE`, where `-` is standard input |
 | `mail_read` | `supervision-ctl mail read` | Shows the unread mail and marks it as read, or shows one message (`mail read MESSAGE_ID`) |
 | `mail_withdraw` | `supervision-ctl mail withdraw` | Takes back a message that the caller sent (`mail withdraw MESSAGE_ID --reason TEXT`) |
+| | `supervision-ctl mail` | Lists all mail that is unread or unanswered. `--all` lists closed mail too |
+| | `supervision-ctl mail show` | Shows a message, how it stands, and when it was told, read and closed (`mail show MESSAGE_ID`) |
 
-You use the same commands in a terminal of your own. To ask a session and read its answer:
+You use the same commands in a terminal of your own. `supervision-ctl mail` shows the mail between
+all your sessions on one screen, and its first line says whether anything needs you:
+
+```text
+1 reply for you. Read it with: supervision-ctl mail read
+2 open messages, oldest first:
+
+m-k3v7q2ab  unanswered question, 2 h  Which of the two branches has the fix?
+  from  ag-7h2kd53mzx  codex   plugins, main:4
+  to    ag-q5m2xw7rta  claude  thesis, main:2, waiting for you
+m-p5d3r7ka  unread, 1 min  It is on maple-3
+  from  ag-q5m2xw7rta  claude  thesis, main:2
+  to    you
+```
+
+To ask a session and read its answer:
 
 ```bash
 supervision-ctl mail sessions
@@ -57,9 +74,14 @@ supervision-ctl mail read
 - **You get text, and a session gets JSON.** `--json` gives you JSON too. A character that could
   move the cursor or hide text is shown by its number, such as `\u001b`, and every line of a
   body begins with `|`.
-- **You are not told of an answer.** Look for it with `mail read`.
-- **You may read any message by its id, and withdraw any.** Reading another's mail does not
-  mark it as read.
+- **Nothing tells you that an answer has come.** `mail` says so when you look, and `mail read`
+  shows it. If the session was cleared or replaced before it answered, `mail` says that no answer
+  will come, and `mail read` names the question, once.
+- **You may read any message, and withdraw any.** `mail` and `mail show` mark nothing as read, and
+  neither does reading another's mail by its id. A session sees only the mail that it sent or got.
+- **The terminal lists at most 50 messages,** the oldest open ones first, and says how to see the
+  rest.
+- **A session cannot ask you anything by mail.** It can answer you, and asks in its own window.
 
 The skill [`mail-between-sessions`](skills/mail-between-sessions/SKILL.md) tells a session when
 to use mail, and when its own program's messages or the supervision tools.
@@ -437,7 +459,7 @@ adapter callbacks after sessions, bindings and workers are ready.
 | Which session and worker does a pane represent? | [`tmux`](src/denubis_supervision/tmux.py) checks pane identity and launch policy. [`sessions`](src/denubis_supervision/sessions.py) registers and expires presences. [`binding`](src/denubis_supervision/binding.py) manages links, grants and restarts. [`workers`](src/denubis_supervision/workers.py) launches, controls and retires workers. |
 | What can a supervisor see or send? | [`listing`](src/denubis_supervision/listing.py) assembles worker lists, inspections and tails. [`session_messages`](src/denubis_supervision/session_messages.py) handles voice messages and replies. [`agy_transcript`](src/denubis_supervision/agy_transcript.py) reads Antigravity history and tells a sub-agent's conversation from a session's. |
 | What creates a wake? | [`event_keys`](src/denubis_supervision/event_keys.py) defines stored keys and routes. [`events`](src/denubis_supervision/events.py) records events and notifies waiters. [`delivery`](src/denubis_supervision/delivery.py) tells each session what its sources, events and mail, have waiting, one text at a time, and serialises retries and acknowledgements. [`wake`](src/denubis_supervision/wake.py) formats messages. |
-| How does one session write to another? | [`mail`](src/denubis_supervision/mail.py) answers the requests of mail and is the source of its pings. [`mail_store`](src/denubis_supervision/mail_store.py) keeps messages, answers and what each session was told. [`mail_text`](src/denubis_supervision/mail_text.py) words the notices of mail and checks what a sender may write. [`mail_view`](src/denubis_supervision/mail_view.py) shows mail to the human as text. |
+| How does one session write to another? | [`mail`](src/denubis_supervision/mail.py) answers the requests of mail and is the source of its pings. [`mail_store`](src/denubis_supervision/mail_store.py) keeps messages, answers and what each session was told. [`mail_overview`](src/denubis_supervision/mail_overview.py) decides how a message stands, for `mail` and `mail show`. [`mail_text`](src/denubis_supervision/mail_text.py) words the notices of mail and checks what a sender may write. [`mail_view`](src/denubis_supervision/mail_view.py) shows mail to the human as text. |
 | Who can answer a request? | [`pending_requests`](src/denubis_supervision/pending_requests.py) checks ownership and evidence. [`grants`](src/denubis_supervision/grants.py) validates authority and paths. [`approvals`](src/denubis_supervision/approvals.py) routes answers and records decisions. [`permission_holds`](src/denubis_supervision/permission_holds.py) waits for Claude answers. [`agy_dialogs`](src/denubis_supervision/agy_dialogs.py) watches Antigravity dialogs. |
 | How does a review finish? | [`dispatches`](src/denubis_supervision/dispatches.py) records dispatches, returns and decisions. [`review_gate`](src/denubis_supervision/review_gate.py) verifies manifests and writes escalation tickets. [`review_runs`](src/denubis_supervision/review_runs.py) manages runs and results. [`review_pass`](src/denubis_supervision/review_pass.py) executes reviewers and verifies quotations. [`review_staging`](src/denubis_supervision/review_staging.py) selects and copies files. |
 | Where do records live? | [`store`](src/denubis_supervision/store.py) defines the storage protocol. [`store_memory`](src/denubis_supervision/store_memory.py) and [`store_postgres`](src/denubis_supervision/store_postgres.py) implement it. [`postgres_addresses`](src/denubis_supervision/postgres_addresses.py) gives each conversation its address in PostgreSQL. [`schema`](src/denubis_supervision/schema.py) owns the database definitions. [`migrate`](src/denubis_supervision/migrate.py) applies migrations. [`retention`](src/denubis_supervision/retention.py) deletes old events and closed mail, and ends unused addresses. |

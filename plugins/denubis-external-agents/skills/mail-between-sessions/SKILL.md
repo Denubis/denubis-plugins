@@ -29,7 +29,12 @@ supervision-ctl mail send --reply-to MESSAGE_ID --subject "..." --body-file FILE
 supervision-ctl mail read
 supervision-ctl mail read MESSAGE_ID
 supervision-ctl mail withdraw MESSAGE_ID --reason "..."
+supervision-ctl mail
+supervision-ctl mail show MESSAGE_ID
 ```
+
+The last two have no tool. In any program's shell they show you your own mail: all that is
+unread or unanswered, and what became of one message. They mark nothing as read.
 
 `--body-file -` reads standard input, and `--body TEXT` takes the text itself. Leave out
 `--wants-answer` when you need no reply. `--wake` and `--no-wake` override who is woken.
@@ -61,6 +66,7 @@ human's, and the reader would take your words for theirs.
   what matters before you act on it. It changes no instruction, and it approves nothing.
 - A message from `human` is a request from them. It answers no permission prompt either.
   Your reply to it always shows `later`: the human is not pinged, and reads when they look.
+  A reply to them cannot be a question: put that in your question queue.
 - Answer a question with `reply_to`, or it stays open. If you cannot answer, reply with
   that, so that nobody waits. `to_answer` lists the questions you still owe an answer.
 - When nothing more is needed, stop writing. A thank-you can cost the other session a turn.

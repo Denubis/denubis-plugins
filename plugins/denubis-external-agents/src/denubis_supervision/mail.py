@@ -14,7 +14,7 @@ from operator import itemgetter
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
-from denubis_supervision import mail_text
+from denubis_supervision import mail_overview, mail_text
 from denubis_supervision.adapters.base import reported_state, safe_adapter_query
 from denubis_supervision.delivery import Telling
 from denubis_supervision.mail_store import NewMessage, Refusal, RefusedError, Untold
@@ -24,7 +24,7 @@ from denubis_supervision.protocol import ErrorCode, ProtocolError
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Mapping, Sequence
 
-    from denubis_supervision.mail_store import MailStore
+    from denubis_supervision.mail_store import MailStore, Overview
     from denubis_supervision.tmux import PanePlace
 
 STATES = frozenset({"running", "idle", "waiting"})
@@ -37,6 +37,7 @@ _REFUSED = {
     Refusal.RECIPIENT_ENDED: mail_text.ENDED,
     Refusal.ON_REVIEW: mail_text.ON_REVIEW,
     Refusal.ID_IN_USE: mail_text.ID_IN_USE,
+    Refusal.HUMAN_ASKED: mail_text.HUMAN_ASKED,
 }
 
 
@@ -223,6 +224,15 @@ def _unread(rows: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
     return [row for row in rows if row["read_at"] is None]
 
 
+def _open_for(address: str, rows: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Return the deliveries to this address that are open."""
+    return [
+        row
+        for row in rows
+        if row["recipient_address"] == address and row["closed_at"] is None
+    ]
+
+
 def _notice(row: Mapping[str, Any]) -> mail_text.Notice:
     project = row["sender_project"]
     sender = mail_text.Sender(
@@ -237,7 +247,7 @@ def _notice(row: Mapping[str, Any]) -> mail_text.Notice:
 
 @dataclass(kw_only=True, eq=False)
 class Mail:
-    """Answer the five requests of mail."""
+    """Answer the requests of mail."""
 
     store: MailStore
     adapters: Mapping[str, Any]
@@ -298,15 +308,71 @@ class Mail:
     def read(
         self, *, message_id: str | None = None, caller_presence_id: str | None
     ) -> dict[str, Any]:
-        """Return the unread mail, or one message. Nothing is marked as read."""
-        return self._read(self._caller(caller_presence_id), message_id)
+        """Return the unread mail, or one message. Nothing is marked as read.
+
+        A session is told by a ping that a question will get no answer. No ping goes
+        to the human, so they are told here.
+        """
+        me = self._caller(caller_presence_id)
+        found = self._read(me, message_id)
+        if message_id is None and me["address"] == mail_text.HUMAN.address:
+            found["no_answer"] = self.store.untold(me["address"]).ended_questions
+        return found
 
     def confirm(
-        self, *, message_ids: list[str], caller_presence_id: str | None
+        self,
+        *,
+        message_ids: list[str],
+        no_answer: list[str] | None = None,
+        caller_presence_id: str | None,
     ) -> dict[str, Any]:
-        """Mark mail as read, now that its reader's client holds it."""
+        """Mark what the caller's client now holds: mail, and what gets no answer."""
         me = self._caller(caller_presence_id)
-        return {"confirmed": self.store.confirm_read(me["address"], message_ids)}
+        confirmed = self.store.confirm_read(me["address"], message_ids)
+        if no_answer:
+            self.store.mark_told(me["address"], Untold([], no_answer))
+        return {"confirmed": confirmed}
+
+    def overview(
+        self, *, closed_too: bool = False, caller_presence_id: str | None
+    ) -> dict[str, Any]:
+        """List the open mail that the caller may see, oldest first, and mark nothing.
+
+        The human is also told how much of it waits for them. Mail goes on changing
+        while the programs are asked what they do, so what is counted is the list.
+        """
+        address = self._caller(caller_presence_id)["address"]
+        found = self.store.overview(address, closed_too=closed_too)
+        listed = mail_overview.entries(found.rows, self._people(found), address)
+        reply: dict[str, Any] = {"messages": listed}
+        if address == mail_text.HUMAN.address:
+            reply["replies"] = len(_unread(_open_for(address, found.rows)))
+            reply["no_answer"] = len(found.ended_questions)
+        return reply
+
+    def show(
+        self, *, message_id: str, caller_presence_id: str | None
+    ) -> dict[str, Any]:
+        """Show one message with what became of it, and mark nothing."""
+        me = self._caller(caller_presence_id)
+        try:
+            found = self.store.deliveries(me["address"], message_id)
+        except RefusedError as refused:
+            raise _refused(refused, message_id) from None
+        mine = _open_for(me["address"], found.rows)
+        to_answer = [row["message_id"] for row in mine if row["wants_answer"]]
+        people = self._people(found)
+        shown = {
+            "message": _shown(found.rows[0], to_answer, reader=me["harness"]),
+            "state": mail_overview.state(found.rows),
+            "from": mail_overview.sender(found.rows[0], people),
+            "to": mail_overview.deliveries(found.rows, people),
+        }
+        if group := mail_overview.group(found.rows[0]):
+            shown["group"] = group
+        if found.answers:
+            shown["answers"] = found.answers
+        return shown
 
     def withdraw(
         self, *, message_id: str, reason: str, caller_presence_id: str | None
@@ -348,10 +414,40 @@ class Mail:
             found["more"] = mail_text.more_unread(inbox.left, reader=me["harness"])
         return found
 
-    def _states(self, sessions: Sequence[dict[str, Any]]) -> list[str]:
-        """Ask all sessions at once what they are doing.
+    def _people(self, found: Overview) -> dict[str, dict[str, Any]]:
+        """Say who and where each is, and what those are doing that open mail awaits.
 
-        The thread of a program that is late ends when its adapter gives up.
+        Each of those is asked once, in the pane that a ping would go to.
+        """
+        registered = self.store.running_at(sorted(found.people))
+        running = {
+            row["address"]: row
+            for row in self.source.panes(chain.from_iterable(registered.values()))
+        }
+        places = self.places() if running else {}
+        people = {}
+        for address, known in found.people.items():
+            people[address] = {"address": address, "program": known["harness"]}
+            if known["project"] is not None:
+                people[address]["project"] = known["project"]
+            seen = _seen(running[address], places) if address in running else {}
+            if "window" in seen:
+                people[address]["window"] = seen["window"]
+        awaited = mail_overview.awaited(found.rows)
+        asked = [running[address] for address in awaited if address in running]
+        doing = dict.fromkeys(awaited, "not_running")
+        for row, state in zip(asked, self._states(asked), strict=True):
+            doing[row["address"]] = state
+        for address, state in doing.items():
+            if state != "unknown":
+                people[address]["doing"] = state
+        return people
+
+    def _states(self, sessions: Sequence[dict[str, Any]]) -> list[str]:
+        """Ask all sessions at once what they are doing, for `ANSWER_SECONDS` in all.
+
+        However many there are, that is the longest that this takes. The thread of a
+        program that is late ends when its adapter gives up.
         """
         answers: dict[str, Future[str | None]] = {}
         for session in sessions:

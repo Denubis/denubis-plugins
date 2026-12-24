@@ -95,32 +95,39 @@ All samples show one set of mail, on 25 December at 14:10. Only `m-h5t2n6vz` is 
 4 open messages, oldest first:
 
 m-k3v7q2ab  unanswered question, 2 h  Which of the two branches has the fix for…
-  from  ag-7h2kd53mzx  codex   plugins
-  to    ag-q5m2xw7rta  claude  thesis, waiting for the human
+  from  ag-7h2kd53mzx  codex   plugins, main:4
+  to    ag-q5m2xw7rta  claude  thesis, main:2, waiting for you
 m-x7d2m4qe  unread, 41 min  The staging host is back
-  from  ag-q5m2xw7rta  claude  thesis
+  from  ag-q5m2xw7rta  claude  thesis, main:2
   to    ag-c4v6n2pjye  agy     brian-ed3d-plugins, not running
 m-w2c6t4zd  unread by 1 of 3, 5 min  Leave the test suite alone until nine
   from  you
   to    project brian-ed3d-plugins: 1 idle
 m-p5d3r7ka  unread, 1 min  It is on maple-3
-  from  ag-q5m2xw7rta  claude  thesis
+  from  ag-q5m2xw7rta  claude  thesis, main:2
   to    you
 
 Read one:  supervision-ctl mail show MESSAGE_ID
 Write:     supervision-ctl mail send --to ADDRESS --subject "..." --body "..."
 ```
 
-- The first line says what needs Brian. The others are `Nothing for you.`,
+- The first line says what needs Brian. The others are `No mail for you.`,
   `1 question of yours will get no answer. See: supervision-ctl mail read`, and, for both at once,
-  `1 reply for you, and 1 question will get no answer: supervision-ctl mail read`.
-- With one message the second line is `1 open message:`. With none, `Nothing for you. No open messages.` is all. A
+  `1 reply for you, and 1 question will get no answer: supervision-ctl mail read`. It stands once more at the very end
+  when the text is longer than the terminal is high, because it has scrolled away by then.
+- With one message the second line is `1 open message:`. With none, `No mail for you. No open messages.` is all. A
   question that will get no answer is closed. If that is all there is, its line stands first and `No open messages.`
   below it.
+- At most 50 messages are listed: the oldest open ones, and with `--all` the latest closed ones in the room that is
+  left. Then `1950 are not shown. See all with: supervision-ctl mail --json`, or `mail --all --json`. The second line
+  counts all of them, and the JSON holds all.
+- A session that runs has its window as tmux names it behind the folder. An age is counted from the sending, for closed
+  mail too, and is `just now` below a minute. Where fewer than 20 columns are left for a subject, it has a line of its
+  own.
 - `--all` lists closed mail too, in the same order. The second line is then `4 open messages and 2 closed, oldest
   first:`. A closed entry says `read`, `answered`, `withdrawn` or `ended`, and nothing of what the recipient is doing.
 - States of open mail: `unread`, `unread question`, `unanswered question` (read, and owed an answer), and for a group
-  `unread by 1 of 3`. What a recipient is doing: `idle`, `working`, `waiting for the human`, `not running`, or
+  `unread by 1 of 3`. What a recipient is doing: `idle`, `working`, `waiting for you`, `not running`, or
   nothing where the program does not say. A group counts those that have not read it.
 
 `supervision-ctl mail show m-k3v7q2ab`:
@@ -129,8 +136,8 @@ Write:     supervision-ctl mail send --to ADDRESS --subject "..." --body "..."
 m-k3v7q2ab  unanswered question, 2 h
 Subject  Which of the two branches has the fix for the login page that reloads
          for ever, and is it safe to merge it today?
-From     ag-7h2kd53mzx  codex   plugins
-To       ag-q5m2xw7rta  claude  thesis, waiting for the human
+From     ag-7h2kd53mzx  codex   plugins, main:4
+To       ag-q5m2xw7rta  claude  thesis, main:2, waiting for you
          told 12:04, read 12:06
 
 | heron-12 and otter-7 both touch the login page.
@@ -155,12 +162,12 @@ m-w2c6t4zd  unread by 1 of 3, 5 min
 Subject  Leave the test suite alone until nine
 From     you
 To       project /home/brian/people/Brian/brian-ed3d-plugins
-         ag-7h2kd53mzx  codex   plugins, idle
-         not told yet
+         ag-7h2kd53mzx  codex   plugins, main:4, idle
+           not told yet
          ag-b6r4y2nd7k  agy     brian-ed3d-plugins
-         told 14:07, read 14:07
+           told 14:07, read 14:07
          ag-m3z5t7wq2c  claude  mail
-         told 14:06, read 14:06
+           told 14:06, read 14:06
 
 | A long run is using the database.
 ```
@@ -168,6 +175,10 @@ To       project /home/brian/people/Brian/brian-ed3d-plugins
 - A question that was answered has a line for its answer: `mail show m-w4b2k7sd` has `Answer   m-p5d3r7ka`, and
   `mail show m-p5d3r7ka` has `Answers  m-w4b2k7sd`.
 - An open message to Brian ends with `Unread. Mark it as read with: supervision-ctl mail read m-p5d3r7ka`.
+- A delivery that closed before its recipient was told says `never told`. Nothing is said about telling Brian: nobody
+  does.
+- A question that was read and then withdrawn is `read` in every command, because somebody may be acting on it.
+  `mail show` begins with `read, then withdrawn, 1 d`, and its times end with `withdrawn 14:05`.
 
 `supervision-ctl mail read`:
 
@@ -186,7 +197,8 @@ Reply with:
 ```
 
 With nothing unread it prints `No replies for you.` For a question whose recipient has ended it prints
-`No answer will come to m-h5t2n6vz: that conversation has ended.`, once, and that line alone when there is no reply.
+`No answer will come to m-h5t2n6vz: that conversation has ended.`, once: directly below `1 reply for you.`, and alone
+when there is no reply.
 When not all fits, `2 more unread. Read them with: supervision-ctl mail read` stands last. Several replies share one
 `Reply with:`, which then says `--reply-to MESSAGE_ID`.
 
@@ -214,7 +226,7 @@ apart the sessions that share a folder:
 ```text
 ag-7h2kd53mzx  codex   brian-ed3d-plugins, main:3, idle
                        AGENTS.md audit
-ag-q5m2xw7rta  claude  thesis, main:2, waiting for the human
+ag-q5m2xw7rta  claude  thesis, main:2, waiting for you
                        ✳ Chapter three, second draft
 ```
 
@@ -280,37 +292,45 @@ which systemd adopts. The command writes to a file that the test reads.
 ## Piece 12: all mail on one screen
 
 **For:** AC10.
-**Files:** `mail.py`, `mail_store.py`, `mail_text.py`, `mail_view.py`, `requests.py`, `cli.py`, `client.py`, `README.md`,
-the wire contract; new `tests/test_mail_overview.py`.
+**Files:** new `mail_overview.py`; `mail.py`, `mail_store.py`, `mail_text.py`, `mail_view.py`, `requests.py`, `cli.py`,
+`client.py`, `README.md`, the skill, the wire contract; new `tests/test_mail_overview.py`.
 
 | Row of `OPERATIONS` | Takes | Gives |
 |---|---|---|
 | `list_mail`, command `mail` | `closed_too` (`--all`) | `messages`, oldest first: `message_id`, `sent_at`, `subject`, `state`, `closed_at`, `from`, `to`. For the human also `replies` and `no_answer`, two numbers |
-| `show_mail`, command `mail show` | `message_id` | `message`, as `read_mail` shows it; `state`, the same as in `list_mail`; `from`; `to`, with `told_at`, `read_at`, `closed_at` and `close_reason` for each recipient; `answers`, the ids of replies |
+| `show_mail`, command `mail show` | `message_id` | `message`, as `read_mail` shows it; `state`, the same as in `list_mail`; `from`; `to`, with `told_at`, `read_at`, `closed_at` and `close_reason` for each recipient; `group`, if it went to one; `answers`, the ids of replies |
 
-`from` and each of `to` hold `address`, `program`, `project`; `to` also `doing` while the message is open. For a group in
-`mail`, `to` holds `group`, `recipients`, `unread` and a count for each `doing`: thirty deliveries make one entry.
-Neither row has a tool. `list_mail` has `large_reply` and `wait=30`.
+`from` and each of `to` hold `address`, `program`, `project`, and `window` while the session runs; `to` also `doing`
+while the message is open: `idle`, `running`, `waiting` or `not_running`. What is not known is left out, as are
+`closed_at` in `list_mail` and `answers` where there is nothing. For a group in `mail`, `to` holds `group`,
+`recipients`, `unread` and a count for each `doing`: thirty deliveries make one entry. A session that got such a message
+sees only `group` there, since its one delivery says nothing of the others. The answers to a group message are seen by
+their writers, its sender and the human. Neither row has a tool. Both have `wait=30` and `large_reply`.
 
-One function gives `state` to both, from the deliveries that the caller may see: `unread`, `unread question`,
-`unanswered question`, or how it closed. So a session that has read its copy of a group message sees it as closed, while
-the sender and the human see it as open until all have read it.
+One function, `mail_overview.state`, gives `state` to both, from the deliveries that the caller may see: `unread`,
+`unread question`, `unanswered question`, or how it closed. So a session that has read its copy of a group message sees
+it as closed, while the sender and the human see it as open until all have read it. `mail_overview.py` turns the rows of
+the record into these replies and asks nobody anything.
 
 1. `MailStore.overview(address, closed_too)` and `MailStore.deliveries(address, message_id)`. A session gets the messages
-   it sent, and those it received with its own delivery only. Whether one is open follows the same rule.
+   it sent, and those it received with its own delivery only. Whether one is open follows the same rule. Each method
+   reads the record as it was at one moment, and all that `mail` or `mail show` says of messages comes from that one
+   reading. Mail may change while the programs are then asked what they do: `replies` counts the rows of the list
+   itself.
 2. The program of an address stands in `participants`. Its project is that of its latest registration, also of a
    closed session, and is left out where no registration shows the address any more: a session that begins another
-   conversation keeps its registration. `_WAITING` reads both for the ping since piece 6: use that part of it, not a
-   second one.
+   conversation keeps its registration. One statement, `_PEOPLE`, says both here and for the ping.
 3. `doing` comes from `Mail._states`, asked once for each recipient of open mail, in the pane that a ping would go to,
-   which `MailSource.panes` chooses.
+   which `MailSource.panes` chooses. All are asked at once and have 2 seconds together, however many there are.
    An address without a running program is `not running`.
 4. `mail` is a command and begins others. A `Command` whose name is a group's own word puts its options on the group's
-   parser, and the words below it become optional. `supervision_wire_contract.cli_commands` lists it too.
+   parser, and the words below it become optional. `supervision_wire_contract.cli_commands` lists it too. `--json` may
+   stand before the later word as well as behind it. `mail --all read` is refused, because `--all` would do nothing.
 5. A question of Brian's whose recipient ended closes, and no session is there to be told. `_ENDED_QUESTIONS` finds
-   it for `human` as it does for a session. `mail` counts what it returns, `read_mail` gives the human `no_answer`, its
-   ids, and both show it when there is nothing else. The client confirms them with the messages. `confirm_mail` marks
-   them with `_MARK_TOLD`, which gets the condition that the caller sent the message.
+   it for `human` as it does for a session, for `mail` in the same reading as the list. `mail` counts what it returns,
+   `read_mail` gives the human `no_answer`, its ids, and both show it when there is nothing else. The client confirms
+   them with the messages. `confirm_mail` marks them with `_MARK_TOLD`, which gets the condition that the caller sent
+   the message.
 6. A reply to the human that wants an answer is refused: `The human takes no questions by mail. Send this without
    wants_answer, and put the question in your question queue.` The design gives questions to Brian one route.
 

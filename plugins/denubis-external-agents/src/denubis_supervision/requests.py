@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from argparse import SUPPRESS
 from typing import Any
 
 from denubis_supervision.operation import Caller, Command, Operation, option
@@ -12,10 +13,16 @@ DEFAULT_REVIEW_TIMEOUT = 1800.0
 APPROVAL_INPUT = "Supply either event_id or request_id, tool_name and request_summary."
 
 # What `--help` says of a word that begins several commands.
-COMMAND_GROUPS = {"mail": "Write to other agent sessions, and read your mail"}
+COMMAND_GROUPS = {"mail": "See all open mail, write to agent sessions, read your mail"}
 
-# The human gets text, and a session JSON in any case.
-_JSON = option("--json", action="store_true", help="Print JSON in a terminal too")
+# The human gets text, and a session JSON in any case. Without a default here,
+# `mail --json read` keeps what stands before the later word.
+_JSON = option(
+    "--json",
+    action="store_true",
+    default=SUPPRESS,
+    help="Print JSON in a terminal too",
+)
 
 # Unknown verbs still undergo caller resolution and permission checks before refusal.
 UNKNOWN = Operation("")
@@ -737,6 +744,43 @@ OPERATIONS = {
             ),
             "inputSchema": {"type": "object", "properties": {}},
         },
+    ),
+    "list_mail": Operation(
+        "mail.overview",
+        pass_caller=True,
+        caller=Caller.CALLING_PROCESS,
+        large_reply=True,
+        wait=30,
+        command=Command(
+            "mail",
+            "List the mail that is unread or unanswered. This marks nothing as read",
+            (
+                option(
+                    "--all",
+                    dest="closed_too",
+                    action="store_true",
+                    default=False,
+                    help="List closed mail too",
+                ),
+                _JSON,
+            ),
+            local=("json",),
+            as_tool=True,
+        ),
+    ),
+    "show_mail": Operation(
+        "mail.show",
+        pass_caller=True,
+        caller=Caller.CALLING_PROCESS,
+        large_reply=True,
+        wait=30,
+        command=Command(
+            "mail show",
+            "Show a message and what became of it, without marking it as read",
+            (option("message_id", metavar="MESSAGE_ID"), _JSON),
+            local=("json",),
+            as_tool=True,
+        ),
     ),
     "send_mail": Operation(
         "mail.send",

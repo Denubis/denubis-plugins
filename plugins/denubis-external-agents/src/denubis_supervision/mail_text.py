@@ -28,6 +28,10 @@ ON_REVIEW = "A conversation on a read-only review neither sends nor gets mail."
 TO_HUMAN = (
     "The human takes only replies. Put a question to them in your question queue."
 )
+HUMAN_ASKED = (
+    "The human takes no questions by mail. Send this without wants_answer, and put the "
+    "question in your question queue."
+)
 TO_GROUP = "Mail goes to one address. Groups are not available yet."
 ID_IN_USE = "That message id is in use. Send again."
 _FIND_OUT = "Read it by that id before you send again: if it is there, it was."
@@ -89,7 +93,11 @@ def waiting_mail(unread: int, unanswered: int, *, reader: str) -> str | None:
 
 def no_answer(message_id: str) -> str:
     """Tell the sender of a question that its recipient has ended."""
-    return f"[mail] No answer will come to {message_id}: that conversation has ended."
+    return f"[mail] {no_answer_comes(message_id)}"
+
+
+def no_answer_comes(message_id: str) -> str:
+    return f"No answer will come to {message_id}: that conversation has ended."
 
 
 def how_to_answer(message_id: str, *, reader: str) -> str:

@@ -597,7 +597,10 @@ SEND = ("mail", "send", "--to", "ag-aaaaaaaaaa", "--subject", "s")
         (SEND, "one of the arguments --body --body-file is required"),
         ((*SEND, "--body", "b", "--body-file", "{}/plain"), "not allowed with"),
         (("mail", "send", "--subject", "s", "--body", "b"), "--to --reply-to is"),
-        (("mail",), "the following arguments are required"),
+        (
+            ("--socket", "{}/nothing", "mail", "--all", "read"),
+            "--all is not an option of `mail read`",
+        ),
     ],
 )
 def test_a_command_that_cannot_be_right_is_refused_at_once(

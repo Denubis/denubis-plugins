@@ -6,9 +6,16 @@ of the service's role. The statements are the constants of
 [`mail_store.py`](../../../plugins/denubis-external-agents/src/denubis_supervision/mail_store.py) and
 [`postgres_addresses.py`](../../../plugins/denubis-external-agents/src/denubis_supervision/postgres_addresses.py),
 and this file uses their names: `question` is `_QUESTION`. `tests/test_mail_store.py` and
-`tests/test_mail_addresses.py` run them as the service's role.
+`tests/test_mail_addresses.py` run them as the service's role, and `tests/test_mail_overview.py` those of `mail` and
+`mail show`.
 
 ## Which index serves which statement
+
+`overview` gives messages with their deliveries and without the body: for `human` all, for a session its own; open ones,
+or closed ones too. The sender and the human get every delivery of a message that is open for anybody, because
+`unread by 1 of 3` needs both numbers. A session that received it gets its own delivery only, which also says whether
+the message is open for it. `deliveries` and `answers` follow the same rule for one message, and `deliveries` gives that
+message whole: with 2,000 recipients and a body of 16 KiB, `mail show` took 0.05 to 0.07 s in the service.
 
 `one_message` gives a session the messages that it sent or received, and `human` any message.
 
@@ -21,12 +28,17 @@ most 31 messages come in one read, and one message always fits.
 | `lock_addresses` | `participants_pkey` |
 | `running_at` | `idx_participant_presence_active_pane`, which holds only the running sessions |
 | `stored`, `question`, `one_message`, `confirm_read` | `mail_messages_pkey`, `mail_deliveries_pkey` |
-| `waiting` | `idx_mail_deliveries_open`, `mail_messages_pkey`, `participants_pkey`, and `idx_participant_presence_address` for the latest registration of each sender |
+| `waiting` | `idx_mail_deliveries_open`, `mail_messages_pkey` |
+| `people` | `participants_pkey`, and `idx_participant_presence_address` for the latest registration of each address |
+| `overview` | `idx_mail_deliveries_open` for the open ones. It also reads both tables once |
+| `deliveries` | `mail_deliveries_pkey`, `mail_messages_pkey` |
+| `answers` | `idx_mail_messages_reply_to`, `mail_messages_pkey` |
 | `unread_bodies` | `idx_mail_deliveries_open`, `mail_messages_pkey` |
-| `ended_questions`, `awaiting_answer` | `idx_mail_messages_sender`, `mail_deliveries_pkey` |
+| `ended_questions`, `awaiting_answer` | `idx_mail_messages_sender`, `mail_deliveries_pkey`. For a sender of 2,000 messages it reads all deliveries instead, in 2 ms |
 | `close_question` | `idx_mail_deliveries_open`, `mail_messages_pkey` |
 | `announce_again` | `idx_mail_deliveries_open`, `mail_deliveries_pkey` |
-| `mark_announced`, `mark_told`, `withdraw_deliveries` | `mail_deliveries_pkey` |
+| `mark_announced`, `withdraw_deliveries` | `mail_deliveries_pkey` |
+| `mark_told` | `mail_deliveries_pkey`, `mail_messages_pkey` |
 | `end_deliveries` | `idx_mail_deliveries_open`, `idx_mail_messages_sender`, both primary keys |
 | `leave_lists` | `idx_mail_list_members_address` |
 | `note_running` | `idx_participant_presence_active_pane`, which holds only the running sessions |
@@ -37,6 +49,9 @@ that are not retired. `note_running` also reads the whole table of registrations
 2 ms for 20 addresses and 22 ms for 2,000. `long_unused` and `forget_closed` read whole tables. All three run once
 an hour. When `forget_closed` deletes a message, `idx_mail_messages_reply_to` finds its answers.
 
+With those 20,000 messages, 40 of them open, `overview` took 6 to 8 ms for the open mail of the human or of a session,
+and 10 to 44 ms for all of it. That is enough for a command that a person types, so there is no index for it.
+
 ## The order of locks
 
 Every transaction but `forget_closed` and `note_running` takes row locks in this order, and rows of one table in the
@@ -46,7 +61,8 @@ One lock comes earlier: `question` takes `FOR KEY SHARE` on the message that is 
 
 That delete also takes the deliveries of each message, by their foreign key and in no fixed order. So it can meet a
 `mark_told` for two or more questions that ended over seven days ago the other way round. PostgreSQL then ends one of
-the two: the clean-up runs again an hour later, or the asker may be told once more. Nothing is lost.
+the two: the clean-up runs again an hour later, or the asker, who may be the human, may be told once more. Nothing is
+lost.
 
 `note_running` locks many rows of `participant_presence`, and no others, in no fixed order. Nothing can meet it the
 other way round. Every other transaction of the service updates at most one row of that table: `create_presence` the
@@ -57,12 +73,18 @@ meet itself.
 | Method of `MailStore` | Statements, in one transaction for each method |
 |---|---|
 | `send` | For a reply, `question` names the recipient. `lock_addresses` for the sender and every recipient. `stored`, before any refusal: the caller's own message is answered from it, and another sender's id is refused. `on_review` refuses a recipient on a read-only review, and takes no lock; `session` and `sessions` use it too. With no recipient it stops here and stores nothing. For a reply, `close_question`; when that closes nothing, `question` again says whether it was withdrawn. `store_message`, `store_deliveries` |
-| `untold`, then the push or the hook's answer, then `mark_told` | `waiting` and `ended_questions` take no lock. After the push or the answer, `mark_announced` and `mark_told` |
-| `read`, then `confirm_read` | `unread_bodies` or `one_message`, `waiting` and `awaiting_answer` take no lock. `confirm_read` passes over mail that has gone, which is no error |
+| `untold`, then the push or the hook's answer, then `mark_told` | `waiting`, `people` for its senders, and `ended_questions` take no lock. After the push or the answer, `mark_announced` and `mark_told`, which marks only questions that this address asked |
+| `read`, then `confirm_read` | `unread_bodies` or `one_message`, `waiting` and `awaiting_answer` take no lock. `confirm_read` passes over mail that has gone, which is no error. For the human, `untold` before the answer and `mark_told` after `confirm_read`: two transactions, because together they would not take the messages in one order |
+| `overview` | `one_moment`, `overview`, `ended_questions`, `people`. No lock |
+| `deliveries` | `one_moment`, `deliveries`, which refuses an unknown message and one of two others, `answers`, `people`. No lock |
 | `announce_again`, at a start, and at a stop that shows a missed start | `announce_again` |
 | `withdraw` | `stored`, which refuses an unknown message and another sender's. `withdraw_message`, `withdraw_deliveries`. `stored` again, for the answer |
 | `note_running`, before `long_unused` | `note_running` |
 | `end`, at a clear or after 30 days | `end_address`, `end_deliveries`, `leave_lists`, one transaction for each address |
+
+`one_moment` gives all statements of a look the record as it was at the first of them (`REPEATABLE READ, READ ONLY`,
+which takes no lock and never has to be tried again). By default each statement sees what was committed before it, so
+an answer that came between two of them would stand beside its question as unanswered.
 
 A reply closes its question **before** it is stored, because `wakes` depends on whether it was the answer. A
 reply to a message that wanted no answer leaves that delivery as it was. When `store_message` returns nothing,

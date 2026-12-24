@@ -33,7 +33,8 @@ def option(*flags: str, **settings: Any) -> Option:
 
 @dataclass(frozen=True)
 class Command:
-    # One word, or two with the first in `requests.COMMAND_GROUPS`.
+    # One word, or two with the first in `requests.COMMAND_GROUPS`. A word there may
+    # also be a command alone.
     name: str
     help: str
     options: tuple[Option, ...] = ()

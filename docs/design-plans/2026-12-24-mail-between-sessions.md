@@ -120,8 +120,8 @@ Claude Code and Codex get tools on the existing supervision server. Antigravity 
 | `mail_read`, `mail read` | optional `message_id` | Unread messages in full, oldest first, up to 32 KiB, with a count of any left; ids of questions it owes an answer; ids of its own unanswered questions | Recipients, Brian included | "Read your unread mail, or one message by id." |
 | `mail_withdraw`, `mail withdraw` | `message_id`, `reason` | The closed message | The sender, or Brian | "Withdraw a message you sent." |
 | `mail_list`, `mail list` | `name`, `add`, `remove` | The members | Brian; a session with several others to address | "Add addresses to a named list, or remove them." |
-| `mail` | optional `--all` | Everything unread or unanswered, oldest first, with its age and what the recipient is doing; `--all` adds closed mail still kept | Brian | none |
-| `mail show` | `message_id` | The message and each delivery's times. Marks nothing as read | Brian | none |
+| `mail` | optional `--all` | First how many replies wait for Brian, and how many of their questions will get no answer. Then everything unread or unanswered, oldest first, with its age, its sender and recipient as `mail_sessions` names them, and what the recipient is doing; `--all` adds closed mail still kept. A terminal shows at most 50 messages and says how to see the rest. Marks nothing as read | Brian | none |
+| `mail show` | `message_id` | The message, how it stands, its answers and each delivery's times. Marks nothing as read | Brian | none |
 
 `waking` means a ping is being sent, not seen. A session running `mail` or `mail show` sees only its own.
 

@@ -13,15 +13,19 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from denubis_supervision.mail_text import HUMAN
+from denubis_supervision.mail_text import HUMAN, no_answer_comes
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
+    from os import terminal_size
 
 NARROWEST = 20
 # The width of an address and a program with the two spaces behind each.
 _BEFORE_FACTS = 23
+# As many messages as a person may look through, and more than are often open.
+MOST_LISTED = 50
 READ = "supervision-ctl mail read"
+_NOTHING = "No mail for you."
 _SEND = 'supervision-ctl mail send {} --subject "..." --body "..."'
 # Control and format characters, half of a surrogate pair, and the two separators.
 _UNSEEN = frozenset({"Cc", "Cf", "Cs", "Zl", "Zp"})
@@ -29,10 +33,12 @@ _UNSEEN = frozenset({"Cc", "Cf", "Cs", "Zl", "Zp"})
 _JOINERS = "\u200c\u200d"
 _LAST_OF_FOUR_DIGITS = 0xFFFF
 _DOING = {
-    "idle": ["idle"],
-    "running": ["working"],
-    "waiting": ["waiting for the human"],
+    "idle": "idle",
+    "running": "working",
+    "waiting": "waiting for you",
+    "not_running": "not running",
 }
+_GROUPS = {"project": "project ", "list": "list ", "all": "all sessions"}
 
 
 def shown(
@@ -40,12 +46,18 @@ def shown(
     asked: Mapping[str, Any],
     reply: Mapping[str, Any],
     *,
-    width: int,
+    size: terminal_size,
     now: datetime,
 ) -> str:
     """Show the reply to a command of mail. `asked` holds the command's parameters."""
-    width = max(width, NARROWEST)
+    width = max(size.columns, NARROWEST)
     match command:
+        case "mail":
+            blocks = _overview(
+                reply, width, size.lines, now, closed_too=bool(asked["closed_too"])
+            )
+        case "mail show":
+            blocks = _opened(reply, width, now)
         case "mail sessions":
             blocks = _sessions(reply, width)
         case "mail send":
@@ -63,30 +75,198 @@ def refusal(message: str, *, width: int) -> str:
     return "\n".join(_fold(_visible(message), max(width, NARROWEST)))
 
 
+def _overview(
+    reply: Mapping[str, Any],
+    width: int,
+    height: int,
+    now: datetime,
+    *,
+    closed_too: bool,
+) -> list[list[str]]:
+    first = _needed(reply["replies"], reply["no_answer"], width)
+    messages = reply["messages"]
+    closed = [message for message in messages if "closed_at" in message]
+    count = _open_and_closed(len(messages) - len(closed), len(closed))
+    if not messages:
+        nothing = f"{count}."
+        if first == [_NOTHING]:
+            return [_fold(f"{_NOTHING} {nothing}", width)]
+        return [[*first, nothing]]
+    count += ", oldest first:" if len(messages) > 1 else ":"
+    listed = _worth_listing(messages)
+    lines = [line for message in listed for line in _entry(message, width, now)]
+    blocks = [[*first, *_fold(count, width)], lines]
+    if left := len(messages) - len(listed):
+        every = f"supervision-ctl mail{' --all' if closed_too else ''} --json"
+        words = f"{left} {'is' if left == 1 else 'are'} not shown. See all with:"
+        blocks.append(_command(words, every, width))
+    write = _SEND.format("--to ADDRESS")
+    blocks.append(
+        [
+            *_command("Read one: ", "supervision-ctl mail show MESSAGE_ID", width),
+            *_command("Write:    ", write, width),
+        ]
+    )
+    # Between two blocks stands an empty line. What the human needs has scrolled away.
+    if sum(len(lines) + 1 for lines in blocks) > height:
+        blocks.append(first)
+    return blocks
+
+
+def _needed(replies: int, no_answer: int, width: int) -> list[str]:
+    """Say in one line, which may be all that is read, what needs the human."""
+    questions = f"{no_answer} question{'' if no_answer == 1 else 's'}"
+    if replies and no_answer:
+        words = f"{_replies(replies)}, and {questions} will get no answer:"
+        return _command(words, READ, width)
+    if replies:
+        what = "it" if replies == 1 else "them"
+        return _command(f"{_replies(replies)}. Read {what} with:", READ, width)
+    if no_answer:
+        return _command(f"{questions} of yours will get no answer. See:", READ, width)
+    return [_NOTHING]
+
+
+def _open_and_closed(still_open: int, closed: int) -> str:
+    noun = "message" if still_open == 1 else "messages"
+    count = f"{still_open or 'No'} open {noun}"
+    return f"{count} and {closed} closed" if closed else count
+
+
+def _worth_listing(messages: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+    """Choose the open ones, the oldest first, and then the latest of the closed."""
+    still_open = [message for message in messages if "closed_at" not in message]
+    closed = [message for message in messages if "closed_at" in message]
+    room = max(0, MOST_LISTED - len(still_open))
+    chosen = still_open[:MOST_LISTED] + closed[max(0, len(closed) - room) :]
+    names = {message["message_id"] for message in chosen}
+    return [message for message in messages if message["message_id"] in names]
+
+
+def _entry(message: Mapping[str, Any], width: int, now: datetime) -> list[str]:
+    to, by = message["to"], None
+    if "group" in to and "closed_at" not in message:
+        by = (to["unread"], to["recipients"])
+    name = _heading(message, message["state"], by, now)
+    if width - len(name) - 2 < NARROWEST:
+        first = [*_fold(name, width), _cut("  ", message["subject"], width)]
+    else:
+        first = [_cut(f"{name}  ", message["subject"], width)]
+    if "group" in to:
+        recipient = _hanging("  to    ", _group_now(to), width)
+    else:
+        recipient = _person(to, "  to    ", width)
+    return [*first, *_person(message["from"], "  from  ", width), *recipient]
+
+
+def _heading(
+    message: Mapping[str, Any], state: str, by: tuple[int, int] | None, now: datetime
+) -> str:
+    """Say how a message stands, `by` how many of a group, and how old it is."""
+    if by is not None:
+        state += f" by {by[0]} of {by[1]}"
+    return f"{message['message_id']}  {state}, {_age(message['sent_at'], now)}"
+
+
+def _group_now(to: Mapping[str, Any]) -> str:
+    """Name a group, and count what those are doing that have not read its message."""
+    kind, _, name = to["group"].partition(":")
+    called = _GROUPS[kind] + _visible(Path(name).name)
+    counts = [
+        f"{to['doing'][key]} {_DOING[key]}" for key in _DOING if key in to["doing"]
+    ]
+    return f"{called}: {', '.join(counts)}" if counts else called
+
+
+def _opened(reply: Mapping[str, Any], width: int, now: datetime) -> list[list[str]]:
+    """Show a message in full, with what became of it."""
+    message, rows = reply["message"], reply["to"]
+    still_open = [row for row in rows if row["closed_at"] is None]
+    unread = [row for row in still_open if row["read_at"] is None]
+    state, by = reply["state"], None
+    if "group" in reply and still_open:
+        by = (len(unread), len(rows))
+    if "withdrawn" in message and state != "withdrawn":
+        state += ", then withdrawn"
+    facts = [
+        *_fold(_heading(message, state, by, now), width),
+        *_labelled("Subject", message["subject"], width),
+        *_person(reply["from"], "From     ", width),
+        *_deliveries(reply, width, now),
+    ]
+    if "answers" in reply:
+        facts += _labelled("Answer", ", ".join(reply["answers"]), width)
+    facts += _links(message, width)
+    blocks = [facts]
+    if body := _body(message["body"], width):
+        blocks.append(body)
+    if any(row["address"] == HUMAN.address for row in unread):
+        read = f"{READ} {message['message_id']}"
+        blocks.append(_command("Unread. Mark it as read with:", read, width))
+    return blocks
+
+
+def _deliveries(reply: Mapping[str, Any], width: int, now: datetime) -> list[str]:
+    label, below, lines = "To       ", " " * 9, []
+    if "group" in reply:
+        kind, _, name = reply["group"].partition(":")
+        lines = _hanging(label, _GROUPS[kind] + _visible(name), width)
+        # The times of each then stand a little further in than the names.
+        label, below = below, " " * 11
+    for row in reply["to"]:
+        lines += _person(row, label, width)
+        if times := _times(row, now):
+            lines += _hanging(below, times, width)
+        label = " " * 9
+    return lines
+
+
+def _times(row: Mapping[str, Any], now: datetime) -> str:
+    """Say when a recipient was told, and what it did. Nobody tells the human."""
+    told, read, closed = row["told_at"], row["read_at"], row["closed_at"]
+    said = []
+    if row["address"] != HUMAN.address:
+        if told is not None:
+            said.append(f"told {_moment(told, now)}")
+        else:
+            said.append("not told yet" if closed is None else "never told")
+    if read is not None:
+        said.append(f"read {_moment(read, now)}")
+    # What was only read closed at that moment, and later only by a withdrawal.
+    if closed is not None and (row["close_reason"] != "read" or closed != read):
+        how = "withdrawn" if row["close_reason"] == "read" else row["close_reason"]
+        said.append(f"{how} {_moment(closed, now)}")
+    return ", ".join(said)
+
+
 def _sessions(reply: Mapping[str, Any], width: int) -> list[list[str]]:
     if not reply["sessions"]:
         return [["No session that takes mail is running."]]
     lines = []
     for row in reply["sessions"]:
-        doing = [*_DOING.get(row["state"], [])]
-        if not row["can_wake"]:
-            doing.append("cannot be woken")
-        lines += _session(row, doing, width)
+        more = () if row["can_wake"] else ("cannot be woken",)
+        lines += _person(row | {"doing": row["state"]}, "", width, *more)
         if "title" in row:
             lines.append(_cut(" " * _BEFORE_FACTS, row["title"], width))
     write = _SEND.format("--to ADDRESS")
     return [lines, ["Write with:", f"  {write}"]]
 
 
-def _session(
-    row: Mapping[str, Any], doing: Sequence[str], width: int, *, first: str = ""
-) -> list[str]:
-    """Name a session, and say where it is and what it is doing."""
-    facts = [_visible(row[key]) for key in ("window",) if key in row]
-    if "project" in row:
-        facts.insert(0, _visible(Path(row["project"]).name or row["project"]))
-    who = f"{first}{row['address']}  {row['program']:<6}  "
-    return _hanging(who, ", ".join([*facts, *doing]), width)
+def _person(who: Mapping[str, Any], label: str, width: int, *more: str) -> list[str]:
+    """Name a session, and say where it is and what it is doing, or name the human."""
+    if who["address"] == HUMAN.address:
+        return [f"{label}{_name(who['address'])}"]
+    facts = []
+    if "project" in who:
+        facts.append(_visible(Path(who["project"]).name or who["project"]))
+    if "window" in who:
+        facts.append(_visible(who["window"]))
+    if (doing := who.get("doing")) in _DOING:
+        facts.append(_DOING[doing])
+    name = f"{label}{who['address']}  {who['program']:<6}"
+    if not (facts := [*facts, *more]):
+        return [name.rstrip()]
+    return _hanging(f"{name}  ", ", ".join(facts), width)
 
 
 def _sent(reply: Mapping[str, Any], width: int, *, wants_answer: bool) -> list[str]:
@@ -102,7 +282,7 @@ def _read(
     reply: Mapping[str, Any], width: int, now: datetime, *, by_id: bool
 ) -> list[list[str]]:
     messages = reply["messages"]
-    blocks = [] if by_id else [_fold(_count(len(messages)), width)]
+    blocks = [] if by_id else [_news(reply, width)]
     for message in messages:
         blocks += _message(message, width, now)
     if messages and not by_id:
@@ -116,32 +296,42 @@ def _read(
     return blocks
 
 
-def _count(replies: int) -> str:
-    match replies:
-        case 0:
-            return "No replies for you."
-        case 1:
-            return "1 reply for you."
-    return f"{replies} replies for you."
+def _news(reply: Mapping[str, Any], width: int) -> list[str]:
+    """Count the replies, and name the questions that get none: that is said once."""
+    ended = map(no_answer_comes, reply.get("no_answer", ()))
+    lines = [line for said in ended for line in _fold(said, width)]
+    if lines and not reply["messages"]:
+        return lines
+    return [*_fold(f"{_replies(len(reply['messages']))}.", width), *lines]
+
+
+def _replies(count: int) -> str:
+    return f"{count or 'No'} {'reply' if count == 1 else 'replies'} for you"
 
 
 def _message(message: Mapping[str, Any], width: int, now: datetime) -> list[list[str]]:
     """Show a message in two blocks: what the service says of it, and its body."""
-    withdrawn = message.get("withdrawn")
     first = f"{message['message_id']}  {_moment(message['sent_at'], now)}"
-    if withdrawn is not None:
+    if "withdrawn" in message:
         first += ", withdrawn"
     facts = [
         *_fold(first, width),
         *_labelled("Subject", message["subject"], width),
         *_labelled("From", _name(message["from"]), width),
     ]
-    if "reply_to" in message:
-        facts += _labelled("Answers", message["reply_to"], width)
-    if withdrawn is not None:
-        facts += _labelled("Reason", withdrawn, width)
+    facts += _links(message, width)
     body = _body(message["body"], width)
     return [facts, body] if body else [facts]
+
+
+def _links(message: Mapping[str, Any], width: int) -> list[str]:
+    """Say what a message answers, and why it was withdrawn."""
+    lines = []
+    if "reply_to" in message:
+        lines += _labelled("Answers", message["reply_to"], width)
+    if "withdrawn" in message:
+        lines += _labelled("Reason", message["withdrawn"], width)
+    return lines
 
 
 def _withdrawn(reply: Mapping[str, Any], width: int) -> list[str]:
@@ -170,6 +360,14 @@ def _name(address: str) -> str:
     return "you" if address == HUMAN.address else address
 
 
+def _age(written: str, now: datetime) -> str:
+    minutes = int((now - datetime.fromisoformat(written)).total_seconds() // 60)
+    hours, days = minutes // 60, minutes // (24 * 60)
+    if minutes < 1:
+        return "just now"
+    return f"{days} d" if days else f"{hours} h" if hours else f"{minutes} min"
+
+
 def _moment(written: str, now: datetime) -> str:
     """Say when, in local time, with the day if that was not today."""
     then, here = datetime.fromisoformat(written).astimezone(), now.astimezone()
@@ -182,7 +380,9 @@ def _moment(written: str, now: datetime) -> str:
 def _command(words: str, command: str, width: int) -> list[str]:
     """Put a command behind its words, or whole on a line of its own."""
     line = f"{words} {command}"
-    return [line] if len(line) <= width else [*_fold(words, width), f"  {command}"]
+    if len(line) <= width:
+        return [line]
+    return [*_fold(words.rstrip(), width), f"  {command}"]
 
 
 def _labelled(label: str, text: str, width: int) -> list[str]:
