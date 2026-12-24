@@ -1,5 +1,26 @@
 # Changelog
 
+## [denubis-academic] 0.22.2
+
+**Fixed:** the bibliography check reports an entry with a field that has no value as broken. Until
+now it called such a paper citeable. The check now uses bibtexparser 2.1.0.
+
+## [denubis-crash-recovery] 1.2.5
+
+**Changed:** the help describes each argument. The package uses typer 0.29.3.
+
+## [denubis-hook-carry-on] 0.1.4
+
+**Changed:** the Codex hook uses websockets 17.4.
+
+## [denubis-hook-question-zone] 0.4.4
+
+**Changed:** the Codex hook uses websockets 17.4.
+
+## [denubis-plan-and-execute] 4.6.3
+
+**Changed:** the status line's own lock has the versions that the test suite runs.
+
 ## [denubis-external-agents] 0.30.3
 
 **Fixed:** Codex sessions have the supervision tools. Codex gives a plugin's tool server no
