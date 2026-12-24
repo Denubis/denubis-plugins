@@ -2719,7 +2719,7 @@ def test_permission_push_survives_unavailable_details(
             raise ValueError("unavailable")
         return {"worker": {"command": object()}}
 
-    monkeypatch.setattr(service.events, "permission_details", broken)
+    monkeypatch.setattr(service.pending, "permission_details", broken)
     event = service.record_event(
         producer_key="missing-details",
         kind="permission_request",
@@ -3361,7 +3361,7 @@ def _check_answered_wakes(svc, sup, first, other):
     ],
 )
 def test_permission_reason(params, reason):
-    from denubis_supervision.service import _request_answer
+    from denubis_supervision.pending_requests import request_answer
     from denubis_supervision.wake import permission_details
 
     method = (
@@ -3386,7 +3386,7 @@ def test_permission_reason(params, reason):
         "supervisor_harness": "claude",
         "supervisee_harness": "codex",
     }
-    details = permission_details(req, _request_answer(req, [grant], "codex"))
+    details = permission_details(req, request_answer(req, [grant], "codex"))
     assert not details["can_answer"] and reason in details["reason"]
     if "questions" in params:
         assert details["worker"]["questions"] == params["questions"]
@@ -3554,7 +3554,7 @@ def test_hidden_helper_without_offer(service, edge, store):
             "not_visible": "answer in pane",
         }
     ]
-    [item], error = service._waiting_on_edge(edge, worker, None)
+    [item], error = service.pending.waiting_on_edge(edge, worker, None)
     assert not error and not item["can_answer"] and item["reason"] == "answer in pane"
     assert item["request_id"] == item["vendor_request_id"] == "5"
     assert "approve_command" not in item
@@ -3677,7 +3677,7 @@ def test_agy_duplicate_report_and_replacement(service, agy_grant, monkeypatch):
     service.report_agy_post_tool_use(presence_id=worker, tool_call_id="same")
     monkeypatch.setattr(threading.Thread, "start", lambda thread: None)
     service.report_agy_pre_tool_use(**args)
-    [pending], error = service._waiting_on_edge(
+    [pending], error = service.pending.waiting_on_edge(
         service.store.get_edge(eid), service.store.get_presence(worker), None
     )
     assert not error and "event_id" not in pending

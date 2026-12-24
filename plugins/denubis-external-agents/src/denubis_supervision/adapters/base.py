@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import tempfile
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
@@ -11,7 +12,23 @@ from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 from denubis_supervision.protocol import ErrorCode, ProtocolError
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Mapping
+    from collections.abc import Iterable
+
+
+def safe_adapter_query(
+    fn: Any, presence: dict[str, Any], **kwargs: Any
+) -> tuple[bool, dict[str, Any], str | None]:
+    try:
+        res = fn(presence, **kwargs)
+    except Exception as exc:
+        return False, {}, str(exc)
+    raw_payload = getattr(res, "payload", None)
+    payload = dict(raw_payload) if isinstance(raw_payload, Mapping) else {}
+    if getattr(res, "ok", False):
+        return True, payload, None
+    msg = getattr(res, "message", None)
+    startup = payload if payload.get("startup_blocker") else {}
+    return False, startup, str(msg) if msg else "live query failed"
 
 
 def require_adapter(adapters: Mapping[str, Any], harness: str) -> Any:

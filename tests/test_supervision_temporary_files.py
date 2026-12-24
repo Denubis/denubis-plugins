@@ -5,7 +5,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from denubis_supervision.adapters.claude import _approval_mandate_error_reason
 from denubis_supervision.adapters.codex_approvals import check_affirmable
-from denubis_supervision.service import _mandate_covers_path
+from denubis_supervision.pending_requests import _mandate_covers_path
 
 NOW = datetime(2026, 12, 17, tzinfo=UTC)
 SCRATCH = "/tmp/o1-measure/parity/with-exec.sh"

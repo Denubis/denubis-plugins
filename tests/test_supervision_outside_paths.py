@@ -14,7 +14,7 @@ import pytest
 from denubis_supervision.adapters.base import is_within_cwd_root
 from denubis_supervision.adapters.codex_approvals import check_affirmable
 from denubis_supervision.inspection import format_inspection
-from denubis_supervision.service import _request_answer
+from denubis_supervision.pending_requests import request_answer
 from denubis_supervision.wake import (
     MAX_STOP_BLOCK_BYTES,
     format_wake_pointer,
@@ -144,7 +144,7 @@ def _command(command: str, **params: Any) -> dict[str, Any]:
 def test_outside_paths_are_named_not_refused(command, named):
     request = _command(command)
     assert check_affirmable(request, FOLDER) is None
-    answer = _request_answer(request, [_grant_row()], "codex")
+    answer = request_answer(request, [_grant_row()], "codex")
     assert answer["can_answer"] is True
     for path in named:
         assert path in answer["outside_paths"]
@@ -154,13 +154,13 @@ def test_outside_paths_are_named_not_refused(command, named):
 def test_unreadable_paths_are_said_and_not_refused(command):
     request = _command(command)
     assert check_affirmable(request, FOLDER) is None
-    answer = _request_answer(request, [_grant_row()], "codex")
+    answer = request_answer(request, [_grant_row()], "codex")
     assert answer["can_answer"] is True
     assert "could not be read" in answer["outside_paths"]
 
 
 def test_temporary_paths_are_not_named():
-    answer = _request_answer(_command("cp /tmp/a /var/tmp/b"), [_grant_row()], "codex")
+    answer = request_answer(_command("cp /tmp/a /var/tmp/b"), [_grant_row()], "codex")
     assert answer["can_answer"] is True and "outside_paths" not in answer
 
 
@@ -174,7 +174,7 @@ def test_the_wake_keeps_its_size_limit_with_many_outside_paths():
     paths = " ".join(f"/elsewhere/{index:05d}/{'x' * 40}" for index in range(2000))
     request = _command(f"cat {paths}")
     details = permission_details(
-        request, _request_answer(request, [_grant_row()], "codex")
+        request, request_answer(request, [_grant_row()], "codex")
     )
     assert len(details["outside_paths"]) > MAX_STOP_BLOCK_BYTES
     wake = format_wake_pointer(
@@ -198,7 +198,7 @@ def test_the_wake_keeps_its_size_limit_with_many_outside_paths():
     ],
 )
 def test_grant_refusals_stand_for_the_observed_command(grants, reason):
-    answer = _request_answer(_command(OBSERVED), grants, "codex")
+    answer = request_answer(_command(OBSERVED), grants, "codex")
     assert answer["can_answer"] is False and reason in answer["reason"], answer
     assert "outside_paths" not in answer
 
@@ -216,7 +216,7 @@ def test_grant_refusals_stand_for_the_observed_command(grants, reason):
 def test_request_refusals_stand_for_the_observed_command(params, reason, refusal):
     pending = _command(OBSERVED, **params)
     assert refusal in (check_affirmable(pending, FOLDER) or "")
-    answer = _request_answer(pending, [_grant_row()], "codex")
+    answer = request_answer(pending, [_grant_row()], "codex")
     assert answer["can_answer"] is False and reason in answer["reason"], answer
     assert "outside_paths" not in answer
 
@@ -229,7 +229,7 @@ def test_a_file_change_outside_the_folder_is_still_refused():
         "changes": [change],
     }
     assert "outside" in (check_affirmable(request, FOLDER, changes=[change]) or "")
-    answer = _request_answer(request, [_grant_row()], "codex")
+    answer = request_answer(request, [_grant_row()], "codex")
     assert answer == {"can_answer": False, "reason": "outside rails"}
 
 
@@ -244,5 +244,5 @@ def test_a_file_change_outside_the_folder_is_still_refused():
     ],
 )
 def test_questions_and_unverified_helpers_still_go_to_the_human(pending, reason):
-    answer = _request_answer(pending, [_grant_row()], "codex")
+    answer = request_answer(pending, [_grant_row()], "codex")
     assert answer["can_answer"] is False and reason in answer["reason"]

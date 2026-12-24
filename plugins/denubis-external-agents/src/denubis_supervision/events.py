@@ -22,7 +22,6 @@ from denubis_supervision.event_keys import (
     is_direct,
     offer_key,
     pointer_kind,
-    reminder_source,
     reserved,
     wake_owner,
 )
@@ -32,8 +31,6 @@ from denubis_supervision.store import WAIT_EVENT_KINDS, now_iso
 from denubis_supervision.wake import (
     PERMISSION_KINDS,
     format_wake_pointer,
-    grant_fields,
-    permission_details,
 )
 
 if TYPE_CHECKING:
@@ -41,6 +38,7 @@ if TYPE_CHECKING:
 
     from denubis_supervision.binding import Binding
     from denubis_supervision.callers import Callers
+    from denubis_supervision.pending_requests import PendingRequests
     from denubis_supervision.sessions import Sessions
     from denubis_supervision.store import SupervisionStore
 
@@ -71,13 +69,12 @@ class EventContext:
     get_coordinator: Callable[[], Any]
     approvals: Callable[[str | None], Row]
     audit_ids: Callable[[str, str, str | None], tuple[str, str | None]]
-    request_answer: Callable[[Row, list[Row], str], Row]
+    pending: PendingRequests
     sessions: Sessions
     callers: Callers
     binding: Binding
     event_decision: Callable[[Row], str | None]
     siblings_waiting: Callable[[str], int]
-    with_request_evidence: Callable[[Row, Row, list[Row]], list[Row]]
     validate_presence_filter: Callable[[str | None], None]
 
 
@@ -582,107 +579,14 @@ class Events:
             return f"{render()} Daemon restarted. Links ended: {links}"
         if kind in PERMISSION_KINDS:
             try:
-                return render(request=self.permission_details(event, edge_id))
+                return render(
+                    request=self.context.pending.permission_details(event, edge_id)
+                )
             except Exception:
                 _LOGGER.exception(
                     "Permission details unavailable for %s", event["event_id"]
                 )
         return render()
-
-    def _cached_offer(
-        self, worker: dict[str, Any], edge_id: str, producer_key: str
-    ) -> dict[str, Any] | None:
-        """Use only watcher memory, matching the same typed identity as publication."""
-        recorded = getattr(self.adapters.get("codex"), "recorded_requests", None)
-        if recorded:
-            for req in recorded(worker):
-                if offer_key(worker, req, edge_id) == producer_key:
-                    return req
-        return None
-
-    def _claude_hold_status(
-        self, request_id: str, pane: str, *, reminder: bool
-    ) -> dict[str, Any]:
-        # The original wake may still be queued when its hold ends.
-        coordinator = self.permission_coordinator
-        held = coordinator.get(request_id) if coordinator else None
-        if reminder or (held and held.state == "expired"):
-            return {
-                "can_answer": False,
-                "reason": (
-                    "Claude hold ended. Request no longer waiting for remote approval. "
-                    "Ask the human to answer in the pane."
-                ),
-                "pane": pane,
-            }
-        if not held or held.state != "pending":
-            return {
-                "can_answer": False,
-                "reason": "request no longer waiting: no pending Claude hold",
-            }
-        return {}
-
-    def _reminder_request(self, event: Mapping[str, Any]) -> dict[str, Any]:
-        """The original event owns the tool input, including large edits."""
-        key = reminder_source(event["producer_key"])
-        source = self.store.get_event_by_producer_key(key)
-        reference = event["payload_json"]
-        if (
-            source
-            and source["payload_json"].get("request_id") == reference["request_id"]
-        ):
-            return source["payload_json"]
-        return reference
-
-    def permission_details(
-        self, event: Mapping[str, Any], edge_id: str
-    ) -> dict[str, Any]:
-        reminder = pointer_kind(event) == "hold_ended"
-        req = self._reminder_request(event) if reminder else event["payload_json"]
-        worker = self.store.get_presence(event["presence_id"])
-        if not worker or req.get("request_id") is None:
-            return permission_details(
-                req, {"can_answer": False, "reason": "no pending request id"}
-            )
-        harness = worker["harness"]
-        if harness == "codex":
-            if not Key.OFFER.matches(event["producer_key"]):
-                return permission_details(
-                    req, {"can_answer": False, "reason": "hook evidence only"}
-                )
-            current = self._cached_offer(worker, edge_id, event["producer_key"])
-            [req] = self.context.with_request_evidence(
-                {"edge_id": edge_id}, worker, [current or req]
-            )
-            if current is None:
-                return permission_details(
-                    req, {"can_answer": False, "reason": "request no longer waiting"}
-                )
-        grants = self.store.list_active_approval_mandates_for_edge(
-            edge_id, include_revoked=True
-        )
-        return self.pending_permission(req, worker, grants, reminder=reminder)
-
-    def pending_permission(
-        self,
-        req: dict[str, Any],
-        worker: dict[str, Any],
-        grants: list[dict[str, Any]],
-        *,
-        reminder: bool = False,
-    ) -> dict[str, Any]:
-        harness = worker["harness"]
-        answer = self.context.request_answer(req, grants, harness)
-        if answer["can_answer"]:
-            grant = next(g for g in grants if g["mandate_id"] == answer["mandate_id"])
-            answer.update(grant_fields(grant))
-        if harness == "claude":
-            answer.update(
-                self._claude_hold_status(
-                    req["request_id"], worker["tmux_pane"], reminder=reminder
-                )
-            )
-        return permission_details(req, answer)
 
     def _post_record_event_side_effects(
         self,

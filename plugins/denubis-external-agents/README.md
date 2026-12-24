@@ -372,6 +372,10 @@ directory still blocks the walk. If Git is unavailable or cannot identify the
 work tree, list files or check ignore rules, the review stops before any files
 reach the reviewer.
 
+[PendingRequests](src/denubis_supervision/pending_requests.py) checks which
+requests belong to each link and who can answer them. Worker listings, wake
+messages and approval results use the same evidence and grant checks.
+
 ### Presence messages and human approvals over `hub.sock`
 
 [SessionMessages](src/denubis_supervision/session_messages.py) handles voice

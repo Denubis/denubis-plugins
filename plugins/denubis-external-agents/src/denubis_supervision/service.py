@@ -18,7 +18,6 @@ import uuid
 from collections.abc import Mapping
 from concurrent.futures import Future, wait
 from dataclasses import dataclass
-from datetime import UTC, datetime
 from functools import partial
 from operator import attrgetter
 from pathlib import Path
@@ -28,23 +27,22 @@ import denubis_supervision
 from denubis_supervision import schema
 from denubis_supervision.adapters.base import (
     Capability,
-    is_within_cwd_root,
     require_adapter,
+    safe_adapter_query,
 )
-from denubis_supervision.adapters.claude import _approval_mandate_error_reason
-from denubis_supervision.adapters.codex_approvals import (
-    FILE_CHANGE_METHOD,
-    check_affirmable,
-    command_outside_paths,
-    parse_vendor_request_id,
-)
+from denubis_supervision.adapters.codex_approvals import parse_vendor_request_id
 from denubis_supervision.binding import Binding, inactive_reason
 from denubis_supervision.callers import CallerContext, Callers
 from denubis_supervision.codex_defaults import LaunchSettingsError
 from denubis_supervision.delivery import caller_gone, stop_deadline
 from denubis_supervision.dispatches import Dispatches
-from denubis_supervision.event_keys import Key, offer_key
+from denubis_supervision.event_keys import Key
 from denubis_supervision.events import EventContext, Events, hook_deadline
+from denubis_supervision.pending_requests import (
+    PendingRequests,
+    extract_target_path,
+    request_answer,
+)
 from denubis_supervision.process_owner import ProcessCleanupError, ProcessOwner
 from denubis_supervision.protocol import ErrorCode, ProtocolError, Request, Response
 from denubis_supervision.requests import OPERATIONS, UNKNOWN, Caller, reviewer_allowed
@@ -75,11 +73,11 @@ from denubis_supervision.sessions import (
     pane_changes,
     presence_status,
 )
-from denubis_supervision.store import Sibling, SupervisionStore, now_iso, parse_dt
+from denubis_supervision.store import Sibling, SupervisionStore, now_iso
 from denubis_supervision.store_memory import InMemoryStore
 from denubis_supervision.store_postgres import PostgresStore
 from denubis_supervision.tmux import TmuxController, TmuxError, pane_timeout
-from denubis_supervision.wake import bounded_request, grant_fields, listing_request
+from denubis_supervision.wake import grant_fields, listing_request
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator
@@ -201,22 +199,6 @@ def _requires_keyword_param(fn: Any, name: str) -> bool:
     return param is not None and param.default is inspect.Parameter.empty
 
 
-def _safe_adapter_query(
-    fn: Any, presence: dict[str, Any], **kwargs: Any
-) -> tuple[bool, dict[str, Any], str | None]:
-    try:
-        res = fn(presence, **kwargs)
-    except Exception as exc:
-        return False, {}, str(exc)
-    raw_payload = getattr(res, "payload", None)
-    payload = dict(raw_payload) if isinstance(raw_payload, Mapping) else {}
-    if getattr(res, "ok", False):
-        return True, payload, None
-    msg = getattr(res, "message", None)
-    startup = payload if payload.get("startup_blocker") else {}
-    return False, startup, str(msg) if msg else "live query failed"
-
-
 def _normalize_audit_request_ids(
     edge_id: str, request_id: str, vendor_request_id: str | None
 ) -> tuple[str, str | None]:
@@ -227,16 +209,6 @@ def _normalize_audit_request_ids(
     except ValueError:
         derived = str(uuid.uuid5(uuid.NAMESPACE_OID, f"{edge_id}:{raw}"))
         return derived, (vendor_request_id if vendor_request_id is not None else raw)
-
-
-def _extract_target_path(tool_input: Mapping[str, Any] | None) -> str | None:
-    if not isinstance(tool_input, Mapping):
-        return None
-    for key in ("Path", "file_path", "notebook_path", "path", "Cwd", "cwd"):
-        val = tool_input.get(key)
-        if isinstance(val, str) and val.strip():
-            return val.strip()
-    return None
 
 
 def _grant_status(grants: list[dict[str, Any]]) -> dict[str, Any]:
@@ -254,123 +226,6 @@ def _grant_status(grants: list[dict[str, Any]]) -> dict[str, Any]:
         if any(g["revoked_at"] is None for g in grants)
         else "revoked"
     }
-
-
-def _codex_request_evidence(req: dict[str, Any]) -> dict[str, Any]:
-    if req.get("method") != FILE_CHANGE_METHOD:
-        return dict(req)
-    changes = req.get("changes")
-    complete = changes and all(
-        isinstance(change, dict) and isinstance(change.get("diff"), str)
-        for change in changes
-    )
-    return {**req, "change_source": "watcher" if complete else "unavailable"}
-
-
-def _match_hook_evidence(
-    requests: list[dict[str, Any]], events: list[dict[str, Any]], session: str
-) -> None:
-    """Only attach a solitary hook to a solitary offer in this turn."""
-    if len(requests) != 1:
-        return
-    hooks = [
-        e["payload_json"]
-        for e in events
-        if Key.CODEX.matches(e["producer_key"])
-        and e["payload_json"].get("session_id") == session
-    ]
-    offers = [e["payload_json"] for e in events if Key.OFFER.matches(e["producer_key"])]
-    if (
-        len(hooks) != 1
-        or len(offers) != 1
-        or offers[0]["request_id"] != requests[0]["request_id"]
-    ):
-        return
-    tool = hooks[0].get("tool_input")
-    if not isinstance(tool, dict):
-        return
-    req = requests[0]
-    patch = tool.get("command")
-    if (
-        req.get("change_source") == "unavailable"
-        and hooks[0].get("tool_name") == "apply_patch"
-        and isinstance(patch, str)
-        and patch.strip()
-    ):
-        req.update(change_source="apply_patch", patch=patch)
-    description = tool.get("description")
-    if isinstance(description, str) and description.strip():
-        req["description"] = description
-
-
-def _covered_answer(
-    req: Mapping[str, Any], grant: Mapping[str, Any], harness: str
-) -> dict[str, Any]:
-    """A covered request, naming any paths in a Codex command for the supervisor."""
-    answer = {
-        "can_answer": True,
-        "reason": "covered",
-        "mandate_id": grant["mandate_id"],
-    }
-    outside = (
-        command_outside_paths(req, grant["cwd_root"]) if harness == "codex" else None
-    )
-    return answer | ({"outside_paths": outside} if outside else {})
-
-
-def _request_answer(
-    req: dict[str, Any], grants: list[dict[str, Any]], harness: str
-) -> dict[str, Any]:
-    if req.get("not_visible"):
-        return {"can_answer": False, "reason": req["not_visible"]}
-    if req.get("method") == "item/tool/requestUserInput":
-        return {
-            "can_answer": False,
-            "reason": "A human must answer the question in the worker pane",
-        }
-    if req.get("escalate_to_human"):
-        return {"can_answer": False, "reason": "pass to human"}
-    reasons = set()
-    for grant in grants:
-        if reason := inactive_reason(grant):
-            reasons.add(reason)
-            continue
-        refusal = _approval_mandate_error_reason(
-            grant, target_path=req.get("target_path"), now=datetime.now(UTC)
-        )
-        if harness == "codex" and not refusal:
-            refusal = check_affirmable(
-                req, grant["cwd_root"], changes=req.get("changes", [])
-            )
-        if not refusal:
-            return _covered_answer(req, grant, harness)
-        if "cwd_root" not in refusal:
-            return {"can_answer": False, "reason": refusal}
-        reasons.add("outside rails")
-    reason = next(
-        (r for r in ("outside rails", "expired", "revoked") if r in reasons),
-        "no mandate",
-    )
-    return {"can_answer": False, "reason": reason}
-
-
-def _mandate_covers_path(
-    mandate: Mapping[str, Any], target_path: str | None, now: datetime
-) -> bool:
-    expires_raw = mandate.get("expires_at")
-    cwd_root = mandate.get("cwd_root")
-    valid = (
-        mandate.get("revoked_at") is None
-        and mandate.get("supervisor_harness") != mandate.get("supervisee_harness")
-        and bool(str(mandate.get("task_statement") or "").strip())
-        and isinstance(expires_raw, datetime | str)
-        and parse_dt(expires_raw) > now
-        and isinstance(cwd_root, str)
-        and bool(cwd_root.strip())
-    )
-    if not valid or target_path is None:
-        return valid
-    return is_within_cwd_root(target_path, str(cwd_root))
 
 
 def _login_shell_error(shell: str) -> str | None:
@@ -487,19 +342,26 @@ class SupervisionService:
         self.replay_dispatch = self.dispatches.replay_dispatch
         self.record_return = self.dispatches.record_return
         self.review_return = self.dispatches.review_return
+        self.pending = PendingRequests(
+            store=store,
+            adapters=self.adapters,
+            binding=self.binding,
+            outages=self.events.outages,
+            watch_result=self.events.watch_result,
+            get_coordinator=lambda: self.permission_coordinator,
+        )
         self.events.connect(
             EventContext(
                 adapters=self.adapters,
                 get_coordinator=lambda: self.permission_coordinator,
                 approvals=lambda pid: self.list_human_approvals(presence_id=pid),
                 audit_ids=_normalize_audit_request_ids,
-                request_answer=_request_answer,
+                pending=self.pending,
                 callers=self.callers,
                 siblings_waiting=self._siblings_waiting,
                 sessions=self.sessions,
                 binding=self.binding,
                 event_decision=self._event_decision,
-                with_request_evidence=self._with_request_evidence,
                 validate_presence_filter=self._validate_presence_filter,
             )
         )
@@ -702,7 +564,7 @@ class SupervisionService:
             raise ProtocolError(
                 ErrorCode.REFUSED, "permission event does not match edge"
             )
-        details = self.events.permission_details(event, edge["edge_id"])
+        details = self.pending.permission_details(event, edge["edge_id"])
         if decision := self._event_decision(event):
             raise ProtocolError(
                 ErrorCode.REFUSED, f"already answered ({decision}), nothing left to do"
@@ -772,7 +634,7 @@ class SupervisionService:
             worker = None
             try:
                 worker = self.store.get_presence(edge["supervisee_presence_id"])
-                requests, reason = self._waiting_on_edge(
+                requests, reason = self.pending.waiting_on_edge(
                     edge,
                     worker,
                     (agy_key or answered)
@@ -792,48 +654,6 @@ class SupervisionService:
                     }
                 )
         return {"remaining_requests": remaining, "unreadable_workers": unreadable}
-
-    def _waiting_on_edge(
-        self,
-        edge: dict[str, Any],
-        worker: dict[str, Any] | None,
-        answered: int | str | None,
-    ) -> tuple[list[dict[str, Any]], str | None]:
-        if not worker or worker["ended_at"]:
-            return [], "worker presence unavailable"
-        if worker["presence_id"] in self.events.outages:
-            return [], "lost sight of worker"
-        adapter = self.adapters.get(worker["harness"])
-        recorded = getattr(adapter, "recorded_requests", None)
-        if adapter is None or not recorded:
-            return [], "daemon cannot list this worker's requests"
-        pending = [
-            req
-            for req in recorded(worker)
-            if req.get("agy_key", req["request_id"]) != answered
-            and self._request_on_edge(req, worker, edge["edge_id"])
-        ]
-        if not pending:
-            if worker["harness"] == "codex" and not adapter.has_live_subscription(
-                worker
-            ):
-                return (
-                    [],
-                    "daemon cannot list requests without a live Codex subscription",
-                )
-            return [], None
-        grants = self.store.list_active_approval_mandates_for_edge(
-            edge["edge_id"], include_revoked=True
-        )
-        requests = []
-        for req in self._with_request_evidence(edge, worker, pending):
-            details = self._inspection_request(edge["edge_id"], worker, req, grants)
-            details["edge_id"] = edge["edge_id"]
-            event = details.get("event_id", "")
-            requests.append(
-                bounded_request(details, event_id=event, edge_id=edge["edge_id"])
-            )
-        return requests, None
 
     def _agy_approval_call(
         self, request_id: str, event_id: str | None
@@ -1000,7 +820,7 @@ class SupervisionService:
             args.get("command")
             or args.get("CommandLine")
             or args.get("TargetFile")
-            or _extract_target_path(args)
+            or extract_target_path(args)
             or row.get("target_path")
         )
         return {
@@ -1032,9 +852,9 @@ class SupervisionService:
             rows = [
                 row
                 for row in self.permission_coordinator.list_pending(presence_id=pid)
-                if not self._has_covering_approval_mandate(
+                if not self.pending.has_covering_approval_mandate(
                     row["edge_id"],
-                    row.get("target_path") or _extract_target_path(row["tool_args"]),
+                    row.get("target_path") or extract_target_path(row["tool_args"]),
                 )
             ]
         elif harness == "codex" and hasattr(adapter, "human_approval_requests"):
@@ -1612,10 +1432,10 @@ class SupervisionService:
         request_id = str(uuid.uuid7())
         payload = dict(payload_json or {})
         call = payload.pop("call", None)
-        target_path = _extract_target_path(tool_input)
+        target_path = extract_target_path(tool_input)
         if tool_name == "Bash":
             target_path = (
-                _extract_target_path({"cwd": payload.get("cwd")}) or target_path
+                extract_target_path({"cwd": payload.get("cwd")}) or target_path
             )
         entry = self.permission_coordinator.register_pending(
             request_id,
@@ -1787,13 +1607,6 @@ class SupervisionService:
         ):
             self.events.notify_change()
 
-    def _has_covering_approval_mandate(
-        self, edge_id: str, target_path: str | None
-    ) -> bool:
-        now = datetime.now(UTC)
-        mandates = self.store.list_active_approval_mandates_for_edge(edge_id)
-        return any(_mandate_covers_path(m, target_path, now) for m in mandates)
-
     def report_agy_pre_tool_use(
         self,
         *,
@@ -1819,7 +1632,7 @@ class SupervisionService:
             return {"bound": False, "action": "noop"}
         presence = self.sessions.require_agy_presence(resolved_presence, tmux_pane)
         args_map = dict(tool_args or {})
-        target_path = _extract_target_path(
+        target_path = extract_target_path(
             rewritten_args if rewritten_args is not None else args_map
         )
         with self.binding.binding_lock(resolved_presence):
@@ -1833,7 +1646,7 @@ class SupervisionService:
             covered = (
                 edge_id is not None
                 and effective_decision == "ask"
-                and self._has_covering_approval_mandate(edge_id, target_path)
+                and self.pending.has_covering_approval_mandate(edge_id, target_path)
             )
             escalated = effective_decision == "ask" and not covered
             call = coordinator.open_call(
@@ -2708,68 +2521,6 @@ class SupervisionService:
             return adapter, presence
         return None
 
-    def _with_request_evidence(
-        self,
-        edge: Mapping[str, Any],
-        worker: Mapping[str, Any],
-        pending: list[dict[str, Any]],
-    ) -> list[dict[str, Any]]:
-        if worker["harness"] != "codex":
-            return pending
-        result = [_codex_request_evidence(req) for req in pending]
-        session = worker.get("vendor_session_id")
-        if not session:
-            return result
-        owned = [
-            req
-            for req in result
-            if req.get("turn_id")
-            and req.get("thread_id") == session
-            and self._request_on_edge(req, worker, edge["edge_id"])
-        ]
-        for turn in {r["turn_id"] for r in owned}:
-            events = self.store.list_events_for_edge(
-                edge["edge_id"], limit=None, permission_turn=turn
-            )
-            observed = [e for e in events if e["presence_id"] == worker["presence_id"]]
-            _match_hook_evidence(
-                [r for r in owned if r["turn_id"] == turn], observed, session
-            )
-        return result
-
-    def _pending_details(
-        self,
-        adapter: Any,
-        presence: dict[str, Any],
-        edge: Mapping[str, Any],
-        *,
-        readable: bool = False,
-    ) -> dict[str, Any]:
-        if presence["presence_id"] in self.events.outages:
-            adapter.watch_bound_worker(presence)
-            if not adapter.has_live_subscription(presence):
-                return {"lost_sight": True, "pending_approvals": []}
-            self.events.watch_result(presence, True)
-        query = getattr(adapter, "pending_approvals", None)
-        if readable:
-            query = getattr(adapter, "pending_for_listing", query)
-        if not callable(query):
-            return {}
-        ok, payload, error = _safe_adapter_query(query, presence)
-        if not ok:
-            return {"live_error": error} if error else {}
-        return {
-            "pending_approvals": self._with_request_evidence(
-                edge,
-                presence,
-                [
-                    req
-                    for req in payload.get("pending", [])
-                    if self._request_on_edge(req, presence, edge["edge_id"])
-                ],
-            )
-        }
-
     def _query_live_supervisee(
         self, edge: Mapping[str, Any], *, readable: bool = False
     ) -> dict[str, Any]:
@@ -2781,12 +2532,14 @@ class SupervisionService:
         adapter, presence = live
         extra: dict[str, Any] = {}
         errors: list[str] = []
-        extra.update(self._pending_details(adapter, presence, edge, readable=readable))
+        extra.update(
+            self.pending.pending_details(adapter, presence, edge, readable=readable)
+        )
         if "live_error" in extra:
             errors.append(extra["live_error"])
         check_fn = getattr(adapter, "check_presence", None)
         if callable(check_fn):
-            ok, payload, err = _safe_adapter_query(check_fn, presence)
+            ok, payload, err = safe_adapter_query(check_fn, presence)
             if ok:
                 extra["live_status"] = payload
             elif payload.get("startup_blocker") and not readable:
@@ -2798,13 +2551,6 @@ class SupervisionService:
         if errors:
             extra["live_error"] = "; ".join(errors)
         return extra
-
-    def _request_on_edge(
-        self, req: dict[str, Any], worker: Mapping[str, Any], edge_id: str
-    ) -> bool:
-        if worker["harness"] == "codex":
-            return self.binding.codex_permission_edge(worker, req) == edge_id
-        return req.get("edge_id", edge_id) == edge_id
 
     def _worker_pending(
         self, worker: dict[str, Any], adapter: Any
@@ -2819,7 +2565,7 @@ class SupervisionService:
         )
         if query is None:
             return [], "pending approvals unavailable"
-        _, payload, error = _safe_adapter_query(query, worker)
+        _, payload, error = safe_adapter_query(query, worker)
         return payload.get("pending", []), error
 
     def _worker_row(self, edge: dict[str, Any]) -> dict[str, Any]:
@@ -2862,15 +2608,15 @@ class SupervisionService:
         if pending and harness == "codex":
             row["state"] = "waiting"
         pending = [
-            req for req in pending if self._request_on_edge(req, worker, edge_id)
+            req for req in pending if self.pending.request_on_edge(req, worker, edge_id)
         ]
         if pending:
-            pending = self._with_request_evidence(edge, worker, pending)
+            pending = self.pending.with_request_evidence(edge, worker, pending)
             return dict(
                 row,
                 state="waiting",
                 requests=[
-                    listing_request(req, _request_answer(req, grants, harness), harness)
+                    listing_request(req, request_answer(req, grants, harness), harness)
                     for req in pending
                 ],
             )
@@ -2882,7 +2628,7 @@ class SupervisionService:
     def _worker_status(
         row: dict[str, Any], adapter: Any, worker: dict[str, Any]
     ) -> dict[str, Any]:
-        _, info, error = _safe_adapter_query(
+        _, info, error = safe_adapter_query(
             getattr(adapter, "check_presence", None), worker
         )
         if error:
@@ -2958,7 +2704,7 @@ class SupervisionService:
             if sibling.pending_wake or (
                 pending
                 and any(
-                    self._request_on_edge(req, worker, sibling.edge_id)
+                    self.pending.request_on_edge(req, worker, sibling.edge_id)
                     for req in pending(worker)
                 )
             ):
@@ -3001,7 +2747,8 @@ class SupervisionService:
         pending, error = self._worker_pending(worker, adapter)
         if error or pending or harness != "codex":
             return not error and any(
-                self._request_on_edge(req, worker, sibling.edge_id) for req in pending
+                self.pending.request_on_edge(req, worker, sibling.edge_id)
+                for req in pending
             )
         # A status flag alone cannot identify one of several bindings.
         bindings = self.store.list_active_edges_for_supervisee(worker["presence_id"])
@@ -3011,33 +2758,6 @@ class SupervisionService:
             and self._worker_status({"state": "unknown"}, adapter, worker)["state"]
             == "waiting"
         )
-
-    def _inspection_request(
-        self,
-        edge_id: str,
-        worker: dict[str, Any],
-        req: dict[str, Any],
-        grants: list[dict[str, Any]],
-    ) -> dict[str, Any]:
-        details = self.events.pending_permission(req, worker, grants)
-        if worker["harness"] == "codex":
-            event = self.store.get_event_by_producer_key(
-                offer_key(worker, req, edge_id)
-            )
-        elif worker["harness"] == "agy":
-            key = req.get("agy_key")
-            if key is None:
-                call = self.adapters["agy"].approval_coordinator.get(req["request_id"])
-                key = call.producer_key if call else None
-            event = self.store.get_event_by_producer_key(key) if key else None
-        else:
-            events = self.store.list_events_for_edge(
-                edge_id, limit=1, permission_id=req["request_id"]
-            )
-            event = next(iter(events), None)
-        if event:
-            details["event_id"] = event["event_id"]
-        return details
 
     def _readable_inspection(self, edge: dict[str, Any]) -> dict[str, Any]:
         worker = self.store.get_presence(edge["supervisee_presence_id"]) or {}
@@ -3061,7 +2781,7 @@ class SupervisionService:
         live = self._query_live_supervisee(edge, readable=True)
         if "pending_approvals" in live:
             live["pending_approvals"] = [
-                self._inspection_request(edge["edge_id"], worker, req, grants)
+                self.pending.inspection_request(edge["edge_id"], worker, req, grants)
                 for req in live["pending_approvals"]
             ]
         return result | live
@@ -3113,10 +2833,10 @@ class SupervisionService:
         if live is not None:
             adapter, presence = live
             if edge["supervisee_harness"] == "codex":
-                result.update(self._pending_details(adapter, presence, edge))
+                result.update(self.pending.pending_details(adapter, presence, edge))
             tail = getattr(adapter, "tail", None)
             if callable(tail):
-                ok, payload, error = _safe_adapter_query(tail, presence, limit=limit)
+                ok, payload, error = safe_adapter_query(tail, presence, limit=limit)
                 items = payload.get("items")
                 if ok and isinstance(items, list):
                     result["items"] = items
