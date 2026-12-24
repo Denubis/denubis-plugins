@@ -1,5 +1,76 @@
 # Changelog
 
+## [denubis-external-agents] 0.31.0
+
+Sessions in Claude Code, Codex and Antigravity can write to each other, and you can write to any of
+them. The README says how to use it.
+
+**Upgrade:** `plugin-refresh --restart-anyway` installs the plugin, upgrades the `agent_record`
+database (migrations 5 and 6) and restarts the service. The restart ends every link between a
+supervisor and its workers. Do both together: until the service runs this version it records no start
+or stop of a session that has the new hooks. An older version cannot read the record afterwards, so
+to go back, restore a dump made before the upgrade.
+
+**New:** mail between sessions. A session can ask any other session on the machine, whatever program
+it runs in, and is told when the answer comes or when none will. An idle session starts a turn to
+read its mail; a working one hears of it when its turn ends. The tools are `mail_sessions`,
+`mail_send`, `mail_read`, `mail_withdraw` and `mail_list`, and the skill `mail-between-sessions` tells
+a session when to use them. Claude Code does not ask before a session uses mail.
+
+**New:** `supervision-ctl mail` shows what needs you and all open mail on one screen. You write, read
+and withdraw mail with the same commands as a session. A question from you starts a turn in an idle
+session.
+
+**New:** mail to a whole project with its worktrees, to a named list, or to every session. It starts
+no turn: each session is told at its next stop or start.
+
+**New:** every session has an address. It keeps the address when it is resumed in another pane, moved
+to another window or compacted, and gets a fresh one after `/clear`. The address ends when the
+conversation has not run for 30 days. Mail is deleted seven days after it closes.
+
+**New:** `supervision_bind` with `allow_cross_window`, and `bind --allow-cross-window`, link a worker
+in another window of the same tmux server when you ask for that.
+
+**Changed:** windows opened with plain `codex` are not registered, because they share one server and
+the service cannot tell them apart. Their supervision and mail tools are refused with a message that
+names `codexw resume`. Before, such a window took over another session's registration and ended its
+links.
+
+**Changed:** a supervisor gets one `kind=link_ended` wake when its worker is cleared or replaced, or
+moves to another window. Before, it was told nothing and waited.
+
+**Changed:** `compact` on an Antigravity worker is refused with advice. Antigravity offers no way to
+compact from outside, so it never worked. Type `/compact` in its pane.
+
+**Changed:** `/clear` in a Codex worker ends its supervision link, as it does in every other pane.
+
+**Changed:** `spawn` has no `--extra-arg` any more.
+
+**Fixed:** a review by another company's model is refused when Git cannot tell which files are
+ignored. Before, every file was copied to the reviewer's folder, `.env` among them.
+
+**Fixed:** a supervisor's `new` keeps the link, the grant and the waiting requests of a Claude Code or
+Antigravity worker. Before, the link ended when the new program started.
+
+**Fixed:** a program such as `codexw`, started inside another agent's session, no longer takes that
+session's pane or ends its links.
+
+**Fixed:** a sub-agent of an Antigravity session no longer takes over its session's pane or its
+waiting messages.
+
+**Fixed:** the server of a Codex worker keeps running when its pane is moved to another window.
+`supervision-ctl doctor` shows such a pane as `moved`.
+
+**Fixed:** a refusal from the Antigravity command approver is no longer lost when a tool call holds
+text that UTF-8 cannot carry.
+
+**Fixed:** other supervision tools keep answering while a worker is being compacted.
+
+**Fixed:** the wrapper around the Antigravity command approver looks for it in your own home folder.
+
+**Changed:** the README begins with what to type. How the service works, and the Ponytail launchers, have
+pages of their own in `docs/`.
+
 ## [denubis-academic] 0.22.2
 
 **Fixed:** the bibliography check reports an entry with a field that has no value as broken. Until
