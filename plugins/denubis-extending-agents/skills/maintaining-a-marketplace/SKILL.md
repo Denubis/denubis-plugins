@@ -85,7 +85,7 @@ my-marketplace/
 ### Source Formats
 
 ```json
-// Relative path (monorepo — only works with git-based marketplace add)
+// Relative path (monorepo; for a marketplace added from a Git repository or a local folder)
 "source": "./plugins/my-plugin"
 
 // GitHub repository
@@ -268,7 +268,7 @@ Manual install uses existing git credential helpers. For background auto-updates
 | Inventing schema fields | Validation errors, plugins not found | Only use fields from the schema above |
 | Using `owner` as string | Validation error | `owner` must be object: `{"name": "...", "email": "..."}` |
 | Missing source in plugin entry | Plugin can't be installed | Every plugin entry needs `source` |
-| Relative paths in URL-based marketplace | "path not found" errors | Only use relative paths with git-based marketplace add |
+| Relative paths in a marketplace added by the URL of its JSON file | "marketplace entry path does not stay inside the marketplace directory" | Users add the Git repository instead, or each entry names a source of its own |
 | Not committing all sync files together | Partial release, version mismatch | Single commit for plugin.json + marketplace.json + CHANGELOG.md |
 | Stale shared-library `rev` in a consuming script | Installed plugin runs the old library; repo tests pass | Push the library change first, then move every consumer's `rev` to that full hash and bump each consumer's version (step 4) |
 | Short hash in a `rev` | Works online, fails offline; re-fetches every run | Use the full 40-character hash |

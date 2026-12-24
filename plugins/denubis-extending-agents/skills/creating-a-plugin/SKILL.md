@@ -6,523 +6,105 @@ user-invocable: false
 
 # Creating a Plugin
 
-## Overview
-
-A **Claude Code plugin** packages reusable components (commands, agents, skills, hooks, MCP servers) for distribution. Create a plugin when you have components that work across multiple projects.
-
-**Don't create a plugin for:**
-- Project-specific configurations (use `.claude/` in project root)
-- One-off scripts or commands
-- Experimental features still in development
-
-**Plugin storage locations:**
-- Development: Anywhere during development, installed via `file:///` path
-- User-level: `~/.claude/plugins/` (after installation)
-- Project-level: `.claude/plugins/` (project-specific installations)
-
-## Quick Start Checklist
-
-Minimal viable plugin:
-
-1. Create directory: `my-plugin/`
-2. Create `.claude-plugin/plugin.json` with at minimum:
-   ```json
-   {
-     "name": "my-plugin"
-   }
-   ```
-3. Add components (commands, agents, skills, hooks, or MCP servers)
-4. Test locally: `/plugin install file:///absolute/path/to/my-plugin`
-5. Reload: `/plugin reload`
-
-## Directory Structure
-
-```
-my-plugin/
-├── .claude-plugin/
-│   └── plugin.json              # Required: plugin manifest
-├── commands/                    # Optional: slash commands
-│   └── my-command.md
-├── agents/                      # Optional: specialized subagents
-│   └── my-agent.md
-├── skills/                      # Optional: reusable techniques
-│   └── my-skill/
-│       └── SKILL.md
-├── hooks/                       # Optional: event handlers
-│   └── hooks.json
-├── .mcp.json                    # Optional: MCP server configs
-└── README.md                    # Recommended: documentation
-```
-
-**Critical:** The `.claude-plugin/` directory with `plugin.json` inside must exist at plugin root.
-
-## Component Reference
-
-| Component | Location | File Format | When to Use |
-|-----------|----------|-------------|-------------|
-| Skills | `skills/*/SKILL.md` | Markdown + YAML frontmatter | Reusable techniques and patterns; user-invocable skills also become slash commands |
-| Commands | `commands/*.md` | Markdown + YAML frontmatter | Legacy — prefer a user-invocable skill (see Commands vs Skills below) |
-| Agents | `agents/*.md` | Markdown + YAML frontmatter | Specialized subagents for complex workflows |
-| Hooks | `hooks/hooks.json` | JSON | Event handlers (format code, validate, etc.) |
-| MCP Servers | `.mcp.json` | JSON | External tool integrations |
-
-## Commands vs Skills: One Artefact Per Name
-
-Commands have been merged into skills upstream: a skill with `user-invocable: true` (the default) appears in the `/` menu, accepts arguments (`$ARGUMENTS`, `argument-hint` frontmatter), and is invocable by the model via the Skill tool. New behaviour belongs in `skills/`; create a `commands/*.md` file only when there is a concrete reason a skill cannot serve.
-
-**Never define a command and a skill with the same name.** The two share one namespace, and resolution on collision is unreliable — observed in June 2026: the Skill tool returned the *command* body for a namespaced plugin name, so a wrapper command saying "now invoke the skill" was circular and unreachable, and its `$1`/`$2` substitution mangled model-passed arguments. The historical thin-wrapper pattern (command delegating to a same-named skill) is retired for exactly this reason; four such wrappers were removed from denubis-plan-and-execute in v2.33.0.
-
-## plugin.json Format
-
-**Minimal valid manifest:**
-```json
-{
-  "name": "my-plugin"
-}
-```
-
-**Complete annotated manifest:**
-```json
-{
-  "name": "my-plugin",                    // Required: kebab-case identifier
-  "version": "1.0.0",                     // Recommended: semantic versioning
-  "description": "What this plugin does", // Recommended: brief description
-
-  "author": {                             // Optional but recommended
-    "name": "Your Name",
-    "email": "you@example.com",
-    "url": "https://github.com/yourname"
-  },
-
-  "homepage": "https://github.com/yourname/my-plugin",
-  "repository": "https://github.com/yourname/my-plugin",
-  "license": "MIT",
-  "keywords": ["productivity", "automation"],
-
-  "commands": [                           // Optional: explicit command paths
-    "./commands/cmd1.md",
-    "./commands/cmd2.md"
-  ],
-
-  "agents": [                             // Optional: explicit agent paths
-    "./agents/agent1.md"
-  ],
-
-  "hooks": [                              // Optional: inline hooks
-    {
-      "event": "PostToolUse",
-      "matcher": "Edit|Write",
-      "command": "npx prettier --write \"$CLAUDE_FILE_PATHS\""
-    }
-  ],
-
-  "mcpServers": {                         // Optional: inline MCP configs
-    "my-server": {
-      "command": "${CLAUDE_PLUGIN_ROOT}/servers/my-server",
-      "args": ["--port", "8080"],
-      "env": {
-        "API_KEY": "${API_KEY}"
-      }
-    }
-  }
-}
-```
-
-**Key points:**
-- `name` is required, everything else is optional
-- Use `${CLAUDE_PLUGIN_ROOT}` to reference plugin directory
-- Commands/agents auto-discovered from `commands/` and `agents/` directories if not listed explicitly
-- Skills auto-discovered from `skills/*/SKILL.md` pattern
-
-## Creating Commands
-
-**Legacy component — read "Commands vs Skills" above first. Default to a user-invocable skill.**
-
-**File location:** `commands/my-command.md` creates `/my-command` slash command
-
-**Nested commands:** `commands/feature/sub-command.md` creates `/plugin-name:feature:sub-command`
-
-**Template:**
-```markdown
----
-description: Brief description of what this command does
-allowed-tools: Read, Grep, Glob, Bash
-model: sonnet
-argument-hint: "[file-path]"
----
-
-# Command Name
-
-Your command prompt goes here.
-
-You can use:
-- $1, $2, etc. for positional arguments
-- $ARGUMENTS for all arguments as single string
-- @filename to include file contents
-- !bash command to execute shell commands
-
-Example implementation instructions...
-```
-
-**Frontmatter fields:**
-- `description` - Brief description shown in `/help`
-- `allowed-tools` - Comma-separated list: `Read, Grep, Glob, Bash, Edit, Write, TaskCreate, TaskUpdate, TaskList, Task`
-- `model` - Optional: `haiku`, `sonnet`, or `opus` (defaults to user's setting)
-- `argument-hint` - Optional: shown in help text
-- `disable-model-invocation` - Optional: `true` to prevent auto-run
-
-**Complete example** (`commands/review-pr.md`):
-```markdown
----
-description: Review pull request for security and best practices
-allowed-tools: Read, Grep, Glob, Bash
-model: opus
-argument-hint: "[pr-number]"
----
-
-# Pull Request Review
-
-Review pull request #$1 for:
-
-1. Security vulnerabilities
-2. Performance issues
-3. Best practices compliance
-4. Error handling
-
-Steps:
-1. Use Bash to run: gh pr diff $1
-2. Use Read to examine changed files
-3. Use Grep to search for common anti-patterns
-4. Provide structured feedback with file:line references
-
-Focus on critical issues first.
-```
-
-## Creating Agents
-
-**File location:** `agents/code-reviewer.md` creates agent named "code-reviewer"
-
-**Basic template:**
-```markdown
----
-name: agent-name
-description: When and why to use this agent (critical for auto-delegation)
-tools: Read, Edit, Write, Grep, Glob, Bash
-model: opus
----
-
-# Agent Name
-
-Detailed instructions and system prompt for this agent.
-```
-
-For complete guidance on agent creation — description writing for auto-delegation, tool selection, prompt structure, and testing — see the `denubis-extending-agents:creating-an-agent` skill.
-
-## Creating Skills
-
-**REQUIRED SUB-SKILL:** Use `writing-skills` for complete guidance on skill structure, testing, and deployment.
-
-Skills follow a specific structure.
-
-**File location:** `skills/my-skill/SKILL.md`
-
-**Minimal template:**
-```markdown
----
-name: my-skill-name
-description: Use when [specific triggers] - [what it does]
----
-
-# Skill Name
-
-## Overview
-Core principle in 1-2 sentences.
-
-## When to Use
-- Symptom 1
-- Symptom 2
-- When NOT to use
-
-## Quick Reference
-[Table or bullets for common operations]
-
-## Implementation
-[Code examples, patterns]
-
-## Common Mistakes
-[What goes wrong + fixes]
-```
-
-**Key principles:**
-- `name` uses only letters, numbers, hyphens (no special chars)
-- `description` starts with "Use when..." in third person
-- Keep token-efficient (<500 words if frequently loaded)
-- One excellent example beats many mediocre ones
-- Use `writing-skills` skill for complete guidance
-
-## Creating Hooks
-
-**File location:** `hooks/hooks.json` or inline in `plugin.json`
-
-**Standalone hooks file:**
-```json
-{
-  "hooks": [
-    {
-      "event": "PreToolUse",
-      "matcher": "Bash",
-      "command": "echo 'About to run: $CLAUDE_TOOL_NAME'"
-    },
-    {
-      "event": "PostToolUse",
-      "matcher": "Edit|Write",
-      "command": "npx prettier --write \"$CLAUDE_FILE_PATHS\""
-    },
-    {
-      "event": "SessionStart",
-      "matcher": "*",
-      "command": "${CLAUDE_PLUGIN_ROOT}/scripts/setup.sh"
-    }
-  ]
-}
-```
-
-**Hook events:**
-- `PreToolUse` - Before tool execution (can block)
-- `PostToolUse` - After tool execution
-- `UserPromptSubmit` - When user submits prompt
-- `Stop` - When Claude finishes responding
-- `SessionStart` - Session initialization
-- `SessionEnd` - Session cleanup
-- `Notification` - On Claude Code notifications
-- `SubagentStop` - When subagent completes
-- `PreCompact` - Before context compaction
-
-**Matcher patterns:**
-- Specific tool: `"Bash"`
-- Multiple tools: `"Edit|Write"`
-- All tools: `"*"`
-
-**Environment variables:**
-- `$CLAUDE_EVENT_TYPE` - Event type
-- `$CLAUDE_TOOL_NAME` - Tool being used
-- `$CLAUDE_TOOL_INPUT` - Tool input (JSON)
-- `$CLAUDE_FILE_PATHS` - Space-separated file paths
-
-## Creating MCP Server Configs
-
-**File location:** `.mcp.json` at plugin root or inline in `plugin.json`
-
-**Standalone .mcp.json:**
-```json
-{
-  "mcpServers": {
-    "database-tools": {
-      "command": "${CLAUDE_PLUGIN_ROOT}/servers/db-server",
-      "args": ["--config", "${CLAUDE_PLUGIN_ROOT}/config.json"],
-      "env": {
-        "DB_URL": "${DB_URL}",
-        "API_KEY": "${API_KEY:-default-key}"
-      }
-    },
-    "web-scraper": {
-      "command": "npx",
-      "args": ["web-mcp-server", "--port", "3000"]
-    }
-  }
-}
-```
-
-**Configuration fields:**
-- `command` - Executable path or command name
-- `args` - Array of arguments
-- `env` - Environment variables (supports `${VAR}` or `${VAR:-default}`)
-
-**Special variable:**
-- `${CLAUDE_PLUGIN_ROOT}` - Resolves to plugin root directory
-
-## Setting Up Dev Marketplace
-
-For local development, create a marketplace to organize your plugins:
-
-**File:** `dev-marketplace/.claude-plugin/marketplace.json`
-
-```json
-{
-  "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
-  "name": "my-dev-marketplace",
-  "version": "1.0.0",
-  "owner": {
-    "name": "Your Name",
-    "email": "you@example.com"
-  },
-  "metadata": {
-    "description": "Local development marketplace for my plugins",
-    "pluginRoot": "./plugins"
-  },
-  "plugins": [
-    {
-      "name": "my-plugin-one",
-      "version": "1.0.0",
-      "description": "What this plugin does",
-      "source": "./plugins/my-plugin-one",
-      "category": "development",
-      "author": {
-        "name": "Your Name",
-        "email": "you@example.com"
-      }
-    },
-    {
-      "name": "my-plugin-two",
-      "version": "0.1.0",
-      "description": "Experimental plugin",
-      "source": "./plugins/my-plugin-two",
-      "category": "productivity",
-      "strict": false
-    }
-  ]
-}
-```
-
-**Directory structure:**
-```
-dev-marketplace/
-├── .claude-plugin/
-│   └── marketplace.json
-└── plugins/
-    ├── my-plugin-one/
-    │   ├── .claude-plugin/
-    │   │   └── plugin.json
-    │   └── commands/
-    └── my-plugin-two/
-        ├── .claude-plugin/
-        │   └── plugin.json
-        └── agents/
-```
-
-**Install dev marketplace:**
-```bash
-/plugin marketplace add file:///absolute/path/to/dev-marketplace
-/plugin browse
-/plugin install my-plugin-one@my-dev-marketplace
-```
-
-**Plugin entry fields:**
-- `name` - Required: plugin identifier
-- `source` - Required: relative path or git URL
-- `version` - Recommended: semantic version
-- `description` - Recommended: brief description
-- `category` - Optional: development, productivity, security, etc.
-- `author` - Optional: author details
-- `strict` - Optional: default `true` (requires plugin.json), set `false` to use marketplace entry as manifest
-
-**Source formats:**
-```json
-// Local relative path
-"source": "./plugins/my-plugin"
-
-// GitHub repository
-"source": {
-  "source": "github",
-  "repo": "owner/repo"
-}
-
-// Git URL
-"source": {
-  "source": "url",
-  "url": "https://gitlab.com/team/plugin.git"
-}
-```
-
-## Naming Conventions
-
-**Use kebab-case everywhere:**
-- Plugin names: `my-awesome-plugin`
-- Command names: `review-code`
-- Agent names: `security-auditor`
-- Skill names: `coding-tdd`
-
-**Filename mapping:**
-- `commands/my-command.md` -> `/my-command`
-- `commands/project/build.md` -> `/plugin-name:project:build`
-- `agents/code-reviewer.md` -> agent name `code-reviewer`
-- `skills/my-skill/SKILL.md` -> skill name `my-skill`
-
-## Testing Locally
-
-**Development workflow:**
-
-1. Create plugin structure:
-   ```bash
-   mkdir -p my-plugin/.claude-plugin
-   echo '{"name":"my-plugin"}' > my-plugin/.claude-plugin/plugin.json
-   ```
-
-2. Add components (commands, agents, skills)
-
-3. Install locally:
-   ```bash
-   /plugin install file:///absolute/path/to/my-plugin
-   ```
-
-4. Test functionality:
-   ```bash
-   /my-command arg1 arg2
-   # Use Task tool with your agent
-   # Use Skill tool with your skill
-   ```
-
-5. Iterate:
-   - Edit plugin files
-   - Run `/plugin reload`
-   - Test again
-
-**Using dev marketplace:**
-
-1. Create marketplace structure
-2. Add marketplace:
-   ```bash
-   /plugin marketplace add file:///absolute/path/to/dev-marketplace
-   ```
-3. Browse and install:
-   ```bash
-   /plugin browse
-   /plugin install my-plugin@my-dev-marketplace
-   ```
-
-## Common Mistakes
-
-| Issue | Symptom | Fix |
-|-------|---------|-----|
-| Missing `.claude-plugin/` | Plugin not recognized | Create `.claude-plugin/plugin.json` at root |
-| Invalid plugin.json | Parse error on load | Validate JSON syntax, ensure `name` field exists |
-| Wrong tool name | Tool not available in command/agent | Check spelling: `Read`, `Grep`, `Glob`, `Bash`, `Edit`, `Write` |
-| Description too long | Warning or truncation | Keep under 1024 characters total |
-| Not using third person | Description sounds wrong | Use "Use when..." not "I will..." |
-| Absolute paths in plugin.json | Breaks on other machines | Use relative paths or `${CLAUDE_PLUGIN_ROOT}` |
-| Forgetting `/plugin reload` | Changes not visible | Run `/plugin reload` after edits |
-| Command not found | Slash command doesn't work | Check filename matches expected command, reload plugin |
-| Agent not auto-delegated | Agent never gets used | Improve `description` with specific triggers and symptoms |
-
-## Distribution
-
-**For production/team use:**
-
-1. Push plugin to Git repository (GitHub, GitLab, etc.)
-2. Create or update team's marketplace repository
-3. Add plugin entry to marketplace.json
-4. Team members install:
-   ```bash
-   /plugin marketplace add user-or-org/marketplace-repo
-   /plugin install plugin-name@marketplace-name
-   ```
-
-**For public distribution:**
-
-Refer to official Claude Code documentation for publishing to public marketplaces.
-
-## Reference Links
-
-- Official plugin docs: https://docs.claude.com/en/docs/claude-code/plugins
-- Plugin reference: https://docs.claude.com/en/docs/claude-code/plugins-reference
-- MCP servers: https://docs.claude.com/en/docs/claude-code/mcp-servers
+A plugin is one folder of skills, agents, hooks and tool servers that Claude Code installs
+and loads as a unit. Make one to share a setup, or to use it in several projects. A setup
+for one project stays in that project's `.claude/` folder, with no plugin.
+
+Three sources, each for its own kind of question:
+
+- **What a file looks like:** `references/example-plugin.md` holds a complete plugin, file
+  by file. Read it before you write the first file, and copy its forms.
+- **Every field, event and flag:** the documentation, which changes with each release. Read
+  the page for each part you write; the table below names it. Do not write a field, an
+  event or a variable from memory.
+- **Whether the plugin is right:** the checks under "Check it".
+
+## Name the variable, not the folder
+
+Each installed version of a plugin has its own folder, so a fixed path to it breaks. Claude
+Code gives the folder as a variable, `CLAUDE_PLUGIN_ROOT`, written with a dollar sign and
+braces. The example shows it in place in a hook, a tool server and a skill.
+
+- Claude Code puts the folder in place of that text in hook commands, in tool server
+  settings, and in the text of a skill, command or agent as it loads. In a skill that has
+  to *talk about* the variable, write the bare name, as here, or put the example in a file
+  under `references/`, which reaches the model unchanged.
+- The shell that Claude runs commands in does not have the variable. A script that Claude
+  is to run needs its path written into the skill's text with the braces.
+- Codex does not fill the variable in. In a skill that both programs load, start each path
+  with `<skill-dir>`, and say once that this stands for the folder holding the skill.
+- An update replaces the folder. Keep data in the folder that `CLAUDE_PLUGIN_DATA` names,
+  which updates leave alone.
+
+## Write it
+
+1. Make the folder and `.claude-plugin/plugin.json`. `name` is the only field that must be
+   there; give `version`, `description` and `author` too, because the strict check asks for
+   them. Use lower-case words joined by hyphens. Every skill and agent is known by this
+   name and its own, as in `json-check:config-reviewer`. The validator refuses a name that
+   passes as one of Anthropic's own, such as one that starts with `claude-`.
+2. Put only the manifest in `.claude-plugin/`. Everything else stands beside that folder.
+3. Add the parts the plugin needs:
+
+   | Part | Place | Documentation page | Also use |
+   |---|---|---|---|
+   | Skill | `skills/<name>/SKILL.md` | `skills` | `denubis-extending-agents:writing-skills` |
+   | Agent | `agents/<name>.md` | `sub-agents` | `denubis-extending-agents:creating-an-agent` |
+   | Hooks | `hooks/hooks.json` | `hooks` | |
+   | Tool servers | `.mcp.json` | `mcp` | |
+   | Anything else, and each manifest field | | `plugins/manifest-reference` | |
+
+   A page's address is `https://code.claude.com/docs/en/<page>.md`.
+4. Leave parts in these places and out of the manifest. A manifest entry for `agents` or
+   `commands` replaces the usual folder, so files you add there later do not load. Paths in
+   the manifest start with `./`.
+
+Write a skill where you would have written a slash command. A skill runs by name in the
+same way, and takes arguments, unless its front matter has `user-invocable: false`, which
+keeps it for the model. `commands/` is the older form. If you keep a command, do not
+give a skill the same name: both would be `/<plugin>:<name>`.
+
+### Hooks
+
+- The file has one `hooks` object. Each key in it is an event, holding a list of groups;
+  each group has its own `hooks` list and, on the events that take one, a `matcher`.
+- The hook reads one JSON object from standard input, with `hook_event_name`, `cwd` and,
+  for tool events, `tool_name` and `tool_input`. No environment variable carries the
+  tool's name, its input or the files it touched.
+- Exit 2 blocks the action on the events that can block, such as `PreToolUse`, and gives
+  standard error as the reason. After `PostToolUse` it shows the message to Claude. When a
+  hook fails in any other way, the action normally goes ahead. For a hook that guards
+  something, set `"onFailure": "block"` beside its `command`.
+- A matcher made only of letters, digits, `_`, `-`, spaces, commas and `|` names whole
+  tools: `Write|Edit`. With any other character, such as `.`, it is a regular expression
+  that may match anywhere in the name. With `*` alone, or no matcher, the hook runs on
+  every occurrence of the event.
+- The hook runs in every session where the plugin is enabled, whether or not one of its
+  skills is used. Narrow the matcher, and exit 0 at once when the event is not yours. Some
+  events, such as `Stop` and `UserPromptSubmit`, take no matcher, so there the hook itself
+  has to decide.
+- Give the program and its arguments separately, as `command` and `args`. A path with a
+  space then needs no quotes.
+
+## Check it
+
+1. `claude plugin validate <folder> --strict`. It reads the manifest, the front matter of
+   skills, agents and commands, `hooks/hooks.json` and `.mcp.json`, without starting a
+   session. It says nothing about a misspelled tool, model or field in an agent, or a
+   script that is not there. Check those yourself.
+2. Run each hook's command with a sample event on standard input, and look at the exit code
+   and standard error. Try one event it should act on and one it should pass.
+3. Start a session with it: `claude --plugin-dir <folder>`. This installs nothing. If a
+   plugin of the same name is installed, this copy is used instead, unless your
+   organisation's managed settings name that plugin.
+4. In that session, use each part once. `/plugin` lists what loaded, with an **Errors** tab,
+   and `/mcp` shows tool servers. After an edit, type `/reload-plugins`.
+
+If a part is missing, read `https://code.claude.com/docs/en/plugins/troubleshooting.md`.
+
+## Share it
+
+`denubis-extending-agents:maintaining-a-marketplace` owns the marketplace file, versions,
+releases and the commands that users install with. To use a plugin on your own machine
+without a marketplace, `claude plugin init <name>` starts one in `~/.claude/skills/`, where
+every new session loads it.

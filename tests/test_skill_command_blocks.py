@@ -1,14 +1,16 @@
 """A skill, a reference or a slash command leads its reader to its own plugin's files.
 
 Neither Claude Code nor Codex sets a variable for the plugin's folder in the shell where
-a model runs a command. Claude Code writes the folder into a slash command or an agent
-in place of the exact text `${CLAUDE_PLUGIN_ROOT}`. Codex gives a model a skill's text
-unchanged, and a reference file reaches a model unchanged in both. So a skill writes
-`<skill-dir>`, says what it stands for, and the model fills it in.
+a model runs a command. Claude Code writes the folder into a skill, a slash command or
+an agent in place of the exact text `${CLAUDE_PLUGIN_ROOT}`. Codex gives a model a
+skill's text unchanged, and a reference file reaches a model unchanged in both. So a
+skill writes `<skill-dir>`, says what it stands for, and the model fills it in.
 
-Two things are checked. Each path that a skill starts with `<skill-dir>`, or a slash
+Three things are checked. Each path that a skill starts with `<skill-dir>`, or a slash
 command or an agent with `${CLAUDE_PLUGIN_ROOT}`, exists, wherever it stands in the
-document. No `bash` or `sh` block stops at an upper-case variable that nothing has set.
+document. No loaded text explains the variable, because the model would read one
+computer's folder instead. No `bash` or `sh` block stops at an upper-case variable that
+nothing has set.
 """
 
 import re
@@ -25,6 +27,8 @@ PLACEHOLDER = re.compile(r"(?<!<)<[A-Za-z][^<>\n]*>")
 # Upper case names the environment's variables; lower case is a value that the text
 # tells the reader to set.
 READERS_VARIABLE = re.compile(r"\$\{?([a-z]\w*)")
+IN_A_SKILL = re.compile(r"\$\{CLAUDE_(?:PLUGIN_ROOT|SKILL_DIR)\}")
+WITHOUT_A_PATH = re.compile(r"\$\{CLAUDE_PLUGIN_ROOT\}(?!/)")
 FINISHED = "reached the end"
 
 
@@ -54,9 +58,13 @@ def faults(name: str, text: str) -> list[str]:
     """What a reader of `text`, the document called `name`, cannot find or run."""
     plugin = ROOT.joinpath(*Path(name).parts[:2])
     kind, item = Path(name).parts[2:4]
+    replaced = []
     if kind == "skills":
+        if Path(name).name == "SKILL.md":
+            replaced = IN_A_SKILL.findall(text)
         text = text.replace("<skill-dir>", str(plugin / kind / item))
     else:
+        replaced = WITHOUT_A_PATH.findall(text)
         text = text.replace("${CLAUDE_PLUGIN_ROOT}", str(plugin))
         text = text.replace("$ARGUMENTS", "")
     paths = re.findall(re.escape(str(plugin)) + r"[^\s\"'`]*", text)
@@ -65,8 +73,10 @@ def faults(name: str, text: str) -> list[str]:
         for _, language, block in FENCE.findall(text)
         if language in {"bash", "sh"}
     ]
-    return [f"no such file: {path}" for path in paths if not Path(path).exists()] + [
-        stopped for block in blocks if (stopped := stop(block))
+    return [
+        *(f"the model reads a folder in place of {use}" for use in replaced),
+        *(f"no such file: {path}" for path in paths if not Path(path).exists()),
+        *(stopped for block in blocks if (stopped := stop(block))),
     ]
 
 
@@ -84,8 +94,9 @@ def documents() -> list[str]:
 def test_a_document_leads_to_its_plugins_files(name: str) -> None:
     found = faults(name, (ROOT / name).read_text(encoding="utf-8"))
     assert not found, (
-        f"{name}: {found}. Write `<skill-dir>` for the skill's own folder, and set any "
-        "other variable in the block that uses it."
+        f"{name}: {found}. Write `<skill-dir>` for the skill's own folder. Set any "
+        "other variable in the block that uses it. To explain CLAUDE_PLUGIN_ROOT, "
+        "write the bare name or use a file under references/."
     )
 
 
@@ -104,6 +115,9 @@ SLASH_COMMAND = "plugins/denubis-token-estimator/commands/estimate.md"
         (SKILL, '```fish\nbash "<skill-dir>/no.sh" <cwd>\n```', "no such file"),
         (SKILL, 'Use `type a.txt | uv run "<skill-dir>/no.py" -`.', "no such file"),
         (SLASH_COMMAND, "Read `${CLAUDE_PLUGIN_ROOT}/no.md`.", "no such file"),
+        (SLASH_COMMAND, "`${CLAUDE_PLUGIN_ROOT}` is the folder.", "in place of"),
+        (SKILL, "`${CLAUDE_PLUGIN_ROOT}` is the folder.", "in place of"),
+        (SKILL, "Run `${CLAUDE_SKILL_DIR}/scripts/x.sh`.", "in place of"),
         (SKILL, '1. Run:\n\n   ```sh\n   uv run "$BIB/a.py"\n   ```', "BIB: unbound"),
         (SKILL, '```bash\nBIB="${CLAUDE_PLUGIN_ROOT:?not set}"\n```', "ROOT: not set"),
     ],

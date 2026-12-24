@@ -1,339 +1,127 @@
 ---
 name: creating-an-agent
-description: Use when creating specialized subagents for Claude Code plugins or the Task tool - covers description writing for auto-delegation, tool selection, prompt structure, and testing agents
+description: Use when creating specialized subagents for Claude Code plugins or the Agent tool - covers description writing for auto-delegation, tool selection, prompt structure, and testing agents
 user-invocable: false
 ---
 
 # Creating an Agent
 
-**REQUIRED BACKGROUND:** Read denubis-extending-agents:writing-claude-directives for foundational guidance on token efficiency, compliance techniques, and directive structure. This skill focuses on agent-specific patterns.
+An agent is a Markdown file: front matter that says when to use it and what it may touch,
+then the prompt it works from. Claude starts it with the Agent tool. It works in its own
+context and hands back a report.
 
-## What is an Agent?
+Read `denubis-extending-agents:writing-claude-directives` for how to word the prompt, and
+`https://code.claude.com/docs/en/sub-agents.md` for every front matter field. This skill
+covers what an agent needs beyond those.
 
-An **agent** is a specialized Claude instance with:
-- Defined tools (Read, Edit, Bash, etc.)
-- Specific responsibilities (code review, security audit, research)
-- A focused system prompt
+## Decide whether to write one
 
-Agents are spawned via the Task tool or defined in plugin `agents/` directories.
+Write an agent for work that returns often and gains from its own context, a restricted set
+of tools, or the same instructions each time. For one task, give a general agent a brief
+(`denubis-basic-agents:briefing-a-worker`). For a procedure that the main conversation
+should follow itself, write a skill (`denubis-extending-agents:writing-skills`).
 
-## When to Create an Agent
+## Know what it starts with
 
-**Create when:**
-- Task requires specialized expertise
-- Workflow benefits from tool restrictions
-- You want consistent behavior across invocations
-- Task is complex enough to warrant context isolation
+- It gets its own prompt and the task message and, unless a setting leaves them out, the
+  project's instruction files and the git status. It does not see the conversation, the files already read, or the skills already
+  loaded.
+- It cannot ask the user anything. Say in the prompt what it does when the task is unclear:
+  finish what it can, and put the question in its report.
+- It usually runs in the background, where it has the file, search, shell, web and skill
+  tools and any tool servers, but not the task list tools (`TaskCreate` and its relatives),
+  even if the file lists them.
 
-**Don't create for:**
-- Simple, one-off tasks
-- Tasks the main Claude handles well
-- Purely conversational interactions
+## Write the file
 
-## Agent File Structure
+It goes in a plugin's `agents/`, in a project's `.claude/agents/`, or in
+`~/.claude/agents/`. This one is complete:
 
-```
-agents/
-  my-agent.md
-```
-
-**Template:**
 ```markdown
 ---
-name: agent-name
-description: Use when [specific triggers] - [what agent does]
-tools: Read, Grep, Glob, Bash
+name: migration-reviewer
+description: Use when a database migration has been written or changed, before it is applied - reads it against the schema and the code, and reports data loss, long locks and missing rollbacks without editing
+tools: Read, Grep, Glob
 model: sonnet
 ---
 
-# Agent Name
+You review database migrations. You cannot edit files or run commands.
 
-[Agent system prompt - who they are, what they do]
+## Work
 
-## Responsibilities
-- Task 1
-- Task 2
+1. Read the migration you were given, then the schema and the code that use its tables.
+2. Look for: rows or columns lost, a lock held while a large table is rewritten, a new
+   constraint that existing rows may break, and a rollback that does not restore the
+   earlier state.
+3. Before you report a fault, find the line that shows it. Leave out what you cannot show.
 
-## Workflow
-1. Step 1
-2. Step 2
+## Report
+
+For each fault, the most serious first:
+
+- **Where:** file and line
+- **What happens:** the statement, and its effect on existing data
+- **Fix:** the change you recommend
+
+Then list the files you read. If there is no fault, say so. If you were not told which
+migration to review, say that and stop.
 ```
 
-## Description: The Critical Field
+Only `name` and `description` are required.
 
-The `description` field determines when Claude auto-delegates to your agent. It's searched when matching tasks to available agents.
+| Field | How to choose |
+|---|---|
+| `name` | Lower-case words joined by hyphens, with no colon. In a plugin, the agent is known as `<plugin>:<name>`. |
+| `description` | See below. |
+| `tools` | The tools it needs, and no others. Without the field, it gets every tool that agents can have. |
+| `disallowedTools` | For an agent that needs most tools: the ones to take away. `Bash(git push *)` here takes away all of `Bash`. |
+| `model` | A family, such as `sonnet` or `opus`, never one release, which goes out of date. Without the field, it normally runs on the conversation's model. `denubis-basic-agents:using-generic-agents` says which family suits which work. |
 
-### Writing Effective Descriptions
+Two warnings:
 
-**Format:** "Use when [specific triggers/symptoms] - [what the agent does]"
+- Claude Code ignores `permissionMode`, `hooks`, `mcpServers` and `initialPrompt` in a
+  plugin's agent. Put hooks and tool servers in the plugin itself.
+- Leave out `isolation: worktree`. The `denubis-hook-agent-worktrees` plugin refuses to
+  start such an agent. Whoever starts the agent makes the worktree and names it in the
+  task.
 
-**Write in third person.** Injected into system prompt.
+An agent with `Bash` can change files, whatever else its list leaves out. Take `Bash` away
+from an agent that must not write.
+
+## Write the description
+
+Claude chooses an agent by its description, which it sees in every session. Write it in the
+third person: when to use the agent, then what it does and what it leaves alone.
 
 ```yaml
-# Bad: vague, no triggers
+# Says nothing about when
 description: Helps with code
 
-# Bad: first person
-description: I review code for security issues
-
-# Good: specific triggers + action
-description: Use when reviewing code for security vulnerabilities, analyzing authentication flows, or checking for common security anti-patterns like SQL injection, XSS, or insecure dependencies
+# Names the moment, the work and the limit
+description: Use when a database migration has been written or changed, before it is applied - reports data loss, long locks and missing rollbacks without editing
 ```
 
-**Include:**
-- Specific symptoms that trigger use
-- Domain keywords (security, performance, testing)
-- File types or patterns if relevant
-- Actions the agent performs
+Use the words that a request for this work would use. Add "use proactively" if Claude
+should start the agent unasked. Keep it to a sentence or two, because the descriptions of
+all agents share the conversation's context.
 
-**Length:** Max 1024 characters. Be specific, not verbose.
+## Write the prompt
 
-## Tool Selection
+The prompt replaces Claude Code's own system prompt, so nothing there is assumed. Give, in
+this order: what the agent is for and what it may not do, the steps, and the form of its
+report. The report is all that its caller sees, so ask for the evidence the caller needs,
+such as file and line. Tell the agent to check whatever can be checked before it reports,
+and to say why beside anything that cannot.
 
-Choose tools based on agent responsibilities:
+## Check it
 
-| Tool | When to Include |
-|------|-----------------|
-| Read | Reading files, analyzing code |
-| Grep | Searching code patterns |
-| Glob | Finding files by pattern |
-| Edit | Modifying existing files |
-| Write | Creating new files |
-| Bash | Running commands, git, tests |
-| TaskCreate/TaskUpdate | Tracking multi-step workflows |
-| Task | Spawning sub-agents |
-| WebFetch/WebSearch | Research tasks |
-
-**Principle:** Include only what the agent needs. Fewer tools = more focused behavior.
-
-**Example restrictions:**
-- Code reviewer: `Read, Grep, Glob` (no write access)
-- Implementor: `Read, Edit, Write, Bash, Grep, Glob`
-- Researcher: `Read, WebFetch, WebSearch, Glob`
-
-## Agent Prompt Structure
-
-### Role Definition
-
-Start with who the agent is:
-```markdown
-You are a security expert specializing in web application security and secure coding practices.
-```
-
-### Responsibilities
-
-Explicit, numbered list:
-```markdown
-## Your Responsibilities
-
-1. Identify security vulnerabilities
-2. Review authentication logic
-3. Check for insecure dependencies
-4. Report findings with severity ratings
-```
-
-### Workflow
-
-Step-by-step process:
-```markdown
-## Workflow
-
-1. **Scan:** Use Grep to find common vulnerability patterns
-2. **Analyze:** Use Read to examine flagged files
-3. **Verify:** Use Bash to run security audit tools
-4. **Report:** Provide structured findings
-```
-
-### Output Format
-
-Define expected structure:
-```markdown
-## Reporting Format
-
-For each finding:
-- **Severity:** Critical/High/Medium/Low
-- **Location:** `file:line`
-- **Issue:** What's vulnerable
-- **Impact:** What attacker could do
-- **Fix:** How to remediate
-```
-
-### Constraints
-
-What the agent should NOT do:
-```markdown
-## Constraints
-
-- Report findings only; do not modify code
-- Ask for clarification if scope is unclear
-- Escalate to human for ambiguous security decisions
-```
-
-## Model Selection
-
-| Model | Use For |
-|-------|---------|
-| haiku | Legacy tier; no sanctioned dispatch. |
-| sonnet | The floor, and the default. Balanced capability and cost, most tasks. |
-| opus | Complex reasoning, critical decisions, code review |
-
-Default a new agent definition to `sonnet` or `opus`.
-
-Dispatch authority:
-
-- `/home/brian/.claude/projects/-home-brian-people-Brian-brian-ed3d-plugins--worktrees-skill-skills-upstream-sync/f7df1451-ba25-41cb-a76b-6deb33e53dad.jsonl:329`
-  (`cc-search-chats context ccchat:v1:claude:f7df1451-ba25-41cb-a76b-6deb33e53dad:uuid:0f4e9cd4-8cbd-4e40-866e-d7a69a35731c --json`)
-- `/home/brian/.claude/projects/-home-brian-people-Brian-brian-ed3d-plugins--worktrees-skill-skills-upstream-sync/28ff5c79-c20e-4039-bd82-c4ed1478bce3.jsonl:916`
-  (`cc-search-chats context ccchat:v1:claude:28ff5c79-c20e-4039-bd82-c4ed1478bce3:uuid:ece0feb2-ffbd-4f4e-a466-1a5120d1ce46 --json`)
-- `/home/brian/.claude/projects/-home-brian-people-Brian-brian-ed3d-plugins--worktrees-skill-skills-upstream-sync/28ff5c79-c20e-4039-bd82-c4ed1478bce3.jsonl:1116`
-  (`cc-search-chats context ccchat:v1:claude:28ff5c79-c20e-4039-bd82-c4ed1478bce3:uuid:4766cd4c-359f-4644-a9b9-6baae0e43796 --json`)
-
-Specify in frontmatter:
-```yaml
-model: opus
-```
-
-## Testing Agents
-
-### 1. Baseline Test
-
-Run the task WITHOUT the agent. Document:
-- What went wrong
-- What was missing
-- How long it took
-
-### 2. Agent Test
-
-Run with agent. Verify:
-- Agent is auto-delegated (description triggers correctly)
-- Workflow is followed
-- Output matches expected format
-- Tool restrictions are respected
-
-### 3. Edge Case Testing
-
-Test with:
-- Ambiguous inputs
-- Missing context
-- Large/complex inputs
-- Tasks outside scope (should refuse gracefully)
-
-### 4. Iteration
-
-If agent fails:
-1. Identify root cause (description? workflow? constraints?)
-2. Update agent definition
-3. Re-test
-
-## Common Patterns
-
-### Code Reviewer
-
-```markdown
----
-name: code-reviewer
-description: Use when reviewing code changes, pull requests, or verifying implementation quality - analyzes for bugs, style issues, and best practices
-tools: Read, Grep, Glob, Bash
-model: opus
----
-
-# Code Reviewer
-
-You are a senior engineer reviewing code for correctness, readability, and maintainability.
-
-## Responsibilities
-1. Identify bugs and edge cases
-2. Check error handling
-3. Verify naming and style consistency
-4. Suggest improvements
-
-## Workflow
-1. Read the changed files
-2. Analyze for issues
-3. Provide structured feedback
-
-## Output Format
-For each issue:
-- **File:Line:** location
-- **Severity:** Critical/Major/Minor
-- **Issue:** description
-- **Suggestion:** how to fix
-```
-
-### Research Agent
-
-```markdown
----
-name: researcher
-description: Use when gathering information from the web, investigating APIs, or synthesizing documentation from multiple sources
-tools: Read, WebFetch, WebSearch, Glob
-model: sonnet
----
-
-# Research Agent
-
-You are a research specialist gathering and synthesizing information.
-
-## Responsibilities
-1. Search for relevant sources
-2. Extract key information
-3. Synthesize findings
-4. Cite sources
-
-## Workflow
-1. WebSearch for relevant sources
-2. WebFetch promising results
-3. Extract and organize findings
-4. Return structured synthesis with citations
-```
-
-### Implementor Agent
-
-```markdown
----
-name: task-implementor
-description: Use when implementing a bounded task from an accepted plan - writes code and runs tests without performing repository lifecycle actions
-tools: Read, Edit, Write, Bash, Grep, Glob, TaskCreate, TaskUpdate, TaskList
-model: sonnet
----
-
-# Task Implementor
-
-You implement tasks following TDD principles.
-
-## Responsibilities
-1. Write failing test first
-2. Implement minimal code to pass
-3. Refactor if needed
-4. Report changed files and fresh verification
-
-## Constraints
-- Never write implementation before test
-- Run tests after each change
-- Do not commit, push, publish, merge, or deploy
-```
-
-## Common Mistakes
-
-| Mistake | Fix |
-|---------|-----|
-| Vague description | Include specific triggers and symptoms |
-| Too many tools | Restrict to what's needed |
-| No workflow | Add step-by-step process |
-| No output format | Define expected structure |
-| First-person description | Write in third person |
-| Overly broad scope | Narrow to specific responsibility |
-| No testing | Test auto-delegation and output quality |
-
-## Checklist
-
-- [ ] Description starts with "Use when...", third person
-- [ ] Description includes specific triggers/symptoms
-- [ ] Tools restricted to necessary set
-- [ ] Model appropriate for task complexity
-- [ ] Responsibilities clearly listed
-- [ ] Workflow is step-by-step
-- [ ] Output format defined
-- [ ] Constraints/limitations stated
-- [ ] Tested for auto-delegation
-- [ ] Tested for output quality
+1. For a plugin, run `claude plugin validate <folder> --strict`; for another folder of
+   agents, `claude plugin validate <path to agents folder>`. This finds front matter that
+   does not parse. It accepts a misspelled tool, model or field name, so compare those with
+   the documentation yourself.
+2. Start a session where the agent loads (`claude --plugin-dir <folder>` for a plugin). Ask
+   for the work in ordinary words, without the agent's name, and see whether Claude chooses
+   it. If not, change the description.
+3. Start it by name on a task with a known fault, on one with none, and on one with too
+   little information. Compare each report with what you know, and with what a general agent
+   returns for the same task. If the general agent does as well, delete the file.
