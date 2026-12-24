@@ -612,7 +612,7 @@ def test_a_headless_claudes_command_keeps_the_panes_inbox(
 
 @pytest.mark.parametrize("moved", [False, True])
 def test_a_claude_command_names_its_conversation(supervising, moved: bool) -> None:
-    """The service may have ended the registration of a pane that was moved."""
+    """The service may have registered a moved pane in its new window."""
     from denubis_supervision import cli
 
     service, parent = supervising

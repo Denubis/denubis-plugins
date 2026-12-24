@@ -471,10 +471,10 @@ class Callers:
                 vendor_session_id=vendor_session_id
             )
             if session is not None:
-                row = self.sessions.live_presence(
-                    str(session["presence_id"]), allow_unverified=allow_unverified
+                now = self.sessions.registration_now(
+                    session, self.tmux, allow_unverified=allow_unverified
                 )
-                return str(row["presence_id"]) if row is not None else None
+                return str(now["presence_id"]) if now is not None else None
         try:
             membership = (
                 self.sessions.observe_tmux_pane(tmux_pane, self.tmux)
@@ -490,12 +490,11 @@ class Callers:
         found = self.store.find_active_presence(
             tmux_pane=membership.pane_id, tmux_server_pid=membership.server_pid
         )
-        if found is None:
-            return None
-        if not membership.matches_presence(found):
-            self.sessions.expire_presence(found, self.tmux)
-            return None
-        return str(found["presence_id"])
+        if found is not None:
+            found = self.sessions.registration_now(
+                found, self.tmux, allow_unverified=allow_unverified
+            )
+        return str(found["presence_id"]) if found is not None else None
 
     def caller_presence(self, caller_presence_id: str | None) -> dict[str, Any] | None:
         if caller_presence_id is None:

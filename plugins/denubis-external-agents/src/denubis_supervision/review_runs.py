@@ -227,7 +227,8 @@ class ReviewResults:
             raise
 
     def _close_review_pane(self, worker: Mapping[str, Any]) -> None:
-        if presence_status(worker, self.tmux) == "live":
+        # In whichever window, it is still the pane that the service opened.
+        if presence_status(worker, self.tmux) in {"live", "moved"}:
             self.kill_review_pane(str(worker["tmux_pane"]))
 
     def _stop_bound_review(

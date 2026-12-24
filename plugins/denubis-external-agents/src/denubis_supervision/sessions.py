@@ -40,23 +40,35 @@ def generate_address() -> str:
     return f"ag-{suffix}"
 
 
-def presence_status(presence: Mapping[str, Any], tmux: TmuxController) -> str:
+def _look(
+    presence: Mapping[str, Any], tmux: TmuxController
+) -> tuple[str, PaneMembership | None]:
+    """Return what became of a registered pane, and the pane if there is one."""
     pane = str(presence["tmux_pane"])
     server = presence["tmux_server_pid"]
     try:
         membership = tmux.query_pane(pane)
     except TmuxPaneGone as exc:
         if exc.server_gone or (exc.server_pid is not None and exc.server_pid != server):
-            return "dead-server"
-        return "dead-pane"
+            return "dead-server", None
+        return "dead-pane", None
     except (OSError, TmuxError) as exc:
         raise ProtocolError(
             ErrorCode.SERVICE_UNAVAILABLE,
             f"tmux could not observe pane {pane!r}: {exc}",
         ) from exc
     if membership.server_pid != server:
-        return "dead-server"
-    return "live" if membership.matches_presence(presence) else "identity-mismatch"
+        return "dead-server", membership
+    if membership.matches_presence(presence):
+        return "live", membership
+    in_its_window = {**presence, "tmux_window": membership.window_id}
+    if membership.matches_presence(in_its_window):
+        return "moved", membership
+    return "identity-mismatch", membership
+
+
+def presence_status(presence: Mapping[str, Any], tmux: TmuxController) -> str:
+    return _look(presence, tmux)[0]
 
 
 def _runs_on(previous: Mapping[str, Any] | None, record: Mapping[str, Any]) -> bool:
@@ -144,16 +156,11 @@ class Sessions:
         presence = self.store.get_presence(presence_id)
         if presence is None or presence["ended_at"] is not None:
             return None
-        try:
-            confirmed = self.presence_confirmed(presence, self.tmux)
-        except ProtocolError as exc:
-            if not allow_unverified or exc.code != ErrorCode.SERVICE_UNAVAILABLE:
-                raise
-            return presence
-        if confirmed:
-            return presence
-        self.expire_presence(presence, self.tmux)
-        return None
+        now = self.registration_now(
+            presence, self.tmux, allow_unverified=allow_unverified
+        )
+        # A session that was moved has another registration, without the old links.
+        return now if now and now["presence_id"] == presence_id else None
 
     def require_live_presence(
         self, presence_id: str, *, allow_unverified: bool = False
@@ -217,25 +224,94 @@ class Sessions:
             registered, previous, route_changed = self._upsert_observed_presence(
                 record, cleared, server_is_new=told.server_is_new
             )
-        record_owner = getattr(
-            self.adapters.get(told.harness), "record_presence_owner", None
-        )
-        if callable(record_owner) and registered["endpoint_addr"]:
-            presence_id = str(registered["presence_id"])
-            try:
-                record_owner(registered["endpoint_addr"], presence_id)
-            except OSError as exc:
-                self.store.end_review_presence(presence_id, now_iso())
-                raise ProtocolError(
-                    ErrorCode.SERVICE_UNAVAILABLE,
-                    f"could not record process owner: {exc}",
-                ) from exc
+        self._record_server_owner(registered)
         said = {} if answer is None else answer(told, registered)
         if previous is not None:
             self._retire_replaced_presence(previous)
         if told.endpoint_addr and route_changed:
             self.events.resume_wakes(registered["presence_id"])
         return registered | said
+
+    def _record_server_owner(self, registered: Mapping[str, Any]) -> None:
+        adapter = self.adapters.get(str(registered["harness"]))
+        record_owner = getattr(adapter, "record_presence_owner", None)
+        if not callable(record_owner) or not registered["endpoint_addr"]:
+            return
+        presence_id = str(registered["presence_id"])
+        try:
+            record_owner(registered["endpoint_addr"], presence_id)
+        except OSError as exc:
+            self.store.end_review_presence(presence_id, now_iso())
+            raise ProtocolError(
+                ErrorCode.SERVICE_UNAVAILABLE,
+                f"could not record process owner: {exc}",
+            ) from exc
+
+    def registration_now(
+        self,
+        presence: Mapping[str, Any],
+        tmux: TmuxController,
+        *,
+        keep_edge: str | None = None,
+        allow_unverified: bool = False,
+    ) -> dict[str, Any] | None:
+        """Look at the pane of an active registration, and bring the record up to date.
+
+        Return the registration that the session has now. One whose pane was moved to
+        another window gets a new one there, as when it registers there itself. None
+        when the session has gone, and its registration is ended.
+
+        The links end in both cases. `keep_edge` is left to the caller, who ends it.
+        `allow_unverified` takes the record's word when tmux does not answer.
+        """
+        try:
+            status, pane = _look(presence, tmux)
+        except ProtocolError as exc:
+            if not allow_unverified or exc.code != ErrorCode.SERVICE_UNAVAILABLE:
+                raise
+            return dict(presence)
+        if status == "live":
+            return dict(presence)
+        presence_id = str(presence["presence_id"])
+        if status == "moved" and pane and not self._is_bound_reviewer(presence_id):
+            return self._follow_pane(presence, pane, keep_edge)
+        self._expire_presence(presence, tmux, keep_edge=keep_edge)
+        return None
+
+    def _is_bound_reviewer(self, presence_id: str) -> bool:
+        """Whether the service started this program for one review, whose link it is."""
+        return any(
+            self.events.bound_review_start(str(edge["edge_id"])) is not None
+            for edge in self.store.list_active_edges_for_supervisee(presence_id)
+        )
+
+    def _follow_pane(
+        self, seen: Mapping[str, Any], pane: PaneMembership, keep_edge: str | None
+    ) -> dict[str, Any] | None:
+        """Register a session in the window that its pane was moved to."""
+        with self._presence_lock:
+            moved = self.store.get_presence(str(seen["presence_id"]))
+            if moved is None or moved["ended_at"] is not None:
+                # The session itself or another look may have registered it meanwhile.
+                now = self.store.find_active_presence(
+                    tmux_server_pid=pane.server_pid, tmux_pane=pane.pane_id
+                )
+                return now if now and _runs_on(seen, now) else None
+            registered = self.store.create_presence(
+                moved
+                | {
+                    "presence_id": str(uuid.uuid7()),
+                    "tmux_window": pane.window_id,
+                    "seen_at": now_iso(),
+                }
+            )
+            adapter = self.adapters.get(str(moved["harness"]))
+            pass_on = getattr(adapter, "pass_on_server", None)
+            if callable(pass_on):
+                pass_on(str(moved["presence_id"]), str(registered["presence_id"]))
+        self._record_server_owner(registered)
+        self._retire_replaced_presence(moved, keep_edge=keep_edge)
+        return registered
 
     def _upsert_observed_presence(
         self, record: dict[str, Any], cleared: str | None, *, server_is_new: bool
@@ -374,13 +450,18 @@ class Sessions:
                 self._forget_server(presence)
             self._leave_address(presence, address)
 
-    def _retire_replaced_presence(self, previous: Mapping[str, Any]) -> None:
+    def _retire_replaced_presence(
+        self, previous: Mapping[str, Any], *, keep_edge: str | None = None
+    ) -> None:
         self._pass_on_mail(previous)
         presence_id = str(previous["presence_id"])
+        links = self._links_of(presence_id, keep_edge)
         self._restart_supervisor(presence_id)
-        for edge in self.store.list_active_edges_for_supervisee(presence_id):
-            self.store.retire_edge(str(edge["edge_id"]), now_iso(), "pane_gone")
-            self._tell_supervisor(edge, self.tmux, Key.LINK_ENDED, "error")
+        for edge in links:
+            if edge["supervisee_presence_id"] == presence_id:
+                self.store.retire_edge(str(edge["edge_id"]), now_iso(), "pane_gone")
+                self._tell_supervisor(edge, self.tmux, Key.LINK_ENDED, "error")
+        self._note_ended(presence_id, links)
         self.events.notify_change()
         try:
             self.process_owner.stop_presence(presence_id)
@@ -478,15 +559,19 @@ class Sessions:
                 for key in ("presence_id", "harness", "tmux_pane", "tmux_window", "pid")
             }
             try:
-                status = presence_status(presence, ctrl)
+                if repair:
+                    now = self.registration_now(presence, ctrl)
+                    if now is None:
+                        continue
+                    row |= {key: now[key] for key in row}
+                    status = "live"
+                else:
+                    status = presence_status(presence, ctrl)
             except ProtocolError as exc:
                 if not skip_unavailable or exc.code != ErrorCode.SERVICE_UNAVAILABLE:
                     raise
                 row.update(observed=False, error=exc.message)
             else:
-                if repair and status != "live":
-                    self.expire_presence(presence, ctrl)
-                    continue
                 row.update(observed=True, status=status)
             servers.setdefault(str(presence["tmux_server_pid"]), []).append(row)
         return servers
@@ -494,7 +579,8 @@ class Sessions:
     def reconcile_live_panes(
         self, *, tmux: TmuxController | None = None, skip_unavailable: bool = False
     ) -> dict[str, Any]:
-        """End presences with confirmed pane loss or identity mismatch."""
+        """End the registrations whose pane or process has gone, and the links of
+        the sessions that were moved to another window."""
         changes = PaneChanges()
         with pane_changes.set(changes):
             self.scan_presences(
@@ -502,7 +588,27 @@ class Sessions:
             )
         return {"retired_edges": list(changes.retired)}
 
-    def expire_presence(
+    def _links_of(
+        self, presence_id: str, keep_edge: str | None
+    ) -> list[dict[str, Any]]:
+        """Return the active links that a registration has at either end."""
+        return [
+            edge
+            for edge in self.store.list_active_edges()
+            if edge["edge_id"] != keep_edge
+            and presence_id
+            in (edge["supervisee_presence_id"], edge["supervisor_presence_id"])
+        ]
+
+    @staticmethod
+    def _note_ended(presence_id: str, links: Sequence[Mapping[str, Any]]) -> None:
+        if changes := pane_changes.get():
+            changes.ended[presence_id] = None
+            changes.retired.update(
+                dict.fromkeys(str(edge["edge_id"]) for edge in links)
+            )
+
+    def _expire_presence(
         self,
         presence: Mapping[str, Any],
         tmux: TmuxController,
@@ -515,21 +621,11 @@ class Sessions:
             if current is None or current["ended_at"] is not None:
                 return
             self.store.end_review_presence(presence_id, now_iso())
-            edges = [
-                edge
-                for edge in self.store.list_active_edges()
-                if edge["edge_id"] != keep_edge
-                and presence_id
-                in (edge["supervisee_presence_id"], edge["supervisor_presence_id"])
-            ]
+            links = self._links_of(presence_id, keep_edge)
         self._pass_on_mail(current)
-        for edge in edges:
+        for edge in links:
             self._retire_vanished_pane(edge, presence_id, tmux)
-        if changes := pane_changes.get():
-            changes.ended[presence_id] = None
-            changes.retired.update(
-                dict.fromkeys(str(edge["edge_id"]) for edge in edges)
-            )
+        self._note_ended(presence_id, links)
 
     def _pass_on_mail(self, ended: Mapping[str, Any]) -> None:
         """Have the mail that a registration was to be told of told to whoever has its

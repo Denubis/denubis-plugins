@@ -328,10 +328,20 @@ class Workers:
     ) -> bool:
         if presence is None or presence["ended_at"] is not None:
             return False
-        if self.sessions.presence_confirmed(presence, self.tmux):
-            return True
-        self.sessions.expire_presence(presence, self.tmux, keep_edge=edge_id)
-        return False
+        now = self.sessions.registration_now(presence, self.tmux, keep_edge=edge_id)
+        return now is not None and now["presence_id"] == presence["presence_id"]
+
+    def _is_taken_over(self, presence: Mapping[str, Any] | None) -> bool:
+        """Whether another registration has the pane now, and with it what runs there.
+
+        That is the same session after a move or a clear, or another one.
+        """
+        if presence is None:
+            return False
+        now = self.store.find_active_presence(
+            tmux_server_pid=presence["tmux_server_pid"], tmux_pane=presence["tmux_pane"]
+        )
+        return now is not None and now["presence_id"] != presence["presence_id"]
 
     def _end_presence_after_pane_close(self, presence: Mapping[str, Any]) -> list[str]:
         try:
@@ -340,7 +350,7 @@ class Workers:
             if exc.code != ErrorCode.SERVICE_UNAVAILABLE:
                 raise
             return [exc.message]
-        if status in {"live", "identity-mismatch"}:
+        if status in {"live", "moved", "identity-mismatch"}:
             return [f"pane {presence['tmux_pane']} is still open"]
         if not presence["ended_at"]:
             self.store.end_review_presence(str(presence["presence_id"]), now_iso())
@@ -404,8 +414,10 @@ class Workers:
                 "runtime_retained": True,
             }
         closing_pane = kill_pane and confirmed
-        cleanup_errors = self._retire_supervisee_runtime(
-            presence, kill_pane=closing_pane
+        cleanup_errors = (
+            []
+            if self._is_taken_over(presence)
+            else self._retire_supervisee_runtime(presence, kill_pane=closing_pane)
         )
         if kill_pane and presence is not None and not cleanup_errors:
             cleanup_errors.extend(self._end_presence_after_pane_close(presence))

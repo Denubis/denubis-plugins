@@ -543,6 +543,12 @@ subagent, it waits for the end of the next turn, and until then starts no turn i
 When a worker is cleared or replaced, or its pane moves to another window, its supervisor gets
 one `kind=link_ended` wake for each link that ended. To go on, bind the pane again.
 
+You can move a session's pane to another tmux window at any time. The program keeps running, and
+the session keeps its address and is told of its mail there, also when it was idle. Its supervision
+links end, because supervision holds within one window. When a supervisor's own pane is moved, its
+running read-only reviews end, its workers go on without a supervisor, and nobody gets a wake. When
+the pane of a read-only review is moved, the review ends as failed and the service closes the pane.
+
 A `claude -p` or `codex exec` run started inside a session does not take over its pane,
 and is not registered. If such a run, or a subagent of Codex or Antigravity, uses a
 supervision command, it acts for the session that owns the pane. If that session has a
@@ -764,7 +770,8 @@ Otherwise inspect `result.ok` in the JSON response. The command exits zero only 
   each environment failure once to standard error and continues serving. Correct
   the daemon's environment and restart it to apply changes.
 - `servers` groups active presences by recorded tmux server PID. Each observed pane
-  has status `live`, `dead-server`, `dead-pane` or `identity-mismatch`. A row with
+  has status `live`, `moved`, `dead-server`, `dead-pane` or `identity-mismatch`. `moved`
+  means that the same program now runs in another window. A row with
   `observed: false` has an error and no status. Restore tmux access and check again.
   Use one tmux server per login. A second live server can appear dead.
 - `in_progress` shows group IDs and kinds for active work, including running review passes,
@@ -783,6 +790,9 @@ crash event. Bound reviews use their own completion path. If the supervisor pane
 has disappeared, repair ends that supervisor presence and retires its edges. This
 can stop a live worker’s app-server or end a bound review. Check the supervisor ID
 in `ended_presences` and the affected edge IDs in `retired_edges`.
+
+Repair registers a session whose pane was moved in its new window and stops nothing that it
+runs. Its old presence is in `ended_presences` and its links are in `retired_edges`.
 
 Repair leaves unobserved rows, the daemon epoch and work in progress alone.
 It attempts to stop abandoned groups and retries failed stops through the daemon's

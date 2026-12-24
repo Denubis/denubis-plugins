@@ -65,6 +65,8 @@ edges, can send crash events to supervisors and attempts to stop abandoned group
 or retry failed stops. If the supervisor pane is gone, repair retires its edges
 and can stop a live worker’s app-server or end a bound review. Report the ended
 supervisor in `ended_presences` and its retired edges in `retired_edges`.
+A pane with status `moved` is in another window. Repair registers its session there and
+retires its edges, but stops nothing that it runs.
 
 - **Antigravity (`agy`):** Intentionally ships **no** `mcp_config.json` — do not expect
   or report a missing supervision MCP server. Call `supervision-ctl` directly via

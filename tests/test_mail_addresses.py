@@ -633,7 +633,15 @@ def supervise(service: SupervisionService, worker: dict[str, Any]) -> tuple[str,
     return edge, str(owner["presence_id"])
 
 
-@pytest.mark.parametrize("by", ["a clear", "another program", "a move of its pane"])
+@pytest.mark.parametrize(
+    "by",
+    [
+        "a clear",
+        "another program",
+        "a move of its pane",
+        "a move that the service notices",
+    ],
+)
 def test_a_supervisor_is_told_once_that_its_link_has_ended(
     pushing: SupervisionService,
     processes: dict[int, Process],
@@ -653,6 +661,9 @@ def test_a_supervisor_is_told_once_that_its_link_has_ended(
     if by == "a move of its pane":
         tmux.panes["%0"] = ("@7", SHELL)
         register(pushing)
+    if by == "a move that the service notices":
+        tmux.panes["%0"] = ("@7", SHELL)
+        pushing.reconcile_live_panes()
     ended = pushing.store.get_edge(edge)
     assert ended is not None and ended["retired_at"] is not None
     [(told, pointer)] = inbox.told

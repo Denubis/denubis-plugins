@@ -208,8 +208,8 @@ new `tests/test_mail_addresses.py`, on both stores.
 1. A registration with a known conversation gets that conversation's address, in any pane or window, and clears
    its `ended_at`. Only an unknown conversation makes a new address. No request can name an address. A command
    that names no conversation counts as the pane's session, also after the pane moved to another window.
-   `supervision-ctl` names the conversation of the shell it runs in, for all three programs, because the service
-   may have ended the registration of a moved pane before the command comes. The migration points every open
+   `supervision-ctl` names the conversation of the shell it runs in, for all three programs, because the
+   registration of its pane may have ended before the command comes. The migration points every open
    registration with a known conversation at that conversation's address.
 2. A registration without a conversation gets an address that nobody can see or write to. When the
    conversation is learnt, from a hook or from a worker's first turn, this address becomes the conversation's. If
@@ -405,6 +405,14 @@ than 32 KiB unread, and 70 messages without a body; a read that is never confirm
    `steer` keep theirs.
 8. `ClaudeAdapter` writes only to the socket of the registration. The fallback to the service's own environment
    could have sent one session's mail to another.
+9. An idle session runs nothing when its pane is moved to another window, so the service follows the pane when it
+   looks for it (`Sessions.registration_now`): the same tmux server, pane and process in another window is the
+   same session. It gets a new registration there, with its address, its conversation and the way to reach it. The
+   old registration ends as when the session registers itself there, so its links end and its mail is told through
+   the new one. Two known limits. A push that is on its way during the move may be told twice, because the new
+   registration has a queue of its own. And the hold on the pushes of an Antigravity session, set while the
+   service cannot tell a clear from a sub-agent (piece 4), ends with the old registration, so mail may then start
+   a turn in a conversation that was just cleared.
 
 First tests: a stop between push and mark (one ping repeated); a busy Codex; two messages during one push; a
 withdrawn question (no ping); an asker with no other mail whose question's recipient ends (one ping); a second

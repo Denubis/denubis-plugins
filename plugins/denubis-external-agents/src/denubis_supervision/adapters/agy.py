@@ -216,6 +216,10 @@ class AgyAdapter:
         """Forget the token of a session's server, which has ended."""
         self.secret_store.forget(presence_id)
 
+    def pass_on_server(self, presence_id: str, successor: str) -> None:
+        """Keep the token for a session that has a new registration."""
+        self.secret_store.pass_on(presence_id, successor)
+
     def _target_ls_env(
         self, presence: dict[str, Any]
     ) -> tuple[dict[str, str], str] | AdapterResult:

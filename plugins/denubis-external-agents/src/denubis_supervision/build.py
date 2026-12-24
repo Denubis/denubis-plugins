@@ -42,6 +42,11 @@ class EphemeralSecretStore:
         with self._lock:
             self._secrets.pop(presence_id, None)
 
+    def pass_on(self, presence_id: str, successor: str) -> None:
+        with self._lock:
+            if held := self._secrets.pop(presence_id, None):
+                self._secrets[successor] = held
+
     def clear_all(self) -> None:
         with self._lock:
             self._secrets.clear()
