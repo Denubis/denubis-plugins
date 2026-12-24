@@ -4,9 +4,9 @@ from pathlib import Path
 from runpy import run_path
 
 ROOT = Path(__file__).resolve().parents[1]
-find_prose_change_assertions = run_path(str(ROOT / "scripts" / "test_quality.py"))[
-    "find_prose_change_assertions"
-]
+find_prose_change_assertions = run_path(
+    str(ROOT / "scripts" / "check_test_quality.py")
+)["find_prose_change_assertions"]
 
 
 def test_detector_finds_direct_document_wording_assertion() -> None:
