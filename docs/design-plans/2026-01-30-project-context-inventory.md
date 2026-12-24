@@ -1,5 +1,10 @@
 # Project Context Inventory Design
 
+**Closed 24 December 2026.** Not delivered. The discovery script was built on 30 January and
+removed as unused on 9 February (`2a3f5ffc`); the command and the wrapper skill were never
+added. [ISSUE-07](../issues.md) covers the need that is still open, keeping a project's context
+files current.
+
 ## Summary
 
 This design introduces a project context inventory system to help Claude Code subagents discover and use project-specific conventions. Currently, subagents spawned by skills have no visibility into how to run tests, what tools are configured, or where to find project documentation—forcing users to manually explain common patterns repeatedly. The inventory system solves this by scanning the project once (via `/inventory-project` command) to extract command patterns from CLAUDE.md, locate documentation files, enumerate MCP servers and installed plugins, then writing this information to `.ed3d/project-inventory.md`.

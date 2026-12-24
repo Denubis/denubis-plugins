@@ -1,5 +1,10 @@
 # Source audit — instruction-control simplification at `b33b22c`
 
+**Closed 24 December 2026.** History. The global-instruction candidate reviewed here was never
+installed and was removed on 21 October (`f6976acf`); the
+[December redesign](../design-plans/2026-12-03-global-instructions-redesign.md) covers those
+instructions now.
+
 ## Boundary
 
 This audit treats review statements as leads. A finding is retained only when the current

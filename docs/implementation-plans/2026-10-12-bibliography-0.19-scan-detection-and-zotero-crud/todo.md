@@ -1,5 +1,8 @@
 # Pending work
 
+**Closed 24 December 2026.** The merge below is done: the work was released on 12 October as
+`denubis-academic` 0.19.0 (`9b81830c`). Emptying Zotero's trash is left to Brian.
+
 Plan: `plan.md` in this directory. Each outcome is done when its verification block
 passes and its evidence is in `worklog.md`.
 

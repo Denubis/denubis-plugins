@@ -1,5 +1,10 @@
 # Project Context Inventory Implementation Plan
 
+**Closed 24 December 2026.** Not delivered. The discovery script was built on 30 January and
+removed as unused on 9 February (`2a3f5ffc`); the command and the wrapper skill were never
+added. [ISSUE-07](../../issues.md) covers the need that is still open, keeping a project's
+context files current.
+
 **Goal:** Create a project context inventory system that helps Claude Code subagents discover project-specific conventions
 
 **Architecture:** Python discovery script scans project for CLAUDE.md files, MCP configs, and installed plugins, then outputs structured markdown. Command invokes script, wrapper skill filters and injects context into subagent prompts.

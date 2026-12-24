@@ -1,5 +1,9 @@
 # Architecture Documentation System Design
 
+**Closed 24 December 2026.** Built as two skills, which are now one:
+[maintain-architecture](../../plugins/denubis-plan-and-execute/skills/maintain-architecture/SKILL.md).
+It has no mandatory templates.
+
 **GitHub Issue:** None
 
 ## Summary

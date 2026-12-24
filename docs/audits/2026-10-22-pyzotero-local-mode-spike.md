@@ -1,5 +1,9 @@
 # pyzotero local mode spike, 2026-10-22
 
+**Closed 24 December 2026.** Decided the same day by
+[ADR 0033](../architecture/decisions/0033-the-zotero-transport-stays-on-httpx-pyzotero-is-not-adopted.md):
+the helper stays on httpx, and pyzotero is not adopted.
+
 Brian asked whether the bibliography skill should use pyzotero for its Zotero local-API
 transport, `zotero_local_api.py` and `zotero_auth.py` in
 `plugins/denubis-academic/skills/using-bibliography/`. This is an assessment, not a

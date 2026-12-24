@@ -1,5 +1,9 @@
 # Architecture Documentation System — Phase 1: Directory Convention and Document Templates
 
+**Closed 24 December 2026.** Built as two skills, which are now one:
+[maintain-architecture](../../../plugins/denubis-plan-and-execute/skills/maintain-architecture/SKILL.md).
+It has no mandatory templates.
+
 **Goal:** Create template files for each architecture doc type as companion files alongside the inner skill's SKILL.md.
 
 **Architecture:** Templates are companion markdown files in the `update-architecture-docs/` skill directory, cross-referenced from SKILL.md. This follows the established pattern from `requesting-code-review/code-reviewer.md` — companion files alongside SKILL.md, not a subdirectory.

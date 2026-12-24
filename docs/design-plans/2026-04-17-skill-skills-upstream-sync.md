@@ -1,5 +1,8 @@
 # Skill-Skills Upstream Sync Design
 
+**Closed 24 December 2026.** Part 1 was built and merged on 26 July (`58e4dd58`). What it left
+over, and the later parts, are in [ISSUE-03](../issues.md).
+
 **GitHub Issue:** None
 
 ## Summary

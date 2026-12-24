@@ -1,6 +1,9 @@
 # Post-mortem crash detection (design seed)
 
-**Status:** Seed — needs brainstorming before implementation planning.
+**Closed 24 December 2026.** Replaced by the [June design](2026-06-12-crash-detection.md),
+which takes this note as its requirements. That design leaves out a crash with no liveness
+file, and such a session is still not reported as a crash.
+
 **Surfaced by:** Phase 7 dogfood attempt, 2026-05-19. After a real system crash on 2026-05-18 ~18:47 AEST killed 5 in-flight Claude sessions, the just-shipped `crash-recovery triage` reported 0 sessions in "Currently unfinished" and 0 in "Idle-live killed". The casualties were buried in the 130-row "Needs investigation" bin as `unknown_tail_kind` or `no_liveness_dangling_*`.
 **Related:** `docs/design-plans/2026-05-08-crash-recovery.md` (parent design); Phase 7 SKILL.md and README; Phase 8 wrapper patch.
 

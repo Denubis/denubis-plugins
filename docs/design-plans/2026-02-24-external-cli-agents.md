@@ -1,5 +1,10 @@
 # External CLI Agents Design
 
+**Closed 24 December 2026.** The two wrapper agents were never built. Work now goes to other
+models through the supervision service, set out in
+[its decision record](../architecture/decisions/2026-12-06-bbs-any-to-any-supervision-core.md)
+and used as [the plugin's README](../../plugins/denubis-external-agents/README.md) describes.
+
 **GitHub Issue:** None
 
 ## Summary

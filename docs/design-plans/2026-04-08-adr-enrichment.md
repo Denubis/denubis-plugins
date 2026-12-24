@@ -1,5 +1,9 @@
 # ADR Enrichment of Existing Templates Design
 
+**Closed 24 December 2026.** Built on 9 April (`1297d866`, `fb26dbdd`), then removed from both
+templates in August (`b33b22c9`, `c24e73bd`). Decisions are kept in
+[their own records](../architecture/decisions/README.md).
+
 **GitHub Issue:** None
 
 ## Summary

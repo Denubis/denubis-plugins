@@ -1,5 +1,9 @@
 # Phase 1: Create Plugin Structure and Core Files
 
+**Closed 24 December 2026.** Built, then retired on 5 July 2026: in 50 genuine firings the hook
+had not once been right. The plugin is no longer in this repository; commit `7bee9617` gives
+the reason.
+
 ## Overview
 
 Create the plugin directory structure and all core files for the shortcut detection hook.

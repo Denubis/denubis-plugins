@@ -1,5 +1,9 @@
 # Human Test Plan: Architecture Documentation System
 
+**Closed 24 December 2026.** The two skills tested here are now one,
+[maintain-architecture](../../plugins/denubis-plan-and-execute/skills/maintain-architecture/SKILL.md),
+which has no mandatory templates.
+
 **Implementation plan:** `docs/implementation-plans/2026-02-18-maintain-arch-docs/`
 **Branch:** `feat/maintain-arch-docs`
 **Date:** 2026-02-18

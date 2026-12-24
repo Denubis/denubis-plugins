@@ -1,6 +1,10 @@
 # Bibliography 0.19: quotation verification, Zotero CRUD, and auto-export registration
 
-**Status:** Current design
+**Closed 24 December 2026.** Released on 12 October as `denubis-academic` 0.19.0 (`9b81830c`).
+The [using-bibliography](../../plugins/denubis-academic/skills/using-bibliography/SKILL.md)
+skill says how to use it, and
+[ADR 0029](../architecture/decisions/0029-zotero-writes-use-the-stock-local-api-and-delete-means-trash.md)
+holds the rule for writing to Zotero.
 
 ## Purpose
 

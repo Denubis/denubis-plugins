@@ -1,6 +1,9 @@
 # Any-to-Any External Peer Review Skill
 
-**Status:** Draft seed (initial notes captured 2026-12-10; open design questions unsettled — not yet an accepted design)
+**Closed 24 December 2026.** Replaced by the
+[11 December design](2026-12-11-supervision-lifecycle-restructure-and-peer-review.md), which
+owns its decisions. Until that is built, the review skill is
+[codex-peer-review](../../plugins/denubis-external-agents/skills/codex-peer-review/SKILL.md).
 
 ## Purpose
 

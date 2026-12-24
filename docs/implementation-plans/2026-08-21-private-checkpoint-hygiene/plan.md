@@ -1,5 +1,12 @@
 # Private checkpoint hygiene
 
+**Closed 24 December 2026.** Built. The rules are in the
+[commit](../../../plugins/denubis-git-commit/skills/commit/SKILL.md),
+[executing-an-implementation-plan](../../../plugins/denubis-plan-and-execute/skills/executing-an-implementation-plan/SKILL.md)
+and
+[finishing-a-development-branch](../../../plugins/denubis-plan-and-execute/skills/finishing-a-development-branch/SKILL.md)
+skills.
+
 ## Required behavior
 
 - Execution may create local checkpoint commits on an isolated branch or worktree while

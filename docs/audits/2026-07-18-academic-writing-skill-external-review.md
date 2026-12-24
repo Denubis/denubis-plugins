@@ -1,5 +1,10 @@
 # External review: academic-writing skill and output style
 
+**Closed 24 December 2026.** The skill is now
+[academic-writing](../../plugins/denubis-academic/skills/academic-writing/SKILL.md) in
+`denubis-academic`. It keeps hedges that carry evidence, counts a manuscript's prose with a
+script, and ships a register template, as F3 to F6 asked.
+
 **Reviewer:** Shawn Ross (with Claude Fable 5), 2026-07-18, at Brian's
 request.
 **Scope:** `plugins/denubis-plan-and-execute/skills/academic-writing/SKILL.md`

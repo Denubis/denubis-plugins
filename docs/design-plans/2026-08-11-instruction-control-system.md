@@ -1,6 +1,9 @@
 # Instruction control system simplification
 
-**Status:** Current design. No simplification change is deployed yet.
+**Closed 24 December 2026.** Partly built. The changes to skills and documents were merged on
+13 August (`40d6c4e1`). The rewrite of the global instructions was never installed and was
+removed on 21 October (`f6976acf`); the
+[December redesign](2026-12-03-global-instructions-redesign.md) covers them now.
 
 ## Purpose
 

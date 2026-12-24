@@ -1,5 +1,8 @@
 # Skill-Skills Upstream Sync — Phase 1: Author `epistemic-humility` Reference Skill
 
+**Closed 24 December 2026.** Built and merged on 26 July (`58e4dd58`). What was left over is in
+[ISSUE-03](../../issues.md).
+
 **Goal:** Create the `epistemic-humility` reference skill as the cornerstone dependency for Phases 2–4, grounded in verifiable content from `AbsenceJudgement.tex`, Schön 1994, Jones 2025, and Latour 1987/1999.
 
 **Architecture:** A reference-type skill (not discipline-enforcing at invocation) loaded on demand by orchestrator skills. A terse `SKILL.md` carries the four-section rubric (Scope → Observability → Process → Failure-pattern screen). Two sibling supporting files carry dense material: `absencejudgement-citations.md` holds paragraph-level verbatim quotations and `self-application.md` holds the rubric-applied-to-itself coherence demonstration required by AC4.5. Cross-references from Phases 2/3/4 are deferred — this phase does not wire them up.

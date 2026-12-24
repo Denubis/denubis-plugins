@@ -3,6 +3,10 @@ Run started 2026-07-02, completed 2026-07-03 after quota-limit resume. Findings 
 
 # Model-Anchor Sweep — 2026-07-02
 
+**Closed 24 December 2026.** Overtaken by
+[the decision to name a model's family, never its release](../architecture/decisions/2026-12-22-bbs-no-pinned-agent-models.md).
+A search on this date found no release named in any skill or agent file.
+
 Post-Sonnet-5-release sweep (Sonnet 5 shipped 2026-06-30) of every file in all 14 plugins for
 Claude model references, classified against rubric R6 (model-specific claims belong in dated
 supporting files — `docs/audits/2026-06-10-rubric-for-rubrics-draft.md`, pending item 4) and

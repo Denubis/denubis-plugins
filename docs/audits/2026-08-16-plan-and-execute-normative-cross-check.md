@@ -1,5 +1,10 @@
 # Plan-and-execute normative cross-check — 2026-08-16
 
+**Closed 24 December 2026.** History. The planning, coding and architecture skills it faults
+were rewritten the same day (`d057d4b7`, `c24e73bd`);
+[the plugin's README](../../plugins/denubis-plan-and-execute/README.md) describes them as they
+are now.
+
 ## Question
 
 Does the living `denubis-plan-and-execute` plugin implement the project's current

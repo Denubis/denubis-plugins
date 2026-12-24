@@ -1,5 +1,10 @@
 # Critical review of the any-to-any tmux supervision loop
 
+**Closed 24 December 2026.** Its changes went into the
+[supervision loop design](../design-plans/2026-12-04-any-to-any-supervision-loop.md): the
+two-stop test and the reviewer that cannot write are AC-08, separate restarts are AC-11, and
+keeping the experiment's evidence is AC-12.
+
 6 December 2026. Reviewed the [4 December design draft](../design-plans/2026-12-04-any-to-any-supervision-loop.md), Git blob `cf1e1010006b1376ea54dc61254d37826c8a1ec7`, against the operating history, accepted decisions, and earlier experiment records. Draft line references below refer to that version.
 
 **Keep the shared local service. Revise the acceptance criteria around the decisions a supervisor must make.** Brian explicitly chose a shared hub, supervision first, with Antigravity as a peer. The October viability test was already precise: could a supervisor receive a checkpoint, inspect stable artifacts, challenge the work, and resume the correct worker without Brian relaying messages? The December draft specifies the transports in detail. It leaves several ways for those transports to succeed while the operator still has to babysit the work. [December discussion, records 66 and 77][conversation] · [October viability test, line 108][october]

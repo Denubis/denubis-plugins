@@ -1,5 +1,9 @@
 # Human Test Plan — denubis-crash-recovery 1.0.0
 
+**Closed 24 December 2026.** The plugin tested here shipped as
+[denubis-crash-recovery](../../plugins/denubis-crash-recovery/README.md). Later work on finding
+crashes is in the [June design](../design-plans/2026-06-12-crash-detection.md).
+
 Generated from test-analysis against `test-requirements.md` and `uat-requirements.md`.
 Source SHA range: `deaf92a..6f9ada0` (crash-recovery branch, post-Phase-8 plus pre-merge fix + M3/M4 test additions).
 

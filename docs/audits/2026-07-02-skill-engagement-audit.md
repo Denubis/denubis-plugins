@@ -7,6 +7,9 @@ independent transcripts before writing. -->
 
 # Skill Engagement Audit — 2026-07-02
 
+**Closed 24 December 2026.** Three of its findings are carried in [ISSUE-20](../issues.md). It
+judges the skills as they were in July.
+
 **Run date:** 2026-07-02. **Method:** Fable fan-out (one analysis agent per skill over sampled transcripts, followed by an adversarial quote-verification pass). **Scope:** findings only — no skill, plugin, or configuration was modified. **Commissioned by:** the operator, to distinguish skills that earn their keep from ceremony, using observed operator engagement rather than self-report.
 
 This document covers 51 skills across 7 plugins. Verdict distribution: **37 keep, 12 revise, 2 investigate, 0 dead-weight**.

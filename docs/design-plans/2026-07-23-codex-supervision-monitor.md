@@ -1,6 +1,11 @@
 # Codex Supervision Monitor Design
 
-**Status:** implemented, shipping in `denubis-external-agents` 0.9.0
+**Closed 24 December 2026.** Shipped in `denubis-external-agents` 0.9.0 on 28 July. Its
+repeated reminders ended with
+[ADR 0009](../architecture/decisions/0009-monitor-announces-once-and-idle-panes-are-unwatched.md),
+and supervision now runs through
+[the shared service](../architecture/decisions/2026-12-06-bbs-any-to-any-supervision-core.md).
+
 **Origin:** drafted 2026-07-23 in the project the monitor grew in; adopted here 2026-07-28
 
 ## Provenance

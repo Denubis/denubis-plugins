@@ -1,5 +1,11 @@
 # Statusline v2 Design
 
+**Closed 24 December 2026.** Built: see the
+[status line](../../plugins/denubis-plan-and-execute/docs/workflow-status-line.md) and the
+[exec-session-naming](../../plugins/denubis-plan-and-execute/skills/exec-session-naming/SKILL.md)
+skill. The skill does not write the lock file that was to protect its name, so the status line
+replaces it; [ISSUE-17](../issues.md) covers that.
+
 **GitHub Issue:** None
 
 ## Summary

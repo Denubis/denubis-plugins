@@ -1,5 +1,10 @@
 # Proleptic Reasoning and UAT Gates Implementation Plan
 
+**Closed 24 December 2026.** Built. The two mechanisms are now the skills
+[proleptic-challenge](../../../plugins/denubis-plan-and-execute/skills/proleptic-challenge/SKILL.md)
+and [exec-uat-gate](../../../plugins/denubis-plan-and-execute/skills/exec-uat-gate/SKILL.md).
+The unticked boxes in phases 3 and 5 are template text, not work left over.
+
 **Goal:** Add proleptic reasoning challenges and human UAT gates to plan-and-execute workflows
 
 **Architecture:** Proleptic challenger agent generates counterarguments at phase transitions; UAT gate skill presents Definition of Done for human verification; guidance files in `.ed3d/` provide project-specific customisation

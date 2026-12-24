@@ -1,5 +1,9 @@
 # Crash Recovery Plugin Design
 
+**Closed 24 December 2026.** Built as
+[denubis-crash-recovery](../../plugins/denubis-crash-recovery/README.md). Later work on finding
+crashes is in the [June design](2026-06-12-crash-detection.md).
+
 **GitHub Issue:** None
 
 ## Summary

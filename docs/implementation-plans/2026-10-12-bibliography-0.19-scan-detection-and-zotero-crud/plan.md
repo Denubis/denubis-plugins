@@ -1,5 +1,9 @@
 # Bibliography 0.19: extraction record, trash awareness, Zotero CRUD, auto-export
 
+**Closed 24 December 2026.** Released on 12 October as `denubis-academic` 0.19.0 (`9b81830c`).
+The [using-bibliography](../../../plugins/denubis-academic/skills/using-bibliography/SKILL.md)
+skill says how to use it.
+
 **Design:** `docs/design-plans/2026-10-12-bibliography-0.19-scan-detection-and-zotero-crud.md`
 (status: current design; accepted 2026-10-12, "great, lock it in").
 **ADR:** `docs/architecture/decisions/0029-zotero-writes-use-the-stock-local-api-and-delete-means-trash.md`

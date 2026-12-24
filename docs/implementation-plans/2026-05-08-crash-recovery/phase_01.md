@@ -1,5 +1,9 @@
 # denubis-crash-recovery Implementation Plan — Phase 1: Plugin scaffold and database schema
 
+**Closed 24 December 2026.** Built as
+[denubis-crash-recovery](../../../plugins/denubis-crash-recovery/README.md). Later work on
+finding crashes is in the [June design](../../design-plans/2026-06-12-crash-detection.md).
+
 **Goal:** Stand up the `denubis-crash-recovery` plugin directory, the uv-managed Python package, the SQLite schema, and the `crash-recovery init` subcommand.
 
 **Architecture:** New plugin under `plugins/denubis-crash-recovery/` follows the `workflow_statusline` precedent: a uv-managed Python package at `scripts/crash_recovery/` with `src/` layout, `tests/` sibling, `[project.scripts]` entry point. SQLite database at `~/.claude/crash-recovery.db` (overridable via `CRASH_RECOVERY_DB`); schema seeded by `crash-recovery init`; idempotent by SQLite's `CREATE … IF NOT EXISTS` semantics; WAL journal mode set persistently in init.

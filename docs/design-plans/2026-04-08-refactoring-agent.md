@@ -1,5 +1,14 @@
 # Refactoring Agent Design
 
+**Closed 24 December 2026.** Built: the
+[smell-assessor](../../plugins/denubis-plan-and-execute/agents/smell-assessor.md) and
+[refactoring-executor](../../plugins/denubis-plan-and-execute/agents/refactoring-executor.md)
+agents and the
+[exec-refactoring-rubric](../../plugins/denubis-plan-and-execute/skills/exec-refactoring-rubric/SKILL.md)
+skill. The separate refactoring phase in a plan was removed in August (`b33b22c9`, `dc89860d`);
+[impl-plan-write](../../plugins/denubis-plan-and-execute/skills/impl-plan-write/SKILL.md) now
+plans that clean-up as the first work of the outcome that changes the files.
+
 **GitHub Issue:** None
 
 ## Summary

@@ -1,5 +1,7 @@
 # Phase 5 — remaining work
 
+**Closed 24 December 2026.** What is still open here is in [ISSUE-03](../../issues.md).
+
 Written 2026-07-26, when the `skill-skills-upstream-sync` worktree folded. It carries forward
 the live parts of that worktree's `RESUME-2026-07-25.md`, which was untracked and would have
 been destroyed with the worktree. Everything that file recorded as pending is reproduced here;

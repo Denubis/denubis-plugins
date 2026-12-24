@@ -1,5 +1,11 @@
 # Critical peer review of the 2026-08-12 cross-check — 2026-08-12
 
+**Closed 24 December 2026.** History. Its findings were settled the same day, as its last
+sections record. The global-instruction candidate under review was removed on 21 October
+(`f6976acf`), and the
+[December redesign](../design-plans/2026-12-03-global-instructions-redesign.md) covers those
+instructions now.
+
 ## Boundary
 
 Reviewed subjects: `docs/audits/2026-08-12-cross-check-of-instruction-control-review.md`,

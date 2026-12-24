@@ -2,7 +2,12 @@
 
 A meta-rubric: the standard that directive-writing standards (writing-claude-directives, writing-skills, testing-skills-with-subagents, model-tier-notes) must themselves satisfy. Motivated by the requirement that every directive in this harness works on Sonnet 4.6, Opus 4.8, and Fable 5 simultaneously — main loop typically Fable, subagents Sonnet/Opus/Haiku.
 
-**Status: DRAFT.** This document is reconciliation input for `skill-skills-upstream-sync` Phase 2, which owns writing-claude-directives. It does not authorise edits to that skill on main. Provenance convention follows model-tier-notes.md: vendor-guidance claims carry source URLs and verification dates; operator-empirical claims are dated and override vendor marketing where they conflict.
+**Closed 24 December 2026.** A draft that fed the April upstream sync. Items 1 and 2 of its
+closing list were done there, and the skill text that items 3 and 4 name has since been
+rewritten. The standard in use is
+[writing-claude-directives](../../plugins/denubis-extending-agents/skills/writing-claude-directives/SKILL.md).
+
+Provenance convention follows model-tier-notes.md: vendor-guidance claims carry source URLs and verification dates; operator-empirical claims are dated and override vendor marketing where they conflict.
 
 ## R1. Declare the executor
 

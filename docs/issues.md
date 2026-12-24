@@ -35,16 +35,33 @@ The skill-skills upstream sync is Part 1 of a planned multi-part upstream alignm
 - **Part 3 — Critique skills / agents.** Named but undefined.
 - **Part 4 — PromptGrimoireTool / MELICA tuning.** Named but undefined. Both are other projects of Brian's ([ADR 0008](architecture/decisions/0008-open-questions-hold-open-questions-only.md) cites a MELICA session); what to tune for them is not recorded.
 
+Part 1 left these open:
+
+- **Two decision records.** The plan lists them as unwritten, calls them M2 and M6, and does not
+  say what they were to record.
+- **An audit of Brian's frustration messages.** It was never written, and the plan wants it done
+  with Brian.
+- **Five Codex reviews of 8 July**, which the plan left unread. Three judge skills that have since
+  been rewritten: `writing-skills`, `testing-skills-with-subagents` and `impl-plan-write`. The other
+  two, `writing-claude-directives` and `epistemic-humility`, were only edited, so their reviews may
+  still apply. The one high-severity finding on `epistemic-humility` was fixed the same day
+  (`cdedacdb`).
+- **Helper agents that do not use a skill unless told to.** The plan found that rewording a
+  skill's description no longer helped, and called this a separate design task.
+
+The four findings it left on `testing-skills-with-subagents` no longer apply: the text they judge
+is gone.
+
 **Proposed approach:**
 
-Sequence, do NOT batch:
-1. Part 2 design via `/starting-a-design-plan`
-2. Part 3 design
-3. Part 4 via the `design-clarify` skill first (to define what it is), then design
+Read the two Codex reviews that may still apply, then design Part 2 via `/starting-a-design-plan`.
+Parts 3 and 4 wait until Brian defines them.
 
 **Related:**
 
 - `docs/design-plans/2026-04-17-skill-skills-upstream-sync.md`
+- `docs/implementation-plans/2026-04-17-skill-skills-upstream-sync/phase_05_remaining_work.md`
+- `docs/implementation-plans/2026-04-17-skill-skills-upstream-sync/codex-reviews/`
 - ISSUE-06 (Part 1)
 
 ---
@@ -77,7 +94,7 @@ Could skip a full design plan — the `design-clarify` skill + `/writing-skills`
 
 - **Status:** open (systemic gap)
 - **Opened:** 2026-04-19 (thread origin: negative-results observation from 2026-04-19 thread audit)
-- **Origin:** Absence evidence: no session in the project's chat history shows the skill being invoked after any of the shipped plans (`project-context-inventory`, `proleptic-reasoning-uat-gates`, `shortcut-detection-hook`, `maintain-arch-docs`, `adr-enrichment`).
+- **Origin:** Absence evidence: no session in the project's chat history shows the skill being invoked after any of the shipped plans (`proleptic-reasoning-uat-gates`, `shortcut-detection-hook`, `maintain-arch-docs`, `adr-enrichment`).
 
 **Description:**
 
@@ -86,7 +103,7 @@ The `/maintaining-project-context` skill (in `denubis-extending-agents`) exists 
 Two sub-concerns:
 
 1. **Workflow gap:** no skill or command explicitly calls `/maintaining-project-context` at plan close (checked again 2026-12-24: no other plugin names it). The plugin's own `project-claude-librarian` agent uses the skill, but nothing dispatches that agent either. The skill relies on the user (or an orchestrator) remembering to run it.
-2. **Retroactive drift:** even if the workflow is fixed, the five shipped plans' contexts may not be reflected in `AGENTS.md`.
+2. **Retroactive drift:** even if the workflow is fixed, the four shipped plans' contexts may not be reflected in `AGENTS.md`.
 
 **Proposed approach:**
 
@@ -96,7 +113,7 @@ Discussion before retroactive work. The pointed question: is this a discovery pr
 
 - `plugins/denubis-extending-agents/skills/maintaining-project-context/SKILL.md`
 - `plugins/denubis-extending-agents/agents/project-claude-librarian.md`
-- All five shipped plans in `docs/implementation-plans/` (potential retroactive audit scope)
+- The four shipped plans in `docs/implementation-plans/` (potential retroactive audit scope)
 
 ---
 
@@ -390,6 +407,62 @@ The voice bridge plan's box for an approvals queue
 - [ADR 0012](architecture/decisions/0012-approvals-answerable-from-the-surface-and-the-pane.md),
   which says an approval may be answered from the screen or the pane
 - `plugins/denubis-hook-question-zone/README.md`
+
+---
+
+### ISSUE-19: Guidance for writing that is not academic prose
+
+- **Status:** open
+- **Opened:** 2026-12-24 (thread origin: 2026-06-10)
+- **Origin:** `docs/audits/2026-06-10-skill-audit-campaign.md`, "Project: writing-prose skill",
+  which records Brian's approval on 2026-06-10.
+
+**Description:**
+
+The campaign planned one home for Brian's writing style, in place of copies scattered over
+several projects. `academic-writing`, in `denubis-academic`, covers academic prose in a project's
+own register. No skill here covers the other kinds the campaign named, slide bullets and technical
+documents (checked 2026-12-24 against the description of every skill).
+
+**Proposed approach:**
+
+Start from the campaign's list of writing samples, which is in order of authority. Its design
+points are still to settle: which plugin holds the skill, and whether one skill covers every kind
+of writing.
+
+**Related:**
+
+- `plugins/denubis-academic/skills/academic-writing/SKILL.md`
+
+---
+
+### ISSUE-20: Three skills that the July audit found little used or incomplete
+
+- **Status:** open
+- **Opened:** 2026-12-24 (thread origin: 2026-07-02)
+- **Origin:** `docs/audits/2026-07-02-skill-engagement-audit.md`, which read up to six sessions for
+  each skill. The counts below are from July; the skills were read again on 2026-12-24.
+
+**Description:**
+
+1. **`brainstorming`** ends by handing over to `design-write`. The audit saw that handover in none
+   of six sessions.
+2. **`restate-our-assumptions`** had been used in one session, which skipped its written procedure.
+3. **`controlled-dependency-upgrade`** covers Python only. In nearly every session Brian had to ask
+   for npm as well, and for a minimum package age. `npm-install-script-policy` sets a minimum of 14
+   days for npm, but the upgrade skill does not point to it.
+
+**Proposed approach:**
+
+Fix the third by naming npm and a minimum package age in the upgrade skill. Count the first two
+again before changing them.
+
+**Related:**
+
+- `plugins/denubis-plan-and-execute/skills/brainstorming/SKILL.md`
+- `plugins/denubis-plan-and-execute/skills/restate-our-assumptions/SKILL.md`
+- `plugins/denubis-plan-and-execute/skills/controlled-dependency-upgrade/SKILL.md`
+- `plugins/denubis-00-getting-started/skills/npm-install-script-policy/SKILL.md`
 
 ---
 

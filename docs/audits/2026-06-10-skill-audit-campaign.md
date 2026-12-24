@@ -1,5 +1,8 @@
 # Skill Audit Campaign — 2026-06-10
 
+**Closed 24 December 2026.** Its plan for a skill on writing outside academic prose is in
+[ISSUE-19](../issues.md). The audit itself judges the skills as they were in June.
+
 Historical audit snapshot. Current instruction-control work is tracked in
 `docs/audits/2026-08-12-cross-check-of-instruction-control-review.md`.
 

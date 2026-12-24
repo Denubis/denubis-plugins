@@ -1,5 +1,10 @@
 # Cross-check of the instruction-control cross-check — 2026-08-12
 
+**Closed 24 December 2026.** History. The global-instruction candidate checked here was never
+installed and was removed on 21 October (`f6976acf`); the
+[December redesign](../design-plans/2026-12-03-global-instructions-redesign.md) covers those
+instructions now.
+
 ## Scope
 
 This audit reviews the source at `dc89860`, the source audit in

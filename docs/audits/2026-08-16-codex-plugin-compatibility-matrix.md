@@ -1,5 +1,8 @@
 # Codex plugin compatibility matrix
 
+**Closed 24 December 2026.** A snapshot of 16 August. The current list is
+[the Codex catalogue](../../.agents/plugins/marketplace.json).
+
 Date: 2026-08-16
 
 ## Decision rule

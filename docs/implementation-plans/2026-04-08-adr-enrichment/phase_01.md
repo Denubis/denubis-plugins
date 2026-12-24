@@ -1,5 +1,9 @@
 # ADR Enrichment Implementation Plan
 
+**Closed 24 December 2026.** Built on 9 April (`1297d866`, `fb26dbdd`), then removed from both
+templates in August (`b33b22c9`, `c24e73bd`). Decisions are kept in
+[their own records](../../architecture/decisions/README.md).
+
 **Goal:** Add Architecture Decision Record (ADR) vocabulary to the design plan template and database architecture template.
 
 **Architecture:** Template-only changes to two existing skill files. No runtime code, no new files, no new directories. Decision Record sections are inserted into existing document structure templates and writer guidance sections.

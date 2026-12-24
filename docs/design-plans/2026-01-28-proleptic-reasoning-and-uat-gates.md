@@ -1,5 +1,9 @@
 # Proleptic Reasoning and UAT Gates Design
 
+**Closed 24 December 2026.** Built. The two mechanisms are now the skills
+[proleptic-challenge](../../plugins/denubis-plan-and-execute/skills/proleptic-challenge/SKILL.md)
+and [exec-uat-gate](../../plugins/denubis-plan-and-execute/skills/exec-uat-gate/SKILL.md).
+
 ## Summary
 
 This design introduces two mechanisms to improve decision-making quality in Claude Code workflows: proleptic reasoning and human UAT gates. Proleptic reasoning operationalises a philosophical practice from argumentation theory—anticipating and articulating counterarguments before settling on a decision—by dispatching a specialised "proleptic challenger" subagent at key workflow decision points. This challenger generates 2-4 counterarguments against proposals (design options, code review conclusions, acceptance criteria) and presents them to the human alongside a "drunk tutor" framing: both the original proposal and the counterarguments may be flawed, requiring human judgement to evaluate which concerns are legitimate. The value lies not in the quality of the counterarguments but in forcing deliberate evaluation of alternatives before committing.
