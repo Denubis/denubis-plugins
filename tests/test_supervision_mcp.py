@@ -10,6 +10,7 @@ from importlib.metadata import version
 from typing import TYPE_CHECKING, Any
 
 from denubis_supervision import __version__
+from denubis_supervision.build import build_service
 from denubis_supervision.cli import main as ctl_main
 from denubis_supervision.client import SupervisionClient
 from denubis_supervision.daemon import SupervisionDaemon
@@ -367,8 +368,8 @@ def test_mcp_tools_call_end_to_end_and_review_mandate_scoping(
 ) -> None:
     sock_path = tmp_path / "run" / "hub.sock"
     store = InMemoryStore()
-    service = SupervisionService(
-        store, tmux=FakeTmux(500, {"%1": ("@1", 1001), "%2": ("@1", 1002)})
+    service = build_service(
+        sock_path, store, tmux=FakeTmux(500, {"%1": ("@1", 1001), "%2": ("@1", 1002)})
     )
     daemon = SupervisionDaemon(sock_path, service)
 
@@ -566,8 +567,8 @@ def test_mcp_unset_presence_id_resolves_caller_without_param_leakage(
     """When caller_presence_id is None, env metadata resolves caller and is stripped."""
     sock_path = tmp_path / "run" / "hub.sock"
     store = InMemoryStore()
-    service = SupervisionService(
-        store, tmux=FakeTmux(600, {"%10": ("@2", 2001), "%11": ("@2", 2002)})
+    service = build_service(
+        sock_path, store, tmux=FakeTmux(600, {"%10": ("@2", 2001), "%11": ("@2", 2002)})
     )
     daemon = SupervisionDaemon(sock_path, service)
 
@@ -743,7 +744,7 @@ def test_mcp_review_pass_infers_supervisor_harness_and_refuses_same_harness(
 ) -> None:
     """Without SessionStart presence, ANTIGRAVITY_CONVERSATION_ID blocks agy->agy."""
     sock_path = tmp_path / "run" / "hub.sock"
-    service = SupervisionService(InMemoryStore())
+    service = build_service(sock_path, InMemoryStore())
     daemon = SupervisionDaemon(sock_path, service)
 
     thread = threading.Thread(target=daemon.serve_forever, daemon=True)

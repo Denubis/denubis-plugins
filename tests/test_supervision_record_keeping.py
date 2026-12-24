@@ -20,10 +20,10 @@ from denubis_supervision.adapters.claude import (
     HeldPermissionCoordinator,
     HeldPermissionRequest,
 )
+from denubis_supervision.build import build_service
 from denubis_supervision.client import SupervisionClient
 from denubis_supervision.daemon import SupervisionDaemon, _UnixNDJSONServer
 from denubis_supervision.protocol import Request, encode_message
-from denubis_supervision.service import SupervisionService
 from supervision_fake_tmux import FakeTmux
 from test_supervision_store_contract import store
 
@@ -31,7 +31,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Generator, Iterator
 
     from denubis_supervision.protocol import Response
-    from denubis_supervision.service import SupervisionStore
+    from denubis_supervision.service import SupervisionService, SupervisionStore
 
 __all__ = ["store"]
 
@@ -132,16 +132,16 @@ class Hub(NamedTuple):
 
 @pytest.fixture
 def hub(store: SupervisionStore, tmp_path: Path) -> Iterator[Hub]:
-    holds = HeldPermissionCoordinator()
     claude_states: list[str] = []
     inbox = tmp_path / "worker.inbox"
     inbox.touch()
-    service = SupervisionService(
+    service = build_service(
+        tmp_path / "hub.sock",
         store,
         tmux=FakeTmux(100, {"%1": ("@1", 201), "%2": ("@1", 202)}),
-        permission_coordinator=holds,
         claude_state_checker=lambda _: claude_states[0] if claude_states else None,
     )
+    assert isinstance(service.permission_coordinator, HeldPermissionCoordinator)
     supervisor, worker = (
         service.register_presence(
             harness=harness,
@@ -166,7 +166,7 @@ def hub(store: SupervisionStore, tmp_path: Path) -> Iterator[Hub]:
         yield Hub(
             service,
             SupervisionClient(daemon.socket_path),
-            holds,
+            service.permission_coordinator,
             worker,
             supervisor,
             claude_states,

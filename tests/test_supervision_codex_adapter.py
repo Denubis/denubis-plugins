@@ -2493,6 +2493,7 @@ def test_daemon_wait_wakes_on_codex_open_and_native_resolution(
     adapter = CodexAdapter()
     service = SupervisionService(
         InMemoryStore(),
+        adapters={"codex": adapter},
         tmux=FakeTmux(100, {"%1": ("@1", 201), "%2": ("@1", 202)}),
     )
     socket_path = tmp_path / "bridge" / "hub.sock"

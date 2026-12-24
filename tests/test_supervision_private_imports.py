@@ -21,9 +21,6 @@ ALLOWED = {
         "watcher._stop": 3,
         "watcher._unseen": 2,
     },
-    "events.py": {
-        "getattr(adapter, '_secret_store', None)": 1,
-    },
     "service.py": {
         "from denubis_supervision.adapters.claude import "
         "_approval_mandate_error_reason": 1,

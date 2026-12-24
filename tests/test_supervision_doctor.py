@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 from denubis_supervision import cli, service
+from denubis_supervision.build import build_service
 from denubis_supervision.client import SupervisionClient
 from denubis_supervision.daemon import SupervisionDaemon
 from denubis_supervision.mcp_server import SupervisionMCPServer
@@ -193,7 +194,7 @@ def test_cli_mcp_and_socket_failure(tools, capsys):
     args = ["--socket", str(path), "doctor"]
     assert cli.main(args) == 1
     assert str(path) in capsys.readouterr().out
-    daemon = SupervisionDaemon(path, SupervisionService(InMemoryStore()))
+    daemon = SupervisionDaemon(path, build_service(path, InMemoryStore()))
     thread = threading.Thread(target=daemon.serve_forever)
     thread.start()
     try:

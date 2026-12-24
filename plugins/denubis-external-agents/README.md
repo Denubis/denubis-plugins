@@ -349,6 +349,13 @@ carrier until the messaging record exists; it writes nothing of its own.
 
 ## Supervision daemon
 
+[The service builder](src/denubis_supervision/build.py) takes the socket path and store.
+It gives the service and its adapters the same process owner, Claude permission
+coordinator and Antigravity secret store. When embedding the daemon, use
+`build_service(socket_path, store)` for the standard adapters or supply a configured
+`SupervisionService`. The daemon checks any repeated settings against the service
+and leaves its configuration intact.
+
 ### Presence messages and human approvals over `hub.sock`
 
 Use `SupervisionClient.call(method, params)` on the private Unix socket. These

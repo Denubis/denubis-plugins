@@ -37,8 +37,8 @@ same but the conversation has gone, so a reply would reach a session that never 
 
 The supervision service already works this way when a session registers itself. A new session id in
 the same pane ends the old registration and creates another with a new address
-(`_upsert_observed_presence` and `_register_observed_presence` in
-`plugins/denubis-external-agents/src/denubis_supervision/service.py`).
+(`_upsert_observed_presence` and `register_observed_presence` in
+`plugins/denubis-external-agents/src/denubis_supervision/sessions.py`).
 
 ## Decision
 

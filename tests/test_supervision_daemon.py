@@ -13,6 +13,7 @@ from typing import Any
 
 import pytest
 from denubis_supervision.adapters.base import AdapterResult, Capability
+from denubis_supervision.build import build_service
 from denubis_supervision.cli import build_parser
 from denubis_supervision.cli import main as cli_main
 from denubis_supervision.client import SupervisionClient, call_fail_open
@@ -49,10 +50,13 @@ def test_daemon_socket_permissions_secret_isolation_and_roundtrip(
 ) -> None:
     sock_path = tmp_path / "run" / "hub.sock"
     store = InMemoryStore()
-    service = SupervisionService(
-        store, tmux=FakeTmux(4242, {"%9": ("@7", 5000), "%10": ("@7", 5001)})
-    )
     secrets = EphemeralSecretStore()
+    service = build_service(
+        sock_path,
+        store,
+        secret_store=secrets,
+        tmux=FakeTmux(4242, {"%9": ("@7", 5000), "%10": ("@7", 5001)}),
+    )
     daemon = SupervisionDaemon(sock_path, service, secret_store=secrets)
 
     thread = threading.Thread(target=daemon.serve_forever, daemon=True)
@@ -139,8 +143,10 @@ def test_sequential_daemon_restart_bumps_epoch_and_expires_edges(
     # First daemon instance (epoch 1)
     d1 = SupervisionDaemon(
         sock_path,
-        SupervisionService(
-            shared_store, tmux=FakeTmux(100, {"%1": ("@1", 200), "%2": ("@1", 201)})
+        build_service(
+            sock_path,
+            shared_store,
+            tmux=FakeTmux(100, {"%1": ("@1", 200), "%2": ("@1", 201)}),
         ),
     )
     t1 = threading.Thread(target=d1.serve_forever, daemon=True)
@@ -196,8 +202,10 @@ def test_sequential_daemon_restart_bumps_epoch_and_expires_edges(
     # Second daemon instance sharing the same store bumps epoch to 2 & expires edge
     d2 = SupervisionDaemon(
         sock_path,
-        SupervisionService(
-            shared_store, tmux=FakeTmux(100, {"%1": ("@1", 200), "%2": ("@1", 201)})
+        build_service(
+            sock_path,
+            shared_store,
+            tmux=FakeTmux(100, {"%1": ("@1", 200), "%2": ("@1", 201)}),
         ),
     )
     t2 = threading.Thread(target=d2.serve_forever, daemon=True)
@@ -384,11 +392,11 @@ def test_spawn_rejects_raw_cli_arguments(capsys: pytest.CaptureFixture[str]) -> 
     assert "unrecognized arguments: --extra-arg=--verbose" in capsys.readouterr().err
 
 
-def test_daemon_attaches_default_adapters_and_dispatches_adapter_rpcs(
+def test_daemon_uses_built_adapters_and_dispatches_adapter_rpcs(
     tmp_path: Path,
 ) -> None:
-    """SupervisionDaemon wires default adapters and dispatches adapter RPCs."""
-    default_service = SupervisionService(InMemoryStore())
+    """SupervisionDaemon uses the configured adapters for RPCs."""
+    default_service = build_service(tmp_path / "default.sock", InMemoryStore())
     default_daemon = SupervisionDaemon(tmp_path / "default.sock", default_service)
     assert set(default_daemon.service.adapters) == {"codex", "agy", "claude"}
     assert default_daemon.service.permission_coordinator is not None
@@ -1112,8 +1120,8 @@ def test_supervision_bind_with_approval_mandate_creates_mandate(
 
     store = InMemoryStore()
     sock_path = tmp_path / "run" / "bind-mandate.sock"
-    service = SupervisionService(
-        store, tmux=FakeTmux(777, {"%1": ("@5", 3001), "%2": ("@5", 3002)})
+    service = build_service(
+        sock_path, store, tmux=FakeTmux(777, {"%1": ("@5", 3001), "%2": ("@5", 3002)})
     )
     daemon = SupervisionDaemon(sock_path, service)
     thread = threading.Thread(target=daemon.serve_forever, daemon=True)
@@ -1411,8 +1419,10 @@ def test_wait_event_blocks_until_worker_event_and_times_out_cleanly(
     store = InMemoryStore()
     daemon = SupervisionDaemon(
         sock_path,
-        SupervisionService(
-            store, tmux=FakeTmux(777, {"%1": ("@5", 3001), "%2": ("@5", 3002)})
+        build_service(
+            sock_path,
+            store,
+            tmux=FakeTmux(777, {"%1": ("@5", 3001), "%2": ("@5", 3002)}),
         ),
     )
     thread = threading.Thread(target=daemon.serve_forever, daemon=True)
@@ -1525,7 +1535,7 @@ def test_daemon_concurrent_clients_and_single_owner_lock(tmp_path: Path) -> None
 
     sock_path = tmp_path / "run" / "hub.sock"
     store = InMemoryStore()
-    d1 = SupervisionDaemon(sock_path, SupervisionService(store))
+    d1 = SupervisionDaemon(sock_path, build_service(sock_path, store))
     t1 = threading.Thread(target=d1.serve_forever, daemon=True)
     t1.start()
     assert d1.wait_until_ready(timeout=2.0)
@@ -1533,7 +1543,7 @@ def test_daemon_concurrent_clients_and_single_owner_lock(tmp_path: Path) -> None
     try:
         # Second daemon targeting the same socket must be refused BEFORE bumping epoch
         # or unlinking the live socket.
-        d2 = SupervisionDaemon(sock_path, SupervisionService(store))
+        d2 = SupervisionDaemon(sock_path, build_service(sock_path, store))
         with pytest.raises(DaemonAlreadyRunningError):
             d2.serve_forever()
 
@@ -1638,7 +1648,7 @@ def test_daemon_reclaims_stale_socket_and_refuses_unsafe_paths(tmp_path: Path) -
     assert stale_sock.exists()
 
     store = InMemoryStore()
-    daemon = SupervisionDaemon(stale_sock, SupervisionService(store))
+    daemon = SupervisionDaemon(stale_sock, build_service(stale_sock, store))
     t = threading.Thread(target=daemon.serve_forever, daemon=True)
     t.start()
     assert daemon.wait_until_ready(timeout=2.0)
@@ -1740,7 +1750,7 @@ def test_daemon_sweeps_legacy_owner_and_stops_its_launched_group(
     )
 
     daemon = SupervisionDaemon(
-        default_socket_path({}), SupervisionService(InMemoryStore())
+        default_socket_path({}), build_service(default_socket_path({}), InMemoryStore())
     )
     thread = threading.Thread(target=daemon.serve_forever, daemon=True)
     thread.start()

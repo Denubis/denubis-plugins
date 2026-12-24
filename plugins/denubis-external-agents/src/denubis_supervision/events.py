@@ -64,12 +64,10 @@ def _not_stored(presence_id: str, kind: str) -> dict[str, Any]:
 
 
 @dataclass(kw_only=True, eq=False)
-class Events:
-    """One change counter shared by presence, permission and edge waits."""
+class EventContext:
+    """Dependencies shared with sessions and binding, which both publish events."""
 
-    store: SupervisionStore
-    sync_push_wake: InitVar[bool]
-    get_adapters: Callable[[], dict[str, Any]]
+    adapters: dict[str, Any]
     get_coordinator: Callable[[], Any]
     approvals: Callable[[str | None], Row]
     audit_ids: Callable[[str, str, str | None], tuple[str, str | None]]
@@ -82,6 +80,14 @@ class Events:
     with_request_evidence: Callable[[Row, Row, list[Row]], list[Row]]
     validate_presence_filter: Callable[[str | None], None]
 
+
+@dataclass(kw_only=True, eq=False)
+class Events:
+    """One change counter shared by presence, permission and edge waits."""
+
+    store: SupervisionStore
+    sync_push_wake: InitVar[bool]
+    context: EventContext = field(init=False)
     delivery: WakeDelivery = field(init=False)
     condition: threading.Condition = field(
         init=False, default_factory=threading.Condition
@@ -101,13 +107,14 @@ class Events:
 
     @property
     def adapters(self) -> dict[str, Any]:
-        return self.get_adapters()
+        return self.context.adapters
 
     @property
     def permission_coordinator(self) -> Any:
-        return self.get_coordinator()
+        return self.context.get_coordinator()
 
-    def wire_adapter_callbacks(self) -> None:
+    def connect(self, context: EventContext) -> None:
+        self.context = context
         for adapter in (*self.adapters.values(), self.permission_coordinator):
             on_change = getattr(adapter, "set_approval_change_callback", None)
             if callable(on_change):
@@ -142,7 +149,7 @@ class Events:
         if adapter is None or not callable(getattr(adapter, "wake", None)):
             return False
         if harness == "agy":
-            secrets = getattr(adapter, "_secret_store", None)
+            secrets = getattr(adapter, "secret_store", None)
             if secrets is not None and not secrets.get(
                 presence_id, "antigravity_csrf_token"
             ):
@@ -208,7 +215,7 @@ class Events:
                     "expired" if pointer_kind(event) == "hold_ended" else "pending"
                 )
                 return held.state == expected
-        return not self.event_decision(event)
+        return not self.context.event_decision(event)
 
     def schedule_push_wake(self, stored: Mapping[str, Any]) -> None:
         if stored.get("deduplicated") or not stored.get("stored", True):
@@ -299,7 +306,7 @@ class Events:
             raise ProtocolError(
                 ErrorCode.INVALID_REQUEST, f"invalid event kind: {kind}"
             )
-        resolved_presence = self.callers.resolve_presence_id(
+        resolved_presence = self.context.callers.resolve_presence_id(
             presence_id, vendor_session_id, tmux_pane
         )
         if resolved_presence is None:
@@ -321,7 +328,7 @@ class Events:
         offers = []
         with self._permission_lock(pid), snapshot(worker) as pending:
             for req in pending or ():
-                edge = self.binding.codex_permission_edge(worker, req)
+                edge = self.context.binding.codex_permission_edge(worker, req)
                 if not edge:
                     continue
                 stored = self.record_resolved_event(
@@ -352,7 +359,7 @@ class Events:
                 return False
             if pid in self.outages:
                 return True
-            edge = self.binding.resolve_active_edge_for_supervisee(pid)
+            edge = self.context.binding.resolve_active_edge_for_supervisee(pid)
             if not edge:
                 self.unwatched_outages.add(pid)
                 return False
@@ -465,7 +472,7 @@ class Events:
         """Store an event; a `silent` one is history only and never wakes."""
         resolved_edge_in = edge_id
         if resolved_edge_in is None:
-            resolved_edge_in = self.binding.resolve_active_edge_for_supervisee(
+            resolved_edge_in = self.context.binding.resolve_active_edge_for_supervisee(
                 resolved_presence
             )
         event_id = str(uuid.uuid7())
@@ -513,7 +520,7 @@ class Events:
         # Codex offers instead hold the pending snapshot lock and reuse IDs.
         early = kind == "permission_request" and Key.CLAUDE.matches(producer_key)
         with (
-            self.binding.binding_lock(resolved_presence)
+            self.context.binding.binding_lock(resolved_presence)
             if early
             else contextlib.nullcontext()
         ):
@@ -522,7 +529,7 @@ class Events:
                 and resolved_edge_in
                 and (rid := record["payload_json"].get("request_id")) is not None
             ):
-                ids = self.audit_ids(resolved_edge_in, str(rid), None)
+                ids = self.context.audit_ids(resolved_edge_in, str(rid), None)
                 silent = silent or bool(
                     self.store.prior_decision(
                         resolved_edge_in, *ids, "-infinity", "infinity"
@@ -568,7 +575,7 @@ class Events:
             edge_id=edge_id,
             kind=kind,
             turn_id=event.get("vendor_turn_id"),
-            siblings_waiting=self.siblings_waiting(edge_id) if siblings else 0,
+            siblings_waiting=self.context.siblings_waiting(edge_id) if siblings else 0,
         )
         if kind == "daemon_restart":
             links = " | ".join(event["payload_json"]["links"])
@@ -644,7 +651,7 @@ class Events:
                     req, {"can_answer": False, "reason": "hook evidence only"}
                 )
             current = self._cached_offer(worker, edge_id, event["producer_key"])
-            [req] = self.with_request_evidence(
+            [req] = self.context.with_request_evidence(
                 {"edge_id": edge_id}, worker, [current or req]
             )
             if current is None:
@@ -665,7 +672,7 @@ class Events:
         reminder: bool = False,
     ) -> dict[str, Any]:
         harness = worker["harness"]
-        answer = self.request_answer(req, grants, harness)
+        answer = self.context.request_answer(req, grants, harness)
         if answer["can_answer"]:
             grant = next(g for g in grants if g["mandate_id"] == answer["mandate_id"])
             answer.update(grant_fields(grant))
@@ -726,7 +733,7 @@ class Events:
         timeout: float = 25.0,
     ) -> dict[str, Any]:
         """Wait for a visible stop/error or a change to the supplied approval digest."""
-        self.validate_presence_filter(presence_id)
+        self.context.validate_presence_filter(presence_id)
         if presence_id is None and (
             approval_fingerprint is None or after_event_id is not None
         ):
@@ -749,7 +756,7 @@ class Events:
                 if presence_id is not None
                 else []
             )
-            snapshot = self.approvals(presence_id)
+            snapshot = self.context.approvals(presence_id)
             digest = snapshot["approval_fingerprint"]
             changed = (
                 approval_fingerprint is not None and digest != approval_fingerprint
@@ -775,7 +782,7 @@ class Events:
             and not (
                 after_event_id
                 and ev["kind"] == "permission_request"
-                and self.event_decision(ev)
+                and self.context.event_decision(ev)
             )
             and (
                 str(ev["event_id"]) > after_event_id
@@ -798,7 +805,7 @@ class Events:
         """Block one-shot until a wake-worthy event arrives or timeout expires."""
         deadline = time.monotonic() + max(0.0, float(timeout))
         if self.bound_review_start(edge_id) is None:
-            self.binding.require_active_edge(edge_id, allow_unverified=True)
+            self.context.binding.require_active_edge(edge_id, allow_unverified=True)
         while True:
             before = self._change_version()
             if self.bound_review_start(edge_id) is None:

@@ -24,6 +24,7 @@ from denubis_supervision.adapters.agy_input_guard import (
 )
 from denubis_supervision.adapters.base import AdapterResult
 from denubis_supervision.adapters.claude import ClaudeAdapter, HeldPermissionCoordinator
+from denubis_supervision.build import build_service
 from denubis_supervision.cli import main as cli_main
 from denubis_supervision.client import SupervisionClient
 from denubis_supervision.daemon import EphemeralSecretStore, SupervisionDaemon
@@ -100,13 +101,14 @@ def test_daemon_accepts_a_client_disconnect_after_request_processing() -> None:
     from io import BytesIO
     from unittest.mock import Mock
 
-    from denubis_supervision.daemon import _RequestHandler
+    from denubis_supervision.daemon import _RequestHandler, _UnixNDJSONServer
     from denubis_supervision.protocol import Response
 
     for disconnect in (BrokenPipeError, ConnectionResetError):
         handler = object.__new__(_RequestHandler)
         handler.rfile = BytesIO(b"request\n")
-        handler.server = Mock()
+        handler.server = Mock(spec=_UnixNDJSONServer)
+        handler.server.daemon_ref = Mock()
         process = handler.server.daemon_ref.process_raw_line
         process.return_value = Response.success("test", {"recorded": True})
         handler.wfile = Mock()
@@ -153,7 +155,9 @@ def test_cli_auto_discovery_upserts_presence_and_captures_csrf_across_rpcs(
     sock_path = tmp_path / "run" / "hub.sock"
     store = InMemoryStore()
     secrets = EphemeralSecretStore()
-    service = SupervisionService(store, tmux=FakeTmux(100, {"%55": ("@1", 255)}))
+    service = build_service(
+        sock_path, store, secret_store=secrets, tmux=FakeTmux(100, {"%55": ("@1", 255)})
+    )
     daemon = SupervisionDaemon(sock_path, service, secret_store=secrets)
     t = threading.Thread(target=daemon.serve_forever, daemon=True)
     t.start()

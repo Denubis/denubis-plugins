@@ -31,6 +31,7 @@ from denubis_supervision.adapters.agy_input_guard import (
 )
 from denubis_supervision.adapters.base import AdapterResult
 from denubis_supervision.adapters.codex import CodexAdapter
+from denubis_supervision.build import build_service
 from denubis_supervision.client import SupervisionClient
 from denubis_supervision.daemon import SupervisionDaemon
 from denubis_supervision.mcp_server import SupervisionMCPServer
@@ -1976,8 +1977,8 @@ def _observable_daemon(
 ) -> Generator[CodexAdapter]:
     """Run the private daemon in this process so we can drop its socket alone."""
     with patch.dict(os.environ, live.env, clear=True), ThreadPoolExecutor(1) as pool:
-        service = service or SupervisionService(
-            PostgresStore(dsn(ROLE_APP), schema_name=live.schema)
+        service = service or build_service(
+            live.socket, PostgresStore(dsn(ROLE_APP), schema_name=live.schema)
         )
         daemon = SupervisionDaemon(live.socket, service)
         task = pool.submit(daemon.serve_forever)
@@ -2999,7 +3000,7 @@ def _exchange_diagnostics(hub, turn, edges):
             report["delivery"] = _delivery_state(service.events.delivery, turn.owner)
             report["push_endpoint"] = service.events.has_push_wake_endpoint(presence)
             report["presence_status"] = presence_status(presence, service._tmux)
-            secrets = getattr(service.adapters.get("agy"), "_secret_store", None)
+            secrets = getattr(service.adapters.get("agy"), "secret_store", None)
             if presence["harness"] == "agy" and secrets is not None:
                 report["agy_token_held"] = bool(
                     secrets.get(turn.owner, "antigravity_csrf_token")
@@ -3198,8 +3199,8 @@ def _exercise_disposable_postgres(hub, service, supervisor):
 def _live_exchange(harness, count, exercise=None):
     with _private_hub() as live:
         _supervisor_setup(live, harness)
-        service = SupervisionService(
-            PostgresStore(dsn(ROLE_APP), schema_name=live.schema)
+        service = build_service(
+            live.socket, PostgresStore(dsn(ROLE_APP), schema_name=live.schema)
         )
         with _codex_thread_traffic(live), _observable_daemon(live, service):
             if harness == "claude":

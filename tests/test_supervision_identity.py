@@ -13,6 +13,7 @@ from typing import Any
 
 import pytest
 from denubis_supervision.adapters.base import AdapterResult
+from denubis_supervision.build import build_service
 from denubis_supervision.daemon import SupervisionDaemon
 from denubis_supervision.protocol import ErrorCode, Request
 from denubis_supervision.service import InMemoryStore, SupervisionService
@@ -138,7 +139,7 @@ def test_daemon_start_preserves_presence_and_group_when_tmux_cannot_answer(
     tmp_path: Path, observing_tmux: Path, tmux_failure: str
 ) -> None:
     store = InMemoryStore()
-    service = SupervisionService(store)
+    service = build_service(tmp_path / "hub.sock", store)
     presence = _register(service, "codex", "%1")
     daemon = SupervisionDaemon(tmp_path / "hub.sock", service)
     child = daemon.process_owner.start(

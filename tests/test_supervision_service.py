@@ -750,7 +750,7 @@ def test_replacement_retires_links_before_cleanup_failure(monkeypatch):
         assert retired and retired["retire_reason"] == "pane_gone"
         raise ProcessCleanupError("cleanup failed")
 
-    monkeypatch.setattr(svc._process_owner, "stop_presence", fail)
+    monkeypatch.setattr(svc.process_owner, "stop_presence", fail)
     with pytest.raises(ProtocolError, match="cleanup failed") as error:
         svc.register_presence(
             harness="claude",

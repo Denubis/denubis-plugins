@@ -26,6 +26,7 @@ from denubis_supervision.adapters.base import (
     AdapterResult,
     Capability,
 )
+from denubis_supervision.build import build_service
 from denubis_supervision.daemon import EphemeralSecretStore, SupervisionDaemon
 from denubis_supervision.protocol import ErrorCode
 from denubis_supervision.service import InMemoryStore, SupervisionService
@@ -465,8 +466,13 @@ def test_agy_hook_session_start_passes_csrf_to_daemon_ram_only(
 ) -> None:
     sock_path = tmp_path / "run" / "hub.sock"
     store = InMemoryStore()
-    service = SupervisionService(store, tmux=FakeTmux(3333, {"%11": ("@5", 2011)}))
     secrets = EphemeralSecretStore()
+    service = build_service(
+        sock_path,
+        store,
+        secret_store=secrets,
+        tmux=FakeTmux(3333, {"%11": ("@5", 2011)}),
+    )
     daemon = SupervisionDaemon(sock_path, service, secret_store=secrets)
 
     thread = threading.Thread(target=daemon.serve_forever, daemon=True)

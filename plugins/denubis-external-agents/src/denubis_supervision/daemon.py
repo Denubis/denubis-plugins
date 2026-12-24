@@ -12,21 +12,15 @@ import socket
 import socketserver
 import stat
 import sys
-import tempfile
 import threading
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from denubis_supervision.adapters.agy import AgyAdapter
-from denubis_supervision.adapters.claude import (
-    ClaudeAdapter,
-    HeldPermissionCoordinator,
-)
 from denubis_supervision.adapters.codex import CodexAdapter
+from denubis_supervision.build import EphemeralSecretStore, build_service
 from denubis_supervision.client import default_socket_path
 from denubis_supervision.delivery import caller_gone
-from denubis_supervision.process_owner import ProcessOwner
 from denubis_supervision.protocol import (
     ProtocolError,
     Request,
@@ -37,13 +31,16 @@ from denubis_supervision.protocol import (
 from denubis_supervision.requests import OPERATIONS, UNKNOWN
 from denubis_supervision.retention import EventPruner
 from denubis_supervision.schema import DEFAULT_SCHEMA
-from denubis_supervision.service import SupervisionService
 from denubis_supervision.store_memory import InMemoryStore
 from denubis_supervision.store_postgres import PostgresStore
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping, Sequence
+    from collections.abc import Mapping, Sequence
 
+    from denubis_supervision.adapters.claude import (
+        HeldPermissionCoordinator,
+    )
+    from denubis_supervision.service import SupervisionService
     from denubis_supervision.store import SupervisionStore
 
 EPHEMERAL_SECRET_KEYS = frozenset({"antigravity_csrf_token", "antigravity_project_id"})
@@ -127,31 +124,6 @@ def _unlink_owned_socket(
         socket_path.unlink()
 
 
-class EphemeralSecretStore:
-    """Thread-safe RAM-only secret store; never persisted or logged."""
-
-    def __init__(self) -> None:
-        self._lock = threading.Lock()
-        self._secrets: dict[str, dict[str, str]] = {}
-
-    def set(self, presence_id: str, key: str, value: str) -> None:
-        with self._lock:
-            self._secrets.setdefault(presence_id, {})[key] = value
-
-    def get(self, presence_id: str, key: str) -> str | None:
-        with self._lock:
-            return self._secrets.get(presence_id, {}).get(key)
-
-    def clear_all(self) -> None:
-        with self._lock:
-            self._secrets.clear()
-
-    def __repr__(self) -> str:
-        with self._lock:
-            count = len(self._secrets)
-        return f"EphemeralSecretStore(presences={count}, secrets=<redacted>)"
-
-
 class _UnixNDJSONServer(socketserver.ThreadingUnixStreamServer):
     daemon_threads = True
     allow_reuse_address = True
@@ -176,9 +148,9 @@ def _has_gone(connection: socket.socket) -> bool:
 
 
 class _RequestHandler(socketserver.StreamRequestHandler):
-    server: _UnixNDJSONServer  # type: ignore[assignment]
-
     def handle(self) -> None:
+        if not isinstance(self.server, _UnixNDJSONServer):
+            raise TypeError("expected a supervision server")
         raw_line = self.rfile.readline(1024 * 1024)
         if not raw_line:
             return
@@ -187,30 +159,6 @@ class _RequestHandler(socketserver.StreamRequestHandler):
         with contextlib.suppress(BrokenPipeError, ConnectionResetError):
             self.wfile.write(encode_message(response).encode("utf-8"))
             self.wfile.flush()
-
-
-def build_default_adapters(
-    secret_store: EphemeralSecretStore,
-    *,
-    permission_coordinator: HeldPermissionCoordinator | None = None,
-    on_event: Any | None = None,
-    on_approval_change: Callable[[], None] | None = None,
-    process_owner: ProcessOwner | None = None,
-    claude_state_checker: Callable[[Mapping[str, Any]], str | None] | None = None,
-) -> dict[str, Any]:
-    """Instantiate default Codex, Antigravity, and Claude harness adapters."""
-    coordinator = permission_coordinator or HeldPermissionCoordinator()
-    return {
-        "codex": CodexAdapter(
-            on_event=on_event,
-            on_approval_change=on_approval_change,
-            process_owner=process_owner,
-        ),
-        "agy": AgyAdapter(secret_store=secret_store),
-        "claude": ClaudeAdapter(
-            permission_coordinator=coordinator, state_checker=claude_state_checker
-        ),
-    }
 
 
 class SupervisionDaemon:
@@ -228,36 +176,31 @@ class SupervisionDaemon:
         self.socket_path = Path(socket_path)
         self.service = service
         self.pruner = EventPruner(service.store)
-        self.process_owner = ProcessOwner(
-            self.socket_path.with_name(self.socket_path.name + ".processes"),
-            legacy_directory=Path(tempfile.gettempdir()) / "denubis-codex-sockets"
-            if self.socket_path == default_socket_path({})
-            else None,
-        )
-        self.service.set_process_owner(self.process_owner)
-        self.secret_store = secret_store or EphemeralSecretStore()
-        self.permission_coordinator = (
-            permission_coordinator
-            or service.permission_coordinator
-            or HeldPermissionCoordinator()
-        )
-        if adapters is not None:
-            self.service.adapters = dict(adapters)
-        elif not self.service.adapters:
-            self.service.adapters = build_default_adapters(
-                self.secret_store,
-                permission_coordinator=self.permission_coordinator,
-                on_event=self.service.events.on_adapter_event,
-                on_approval_change=self.service.events.notify_change,
-                process_owner=self.process_owner,
-                claude_state_checker=self.service.claude_state_checker,
+        if adapters is not None and (
+            adapters.keys() != service.adapters.keys()
+            or any(
+                adapter is not service.adapters[name]
+                for name, adapter in adapters.items()
             )
-        codex = self.service.adapters.get("codex")
-        if isinstance(codex, CodexAdapter):
-            codex.set_process_owner(self.process_owner)
-        if self.service.permission_coordinator is None:
-            self.service.permission_coordinator = self.permission_coordinator
-        self.service.events.wire_adapter_callbacks()
+        ):
+            raise ValueError("adapters differ from the service")
+        if (
+            permission_coordinator is not None
+            and permission_coordinator is not service.permission_coordinator
+        ):
+            raise ValueError("permission_coordinator differs from the service")
+        secrets = getattr(service.adapters.get("agy"), "secret_store", None)
+        if (
+            secret_store is not None
+            and secrets is not None
+            and secret_store is not secrets
+        ):
+            raise ValueError("secret_store differs from the service")
+        self.secret_store = secret_store or secrets or EphemeralSecretStore()
+        self.permission_coordinator = service.permission_coordinator
+        self.process_owner = service.process_owner
+        if service.socket_path is not None and service.socket_path != self.socket_path:
+            raise ValueError("socket_path differs from the service")
         self._ready = threading.Event()
         self._server: _UnixNDJSONServer | None = None
 
@@ -417,7 +360,9 @@ def main(
     except Exception as exc:
         print(f"supervision-daemon: refusing startup: {exc}", file=sys.stderr)
         return 2
-    service = SupervisionService(store, claude_state_checker=claude_state_checker)
+    service = build_service(
+        args.socket, store, claude_state_checker=claude_state_checker
+    )
     for failure in service.check_environment()["failures"]:
         print(
             "supervision-daemon environment:",

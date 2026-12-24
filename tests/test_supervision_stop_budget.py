@@ -98,7 +98,7 @@ def test_stop_avoids_slow_sibling_probe(queue, monkeypatch):
     svc, owner = queue
     rows = svc.store.pending_wakes(owner)
     monkeypatch.setattr(
-        svc.events, "siblings_waiting", lambda edge: pytest.fail("probe")
+        svc.events.context, "siblings_waiting", lambda edge: pytest.fail("probe")
     )
     assert stop(svc, owner, 1).splitlines() == [
         svc.events.event_wake(r, siblings=False) for r in rows

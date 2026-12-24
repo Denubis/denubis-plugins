@@ -402,7 +402,7 @@ def test_agy_without_ram_token_uses_stop(store, panes, tmp_path):
     class ColdInbox(Inbox):
         def __init__(self):
             super().__init__()
-            self._secret_store = EphemeralSecretStore()
+            self.secret_store = EphemeralSecretStore()
 
     inbox = ColdInbox()
     svc = fresh(store, panes, inbox)

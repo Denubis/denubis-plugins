@@ -75,18 +75,14 @@ class Sessions:
     store: SupervisionStore
     tmux: TmuxController
     daemon_epoch: int
-    get_events: Callable[[], Events]
-    get_adapters: Callable[[], dict[str, Any]]
+    events: Events
+    adapters: dict[str, Any]
     get_process_owner: Callable[[], ProcessOwner]
     bound_review_lock: threading.RLock
     expire_bound_reviews: Callable[[str], list[str]]
     retire_edge: Callable[..., dict[str, Any]]
     record_edge_retirement: Callable[[str, str], None]
     _presence_lock: threading.Lock = field(init=False, default_factory=threading.Lock)
-
-    @property
-    def events(self) -> Events:
-        return self.get_events()
 
     def advance_epoch(self, previous: int) -> None:
         self.daemon_epoch = previous + 1
@@ -214,7 +210,7 @@ class Sessions:
         with self._presence_lock:
             registered, previous, route_changed = self._upsert_observed_presence(record)
         record_owner = getattr(
-            self.get_adapters().get(harness), "record_presence_owner", None
+            self.adapters.get(harness), "record_presence_owner", None
         )
         if callable(record_owner) and registered["endpoint_addr"]:
             presence_id = str(registered["presence_id"])

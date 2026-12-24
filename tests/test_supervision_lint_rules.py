@@ -66,7 +66,6 @@ TO_GROUP = {
     "CodexAdapter._send_approval_and_capture",
     "_poll_and_register_thread",
     "_launch_in_pane",
-    "build_default_adapters",
     "append_ac13_open_question",
     "_parse_grep_match",
     "_build_review_exec_argv",

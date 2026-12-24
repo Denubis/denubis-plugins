@@ -97,8 +97,8 @@ class Binding:
     store: SupervisionStore
     sessions: Sessions
     callers: Callers
-    get_events: Callable[[], Events]
-    get_adapters: Callable[[], dict[str, Any]]
+    events: Events
+    adapters: dict[str, Any]
     bound_review_lock: threading.RLock
     expire_bound_reviews: Callable[[], list[str]]
     get_review_result: Callable[..., dict[str, Any]]
@@ -106,10 +106,6 @@ class Binding:
     _binding_locks: WeakValueDictionary[str, threading.RLock] = field(
         init=False, default_factory=WeakValueDictionary
     )
-
-    @property
-    def events(self) -> Events:
-        return self.get_events()
 
     def start_daemon_epoch(self) -> int:
         """Advance daemon_epoch past stored max and expire pre-restart edges."""
@@ -232,12 +228,12 @@ class Binding:
     def watch_binding(self, edge: dict[str, Any]) -> None:
         if edge["supervisee_harness"] != "codex":
             return
-        watch = getattr(self.get_adapters().get("codex"), "watch_bound_worker", None)
+        watch = getattr(self.adapters.get("codex"), "watch_bound_worker", None)
         worker = self.store.get_presence(edge["supervisee_presence_id"])
         if watch and worker and worker["endpoint_kind"] == "codex_rpc":
             pid = worker["presence_id"]
             if pid in self.events.outages or pid in self.events.unwatched_outages:
-                self.get_adapters()["codex"].retry_permission_watch(
+                self.adapters["codex"].retry_permission_watch(
                     worker, lambda ready: self.events.watch_result(worker, ready)
                 )
             else:

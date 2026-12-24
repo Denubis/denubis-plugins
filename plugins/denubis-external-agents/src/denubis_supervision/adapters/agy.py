@@ -47,7 +47,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
     from contextlib import AbstractContextManager
 
-    from denubis_supervision.daemon import EphemeralSecretStore
+    from denubis_supervision.build import EphemeralSecretStore
 
 type AgyRunner = Callable[[tuple[str, ...], Mapping[str, str]], str]
 
@@ -470,7 +470,7 @@ class AgyAdapter:
         compact_timeout: float = COMPACT_TIMEOUT,
         guarded_decision_sender: Callable[[str, str], None] | None = None,
     ) -> None:
-        self._secret_store = secret_store
+        self.secret_store = secret_store
         self._tmux_runner = tmux_runner or _default_tmux_runner
         self._tmux = tmux or TmuxController(runner=self._tmux_runner)
         self._agy_runner = agy_runner or _default_agy_runner
@@ -493,7 +493,7 @@ class AgyAdapter:
         presence_id = str(presence.get("presence_id", ""))
         ls_addr = presence.get("endpoint_addr")
         conv_id = presence.get("vendor_session_id")
-        csrf_token = self._secret_store.get(presence_id, "antigravity_csrf_token") or ""
+        csrf_token = self.secret_store.get(presence_id, "antigravity_csrf_token") or ""
         if not all(
             isinstance(value, str) and value.strip() and "\x00" not in value
             for value in (ls_addr, conv_id, csrf_token)
@@ -510,7 +510,7 @@ class AgyAdapter:
         env["ANTIGRAVITY_LS_ADDRESS"] = str(ls_addr)
         env["ANTIGRAVITY_CSRF_TOKEN"] = csrf_token
         env["ANTIGRAVITY_CONVERSATION_ID"] = str(conv_id)
-        project_id = self._secret_store.get(presence_id, "antigravity_project_id")
+        project_id = self.secret_store.get(presence_id, "antigravity_project_id")
         if project_id:
             env["ANTIGRAVITY_PROJECT_ID"] = project_id
         return env, str(conv_id)

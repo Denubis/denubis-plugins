@@ -24,9 +24,10 @@ from denubis_supervision.adapters.claude import (
     ClaudeAdapter,
     HeldPermissionCoordinator,
 )
+from denubis_supervision.build import build_service
 from denubis_supervision.daemon import SupervisionDaemon
 from denubis_supervision.protocol import ErrorCode
-from denubis_supervision.service import InMemoryStore, SupervisionService
+from denubis_supervision.service import InMemoryStore
 from denubis_supervision.tmux import TmuxController
 from supervision_fake_tmux import FakeTmux
 
@@ -474,8 +475,10 @@ def test_claude_hook_session_start_registers_presence_end_to_end(
 ) -> None:
     """SessionStart registers presence on live SupervisionDaemon without pre-setup."""
     store = InMemoryStore()
-    service = SupervisionService(store, tmux=FakeTmux(4242, {"%12": ("@7", 2012)}))
     sock_path = tmp_path / "hub.sock"
+    service = build_service(
+        sock_path, store, tmux=FakeTmux(4242, {"%12": ("@7", 2012)})
+    )
     daemon = SupervisionDaemon(sock_path, service)
     thread = threading.Thread(target=daemon.serve_forever, daemon=True)
     thread.start()
@@ -521,8 +524,9 @@ def test_end_to_end_live_wake_pull_mandate_guard_and_mcp_epicycle(
     from denubis_supervision.mcp_server import SupervisionMCPServer
 
     store = InMemoryStore()
-    service = SupervisionService(
-        store, tmux=FakeTmux(1000, {"%1": ("@1", 2001), "%2": ("@1", 2002)})
+    sock_path = tmp_path / "hub.sock"
+    service = build_service(
+        sock_path, store, tmux=FakeTmux(1000, {"%1": ("@1", 2001), "%2": ("@1", 2002)})
     )
     sup = service.register_presence(
         harness="claude",
@@ -546,7 +550,6 @@ def test_end_to_end_live_wake_pull_mandate_guard_and_mcp_epicycle(
         endpoint_kind="codex_rpc",
         endpoint_addr="/tmp/worker.sock",
     )
-    sock_path = tmp_path / "hub.sock"
     daemon = SupervisionDaemon(sock_path, service)
     thread = threading.Thread(target=daemon.serve_forever, daemon=True)
     thread.start()

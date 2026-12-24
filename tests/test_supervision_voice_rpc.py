@@ -14,7 +14,7 @@ import pytest
 from denubis_supervision import client as supervision_client
 from denubis_supervision.adapters.agy import AgyAdapter, AgyCommandError
 from denubis_supervision.adapters.agy_input_guard import InputGuardError
-from denubis_supervision.adapters.claude import HeldPermissionCoordinator
+from denubis_supervision.build import build_service
 from denubis_supervision.client import SupervisionClient
 from denubis_supervision.daemon import EphemeralSecretStore, SupervisionDaemon
 from denubis_supervision.protocol import ErrorCode, Response
@@ -1003,10 +1003,10 @@ def test_agy_occurrence_rejects_another_presence(agy_voice: AgyVoiceHarness) -> 
 
 @pytest.fixture
 def voice_hub(tmp_path, monkeypatch):
-    holds = HeldPermissionCoordinator()
-    service = SupervisionService(
+    path = tmp_path / "run" / "hub.sock"
+    service = build_service(
+        path,
         InMemoryStore(),
-        permission_coordinator=holds,
         tmux=FakeTmux(100, {f"%{n}": ("@1", 200 + n) for n in range(1, 7)}),
     )
     blocked = threading.Event()
@@ -1017,7 +1017,6 @@ def voice_hub(tmp_path, monkeypatch):
         return original(timeout)
 
     monkeypatch.setattr(service.events.condition, "wait", signal_wait)
-    path = tmp_path / "run" / "hub.sock"
     daemon = SupervisionDaemon(path, service)
     thread = threading.Thread(target=daemon.serve_forever, daemon=True)
     thread.start()
@@ -1041,7 +1040,7 @@ def voice_hub(tmp_path, monkeypatch):
         service.bind_edge(instance, reviewer, mandate="review")
         yield (
             SupervisionClient(path),
-            holds,
+            service.permission_coordinator,
             worker,
             edge,
             reviewer,

@@ -15,6 +15,7 @@ from unittest.mock import Mock
 import pytest
 import test_supervision_live_matrix as matrix
 from denubis_supervision.adapters.base import AdapterResult
+from denubis_supervision.build import build_service
 from denubis_supervision.daemon import SupervisionDaemon
 from denubis_supervision.protocol import Request, Response, encode_message
 from denubis_supervision.service import InMemoryStore, SupervisionService
@@ -117,7 +118,8 @@ def test_stop_identity_pending_wakes_and_duplicate_delivery():
 @pytest.mark.parametrize("count", [1, 2])
 def test_real_daemon_boundary_and_held_requests(tmp_path, count):
     store = InMemoryStore()
-    service = SupervisionService(
+    service = build_service(
+        tmp_path / "hub.sock",
         store,
         tmux=FakeTmux(100, {f"%{i}": ("@1", 200 + i) for i in range(1, 4)}),
     )

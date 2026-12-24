@@ -40,11 +40,8 @@ from denubis_supervision.binding import Binding, inactive_reason
 from denubis_supervision.callers import CallerContext, Callers
 from denubis_supervision.codex_defaults import LaunchSettingsError
 from denubis_supervision.delivery import caller_gone, stop_deadline
-from denubis_supervision.event_keys import (
-    Key,
-    offer_key,
-)
-from denubis_supervision.events import Events, hook_deadline
+from denubis_supervision.event_keys import Key, offer_key
+from denubis_supervision.events import EventContext, Events, hook_deadline
 from denubis_supervision.process_owner import ProcessCleanupError, ProcessOwner
 from denubis_supervision.protocol import ErrorCode, ProtocolError, Request, Response
 from denubis_supervision.requests import OPERATIONS, UNKNOWN, Caller, reviewer_allowed
@@ -74,24 +71,11 @@ from denubis_supervision.sessions import (
     pane_changes,
     presence_status,
 )
-from denubis_supervision.store import (
-    Sibling,
-    SupervisionStore,
-    now_iso,
-    parse_dt,
-)
+from denubis_supervision.store import Sibling, SupervisionStore, now_iso, parse_dt
 from denubis_supervision.store_memory import InMemoryStore
 from denubis_supervision.store_postgres import PostgresStore
-from denubis_supervision.tmux import (
-    TmuxController,
-    TmuxError,
-    pane_timeout,
-)
-from denubis_supervision.wake import (
-    bounded_request,
-    grant_fields,
-    listing_request,
-)
+from denubis_supervision.tmux import TmuxController, TmuxError, pane_timeout
+from denubis_supervision.wake import bounded_request, grant_fields, listing_request
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator
@@ -415,6 +399,9 @@ class SupervisionService:
         self,
         store: SupervisionStore,
         *,
+        events: Events | None = None,
+        process_owner: ProcessOwner | None = None,
+        socket_path: Path | None = None,
         daemon_epoch: int = 1,
         default_review_cap: int = 2,
         adapters: Mapping[str, Any] | None = None,
@@ -440,7 +427,8 @@ class SupervisionService:
         self.claude_state_checker = claude_state_checker
         self._tmux = tmux if tmux is not None else TmuxController()
         self._bound_reviewer_spawner = bound_reviewer_spawner
-        self._process_owner = ProcessOwner()
+        self.process_owner = process_owner or ProcessOwner()
+        self.socket_path = socket_path
         self._review_staging_root = review_staging_root
         self._sibling_slots = threading.BoundedSemaphore(8)
         self._agy_watch_lock = threading.Lock()
@@ -450,16 +438,15 @@ class SupervisionService:
         self._review_results: dict[str, dict[str, Any]] = {}
         self._verified_disk_manifests: dict[str, tuple[str, list[str]]] = {}
 
-        def get_events() -> Events:
-            return self.events
+        self.events = events or Events(store=store, sync_push_wake=sync_push_wake)
 
         self.sessions = Sessions(
             store=store,
             tmux=self._tmux,
             daemon_epoch=daemon_epoch,
-            get_events=get_events,
-            get_adapters=lambda: self.adapters,
-            get_process_owner=lambda: self._process_owner,
+            events=self.events,
+            adapters=self.adapters,
+            get_process_owner=lambda: self.process_owner,
             bound_review_lock=self._bound_review_lock,
             expire_bound_reviews=self._expire_bound_reviews,
             retire_edge=self.retire_edge,
@@ -474,8 +461,8 @@ class SupervisionService:
             callers=self.callers,
             store=store,
             sessions=self.sessions,
-            get_events=get_events,
-            get_adapters=lambda: self.adapters,
+            events=self.events,
+            adapters=self.adapters,
             bound_review_lock=self._bound_review_lock,
             expire_bound_reviews=self._expire_bound_reviews,
             get_review_result=self.get_review_result,
@@ -484,34 +471,33 @@ class SupervisionService:
         self.restart_daemon = self.binding.restart_daemon
         self.bind_edge = self.binding.bind_edge
         self.grant_approval_mandate = self.binding.grant_approval_mandate
-        self.events = Events(
-            store=store,
-            sync_push_wake=sync_push_wake,
-            get_adapters=lambda: self.adapters,
-            get_coordinator=lambda: self.permission_coordinator,
-            approvals=lambda pid: self.list_human_approvals(presence_id=pid),
-            audit_ids=_normalize_audit_request_ids,
-            request_answer=_request_answer,
-            callers=self.callers,
-            siblings_waiting=self._siblings_waiting,
-            sessions=self.sessions,
-            binding=self.binding,
-            event_decision=self._event_decision,
-            with_request_evidence=self._with_request_evidence,
-            validate_presence_filter=self._validate_presence_filter,
+        self.events.connect(
+            EventContext(
+                adapters=self.adapters,
+                get_coordinator=lambda: self.permission_coordinator,
+                approvals=lambda pid: self.list_human_approvals(presence_id=pid),
+                audit_ids=_normalize_audit_request_ids,
+                request_answer=_request_answer,
+                callers=self.callers,
+                siblings_waiting=self._siblings_waiting,
+                sessions=self.sessions,
+                binding=self.binding,
+                event_decision=self._event_decision,
+                with_request_evidence=self._with_request_evidence,
+                validate_presence_filter=self._validate_presence_filter,
+            )
         )
         self.record_event = self.events.record_event
         self.wait_event = self.events.wait_event
         self.wait_presence_event = self.events.wait_presence_event
         self.resume_wakes = self.events.resume_wakes
-        self.events.wire_adapter_callbacks()
 
     @property
     def daemon_epoch(self) -> int:
         return self.sessions.daemon_epoch
 
     def set_process_owner(self, owner: ProcessOwner) -> None:
-        self._process_owner = owner
+        self.process_owner = owner
 
     def check_environment(self) -> dict[str, Any]:
         path = os.environ.get("PATH", "")
@@ -549,7 +535,7 @@ class SupervisionService:
         return row is not None and row["ended_at"] is None
 
     def sweep_processes(self) -> list[str]:
-        return self._process_owner.sweep(self._process_presence_active)
+        return self.process_owner.sweep(self._process_presence_active)
 
     def doctor(self, *, repair: bool = False) -> dict[str, Any]:
         if not isinstance(repair, bool):
@@ -561,7 +547,7 @@ class SupervisionService:
                 self._tmux, repair=repair, skip_unavailable=True
             )
         errors = self.sweep_processes() if repair else []
-        processes = self._process_owner.diagnostics(self._process_presence_active)
+        processes = self.process_owner.diagnostics(self._process_presence_active)
         in_progress = processes.pop("in_progress")
         healthy = all(
             row.get("status") == "live" for rows in servers.values() for row in rows
@@ -2520,7 +2506,7 @@ class SupervisionService:
                         f"invalid bound reviewer output: {output}"
                     )
                 stop_bound_reviewer(
-                    self._process_owner,
+                    self.process_owner,
                     output,
                     close_confirmed=lambda: self._close_review_pane(worker),
                 )
@@ -2727,7 +2713,7 @@ class SupervisionService:
                 review_prompt,
                 model=model,
                 effort=effort,
-                process_owner=self._process_owner,
+                process_owner=self.process_owner,
             )
             member = tmux.query_pane(reviewer.pane_id)
             instance = self.sessions.ensure_supervisor_instance(
@@ -2742,7 +2728,7 @@ class SupervisionService:
                 pid=member.pane_pid,
             )
             if reviewer.owner_record is not None:
-                self._process_owner.set_external_presence(
+                self.process_owner.set_external_presence(
                     reviewer.owner_record,
                     str(worker["presence_id"]),
                     pid=member.pane_pid,
@@ -2810,7 +2796,7 @@ class SupervisionService:
         if reviewer is not None:
             try:
                 if reviewer.owner_record is not None:
-                    stop_bound_reviewer(self._process_owner, reviewer.output_dir)
+                    stop_bound_reviewer(self.process_owner, reviewer.output_dir)
                 else:
                     self._tmux.kill_pane(reviewer.pane_id)
             except (ProcessCleanupError, TmuxError, OSError) as exc:
@@ -2864,7 +2850,7 @@ class SupervisionService:
                 model=model,
                 effort=effort,
                 timeout=timeout,
-                process_owner=self._process_owner,
+                process_owner=self.process_owner,
             )
             ok, review_output, provenance = _evaluate_review_output(
                 output, staging_dir, locator_map=locator_map
@@ -3039,7 +3025,7 @@ class SupervisionService:
             runner = self.review_pass_runner or partial(
                 run_review_pass,
                 staging_parent=self._review_staging_root,
-                process_owner=self._process_owner,
+                process_owner=self.process_owner,
             )
             result = runner(
                 supervisor_harness=supervisor_harness,
