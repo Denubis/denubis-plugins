@@ -393,6 +393,10 @@ shares one background poller across Antigravity dialogs until the last watch end
 A bound review records its outcome before closing the pane and removing the
 folders recognised by [review staging](src/denubis_supervision/review_staging.py).
 
+[Workers](src/denubis_supervision/workers.py) launches and controls workers.
+When a pane disappears, Sessions asks Workers to retire the link. A worker
+with another active link stays running.
+
 ### Presence messages and human approvals over `hub.sock`
 
 [SessionMessages](src/denubis_supervision/session_messages.py) handles voice

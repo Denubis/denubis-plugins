@@ -71,8 +71,6 @@ TO_GROUP = {
     "_execute_owned_review",
     "_teardown_review_pass",
     "Sessions.register_observed_presence",
-    "SupervisionService._register_spawned_worker",
-    "SupervisionService._attach_spawn_presence",
     "TmuxController.respawn_pane",
 }
 

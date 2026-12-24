@@ -1422,7 +1422,7 @@ def test_retirement_waits_for_an_inflight_human_answer(voice_hub, monkeypatch):
     holds.register_pending("owned", presence_id=worker, edge_id=edge, tool_name="Read")
     entered, release, retiring = threading.Event(), threading.Event(), threading.Event()
     resolve = holds.resolve
-    confirm = service._confirm_retiring_pane
+    confirm = service.workers._confirm_retiring_pane
 
     def paused(*args, **kwargs):
         entered.set()
@@ -1435,7 +1435,7 @@ def test_retirement_waits_for_an_inflight_human_answer(voice_hub, monkeypatch):
         return result
 
     monkeypatch.setattr(holds, "resolve", paused)
-    monkeypatch.setattr(service, "_confirm_retiring_pane", observed)
+    monkeypatch.setattr(service.workers, "_confirm_retiring_pane", observed)
     with ThreadPoolExecutor() as pool:
         answer = pool.submit(
             client.call,

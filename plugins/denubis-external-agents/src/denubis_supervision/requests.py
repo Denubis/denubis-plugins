@@ -158,7 +158,7 @@ OPERATIONS = {
         ),
     ),
     "spawn_worker": Operation(
-        "_handle_spawn_worker",
+        "workers.handle_spawn_worker",
         arguments="mapping",
         pass_caller=True,
         forward_identity=True,
@@ -287,7 +287,7 @@ OPERATIONS = {
         },
     ),
     "steer_edge": Operation(
-        "_handle_steer_edge",
+        "workers.handle_steer_edge",
         arguments="mapping",
         command=Command(
             "steer",
@@ -311,7 +311,7 @@ OPERATIONS = {
         },
     ),
     "interrupt_edge": Operation(
-        "_handle_interrupt_edge",
+        "workers.handle_interrupt_edge",
         arguments="mapping",
         command=Command(
             "interrupt",
@@ -331,7 +331,7 @@ OPERATIONS = {
         },
     ),
     "compact_edge": Operation(
-        "_handle_compact_edge",
+        "workers.handle_compact_edge",
         arguments="mapping",
         wait=COMPACT_IO_TIMEOUT,
         command=Command(
@@ -352,7 +352,7 @@ OPERATIONS = {
         },
     ),
     "new_session": Operation(
-        "_handle_new_session",
+        "workers.handle_new_session",
         arguments="mapping",
         wait=30,
         command=Command(
@@ -442,7 +442,7 @@ OPERATIONS = {
         },
     ),
     "retire_edge": Operation(
-        "_handle_retire_edge",
+        "workers.handle_retire_edge",
         arguments="mapping",
         command=Command(
             "retire",

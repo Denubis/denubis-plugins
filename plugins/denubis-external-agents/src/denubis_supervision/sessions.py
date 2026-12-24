@@ -80,8 +80,7 @@ class Sessions:
     process_owner: ProcessOwner
     bound_review_lock: threading.RLock
     expire_bound_reviews: Callable[[str], list[str]]
-    retire_edge: Callable[..., dict[str, Any]]
-    record_edge_retirement: Callable[[str, str], None]
+    retire_vanished: Callable[[str], None]
     _presence_lock: threading.Lock = field(init=False, default_factory=threading.Lock)
 
     def advance_epoch(self, previous: int) -> None:
@@ -431,13 +430,7 @@ class Sessions:
         self, edge: Mapping[str, Any], presence_id: str, tmux: TmuxController
     ) -> None:
         edge_id = str(edge["edge_id"])
-        try:
-            self.retire_edge(edge_id, kill_pane=False, reason="pane_gone")
-        except ProtocolError as exc:
-            if exc.code != ErrorCode.SERVICE_UNAVAILABLE:
-                raise
-            # The binding is already stale even when the other pane is unobservable.
-            self.record_edge_retirement(edge_id, "pane_gone")
+        self.retire_vanished(edge_id)
         if (
             edge["supervisee_presence_id"] == presence_id
             and self.events.bound_review_start(edge_id) is None

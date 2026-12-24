@@ -154,7 +154,7 @@ def test_restart_groups_three_edges_and_failed_review(
         assert first not in messages[other] and second not in messages[other]
     assert stop(svc, owner, 1) is None
     with pytest.raises(ProtocolError) as error:
-        svc._handle_new_session({"edge_id": first, "cwd": str(root)})
+        svc.workers.handle_new_session({"edge_id": first, "cwd": str(root)})
     assert error.value.code == ErrorCode.EDGE_EXPIRED
     previous = list(inbox.calls)
     again = fresh(store, panes, inbox)
@@ -355,7 +355,7 @@ def test_new_then_send_or_retire(store, panes, tmp_path, alive, action, *, monke
             server.start()
         else:
             assert not sock.exists()
-        result = svc._handle_new_session(
+        result = svc.workers.handle_new_session(
             {
                 "edge_id": edge,
                 "cwd": str(tmp_path),
