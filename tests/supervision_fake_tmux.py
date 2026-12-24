@@ -19,9 +19,19 @@ if TYPE_CHECKING:
 
 class FakeTmux(TmuxController):
     def __init__(self, server_pid: int, panes: Mapping[str, tuple[str, int]]) -> None:
-        super().__init__(lambda _cmd: "")
+        super().__init__(self._answer)
         self.server_pid = server_pid
         self.panes = dict(panes)
+        # What a person sees of a pane: `<session>:<index>`, and its title.
+        self.seen: dict[str, tuple[str, str]] = {}
+
+    def _answer(self, cmd: tuple[str, ...]) -> str:
+        if "list-panes" not in cmd:
+            return ""
+        return "".join(
+            f"{self.server_pid}\t{pane}\t{window}\t{title}\n"
+            for pane, (window, title) in self.seen.items()
+        )
 
     def query_pane(self, pane_id: str) -> PaneMembership:
         try:

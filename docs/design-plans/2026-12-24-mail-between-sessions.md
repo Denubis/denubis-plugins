@@ -115,7 +115,7 @@ Claude Code and Codex get tools on the existing supervision server. Antigravity 
 
 | Tool, command | Takes | Gives back | Used by | Description shown to the model |
 |---|---|---|---|---|
-| `mail_sessions`, `mail sessions` | nothing | Own address; each running session's address, program, project, window, whether a ping can wake it, and working or idle where the program says; the lists | Anyone about to write | "List agent sessions running on this machine, your own address, and named lists." |
+| `mail_sessions`, `mail sessions` | nothing | Own address; each running session's address, program, project, window as tmux names it (`main:2`), the title of its pane, whether a ping can wake it, and working or idle where the program says; the lists | Anyone about to write | "List agent sessions running on this machine, your own address, and named lists." |
 | `mail_send`, `mail send` | `to` or `reply_to`; `subject`, `body`; optional `wants_answer`, `wake` | The id, and `waking` or `later` for each recipient (for a group, a count) | Senders | "Write to another session, a project, a list or all. Not for agents you started inside your own session. Do not send thanks or acknowledgements." |
 | `mail_read`, `mail read` | optional `message_id` | Unread messages in full, oldest first, up to 32 KiB, with a count of any left; ids of questions it owes an answer; ids of its own unanswered questions | Recipients, Brian included | "Read your unread mail, or one message by id." |
 | `mail_withdraw`, `mail withdraw` | `message_id`, `reason` | The closed message | The sender, or Brian | "Withdraw a message you sent." |

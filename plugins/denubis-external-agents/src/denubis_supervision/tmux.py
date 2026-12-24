@@ -79,6 +79,15 @@ class PaneMembership:
         )
 
 
+@dataclass(frozen=True)
+class PanePlace:
+    """What a person sees of a pane: its window as tmux names it, and its title."""
+
+    # `<session>:<index>`.
+    window: str
+    title: str
+
+
 def in_headless_claude(env: Mapping[str, str]) -> bool:
     """Whether a `claude -p` run set this environment, so its pane is another's.
 
@@ -268,6 +277,28 @@ class TmuxController:
         return query_pane(
             pane_id, runner=None if self.run is default_runner else self.run
         )
+
+    def places(self) -> dict[tuple[int, str], PanePlace]:
+        """Look up all panes at once, by the server's PID and the pane's ID.
+
+        A pane that stands in two sessions gets the first. Without an answer in time
+        there is none for any pane.
+        """
+        run = self.run
+        if run is default_runner:
+            run = partial(default_runner, timeout=pane_timeout.get())
+        fmt = "#{pid}\t#{pane_id}\t#{session_name}:#{window_index}\t#{pane_title}"
+        found: dict[tuple[int, str], PanePlace] = {}
+        try:
+            # Outside UTF-8, tmux would write `_` for most characters of a title.
+            raw = run(("tmux", "-u", "list-panes", "-a", "-F", fmt))
+            # A title can hold a separator at which `splitlines` breaks.
+            for line in raw.removesuffix("\n").split("\n") if raw else ():
+                server, pane, window, title = line.split("\t", 3)
+                found.setdefault((int(server), pane), PanePlace(window, title))
+        except TmuxError, OSError, subprocess.SubprocessError, ValueError:
+            return {}
+        return found
 
     def pane_exited(self, pane_id: str) -> bool:
         """Report retained dead panes and panes tmux no longer has."""

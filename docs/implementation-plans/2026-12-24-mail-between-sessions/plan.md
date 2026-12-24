@@ -313,7 +313,7 @@ and `listing.py`.
 
 | Row of `OPERATIONS` | Takes | Gives |
 |---|---|---|
-| `mail_sessions` | nothing | `address`; `sessions`: `address`, `program`, `project`, `window`, `can_wake`, `state` |
+| `mail_sessions` | nothing | `address`; `sessions`: `address`, `program`, `project`, `window`, `title`, `can_wake`, `state` |
 | `send_mail` | `message_id`, made by the client; `to` or `reply_to`; `subject`, `body`; optional `wants_answer` (false), `wake` | `message_id`; `recipients`: `waking` or `later` for each address, as it stands at that moment |
 | `read_mail` | optional `message_id` | `messages`, `left`, `to_answer`, `awaiting_answer`; `more`, a sentence, when `left` is not 0 |
 | `confirm_mail` | `message_ids` | `confirmed`, a number |
@@ -323,6 +323,8 @@ All have `caller=Caller.CALLING_PROCESS`. Tools and commands come with piece 9. 
 `arguments="caller"`, the others `pass_caller=True`. `reviewer_allowed` stays false, which refuses them to a worker
 on a read-only review. Without PostgreSQL there is no `Mail`, and `service.mail` refuses all five.
 
+- `window` is `<session>:<index>`, as a person sees it, and `title` the pane's title, on one line and at most as long
+  as a subject. `TmuxController.places` asks tmux once for all panes. Both are left out where it does not answer in time.
 - `state` is what each adapter's `check_presence` reports: `running`, `idle`, `waiting` or `unknown`. The sessions
   are asked side by side, and one that does not answer within 2 seconds is `unknown`. Antigravity is not asked,
   because its answer holds no state and costs a process without a time limit.

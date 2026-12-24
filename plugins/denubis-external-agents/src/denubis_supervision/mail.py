@@ -25,6 +25,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Mapping, Sequence
 
     from denubis_supervision.mail_store import MailStore
+    from denubis_supervision.tmux import PanePlace
 
 STATES = frozenset({"running", "idle", "waiting"})
 ANSWER_SECONDS = 2.0
@@ -241,11 +242,14 @@ class Mail:
     store: MailStore
     adapters: Mapping[str, Any]
     source: MailSource
+    # Where the panes are, by the PID of their tmux server and their id.
+    places: Callable[[], Mapping[tuple[int, str], PanePlace]]
 
     def sessions(self, caller_presence_id: str | None) -> dict[str, Any]:
         """List the sessions that take mail and whose program still runs."""
         me = self._caller(caller_presence_id)
         listed = self.source.panes(self.store.sessions())
+        places = self.places()
         return {
             "address": me["address"],
             "sessions": [
@@ -253,7 +257,7 @@ class Mail:
                     "address": row["address"],
                     "program": row["harness"],
                     "project": row["project_realpath"],
-                    "window": row["tmux_window"],
+                    **_seen(row, places),
                     "can_wake": self.source.can_wake(row),
                     "state": state,
                 }
@@ -370,6 +374,17 @@ class Mail:
         check = getattr(adapter, "check_presence", None)
         _ok, said, _error = safe_adapter_query(check, session)
         answer.set_result(reported_state(said))
+
+
+def _seen(
+    pane: Mapping[str, Any], places: Mapping[tuple[int, str], PanePlace]
+) -> dict[str, str]:
+    """Say by which window and title a person knows a session, where tmux says so."""
+    place = places.get((pane["tmux_server_pid"], pane["tmux_pane"]))
+    if place is None:
+        return {}
+    title = mail_text.title_line(place.title)
+    return {"window": place.window} | ({"title": title} if title else {})
 
 
 def _check(message: NewMessage) -> None:

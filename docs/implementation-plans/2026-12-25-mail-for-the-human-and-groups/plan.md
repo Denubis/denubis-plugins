@@ -200,12 +200,23 @@ The other commands answer the human in a line or two:
 | `mail send` | 11 | `Sent m-w4b2k7sd. ag-q5m2xw7rta is being told now.`, or `… is told when it next stops or starts.` With `--wants-answer` also `See its answer with: supervision-ctl mail read` |
 | `mail send`, to a group | 13 | `Sent m-w2c6t4zd to 3 sessions. Each is told when it next stops or starts.` |
 | `mail withdraw` | 11 | `Withdrawn: m-w2c6t4zd. Already read by 2.` For one recipient its address stands in place of the number. A question that was read and not answered counts as read, because somebody may be acting on it. Also `Already answered by ag-q5m2xw7rta.` and `The conversation of ag-q5m2xw7rta had ended.` For another's message also `Its sender is not told: ag-7h2kd53mzx.` |
-| `mail sessions` | 11 | One line for each: address, program, folder name, what it is doing, tmux window, and `cannot be woken` where that is so. Then `Write with:` and the command. With nobody to list, `No session that takes mail is running.` Piece 13 puts the lists with their members below |
+| `mail sessions` | 11 | For each a line and the title of its pane, as below. Then `Write with:` and the command. With nobody to list, `No session that takes mail is running.` Piece 13 puts the lists with their members below |
 | `mail list NAME` | 13 | `reviewers: 2 members`, then one line for each. After the last one is taken out, `reviewers: no members, so the list is gone.` |
 | Any refusal | 11 | The sentence alone, on standard error, with status 1 |
 
 Piece 11 builds the screen of `mail read`, and piece 12 adds its line `No answer will come`. Piece 12 builds `mail` and
 `mail show`, for groups too: `MailStore.send` can store such a message already.
+
+In `mail sessions` each session has a line with its address, program, folder name, window as tmux names it, what it is
+doing, and `cannot be woken` where that is so. The title of its pane stands below, cut to one line, because it tells
+apart the sessions that share a folder:
+
+```text
+ag-7h2kd53mzx  codex   brian-ed3d-plugins, main:3, idle
+                       AGENTS.md audit
+ag-q5m2xw7rta  claude  thesis, main:2, waiting for the human
+                       ✳ Chapter three, second draft
+```
 
 When the service does not answer, nobody can say who reads, so the command prints the error as all others do.
 

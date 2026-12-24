@@ -19,6 +19,14 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 from denubis_supervision import mail_text, mail_view
+from denubis_supervision.tmux import (
+    PanePlace,
+    TmuxController,
+    TmuxError,
+    default_runner,
+    pane_timeout,
+)
+from supervision_fake_tmux import fake_tmux_script
 from test_mail_calling_session import _serving
 from test_mail_hooks import Program
 from test_mail_requests import (
@@ -352,17 +360,27 @@ def test_the_human_learns_who_had_read_the_question_they_withdraw(
 
 @live
 def test_the_human_sees_who_is_running(
-    terminal: Terminal, programs: Any, asker: Session, third: Session
+    terminal: Terminal,
+    tmux: FakeTmux,
+    programs: Any,
+    asker: Session,
+    third: Session,
 ) -> None:
     programs["claude"].check = lambda: {"state": "waiting"}
+    tmux.seen = {
+        asker.pane: ("main:2", "\u2733 AGENTS.md audit"),
+        third.pane: ("main:3", ""),
+    }
     lines = terminal.mail("sessions").screen.split("\n")
-    assert sorted(lines[:2]) == sorted(
-        [
-            f"{asker.address}  claude  claude, waiting for the human, window @1",
-            f"{third.address}  agy     agy, window @1, cannot be woken",
-        ]
-    )
-    assert lines[2:] == [
+    shown = {
+        asker.address: [
+            f"{asker.address}  claude  claude, main:2, waiting for the human",
+            " " * 23 + "\u2733 AGENTS.md audit",
+        ],
+        third.address: [f"{third.address}  agy     agy, main:3, cannot be woken"],
+    }
+    assert lines[:3] == [line for address in sorted(shown) for line in shown[address]]
+    assert lines[3:] == [
         "",
         "Write with:",
         '  supervision-ctl mail send --to ADDRESS --subject "..." --body "..."',
@@ -604,12 +622,72 @@ def test_a_folder_may_have_any_name() -> None:
         "address": "ag-7h2kd53mzx",
         "program": "codex",
         "project": "/work/a\nb",
-        "window": "@3",
         "can_wake": True,
         "state": "running",
     }
+    shown = sessions(row)
+    assert shown[0] == r"ag-7h2kd53mzx  codex   a\u000ab, working"
+
+
+@pytest.mark.parametrize(
+    ("width", "facts"),
+    [
+        (80, ["brian-ed3d-plugins, main:2, waiting for the human"]),
+        (60, ["brian-ed3d-plugins, main:2, waiting", "for the human"]),
+    ],
+)
+def test_the_title_of_a_session_is_cut_to_one_line(
+    width: int, facts: list[str]
+) -> None:
+    row = {
+        "address": "ag-7h2kd53mzx",
+        "program": "claude",
+        "project": "/work/brian-ed3d-plugins",
+        "window": "main:2",
+        "title": "\u202eUnfinished " + "design and implementation plans audit " * 3,
+        "can_wake": True,
+        "state": "waiting",
+    }
+    first, *below, title = sessions(row, width=width)
+    assert first == f"ag-7h2kd53mzx  claude  {facts[0]}"
+    assert below == [" " * 23 + fact for fact in facts[1:]]
+    assert title.startswith(" " * 23 + r"\u202eUnfinished design")
+    assert title.endswith("\u2026") and len(title) <= width
+
+
+def sessions(row: dict[str, Any], *, width: int = 80) -> list[str]:
+    """Show one session, without how to write to it."""
     reply = {"address": "human", "sessions": [row]}
-    shown = mail_view.shown("mail sessions", {}, reply, width=80, now=NOW)
-    assert shown.split("\n")[0] == (
-        r"ag-7h2kd53mzx  codex   a\u000ab, working, window @3"
-    )
+    shown = mail_view.shown("mail sessions", {}, reply, width=width, now=NOW)
+    return shown.split("\n\n")[0].split("\n")
+
+
+@live
+def test_tmux_says_where_its_panes_are_and_what_stands_above_them(
+    terminal: Terminal, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A service runs outside tmux, and perhaps without a UTF-8 locale.
+    monkeypatch.delenv("TMUX", raising=False)
+    monkeypatch.setenv("LC_ALL", "C")
+    new = ["new-session", "-d", "-s", "a name", "-P", "-F", "#{pid} #{pane_id}"]
+    server, pane = terminal.tmux(*new, "sleep 600").split()
+    terminal.tmux("select-pane", "-t", pane, "-T", "\u2733 AGENTS.md audit")
+
+    def run(cmd: tuple[str, ...]) -> str:
+        return default_runner((*terminal.mux, *cmd[1:]), timeout=30)
+
+    places = TmuxController(run).places()
+    assert places[int(server), pane] == PanePlace("a name:0", "\u2733 AGENTS.md audit")
+
+
+def test_without_an_answer_from_tmux_no_pane_has_a_place(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refuse(_cmd: tuple[str, ...]) -> str:
+        raise TmuxError("no server running on /tmp/none")
+
+    assert TmuxController(refuse).places() == {}
+    fake_tmux_script(tmp_path / "tmux", "exec tail -f /dev/null")
+    monkeypatch.setenv("PATH", str(tmp_path), prepend=":")
+    with pane_timeout.set(0.2):
+        assert TmuxController().places() == {}

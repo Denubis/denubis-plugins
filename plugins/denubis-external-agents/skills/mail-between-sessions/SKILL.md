@@ -42,6 +42,9 @@ human's, and the reader would take your words for theirs.
 1. Find the address with `mail_sessions`. It names one conversation: it stays the same
    through compaction, resuming and a move to another window, and ends with `/clear`. If
    the conversation has ended, so has its context, so pick a session from the list afresh.
+   Where several share a `project`, `title` says what each is about: it is the title of its
+   pane, written by the session's program. The human knows a session by `window`, such as
+   `main:2`, and by that title.
 2. Write for a reader who has not seen your conversation: name the project, the files and
    exactly what you need. Text beyond the size limit goes into a file that you name.
 3. For a question, set `wants_answer`. It stays open for both of you until it is answered.

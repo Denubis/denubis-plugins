@@ -211,6 +211,14 @@ def check_body(body: str) -> None:
         )
 
 
+def title_line(title: str) -> str:
+    """Return a pane's title, which a program wrote, as a line fit for a subject."""
+    one = "".join(
+        " " if unicodedata.category(char) in _LINE_BREAKING else char for char in title
+    )
+    return " ".join(one.split())[:SUBJECT_CHARACTERS]
+
+
 def check_reason(reason: str) -> None:
     """Raise ValueError when a withdrawal gives no reason."""
     if not reason.strip():

@@ -87,7 +87,10 @@ def _failure(request: Request, exc: Exception, context: CallerContext) -> Respon
 
 
 def _open_mail(
-    store: SupervisionStore, adapters: dict[str, Any], events: Events
+    store: SupervisionStore,
+    adapters: dict[str, Any],
+    events: Events,
+    tmux: TmuxController,
 ) -> Mail | None:
     """Return mail, whose pings join the delivery of events, if there is a record."""
     if not isinstance(store, PostgresStore):
@@ -100,7 +103,7 @@ def _open_mail(
         read_errors=store.read_errors,
     )
     events.delivery.also_tell(source)
-    return Mail(store=store.mail, adapters=adapters, source=source)
+    return Mail(store=store.mail, adapters=adapters, source=source, places=tmux.places)
 
 
 class SupervisionService:
@@ -140,7 +143,7 @@ class SupervisionService:
             permission_coordinator=permission_coordinator,
         )
 
-        self._mail = _open_mail(store, self.adapters, self.events)
+        self._mail = _open_mail(store, self.adapters, self.events, self._tmux)
 
         self.review_results = ReviewResults(
             store=store,

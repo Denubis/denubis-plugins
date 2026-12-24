@@ -627,25 +627,53 @@ def test_the_sessions_that_run(
         asker.address: {
             "program": "claude",
             "project": "/work/claude",
-            "window": "@1",
             "can_wake": True,
             "state": "waiting",
         },
         other.address: {
             "program": "codex",
             "project": "/work/codex",
-            "window": "@1",
             "can_wake": True,
             "state": "running",
         },
         third.address: {
             "program": "agy",
             "project": "/work/agy",
-            "window": "@1",
             "can_wake": False,
             "state": "unknown",
         },
     }
+
+
+@live
+def test_a_session_is_named_as_the_person_at_its_terminal_sees_it(
+    tmux: FakeTmux, asker: Session, other: Session, third: Session
+) -> None:
+    tmux.seen = {
+        asker.pane: ("main:2", "\u2733 AGENTS.md audit"),
+        other.pane: ("work space:0", "a\tb\x1b\u2028c " + "d" * 200),
+        third.pane: ("main:3", ""),
+    }
+    rows = {row["address"]: row for row in asker.get("mail_sessions")["sessions"]}
+    seen = {
+        address: {key: row[key] for key in ("window", "title") if key in row}
+        for address, row in rows.items()
+    }
+    assert seen == {
+        asker.address: {"window": "main:2", "title": "\u2733 AGENTS.md audit"},
+        other.address: {"window": "work space:0", "title": "a b c " + "d" * 114},
+        third.address: {"window": "main:3"},
+    }
+
+
+@live
+def test_a_pane_of_another_server_is_not_taken_for_one(
+    tmux: FakeTmux, asker: Session
+) -> None:
+    elsewhere = f"{tmux.server_pid + 1}\t{asker.pane}\tmain:1\tnot this one\n"
+    tmux.run = lambda _cmd: elsewhere
+    [row] = asker.get("mail_sessions")["sessions"]
+    assert "window" not in row and "title" not in row
 
 
 @live

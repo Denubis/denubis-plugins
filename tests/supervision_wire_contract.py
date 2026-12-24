@@ -348,7 +348,7 @@ class _RouterProbe(SupervisionService):
             notify=lambda _owner: None,
             read_errors=(),
         )
-        return Mail(store=store, adapters={}, source=source)
+        return Mail(store=store, adapters={}, source=source, places=dict)
 
     def _dispatch_rpc(
         self,

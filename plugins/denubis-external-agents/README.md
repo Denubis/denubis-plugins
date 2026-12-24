@@ -38,7 +38,7 @@ another window, and loses it with `/clear`.
 
 | Tool in Claude Code and Codex | Command, as Antigravity uses it | What it does |
 |---|---|---|
-| `mail_sessions` | `supervision-ctl mail sessions` | Lists the running sessions, whether each can be woken and what it is doing, and the caller's own address |
+| `mail_sessions` | `supervision-ctl mail sessions` | Lists the running sessions, with the tmux window (`main:2`) and pane title of each, whether it can be woken and what it is doing, and the caller's own address |
 | `mail_send` | `supervision-ctl mail send` | Writes to an address (`--to`) or answers a message (`--reply-to`). The body comes from `--body TEXT` or `--body-file FILE`, where `-` is standard input |
 | `mail_read` | `supervision-ctl mail read` | Shows the unread mail and marks it as read, or shows one message (`mail read MESSAGE_ID`) |
 | `mail_withdraw` | `supervision-ctl mail withdraw` | Takes back a message that the caller sent (`mail withdraw MESSAGE_ID --reason TEXT`) |

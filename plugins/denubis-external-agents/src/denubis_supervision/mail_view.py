@@ -19,6 +19,8 @@ if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
 
 NARROWEST = 20
+# The width of an address and a program with the two spaces behind each.
+_BEFORE_FACTS = 23
 READ = "supervision-ctl mail read"
 _SEND = 'supervision-ctl mail send {} --subject "..." --body "..."'
 # Control and format characters, half of a surrogate pair, and the two separators.
@@ -66,14 +68,25 @@ def _sessions(reply: Mapping[str, Any], width: int) -> list[list[str]]:
         return [["No session that takes mail is running."]]
     lines = []
     for row in reply["sessions"]:
-        folder = _visible(Path(row["project"]).name or row["project"])
-        facts = [folder, *_DOING.get(row["state"], []), f"window {row['window']}"]
+        doing = [*_DOING.get(row["state"], [])]
         if not row["can_wake"]:
-            facts.append("cannot be woken")
-        who = f"{row['address']}  {row['program']:<6}  "
-        lines += _hanging(who, ", ".join(facts), width)
+            doing.append("cannot be woken")
+        lines += _session(row, doing, width)
+        if "title" in row:
+            lines.append(_cut(" " * _BEFORE_FACTS, row["title"], width))
     write = _SEND.format("--to ADDRESS")
     return [lines, ["Write with:", f"  {write}"]]
+
+
+def _session(
+    row: Mapping[str, Any], doing: Sequence[str], width: int, *, first: str = ""
+) -> list[str]:
+    """Name a session, and say where it is and what it is doing."""
+    facts = [_visible(row[key]) for key in ("window",) if key in row]
+    if "project" in row:
+        facts.insert(0, _visible(Path(row["project"]).name or row["project"]))
+    who = f"{first}{row['address']}  {row['program']:<6}  "
+    return _hanging(who, ", ".join([*facts, *doing]), width)
 
 
 def _sent(reply: Mapping[str, Any], width: int, *, wants_answer: bool) -> list[str]:
@@ -182,6 +195,15 @@ def _hanging(first: str, text: str, width: int) -> list[str]:
         (first if number == 0 else " " * len(first)) + line
         for number, line in enumerate(lines)
     ]
+
+
+def _cut(first: str, text: str, width: int) -> str:
+    """Put what fits of a text on one line, and say if that is not all."""
+    text, left = _visible(text), max(width - len(first), NARROWEST // 2)
+    if (fits := _fitting(text, left)) < len(text):
+        fits = _fitting(text, left - 1)
+        return f"{first}{text[:fits].rstrip(' ')}\u2026"
+    return first + text
 
 
 def _body(text: str, width: int) -> list[str]:
