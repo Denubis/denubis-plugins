@@ -2,7 +2,7 @@
 # /// script
 # requires-python = ">=3.10"
 # dependencies = [
-#     "tomlkit==0.15.1",
+#     "tomlkit==0.15.3",
 # ]
 # ///
 """Update the launcher-owned portion of a Codex profile."""
