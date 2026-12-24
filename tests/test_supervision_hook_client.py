@@ -206,6 +206,24 @@ def test_intake_answers_before_it_reports(tmp_path: Path) -> None:
     )
 
 
+def test_intake_finds_the_approver_in_the_home_folder(tmp_path: Path) -> None:
+    approver = tmp_path / ".claude/hooks/approver"
+    (approver / ".venv/bin").mkdir(parents=True)
+    (approver / ".venv/bin/python3").symlink_to(sys.executable)
+    (approver / "agy_approver.py").write_text(
+        f"import sys\nsys.stdout.buffer.write({ANSWER!r})\n"
+    )
+    result = subprocess.run(
+        [sys.executable, str(PLUGIN / INTAKE)],
+        input=b"",
+        capture_output=True,
+        env={"HOME": str(tmp_path)},
+        timeout=10,
+        check=False,
+    )
+    assert (result.returncode, result.stdout) == (0, ANSWER), result.stderr
+
+
 @pytest.mark.parametrize(
     "hook", ["hooks/supervision-claude.py", "hooks/supervision-codex.py"]
 )

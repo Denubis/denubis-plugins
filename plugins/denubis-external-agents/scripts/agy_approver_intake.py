@@ -27,8 +27,9 @@ import sys
 from pathlib import Path
 from typing import Any
 
-DEFAULT_APPROVER_PYTHON = "/home/brian/.claude/hooks/approver/.venv/bin/python3"
-DEFAULT_APPROVER_SCRIPT = "/home/brian/.claude/hooks/approver/agy_approver.py"
+APPROVER = Path.home() / ".claude/hooks/approver"
+DEFAULT_APPROVER_PYTHON = str(APPROVER / ".venv/bin/python3")
+DEFAULT_APPROVER_SCRIPT = str(APPROVER / "agy_approver.py")
 CONNECT_TIMEOUT = 0.25
 IO_TIMEOUT = 0.25
 
