@@ -27,11 +27,12 @@ set daemon_pid $last_pid
 ```
 
 Once the socket exists, verify a responding daemon and an empty presence list.
-Stop if either check fails or the socket is unexpected.
+Stop if either check fails or the socket is unexpected. Without `--no-auto-caller`,
+running these from an agent session adds that session to the list.
 
 ```fish
-uv run --package denubis-supervision supervision-ctl --socket "$DENUBIS_SUPERVISION_SOCKET" ping
-uv run --package denubis-supervision supervision-ctl --socket "$DENUBIS_SUPERVISION_SOCKET" status
+uv run --package denubis-supervision supervision-ctl --socket "$DENUBIS_SUPERVISION_SOCKET" --no-auto-caller ping
+uv run --package denubis-supervision supervision-ctl --socket "$DENUBIS_SUPERVISION_SOCKET" --no-auto-caller status
 ```
 
 For a page-only check, start the bridge with a dummy key. In a second shell,
@@ -58,15 +59,21 @@ Check `git check-ignore .env` first. An empty process key prevents startup.
 Keep the key off the phone. Gemini receives audio and selected session updates. Approval cards and decisions stay out of the voice relay.
 
 ```fish
-uv run --package voice-bridge voice-bridge --socket "$DENUBIS_SUPERVISION_SOCKET" --voice Kore
+uv run --package voice-bridge voice-bridge --socket "$DENUBIS_SUPERVISION_SOCKET"
 ```
 
-The defaults are `127.0.0.1:8765` and `--origin http://127.0.0.1:8765`.
-Open that exact URL locally. Keep loopback binding. The WebSocket checks the
-browser Origin, and the most recent browser takes over audio. The hub connects immediately.
-Gemini starts on the first **Talk** and survives browser disconnects until the
-server stops. Speech defaults to Australian English. Use `--language ""` to
-omit the language code.
+| Option | Default | What it sets |
+|---|---|---|
+| `--host`, `--port` | `127.0.0.1`, `8765` | Where the server listens. A host that is not loopback is refused without `--allow-non-loopback` |
+| `--origin` | `http://127.0.0.1:8765` | The one address the page may be opened from. It does not follow `--port`, so change both together |
+| `--socket` | `DENUBIS_SUPERVISION_SOCKET`, else the live socket | The supervision daemon to use |
+| `--voice` | `Kore` | The Gemini voice |
+| `--language` | `en-AU` | The speech language. `--language ""` omits it |
+
+Open the origin's exact URL: from any other, such as `localhost`, the page loads but
+cannot connect. Keep loopback binding. The most recent browser takes over audio. The
+bridge connects to the hub when the page opens. Gemini starts on the first **Talk** and
+survives browser disconnects until the server stops.
 
 1. Choose a window and pane. Check the recent messages and any waiting questions.
    Use **Refresh** to reload sessions, messages and approvals.
@@ -77,22 +84,22 @@ omit the language code.
    Click **Approve** or **Decline**. The first answer wins. A new card can
    chime softly once audio is unlocked. For non-answerable items and question
    widgets, use agy web remote control or the tmux pane.
-4. On **hub offline**, check the daemon. The bridge rechecks the selected
+4. On **Hub offline**, check the daemon. The bridge rechecks the selected
    conversation and open requests before resuming. Old approval labels and
    interrupted turn cursors expire. After a restart, verify registration,
    bindings and credentials. Check uncertain sends or answers in the pane
    before acting again. Native activity can make reply attribution ambiguous.
    If Live rejects setup (1007) or the relay fails, the connected phone shows
-   **relay stopped**, releases the microphone and stops retrying. The server
+   **Relay stopped**, releases the microphone and stops retrying. The server
    refuses new audio connections with HTTP 503. Check the server log, correct
    the problem and restart the bridge before tapping **Talk** again.
 
 ## Tailnet rollout and teardown
 
-Stop the isolated run first. Confirm which revision the private permission-queue
-service imports, the socket owner, active work, current epoch and rollback path.
-Its editable install may point at main. A worktree change alone cannot deploy
-the RPCs. Get approval for deployment and any restart. Verify a fresh ping,
+Stop the isolated run first. The live daemon runs the supervision code from the
+[main checkout](../permission-queue/README.md), so a change in a worktree does not
+reach it. Confirm that checkout's revision, the socket owner, active work, current
+epoch and rollback path. Get approval for deployment and any restart. Verify a fresh ping,
 status, registration, read, bounded wait, approvals and a harmless send and
 decision on the authorised target before using the live socket.
 

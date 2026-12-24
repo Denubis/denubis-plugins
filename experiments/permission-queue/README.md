@@ -1,10 +1,12 @@
-# permission-queue has moved
+# permission-queue lives elsewhere
 
-permission-queue lives in its own private repository, `~/people/Brian/permission-queue`
-(remote `git@github.com:Denubis/permission-queue.git`), under ADR 0034 in
-`docs/architecture/decisions/`. The code, its twelve test modules, the parked
-installed-daemon test, the evidence captures, fixture and documents moved there on
-2026-10-26 from this directory, working-tree versions, with the launcher installed from
-that checkout. The classifier it loads from this repository
-(`plugins/denubis-external-agents/scripts/codex_supervisor.py`) is reached through
-`DENUBIS_PLUGINS_REPO` until the ADR 0040 package exists.
+permission-queue is a private program in its own repository,
+`~/people/Brian/permission-queue`, under
+[ADR 0034](../../docs/architecture/decisions/0034-permission-queue-leaves-the-plugins-repository-for-its-own-private-repository.md).
+This directory holds none of its code.
+
+It uses one thing from this repository: the `denubis-supervision` package in
+[`plugins/denubis-external-agents`](../../plugins/denubis-external-agents/README.md). The
+package is installed as an editable dependency from the main checkout beside it,
+`~/people/Brian/brian-ed3d-plugins`. A change to the package there takes effect the next
+time permission-queue starts. A change in a worktree does not reach it.
