@@ -1,53 +1,42 @@
-# workflow-statusline
+# Byobu quota cells
 
-The workflow statusline (for Claude Code and Antigravity CLI) and the
-Claude/Codex/Antigravity Byobu quota cells are maintained together in
-`denubis-plan-and-execute`.
-
-## Byobu quota cells
-
-Example:
+Three cells for a Byobu toolbar on Linux, showing how much of the weekly Claude, Codex and
+Antigravity quotas you have used:
 
 ```text
 47*52 Fr 25§29 Su 32Ʌ52 Fr
 ```
 
-Each cell renders as a compact dark brand-tinted tmux pill so adjacent providers
-stay visually separated across Byobu's single-space gap: Claude uses dark
-terracotta (`#421e0f`) with `*`, Codex uses dark graphite (`#26282e`) with `§`,
-and Antigravity uses dark cerulean (`#0e3147`) with `Ʌ`. Inside each pill, the
-first number is quota consumed and the second is the even-consumption pace target
-scaled over local active hours (07:00–22:00). High-contrast mint green (`#86efac`)
-means usage is below the target; coral red (`#ff8585`) means usage is at or above
-it. The final label is the two-letter local reset weekday (`Mo`–`Su`), switching
-to the 24-hour reset hour (`14h`) at 24 hours remaining and `HH:MM` (`14:30`) in
-the final hour.
+This package also holds the status line for Claude Code and Antigravity CLI, which has
+[its own guide](../../docs/workflow-status-line.md). The Claude and Antigravity cells show
+what that status line last recorded, so set it up first.
 
-- `byobu-claude-quota` reads the statusline's
-  `$XDG_CACHE_HOME/claude-statusline/quota-seven_day` snapshot
-  (`timestamp|used_pct|resets_at`). Without `XDG_CACHE_HOME`, it uses `~/.cache`.
-- `byobu-codex-quota` reads `$CODEX_HOME/state_*.sqlite` and local rollout JSONL;
-  `CODEX_HOME` defaults to `~/.codex`. It considers the 16 most recently updated
-  threads per state database, selects the newest main `codex` quota event by
-  timestamp, and ignores independent model pools such as Spark. Legacy snapshots
-  without a pool ID remain supported.
-- `byobu-agy-quota` reads the statusline's
-  `$XDG_CACHE_HOME/agy-statusline/quota-seven_day` snapshot
-  (`timestamp|used_pct|resets_at`), written from Antigravity CLI's
-  `quota.gemini-weekly` statusline payload. Without `XDG_CACHE_HOME`, it uses
-  `~/.cache`.
+## Read a cell
 
-All three commands read local files. Missing, malformed, or expired quota data
-produces an empty cell. The Claude cell reports the overall weekly quota (Claude
-Code 2.1.268 omits its separate Fable quota from statusline JSON, so Fable
-reporting is deferred), and the Antigravity cell reports the main `gemini-weekly`
-pool (ignoring separate 3p pools). The reporters do not query a quota API or
-manage login credentials.
+`47*52 Fr` means 47% used, a pace of 52%, and a reset on Friday.
 
-### Install
+- **Pace** is the percentage you would have used by now at an even rate, counting only
+  07:00 to 22:00 local time. The text is green below the pace and red at or above it.
+- **Reset** is a weekday (`Mo` to `Su`), then the hour (`14h`) in the last 24 hours, then
+  the time (`14:30`) in the last hour.
 
-Requires Linux/Byobu, uv, and Python 3.14 or newer. From this package directory in
-your `denubis-plugins` checkout or installed marketplace, run:
+| Cell | Mark | Background | Source |
+|---|---|---|---|
+| Claude | `*` | terracotta | `$XDG_CACHE_HOME/claude-statusline/quota-seven_day`, written by the status line |
+| Codex | `§` | graphite | the 16 most recently updated threads in each `$CODEX_HOME/state_*.sqlite`, and their session logs |
+| Antigravity | `Ʌ` | cerulean | `$XDG_CACHE_HOME/agy-statusline/quota-seven_day`, written by the status line |
+
+`XDG_CACHE_HOME` defaults to `~/.cache`, and `CODEX_HOME` to `~/.codex`.
+
+The cells read local files only: they ask no quota service and use no login. A cell is
+empty when its data is missing, malformed, or older than the last reset. Each shows one
+overall weekly quota, and leaves out the separate quotas some models have: Fable, Spark,
+and the third-party models in Antigravity.
+
+## Install
+
+You need Byobu, `uv` and Python 3.14 or newer. From this folder, in your checkout or in
+`~/.claude/plugins/marketplaces/denubis-plugins/`, link the cells you want:
 
 ```fish
 mkdir -p ~/.byobu/bin
@@ -56,28 +45,20 @@ ln -sfn "$PWD/byobu/30_codex_quota" ~/.byobu/bin/30_codex_quota
 ln -sfn "$PWD/byobu/30_agy_quota" ~/.byobu/bin/30_agy_quota
 ```
 
-To feed the Antigravity snapshot (and render the workflow statusline in `agy`),
-configure `statusLine` in `~/.gemini/antigravity-cli/settings.json`:
+Byobu runs them only while its `custom` notification is on. In `~/.byobu/status`, remove
+the `#` before `custom` in the `tmux_right` line that is in use. The `30_` in each name
+refreshes the cell every 30 seconds.
 
-```json
-{
-  "statusLine": {
-    "type": "command",
-    "command": "uv run --frozen --project /path/to/plugins/denubis-plan-and-execute/scripts/workflow_statusline --package workflow-statusline workflow-statusline"
-  }
-}
+## Verify
+
+Run a link to see its cell, with tmux's colour codes around it:
+
+```fish
+~/.byobu/bin/30_claude_quota
 ```
 
-The launchers resolve their own symlinks and run the package through uv, regardless
-of Byobu's working directory. The `30_` prefix sets a 30-second refresh interval.
-These launchers replace the standalone `tmux-codex-quota` installation.
-
-### Verify
-
-From the repository root:
+To test the package, run this from the repository's root:
 
 ```fish
 uv run --frozen --all-packages pytest plugins/denubis-plan-and-execute/scripts/workflow_statusline/tests -q
 ```
-
-Run any launcher directly to inspect the tmux-formatted cell using live data.

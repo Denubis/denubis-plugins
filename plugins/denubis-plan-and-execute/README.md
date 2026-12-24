@@ -134,8 +134,9 @@ that finds no file carries on without it.
 
 The Claude package includes a `SessionStart` adapter (`hooks/update-live-marker.py`) that
 keeps the crash-recovery plugin's live-transcript marker current in sessions started
-through `claudew`, and does nothing in any other. Textual pre-write quality detectors are
-not shipped.
+through `claudew`, and does nothing in any other. This plugin does not inspect code as it
+is written: its skills run the project's own linter, type checker and tests, and
+`denubis-hook-code-quality-guard` denies two kinds of code before they reach a file.
 
 ### `claudew` (`scripts/claude-wrapper.sh`)
 
@@ -180,9 +181,11 @@ For the third wrapper, `codexw` (attaching hand-opened Codex supervisors to a pr
 `codex app-server` socket for idle supervision wakes), see
 [denubis-external-agents/README.md](https://github.com/Denubis/denubis-plugins/blob/main/plugins/denubis-external-agents/README.md).
 
-### Workflow statusline and Byobu quota cells
+### Status line
 
-The [workflow-statusline package](scripts/workflow_statusline/README.md) also ships the
-Claude, Codex, and Antigravity Byobu quota cells, including installation instructions
-for their 30-second launchers. They read local quota data and show usage, active-hours
-pace, and the reset weekday or time.
+A two-line status bar for Claude Code and Antigravity CLI shows the branch, context, rate
+limits, a forecast of when the weekly quota runs out, and cost. Follow
+[the status line guide](docs/workflow-status-line.md) to set it up.
+
+[Byobu quota cells](scripts/workflow_statusline/README.md) show the weekly Claude, Codex
+and Antigravity quotas in a Byobu toolbar.

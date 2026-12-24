@@ -1,44 +1,16 @@
-# Workflow Status Line
+# Workflow status line
 
-Two-line status bar for Claude Code and Antigravity CLI (`agy`). Line 1 shows location, git changes, and agent/churn context. Line 2 shows a boss HP context bar, rate limits, cost, and (for Claude Code) session duration. All data is derived from the session JSON piped on stdin.
-
-## What It Looks Like
+A two-line status bar for Claude Code and Antigravity CLI (`agy`). It needs `uv`, `git`
+and Python 3.14 or newer. [Set it up](#set-it-up) takes one entry in a settings file.
 
 ```text
 ed3d@feat +2~3 | +156/-23
-████████████████▒▒▒▒ 80% | 5h:23% < 40% | 7d:48% ≮ 42% | DayStop:9pm | $4.56 | 12m 0s
+████████████████▒▒▒▒ 80% | 5h:23% < 40% | 7d:48% ≮ 42% | DayStop:go to sleep! | $4.56 | 12m 0s Opus
 ```
 
-When on main/master outside a worktree, line 1 appends a red `✗MAIN` warning after the location.
+The weekly quota can also stand in a [Byobu toolbar](../scripts/workflow_statusline/README.md).
 
-When an agent is active: `ed3d@feat +2~3 | agt:researcher`
-
-### Line 1: Project Context
-
-- **Location** — worktree name if in a worktree, repo basename otherwise, with `@branch` appended when the branch differs from the directory name (worktrees) or isn't main/master (normal repos)
-- **`✗MAIN` warning** — red, bold. Shown when on main/master in a non-worktree repo
-- **Git changes** — staged (`+N`) and modified (`~N`) file counts (cached 5s)
-- **Agent or churn** — `agt:<name>` (cyan) when an agent is active; otherwise session-level `+N/-N` lines added/removed
-
-### Line 2: Resource Usage
-
-- **Boss HP bar + used %** — 20-char progress bar followed by percentage consumed. For 1M context (>=500k tokens): segment colours at 20% boundaries (green → cyan → yellow → magenta → red). For smaller contexts: simple green → yellow (70%) → red (90%) gradient
-- **Rate limits** — `5h:23% < 40%` and `7d:48% ≮ 42%` compare each window's consumed percentage with the even-consumption pace line scaled over local active hours (07:00–22:00). Green `<` when below pace; red `≮` at or above pace
-- **DayStop / WeekStop** — derived from the 7d window via Theil-Sen median slope over up to 24h of recent samples (requiring at least 30 samples spanning 2h). Shows projected clock-time to cross today's 22:00 active-hours target (`DayStop:go to sleep!` when already past) or 100% before reset (`WeekStop`)
-- **Cost** — session API cost in USD (`cost.total_cost_usd` in Claude Code; `cost.total_usd` in Antigravity when reported)
-- **Duration** — wall-clock time since session start (Claude Code)
-
-### tmux Window Rename
-
-Automatically renames the tmux window to `Cl:<location>` (Claude Code) or `Ag:<location>` (Antigravity CLI). Skipped when the location is unchanged since a rename in the last 24 hours, when `tmux-agent-attention` owns the window title, or when a lock file exists at `/tmp/claude-statusline-tmux-lock-<pane_id>` (the tmux pane id without its `%`). Create the lock file to prevent renames.
-
-### Session Naming
-
-The `exec-session-naming` skill names the window after the current task, as `<repo>:<verb>-<noun>` (for example `ed3:debug-hooks`). The session chooses the name itself, renames the window that holds its own pane, and reads the name back to check it. Outside tmux it changes nothing. The design plan, implementation plan, execution, and debugging skills mention session naming as an optional convenience.
-
-The skill does not write the lock file, so the status line replaces its name at the next rename. Create the lock file to keep the skill's name.
-
-## Setup
+## Set it up
 
 ### Claude Code
 
@@ -54,11 +26,15 @@ Add to `~/.claude/settings.json`:
 }
 ```
 
-`refreshInterval: 30` re-runs the statusline every 30 seconds. Without it, the script only fires on Claude Code redraw events (tool calls, messages), so rate-limit samples are collected irregularly — making burn-rate forecasts unreliable across idle stretches. The 30 s cadence matches the minimum sample interval used by `append_rate_sample`.
+`refreshInterval` runs the status line every 30 seconds. Without it, Claude Code runs it
+only when the conversation moves, so an idle session records no usage and the
+[forecast](#forecast) has gaps. More than one sample in 30 seconds is not kept, so a
+shorter interval does not improve the forecast.
 
 ### Antigravity CLI
 
-Add to `~/.gemini/antigravity-cli/settings.json`:
+Add to `~/.gemini/antigravity-cli/settings.json`, with the path to your checkout of
+`denubis-plugins`:
 
 ```json
 {
@@ -69,38 +45,66 @@ Add to `~/.gemini/antigravity-cli/settings.json`:
 }
 ```
 
-Antigravity sends `product: "antigravity"` and `quota.gemini-5h` / `quota.gemini-weekly` on stdin. The statusline writes Antigravity's rate history and quota snapshots under `$XDG_CACHE_HOME/agy-statusline/` (separate from Claude's cache) so `byobu-agy-quota` can render the weekly ratio pill, and renames the tmux window to `Ag:<location>`.
-
 ### Verify
 
-Test with mock input:
+Run the command from your settings with this sample input, in bash or fish. It prints two
+lines and ends with status 0. The sample holds no rate limits, so it leaves your recorded
+usage alone.
 
 ```bash
-echo '{"cwd":"'$PWD'","context_window":{"used_percentage":42,"remaining_percentage":58,"context_window_size":1000000},"cost":{"total_cost_usd":1.23,"total_duration_ms":185000,"total_lines_added":156,"total_lines_removed":23}}' \
-  | uv run --frozen --project plugins/denubis-plan-and-execute/scripts/workflow_statusline --package workflow-statusline workflow-statusline
+echo '{"cwd":"'$PWD'","context_window":{"used_percentage":42,"context_window_size":1000000},"cost":{"total_cost_usd":1.23,"total_duration_ms":185000,"total_lines_added":156,"total_lines_removed":23}}' \
+  | uv run --frozen --project ~/.claude/plugins/marketplaces/denubis-plugins/plugins/denubis-plan-and-execute/scripts/workflow_statusline --package workflow-statusline workflow-statusline
 ```
 
-## Package Structure
+## Line 1: where you are
 
-Located at `scripts/workflow_statusline/`. Modules and launchers:
+- **Location:** the worktree's name, or the repository's. `@branch` follows when the branch
+  differs from the worktree's name, or is not `main` or `master` in an ordinary checkout.
+- **`✗MAIN`:** red, on `main` or `master` outside a worktree.
+- **Git changes:** the number of staged (`+N`) and modified (`~N`) files, at most 5 seconds
+  old.
+- **Agent or lines changed:** `agt:<name>` when an agent is active, otherwise the lines the
+  session has added and removed.
 
-| Module / path | Purpose |
-|---------------|---------|
-| `__main__` | Entry point: parse Claude Code or Antigravity JSON, persist quota caches, compose lines, print |
-| `agy_quota` | Byobu weekly quota pill (`byobu-agy-quota`, `Ʌ` on dark cerulean) reading `$XDG_CACHE_HOME/agy-statusline/quota-seven_day` |
-| `bar` | Boss HP bar rendering with context-size-aware colouring |
-| `cache` | Namespaced file-based caching and atomic quota snapshots |
-| `claude_quota` | Byobu weekly quota pill (`byobu-claude-quota`, `*` on dark terracotta) reading `$XDG_CACHE_HOME/claude-statusline/quota-seven_day` |
-| `codex_quota` | Byobu weekly quota pill (`byobu-codex-quota`, `§` on dark graphite) reading Codex state SQLite and rollouts |
-| `colours` | ANSI colour constants |
-| `git` | Location detection (worktree-aware) and change counts |
-| `quota_cell` | Shared Byobu brand-pill renderer, active-hours pace, reset label, and validated snapshot parser |
-| `ratelimit` | Active-hours pace and Theil-Sen burn-rate forecasting |
-| `tmux` | Window rename with lock file and title-owner deference |
-| `byobu/30_*_quota` | Executable 30-second Byobu launchers for Claude, Codex, and Antigravity |
+## Line 2: what you have used
 
-## Requires
+- **Context:** a 20-character bar and the percentage used. With a window of 500,000 tokens
+  or more, the colour changes at every 20%: green, cyan, yellow, magenta, red. With a
+  smaller window it is green, yellow from 70%, and red from 90%.
+- **Rate limits:** `5h` and `7d` compare the percentage used with the pace, which is the
+  percentage you would have used by now at an even rate. Pace advances only from 07:00 to
+  22:00 local time. Green `<` is below the pace; red `≮` is at or above it.
+- **`DayStop` and `WeekStop`:** the [forecast](#forecast).
+- **Cost:** the session's cost in US dollars. Antigravity shows it only when it reports one.
+- **Duration:** the time since the session started, when the host reports it.
+- **Model:** the model's name, when the host sends one.
 
-- Python >= 3.14
-- `uv` (for package execution)
-- `git` (for branch/status display)
+### Forecast
+
+The forecast says when the 7-day quota will run out if use continues at its recent rate.
+The rate is the median slope (Theil-Sen) of the samples from the last 24 hours, nights and
+idle time included. No forecast shows until those samples number at least 30 and span at
+least 2 hours, or while the rate is not rising.
+
+- **`DayStop:9pm`:** when you will reach the pace for the next 22:00. It shows only if that
+  comes before then. `DayStop:go to sleep!` means you have already passed it.
+- **`WeekStop:Fri 3pm`:** when you will reach 100%. It shows only if that comes before the
+  quota resets.
+
+The status line keeps its samples in `$XDG_CACHE_HOME/claude-statusline/`, or
+`agy-statusline/` for Antigravity. Without `XDG_CACHE_HOME` it uses `~/.cache`. All
+sessions share them.
+
+## The tmux window's name
+
+Inside tmux the status line names the window `Cl:<location>` for Claude Code or
+`Ag:<location>` for Antigravity. It does so when the location changes, or 24 hours after
+it last did. It leaves the name alone when:
+
+- `/tmp/claude-statusline-tmux-lock-<pane>` exists, where `<pane>` is the tmux pane id
+  without its `%`. Create this file to keep a name of your own.
+- `tmux-agent-attention` owns the window's title.
+
+The `exec-session-naming` skill names the window after the task instead, for example
+`ed3:debug-hooks`. It does not create that file, so the status line replaces its name the
+next time it names the window.
