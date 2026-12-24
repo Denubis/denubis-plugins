@@ -40,7 +40,7 @@ from denubis_supervision.sessions import (
     presence_status,
 )
 from denubis_supervision.store import SupervisionStore, now_iso
-from denubis_supervision.tmux import TmuxController, TmuxError
+from denubis_supervision.tmux import TmuxController, TmuxError, TmuxPaneGone
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -214,15 +214,20 @@ class ReviewResults:
             },
         }
 
-    def _close_review_pane(self, worker: Mapping[str, Any]) -> None:
-        tmux = self.tmux
-        if presence_status(worker, tmux) == "live":
+    def kill_review_pane(self, pane_id: str) -> None:
+        """Close a reviewer's pane, which may already have finished by itself."""
+        try:
+            self.tmux.kill_pane(pane_id)
+        except TmuxError:
             try:
-                tmux.kill_pane(str(worker["tmux_pane"]))
-            except TmuxError:
-                # A pane may finish between the identity check and kill.
-                if presence_status(worker, tmux) == "live":
-                    raise
+                self.tmux.query_pane(pane_id)
+            except TmuxPaneGone:
+                return
+            raise
+
+    def _close_review_pane(self, worker: Mapping[str, Any]) -> None:
+        if presence_status(worker, self.tmux) == "live":
+            self.kill_review_pane(str(worker["tmux_pane"]))
 
     def _stop_bound_review(
         self, worker: Mapping[str, Any], payload: Mapping[str, Any]
@@ -555,7 +560,7 @@ class ReviewRuns:
                 if reviewer.owner_record is not None:
                     stop_bound_reviewer(self.process_owner, reviewer.output_dir)
                 else:
-                    self.tmux.kill_pane(reviewer.pane_id)
+                    self.results.kill_review_pane(reviewer.pane_id)
             except (ProcessCleanupError, TmuxError, OSError) as exc:
                 _LOGGER.warning("bound review %s cleanup: %s", reviewer.pane_id, exc)
                 return

@@ -105,6 +105,32 @@ def test_bound_dispatch_failure(reviewer, tmp_path, monkeypatch):
     assert [r["presence_id"] for r in service.store.list_active_presences()] == [caller]
 
 
+@pytest.mark.parametrize("closed", ["before", "during", "never"])
+def test_review_that_cannot_start_leaves_folders_only_for_an_open_pane(
+    reviewer, closed, tmp_path, monkeypatch
+):
+    service, caller, panes = reviewer
+
+    def kill(pane):
+        if closed == "during":
+            del panes.panes[pane]
+        raise TmuxError(f"can't kill pane: {pane}")
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("dispatch failed")
+
+    if closed == "before":
+        del panes.panes["%2"]
+    monkeypatch.setattr(panes, "kill_pane", kill)
+    monkeypatch.setattr(service.dispatches, "create_dispatch", fail)
+    with pytest.raises(TmuxError if closed == "before" else RuntimeError):
+        service.review_runs.review_pass(
+            {"target_harness": "claude", "prompt": "check"}, caller_presence_id=caller
+        )
+    folders = list(tmp_path.glob("denubis-review-*"))
+    assert len(folders) == (2 if closed == "never" else 0)
+
+
 @pytest.mark.parametrize(
     ("registered", "closes_itself"), [(True, False), (True, True), (False, False)]
 )
