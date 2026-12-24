@@ -57,21 +57,19 @@ class Operation:
     approval: bool = False
     harness_field: str | None = None
     # A default wait leaves the transport's configured timeout in force.
-    cli_wait: float = DEFAULT_IO_TIMEOUT
-    mcp_wait: float = DEFAULT_IO_TIMEOUT
+    wait: float = DEFAULT_IO_TIMEOUT
     timeout_margin: float | None = None
     review_timeout: bool = False
     command: Command | None = None
     tool: dict[str, Any] | None = None
     defaults: tuple[tuple[str, str], ...] = ()
 
-    def timeout(self, params: dict[str, Any], *, mcp: bool = False) -> float | None:
+    def timeout(self, params: dict[str, Any]) -> float | None:
         if self.timeout_margin is not None and (
             not self.review_timeout or params.get("wait")
         ):
             return float(params["timeout"]) + self.timeout_margin
-        seconds = self.mcp_wait if mcp else self.cli_wait
-        return None if seconds == DEFAULT_IO_TIMEOUT else seconds
+        return None if self.wait == DEFAULT_IO_TIMEOUT else self.wait
 
 
 # Unknown verbs still undergo caller resolution and permission checks before refusal.
@@ -87,8 +85,7 @@ OPERATIONS = {
         "doctor",
         caller=Caller.BEST_EFFORT,
         health_check=True,
-        cli_wait=30,
-        mcp_wait=30,
+        wait=30,
         command=Command(
             "doctor",
             "Check daemon environment, presences and owned processes",
@@ -114,8 +111,7 @@ OPERATIONS = {
         arguments="caller",
         caller=Caller.CONFIRMED,
         read_only=True,
-        cli_wait=DEFAULT_IO_TIMEOUT,
-        mcp_wait=30,
+        wait=30,
         command=Command("workers", "List workers and waiting approvals"),
         tool={
             "name": "supervision_workers",
@@ -165,8 +161,7 @@ OPERATIONS = {
         forward_identity=True,
         fallback_pane=True,
         harness_field="caller_harness",
-        cli_wait=30,
-        mcp_wait=30,
+        wait=30,
         command=Command(
             "spawn",
             "Spawn a worker pane in current window",
@@ -247,8 +242,7 @@ OPERATIONS = {
     ),
     "create_dispatch": Operation(
         "create_dispatch",
-        cli_wait=30,
-        mcp_wait=30,
+        wait=30,
         command=Command(
             "send",
             "Create a bounded dispatch on an edge",
@@ -322,8 +316,7 @@ OPERATIONS = {
     "compact_edge": Operation(
         "_handle_compact_edge",
         arguments="mapping",
-        cli_wait=COMPACT_IO_TIMEOUT,
-        mcp_wait=COMPACT_IO_TIMEOUT,
+        wait=COMPACT_IO_TIMEOUT,
         command=Command(
             "compact",
             "Compact supervisee context if supported",
@@ -344,8 +337,7 @@ OPERATIONS = {
     "new_session": Operation(
         "_handle_new_session",
         arguments="mapping",
-        cli_wait=30,
-        mcp_wait=30,
+        wait=30,
         command=Command(
             "new",
             "Start a fresh worker session in the same pane",
@@ -375,8 +367,7 @@ OPERATIONS = {
         "record_approval_decision",
         large_reply=True,
         approval=True,
-        cli_wait=25,
-        mcp_wait=30,
+        wait=30,
         command=Command(
             "approve",
             "Execute a single-action approval decision",
@@ -565,8 +556,7 @@ OPERATIONS = {
         arguments="mapping",
         read_only=True,
         large_reply=True,
-        cli_wait=DEFAULT_IO_TIMEOUT,
-        mcp_wait=30,
+        wait=30,
         command=Command(
             "inspect",
             "Inspect an edge and recent events",
@@ -598,8 +588,7 @@ OPERATIONS = {
         arguments="mapping",
         read_only=True,
         large_reply=True,
-        cli_wait=25,
-        mcp_wait=DEFAULT_IO_TIMEOUT,
+        wait=25,
         command=Command(
             "tail",
             "Tail recent events for an edge",
@@ -626,8 +615,7 @@ OPERATIONS = {
         arguments="mapping",
         pass_caller=True,
         harness_field="supervisor_harness",
-        cli_wait=60,
-        mcp_wait=600,
+        wait=600,
         timeout_margin=60,
         review_timeout=True,
         defaults=(("mandate", "review"),),

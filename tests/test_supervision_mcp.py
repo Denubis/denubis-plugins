@@ -224,7 +224,7 @@ def test_mcp_wait_given_to_the_client_for_every_tool(
         ("supervision_interrupt", {}, 5.0),
         ("supervision_compact", {}, 285.0),
         ("supervision_inspect", {}, 30.0),
-        ("supervision_tail", {}, 5.0),
+        ("supervision_tail", {}, 25.0),
         ("supervision_return", {}, 5.0),
         ("supervision_review", {}, 5.0),
         ("supervision_review_pass", {"timeout": 100.0}, 600.0),

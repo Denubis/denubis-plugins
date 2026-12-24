@@ -181,7 +181,7 @@ class SupervisionMCPServer:
             rpc_method,
             rpc_params,
             caller_presence_id=self._caller_presence_id,
-            io_timeout=row.timeout(rpc_params, mcp=True),
+            io_timeout=row.timeout(rpc_params),
         )
         if response.ok:
             result = response.result or {}

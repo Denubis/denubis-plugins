@@ -60,12 +60,12 @@ def _mock_proc_root(tmp_path: Path, pane_pid: int = 4000, fg_pid: int = 4001) ->
     return proc_root
 
 
-def test_cli_allows_25_seconds_for_live_approval(monkeypatch, capsys) -> None:
+def test_cli_allows_30_seconds_for_live_approval(monkeypatch, capsys) -> None:
     from denubis_supervision.protocol import Response
 
     def approve(_self, method, _params, *, caller_presence_id, io_timeout):
         assert method == "record_approval"
-        assert io_timeout == 25.0
+        assert io_timeout == 30.0
         return Response.success("test", {"decision": "accept"})
 
     monkeypatch.setattr(SupervisionClient, "call", approve)
