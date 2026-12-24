@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from denubis_supervision import mail_text
+from denubis_supervision.operation import DEFAULT_IO_TIMEOUT
 from denubis_supervision.protocol import (
     ErrorCode,
     ProtocolError,
@@ -18,7 +19,7 @@ from denubis_supervision.protocol import (
     decode_response,
     encode_message,
 )
-from denubis_supervision.requests import DEFAULT_IO_TIMEOUT, OPERATIONS, UNKNOWN
+from denubis_supervision.requests import OPERATIONS, UNKNOWN
 
 if TYPE_CHECKING:
     from collections.abc import Mapping

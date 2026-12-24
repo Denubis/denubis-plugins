@@ -255,7 +255,8 @@ def test_one_row_one_handler(monkeypatch, tmp_path, capsys):
     import threading
 
     from denubis_supervision.daemon import SupervisionDaemon
-    from denubis_supervision.requests import OPERATIONS, Command, Operation, option
+    from denubis_supervision.operation import Command, Operation, option
+    from denubis_supervision.requests import OPERATIONS
 
     class EchoService(SupervisionService):
         def echo(self, *, text, caller_presence_id):

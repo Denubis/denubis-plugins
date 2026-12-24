@@ -22,10 +22,11 @@ from denubis_supervision.client import SupervisionClient
 from denubis_supervision.daemon import SupervisionDaemon
 from denubis_supervision.delivery import caller_gone
 from denubis_supervision.mail_caller import calling_process
+from denubis_supervision.operation import Caller, Operation
 from denubis_supervision.process_owner import ProcessOwner
 from denubis_supervision.processes import Process, read_process
 from denubis_supervision.protocol import ErrorCode, Request, Response, encode_message
-from denubis_supervision.requests import OPERATIONS, Caller, Operation
+from denubis_supervision.requests import OPERATIONS
 from denubis_supervision.service import (
     InMemoryStore,
     PostgresStore,

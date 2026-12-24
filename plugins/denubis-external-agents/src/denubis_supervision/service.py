@@ -17,11 +17,12 @@ from denubis_supervision.events import EventContext, Events, hook_deadline
 from denubis_supervision.health import Health
 from denubis_supervision.listing import Listing
 from denubis_supervision.mail import Mail, MailSource
+from denubis_supervision.operation import Caller
 from denubis_supervision.pending_requests import PendingRequests
 from denubis_supervision.permission_holds import PermissionHolds
 from denubis_supervision.process_owner import ProcessOwner
 from denubis_supervision.protocol import ErrorCode, ProtocolError, Request, Response
-from denubis_supervision.requests import OPERATIONS, UNKNOWN, Caller, reviewer_allowed
+from denubis_supervision.requests import OPERATIONS, UNKNOWN, reviewer_allowed
 from denubis_supervision.review_pass import (
     BoundReviewer,
     spawn_bound_reviewer,

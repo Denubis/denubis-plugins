@@ -16,8 +16,9 @@ from denubis_supervision.mail_caller import (
     find_caller,
     shares_codex_server,
 )
+from denubis_supervision.operation import Caller
 from denubis_supervision.protocol import ErrorCode, ProtocolError
-from denubis_supervision.requests import OPERATIONS, UNKNOWN, Caller
+from denubis_supervision.requests import OPERATIONS, UNKNOWN
 from denubis_supervision.sessions import HARNESS_ENDPOINT_KIND, Registration
 from denubis_supervision.tmux import pane_timeout
 
@@ -25,9 +26,9 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
 
     from denubis_supervision.events import Events
+    from denubis_supervision.operation import Operation
     from denubis_supervision.process_owner import ProcessOwner
     from denubis_supervision.protocol import Request
-    from denubis_supervision.requests import Operation
     from denubis_supervision.sessions import Sessions
     from denubis_supervision.store import SupervisionStore
     from denubis_supervision.tmux import TmuxController

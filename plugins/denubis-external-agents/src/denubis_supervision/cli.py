@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any
 
 from denubis_supervision.client import SupervisionClient, default_socket_path
 from denubis_supervision.inspection import format_inspection
-from denubis_supervision.requests import COMMAND_GROUPS, OPERATIONS, Command
+from denubis_supervision.requests import COMMAND_GROUPS, OPERATIONS
 from denubis_supervision.review_pass import parse_review_timeout
 from denubis_supervision.tmux import (
     codex_session,
@@ -22,6 +22,7 @@ from denubis_supervision.tmux import (
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
 
+    from denubis_supervision.operation import Command
     from denubis_supervision.protocol import Response
 
 
