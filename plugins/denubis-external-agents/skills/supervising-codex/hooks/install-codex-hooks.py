@@ -9,8 +9,8 @@ project-local `.codex/hooks.json` only wakes the monitor in directories somebody
 set up in advance, so a Codex started in a fresh directory is unsupervised
 exactly when nobody was thinking about supervision. The relay was project-local
 upstream only because the script it called lived in the project; that script now
-sits at a stable path in the installed plugin, so nothing project-shaped is left
-to justify per-project wiring.
+belongs to this plugin, so nothing project-shaped is left to justify per-project
+wiring.
 
 Leaving it wired everywhere is cheap and safe. The relay addresses a per-pane
 socket derived from its inherited `$TMUX_PANE`, so it only ever reaches the
@@ -26,6 +26,7 @@ whatever interpreter the machine offers.
 
 from __future__ import annotations
 
+import argparse
 import json
 import shutil
 import sys
@@ -41,12 +42,30 @@ RELAYED_EVENTS = (
 )
 TIMEOUT_SECONDS = 5
 MARKER = "codex_supervisor.py"
+LASTING_COPY = (
+    "~/.claude/plugins/marketplaces/denubis-plugins/plugins/denubis-external-agents"
+    "/skills/supervising-codex/hooks/install-codex-hooks.py"
+)
 
 
 def relay_command() -> str:
-    """Build the hook command, resolved from this script's own location."""
+    """Build the hook command, resolved from this script's own location.
+
+    The hooks must outlive the folder they name, so that folder has to be in a git
+    clone. A linked worktree has a `.git` file where a clone has a directory, and the
+    plugin cache, which an update empties, has neither.
+    """
     # hooks/ -> supervising-codex/ -> skills/ -> the plugin root.
-    script = Path(__file__).resolve().parents[3] / "scripts" / "codex_supervisor.py"
+    plugin = Path(__file__).resolve().parents[3]
+    if not (plugin.parent.parent / ".git").is_dir():
+        raise SystemExit(
+            f"nothing installed: the hooks would name {plugin}, which is not in a git "
+            "clone. A linked worktree or a plugin cache is deleted sooner or later, "
+            "and the hooks would break with it. Run the copy in a clone that stays, "
+            "such as the marketplace's:\n"
+            f"  uv run {LASTING_COPY}"
+        )
+    script = plugin / "scripts" / "codex_supervisor.py"
     if not script.is_file():
         raise SystemExit(
             f"cannot find the supervisor beside this installer (looked for {script})"
@@ -86,6 +105,12 @@ def reconcile(entries: list, command: str) -> str:
 
 
 def main() -> int:
+    argparse.ArgumentParser(
+        description="Add the Codex supervision relay to ~/.codex/hooks.json, for the "
+        "events {}. Every other hook in the file stays, and the file as it was is kept "
+        "beside it as a backup, hooks.json.bak-<time>. The relay names the copy of the "
+        "plugin that this script is in.".format(", ".join(RELAYED_EVENTS))
+    ).parse_args()
     target = Path.home() / ".codex" / "hooks.json"
     command = relay_command()
 
