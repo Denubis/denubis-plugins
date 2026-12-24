@@ -483,6 +483,21 @@ def test_content_not_satisfied_when_no_file_exists(monkeypatch, tmp_path, capsys
     assert "content not satisfied: no file" in out
 
 
+def test_apply_shows_the_file_before_and_after(monkeypatch, tmp_path, capsys):
+    live = _live(monkeypatch, tmp_path)
+    monkeypatch.setattr(
+        helper, "post_run_autoexport", _triggered(live, body="@book{new,\n}\n")
+    )
+    _run(monkeypatch, _apply_args(live))
+    created = capsys.readouterr().out
+    _run(monkeypatch, _apply_args(live))
+    kept = capsys.readouterr().out
+
+    state = "13 bytes, sha256 47e66ec37aca2fbe"
+    assert f"  file before: no file; after: {state} (observation only)\n" in created
+    assert f"  file before: {state}; after: {state} (observation only)\n" in kept
+
+
 def test_a_library_without_an_id_is_an_error_that_names_the_field(
     monkeypatch, tmp_path, capsys
 ):

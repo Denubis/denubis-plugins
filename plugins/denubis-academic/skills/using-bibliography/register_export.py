@@ -154,6 +154,13 @@ def describe_file(path: Path) -> dict | None:
     return {"size": stat.st_size, "mtime": stat.st_mtime, "sha256": digest}
 
 
+def content_label(described: dict | None) -> str:
+    """Size and hash from `describe_file`, for comparing two states of a file."""
+    if not described:
+        return "no file"
+    return f"{described['size']} bytes, sha256 {described['sha256']}"
+
+
 def _stamp(mtime: float) -> str:
     return datetime.fromtimestamp(mtime, tz=UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -382,17 +389,11 @@ def apply_registration(
     )
     described = describe_file(out)
     if previewed or described:
-        before = (
-            f"{previewed['size']} bytes, sha256 {previewed['sha256']}"
-            if previewed
-            else "no file"
+        print(
+            f"  file before: {content_label(previewed)}; "
+            f"after: {content_label(described)} (observation only)",
+            flush=True,
         )
-        after = (
-            f"{described['size']} bytes, sha256 {described['sha256']}"
-            if described
-            else "no file"
-        )
-        print(f"  file before: {before}; after: {after} (observation only)", flush=True)
 
     verified = observed and satisfied
     print(

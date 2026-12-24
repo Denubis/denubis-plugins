@@ -5,6 +5,8 @@ terminal gets one line per tool and the report path. Findings in the files being
 committed (``--staged``, or files named on the command line, relative to the
 repository root) are printed and make the exit status 1. Other findings are
 counted and warn only, unless ``LINT_STRICT=1`` makes any tool failure exit 1.
+A tool that exits as it does for findings, with no finding that this script can
+read, always makes the exit status 1: its output format has changed.
 
 ``--other`` runs the checks for the other languages instead: the TypeScript plugins'
 own tests, shellcheck and bats. In bats files shellcheck looks only for assertions
@@ -28,8 +30,8 @@ if TYPE_CHECKING:
 
 # ruff (concise), ty (concise) and vulture: "path:line[:column]: message".
 _LOCATED = re.compile(r"^(?P<path>[^\s:][^:]*):\d+:")
-# complexipy --plain: "path function complexity".
-_COMPLEXIPY = re.compile(r"^(?P<path>\S+\.py) \S+ \d+$")
+# complexipy --plain: "path:line function complexity".
+_COMPLEXIPY = re.compile(r"^(?P<path>\S+\.py):\d+ \S+ \d+$")
 # Failed tests, which these runners name without a path on the same line. bats
 # prints TAP when its output is captured.
 _PLUGIN_TEST = re.compile(r"^\(fail\) ")
@@ -50,6 +52,8 @@ class Tool:
     name: str
     command: tuple[str, ...]
     finding: re.Pattern[str]
+    # The exit status that means the tool ran and found something.
+    found_exit: int = 1
 
 
 @dataclass(frozen=True)
@@ -95,7 +99,7 @@ TOOLS = (
         ("uv", "run", "--frozen", "complexipy", "--failed", "--plain", "."),
         _COMPLEXIPY,
     ),
-    Tool("vulture", ("uv", "run", "--frozen", "vulture"), _LOCATED),
+    Tool("vulture", ("uv", "run", "--frozen", "vulture"), _LOCATED, found_exit=3),
 )
 
 
@@ -218,6 +222,11 @@ def _findings(run: ToolRun) -> list[tuple[str, str]]:
     return found
 
 
+def _is_unreadable(run: ToolRun) -> bool:
+    """Report whether the tool found something but no finding could be read."""
+    return run.exit_code == run.tool.found_exit and not _findings(run)
+
+
 def _plural(count: int) -> str:
     return f"{count} finding" if count == 1 else f"{count} findings"
 
@@ -256,8 +265,15 @@ def summarise(
         blocking += mine
     failed = [run.tool.name for run in runs if run.exit_code != 0]
     lines.append(f"full report: {report}")
+    unreadable = [run.tool.name for run in runs if _is_unreadable(run)]
+    if unreadable:
+        lines.append(
+            f"unreadable: {', '.join(unreadable)} found something, but no finding"
+            " in the output could be read"
+        )
     if blocking:
         lines.append(f"blocked: {_plural(blocking)} in files being committed")
+    if blocking or unreadable:
         return Summary(lines, 1)
     if failed and strict:
         lines.append(f"failed: {', '.join(failed)}")

@@ -1,7 +1,7 @@
 """The lint report blocks only on findings in the files being committed.
 
 Sample outputs are in the format that the locked tool versions print
-(ruff 0.17.6 and ty 0.0.84 with ``--output-format concise``, complexipy 8.0.1
+(ruff 0.17.6 and ty 0.0.84 with ``--output-format concise``, complexipy 9.0.0
 with ``--failed --plain``, vulture 2.16).
 """
 
@@ -40,8 +40,8 @@ TY = (
     "Found 1 diagnostic\n"
 )
 COMPLEXIPY = """\
-plugins/denubis-token-estimator/scripts/verify.py codex_threads 91
-plugins/denubis-hook-carry-on/hooks/carry_on/transport.py Proxy::collect_review 19
+plugins/denubis-token-estimator/scripts/verify.py:88 codex_threads 91
+plugins/denubis-hook-carry-on/hooks/carry_on/transport.py:412 Proxy::collect_review 19
 """
 VULTURE = (
     "plugins/denubis-academic/skills/using-bibliography/renderer.py:199:"
@@ -162,6 +162,17 @@ def test_a_crashed_tool_is_reported_as_failed_but_warns_only():
     ty_line = next(line for line in summary.lines if line.startswith("ty "))
     assert "exit 2" in ty_line
     assert _summarise(outputs, strict=True).exit_code == 1
+
+
+@pytest.mark.parametrize("name", sorted(FAILING))
+def test_findings_in_a_format_the_reader_does_not_know_fail(name):
+    """A new tool version that prints differently must not count as no findings."""
+    code, _ = FAILING[name]
+    outputs = _clean() | {name: (code, "a finding, printed in some new way\n")}
+    summary = _summarise(outputs)
+
+    assert summary.exit_code == 1
+    assert f"unreadable: {name}" in "\n".join(summary.lines)
 
 
 def _scratch_git(root: Path, *args: str) -> str:

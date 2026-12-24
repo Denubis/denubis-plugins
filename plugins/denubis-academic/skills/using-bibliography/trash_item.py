@@ -131,6 +131,14 @@ def build_arg_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def stored_file_detail(item: dict) -> str:
+    """The `file:` preview value for an attachment: its name, size and location."""
+    filename = (item.get("data") or {}).get("filename") or ""
+    path = storage_path(item.get("key", ""), filename, STORAGE_ROOT)
+    size = f"{path.stat().st_size} bytes at {path}" if path else "file not found"
+    return f"{filename or '(no filename)'}  ({size})"
+
+
 def print_preview(
     library: dict, item: dict, parent: dict | None, version: int, *, restore: bool
 ) -> None:
@@ -147,10 +155,7 @@ def print_preview(
         parent_title = ((parent or {}).get("data") or {}).get("title") or "(untitled)"
         print(f"  parent:   {parent_key}  {parent_title}", flush=True)
     if kind == "attachment":
-        filename = data.get("filename") or ""
-        path = storage_path(item.get("key", ""), filename, STORAGE_ROOT)
-        size = f"{path.stat().st_size} bytes at {path}" if path else "file not found"
-        print(f"  file:     {filename or '(no filename)'}  ({size})", flush=True)
+        print(f"  file:     {stored_file_detail(item)}", flush=True)
     for uri in same_as_relations(data):
         print(f"  relation: owl:sameAs {uri}", flush=True)
     try:

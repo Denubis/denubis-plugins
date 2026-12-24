@@ -15,7 +15,8 @@
 #
 # Every other finding is warn-only (Brian, 2026-10-21: "I suspect we'll need to
 # be warn only before we have a massive refactor"): it is counted and the
-# script exits 0. Set LINT_STRICT=1 to exit non-zero when any tool fails.
+# script exits 0. Set LINT_STRICT=1 to exit non-zero when any tool fails. If a tool
+# found something and none of it can be read, the script always exits 1.
 #
 # --other runs the checks for the other languages instead, over the tracked files:
 # `claude plugin test` on each plugin with TypeScript tests, shellcheck on the

@@ -994,6 +994,19 @@ def render_state_detail(meta: dict | None) -> str:
     return f" ({detail})"
 
 
+def attachment_detail(info: dict) -> str:
+    """What is known of a match's PDF or HTML snapshot."""
+    status = info.get("pdf_status", "none")
+    if status == "not-checked":
+        return "(not checked: item is in the trash)"
+    if status == "unknown":
+        return "(could not check — library name unresolved or attachment lookup failed)"
+    if info["pdf_path"] is None:
+        return "(no PDF or HTML snapshot)"
+    presence = "EXISTS" if info["pdf_exists"] else "MISSING ON DISK"
+    return f"{info['pdf_path']}  [{presence}]"
+
+
 def print_match(info: dict, state: str) -> None:
     """Print a truthful per-match block to stdout."""
     p = info["paper"]
@@ -1008,24 +1021,7 @@ def print_match(info: dict, state: str) -> None:
         print("  collections: (not checked: item is in the trash)", flush=True)
     else:
         print(f"  collections: {', '.join(cols) if cols else '(none)'}", flush=True)
-    pdf = info["pdf_path"]
-    status = info.get("pdf_status", "none")
-    if status == "not-checked":
-        print("  attachment: (not checked: item is in the trash)", flush=True)
-    elif status == "unknown":
-        print(
-            "  attachment: (could not check — library name unresolved "
-            "or attachment lookup failed)",
-            flush=True,
-        )
-    elif pdf is not None:
-        exists = info["pdf_exists"]
-        print(
-            f"  attachment: {pdf}  [{'EXISTS' if exists else 'MISSING ON DISK'}]",
-            flush=True,
-        )
-    else:
-        print("  attachment: (no PDF or HTML snapshot)", flush=True)
+    print(f"  attachment: {attachment_detail(info)}", flush=True)
     meta = read_render_record(info.get("out_dir")) if state == "rendered" else None
     print(f"  state:      {state}{render_state_detail(meta)}", flush=True)
     # Only advertise a render dir when a render actually exists there.
