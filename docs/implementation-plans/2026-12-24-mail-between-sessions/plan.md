@@ -81,14 +81,11 @@ No human check is left inside phase 2. The design's trial covers what only Brian
 | h | The ping text stays. In phase 1's finished run each program answered rightly after one ping, and the looking around before that only read. Piece 10 prints what each session did before `mail_read` | Seen: phase 1's record |
 | i | [schema-and-queries.md](schema-and-queries.md) | Seen: `tests/test_mail_store.py`, run on PostgreSQL 18.7 |
 
-**Two facts are open**, and piece 10 records both:
-
-- Whether Antigravity runs its start and stop hooks for the conversations of its sub-agents. Neither its
-  documentation nor the records on this machine say.
-- Whether Antigravity writes a conversation's row in `conversation_summaries.db` before the start hook runs. Seen:
-  each of its 1,394 conversation files has a row, and in 36 starts of the program since 11 December it had none to
-  restore, so the row is written while the program runs. The rows do not say when. Until there is one, piece 4
-  treats the parent as unknown.
+**Antigravity's sub-agents**, seen live with 1.6.4 on 25 December (piece 10): it runs its start and its stop hook for
+their conversations. The row in `conversation_summaries.db` may come after the start hook: in three of four runs the
+hook was heard first, by up to 0.9 seconds. So until there is a row the service treats the parent as unknown at a
+start. A sub-agent's stop was heard about 22 seconds after its row in three runs, and not before its parent's turn
+ended in the fourth. No stop before a row was seen, and Antigravity's documentation promises no order.
 
 **Windows opened with plain `codex` have no mail.** They share one background server, which the first of them
 starts. Seen in a trial with 0.179.0: the hooks and tools of every such window carry the first window's pane
@@ -518,24 +515,34 @@ First tests: both clients against the real service, with the reply lost once; th
 ## Piece 10: live proof
 
 **For:** AC1, AC2, AC5, AC6.
-**Files:** new `tests/test_mail_live.py`. It uses `LiveHub`, `_private_hub` and `_observable_daemon` of
-`tests/test_supervision_live_matrix.py`, and `_session` and `_steps` of `tests/test_mail_ping_live.py`. Sessions
-get their work in the first prompt or by mail; nobody types into a terminal.
+**Files:** new `tests/test_mail_live.py` with the cases, and `tests/mail_live_sessions.py`, which starts the
+programs with the plugin's hooks, tools and skill and reads their transcripts. They use `_private_hub` and
+`_observable_daemon` of `tests/test_supervision_live_matrix.py`. `tests/test_mail_ping_live.py`, phase 1's trial
+with a made-up ping, goes. Sessions get their work in the first prompt, by mail or through the service's adapter;
+nobody types into a terminal.
+
+One session of each program waits with a random word that no other knows, and serves several cases. In the cases
+of AC5 a correspondent writes to it: a pane that the service takes for a Claude session, where no model runs.
 
 | Case | How | What it asserts |
 |---|---|---|
-| Nine pairs, idle | The asker's first prompt has it ask by mail for a random word that only the other session was given | The question starts a turn in the other session, and the answer, with the word, one in the asker |
-| Nine pairs, working | The same while the other runs a command of 30 seconds | The command finishes. The ping comes in that turn (Antigravity) or as it ends |
-| Resume, each program | End the program and start it with its resume option | The unread message and the question read but not answered, both there before, are still there. Mail to the same address arrives |
-| Moved window, each program | `tmux break-pane` | The same |
-| Compaction, each program | Codex and Antigravity: the service's own `compact`. Claude Code: a stand-in, its start hook with a recorded `compact` input | The same |
-| Clear, each program | Codex: `thread/start` with the source `clear`, as in phase 1. Stand-ins: for Claude Code its start hook with a recorded `clear` input, for Antigravity its stop hook with an id that has no row | The pane has a new address. Mail to the old one is refused. The session waiting for an answer is told. Nothing reaches the cleared conversation |
-| Antigravity's sub-agents | One session starts a sub-agent | The parent keeps its address. The test prints which hooks ran for the sub-agent, and when its row was written |
+| Nine pairs, idle | The asker is told what is wanted and not how: ask the other for its word, end the turn, say the word when it comes | The question starts a turn in the other session, and the answer, with the word, one in the asker. Each is told once |
+| At work, each program | All three programs ask one session that runs a command of at least 30 seconds, which ends only when all have asked | The command finishes and its result is said. The pings come in that turn (Antigravity) or after its answer. No message is named first twice. Every asker gets the word |
+| Resume, each program | End the program and start it with its resume option | The address, the unread message and the question read but not answered, all there before, are still there. The session is reminded, and answers when a message asks it to |
+| Moved window, each program | `tmux join-pane` into the correspondent's window | The same without the reminder |
+| Compaction, each program | Claude Code and Antigravity: `/compact` as the first prompt of the resumed conversation. Codex: its adapter's `compact` | As for resume |
+| Clear, each program | Claude Code: `/clear` as the first prompt of the resumed conversation. Codex: `thread/start` with the source `clear`, as in phase 1. Antigravity gives a `/clear` in a first prompt to the model as words, so a stand-in: its stop hook with an id that has no row, run in its own shell | The pane has a new address. Mail to the old one is refused. The session waiting for an answer is told. Nothing reaches the cleared conversation |
+| Codex, told twice in one turn | Its mail asks it to run a second command, and a message comes while that runs | The stop hook holds the one turn open twice, and the turn ends by itself |
+| Antigravity's sub-agents | One session starts a sub-agent | The parent keeps its address and is told of mail afterwards. The test prints which hooks ran for the sub-agent, and when its row was written |
 | `codex --no-daemon`, idle | A question from another session | `later`, and no new turn within 20 seconds |
 | Two plain `codex` windows | The first starts the shared server, in a `CODEX_HOME` of the test's own. The second is asked to list the sessions | Neither is registered, the tool answers with the text about `codexw`, and a registration made for the first window's pane beforehand is still there |
 
-The session runs a stand-in in its own shell, or `calling_session()` would not find its pane. The command waits
-until the test has looked, because the session's own next stop names its real conversation again.
+Antigravity keeps its real home, where a plugin that is installed cannot be replaced or left out by a workspace. So
+the skill stands in the workspace, and a `uv` first on the `PATH` of its pane has the installed plugin's hooks run
+this checkout's scripts. The case of the sub-agents asserts that they did.
+
+A stand-in runs in the session's own shell, or `calling_session()` would not find its pane. A resumed Antigravity
+is first told to run `supervision-ctl register`, or nothing could wake it (open point e).
 
 A live run that fails twice for a reason in the program, not in mail, is reported with its record, not repaired
 by a change of the texts.

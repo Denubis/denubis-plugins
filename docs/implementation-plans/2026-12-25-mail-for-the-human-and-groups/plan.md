@@ -360,7 +360,7 @@ and while a member ends; the screens of this piece, word for word; the sizes of 
 ## Piece 14: live proof
 
 **For:** AC4, AC9, AC10.
-**Files:** new `tests/test_mail_human_live.py`. It uses the hub and helpers of piece 10's `tests/test_mail_live.py`. The
+**Files:** new `tests/test_mail_human_live.py`. It uses piece 10's `tests/mail_live_sessions.py` and its hub. The
 human is the first command of a new pane in the hub's private tmux server, with its output in a file. Nobody types.
 
 | Case | How | What it asserts |
@@ -368,7 +368,7 @@ human is the first command of a new pane in the hub's private tmux server, with 
 | The human asks, each program | `mail send --to ADDRESS --wants-answer` to an idle session, which alone knows a random word | The session starts a turn, its transcript holds the design's sentence on the human's terminal, and `mail read` in another pane shows the word |
 | The same command inside a session, each program | Its first prompt has it run `supervision-ctl mail send` in its shell | The message is from the session's address |
 | The screen | One session asks another that runs a command of 30 seconds. Meanwhile `mail`, `mail show`, `mail` | The question is listed each time as unread. The session then reads and answers it |
-| Groups | Three idle sessions, one of each program: one in a repository, one in its linked worktree, one in another folder. The human writes to `project:<repository>`, to a list of two, and to `all` | No new turn in any within 20 seconds. Then the service gives each a harmless prompt through its adapter, as in `tests/test_mail_ping_live.py`. At the end of that turn each is told once of just the mail it should have, and reads it. A second prompt brings no word of mail |
+| Groups | Three idle sessions, one of each program: one in a repository, one in its linked worktree, one in another folder. The human writes to `project:<repository>`, to a list of two, and to `all` | No new turn in any within 20 seconds. Then the service gives each a harmless prompt through its adapter, as `LiveHub.prompt` does. At the end of that turn each is told once of just the mail it should have, and reads it. A second prompt brings no word of mail |
 | Start | A fourth session is resumed with a group message unread | It is told at the start (Antigravity: at its next stop) |
 
 As in piece 10, a run that fails twice for a reason in the program is reported with its record, not repaired in the texts.

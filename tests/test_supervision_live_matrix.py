@@ -159,13 +159,13 @@ class LiveHub:
             "PYTHONPATH",
             "CODEX_THREAD_ID",
             "DENUBIS_CODEX_SOCKET",
-            "CLAUDECODE",
-            "CLAUDE_CODE_MESSAGING_SOCKET",
         }
+        # An agent may run these tests. What names its own session is not theirs.
+        inherited_prefixes = ("ANTIGRAVITY_", "DENUBIS_SUPERVISION_", "CLAUDE")
         self.env = {
             key: value
             for key, value in os.environ.items()
-            if not key.startswith(("ANTIGRAVITY_", "DENUBIS_SUPERVISION_"))
+            if not key.startswith(inherited_prefixes)
             and key not in inherited_session_keys
         }
         self.env.update(
