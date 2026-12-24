@@ -2,11 +2,10 @@
 
 Render once on the orchestrator side, then give each reader one paper's Markdown
 path. Do not make parallel readers each resolve or extract the same source.
+[SKILL.md](../SKILL.md#installed-paths) says what `<skill-dir>` stands for.
 
 ```bash
-PLUGIN_DIR="${PLUGIN_ROOT:-${CLAUDE_PLUGIN_ROOT:?plugin root unavailable}}"
-BIB="${PLUGIN_DIR}/skills/using-bibliography"
-uv run "$BIB/resolve.py" --citekey <exact-key>
+uv run "<skill-dir>/resolve.py" --citekey <exact-key>
 ```
 
 ## Dispatch gate
@@ -96,7 +95,7 @@ call `verified`.
 Use a distinctive literal substring:
 
 ```bash
-uv run "$BIB/blockquote.py" \
+uv run "<skill-dir>/blockquote.py" \
   "<zettelkasten-root>/papers/<citekey>/pages" \
   "<citekey>" "<verbatim substring>"
 ```

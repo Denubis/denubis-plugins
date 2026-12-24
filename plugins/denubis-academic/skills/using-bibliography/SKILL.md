@@ -30,19 +30,13 @@ operation, then return here for the shared safety rules.
 
 ## Installed paths
 
-Plugin hosts may copy installations into a cache. Commands must therefore be anchored to
-the installed plugin root, never to a source checkout or caller working directory. Codex
-sets `PLUGIN_ROOT`; Claude Code sets `CLAUDE_PLUGIN_ROOT`; Codex also supplies the latter
-for compatibility.
+In the commands here and in the references, `<skill-dir>` stands for the folder this
+`SKILL.md` was loaded from: write its absolute path. Do not use a source checkout or a
+path relative to the working directory.
 
 ```bash
-PLUGIN_DIR="${PLUGIN_ROOT:-${CLAUDE_PLUGIN_ROOT:?plugin root unavailable}}"
-BIB="${PLUGIN_DIR}/skills/using-bibliography"
-uv run "$BIB/resolve.py" --help
+uv run "<skill-dir>/resolve.py" --help
 ```
-
-When the runtime exposes the current skill directory directly, resolving scripts relative
-to it is also safe.
 
 ## Preconditions
 
@@ -80,12 +74,10 @@ Before any bibliography operation:
 Start every paper lookup with `resolve.py`:
 
 ```bash
-PLUGIN_DIR="${PLUGIN_ROOT:-${CLAUDE_PLUGIN_ROOT:?plugin root unavailable}}"
-BIB="${PLUGIN_DIR}/skills/using-bibliography"
-uv run "$BIB/resolve.py" <known-citekey>
-uv run "$BIB/resolve.py" --author Vehtari --year 2017
-uv run "$BIB/resolve.py" --title "scoping studies"
-uv run "$BIB/resolve.py" --doi 10.1007/s13347-024-00760-w
+uv run "<skill-dir>/resolve.py" <known-citekey>
+uv run "<skill-dir>/resolve.py" --author Vehtari --year 2017
+uv run "<skill-dir>/resolve.py" --title "scoping studies"
+uv run "<skill-dir>/resolve.py" --doi 10.1007/s13347-024-00760-w
 ```
 
 A bare DOI is classified as a DOI; a citekey-shaped value is classified as a

@@ -78,6 +78,9 @@ reads your messages only when its turn ends. It has workers leave their scratch 
 names the field. Before, the preview printed `None`, and `copy_item.py --from` searched every
 library.
 
+**Fixed:** the commands in its skills name the skill's own folder as `<skill-dir>`, so they no longer
+stop with "plugin root unavailable".
+
 **Fixed:** the bibliography set-up steps work on any machine. The smoke test finds the installed plugin,
 and nothing relies on a private script.
 
@@ -95,6 +98,9 @@ that folder.
 packages again.
 
 ## [denubis-token-estimator] 0.4.3
+
+**Fixed:** the commands in its skills name the skill's own folder as `<skill-dir>`, so they no longer
+stop with "plugin root unavailable".
 
 **Changed:** the design states the rules for months, timestamps and records that are left out, and two
 known miscounts of Codex output: a resumed thread counts twice, and output before a counter restart is
@@ -158,6 +164,9 @@ how to repair it.
 
 **Fixed:** links to decision records open from an installed plugin, and `cc-search-chats context`
 commands give the full locator that the command needs. The same repair is in the plugins above.
+
+**Fixed:** `scanning-project-notes` names its own folder in its command, so the command no longer
+stops with "plugin root unavailable".
 
 **New:** `denubis-project-notes` has a README: what goes where, and how sessions use the notes.
 

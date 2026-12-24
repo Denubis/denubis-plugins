@@ -73,11 +73,12 @@ supervisor in `ended_presences` and its retired edges in `retired_edges`.
   supervision-ctl <verb> [args...]
   ```
   If `supervision-ctl` is not on `PATH` yet (for example on a fresh plugin install before
-  a non-editable `uv tool install <plugin-root>` — avoid `--editable`, whose `.pth` points
-  outside other repos' sandboxes), invoke the bundled stdlib-only script directly so `uv`
-  does not try to create a `.venv` inside a read-only plugin directory:
+  a non-editable `uv tool install "<skill-dir>/../.."` — avoid `--editable`, whose `.pth`
+  points outside other repos' sandboxes), invoke the bundled stdlib-only script directly so
+  `uv` does not try to create a `.venv` inside a read-only plugin directory. `<skill-dir>`
+  stands for the folder this `SKILL.md` was loaded from: write its absolute path.
   ```bash
-  uv run --script --python ">=3.14" --no-project <plugin-root>/scripts/supervision_ctl.py <verb> [args...]
+  uv run --script --python ">=3.14" --no-project "<skill-dir>/../../scripts/supervision_ctl.py" <verb> [args...]
   ```
   Run `supervision-ctl ping` first from inside `tmux`. If `TMUX_PANE` is unset or `ping`
   returns `service_unavailable`, stop and report the missing machine prerequisite

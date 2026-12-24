@@ -1,11 +1,6 @@
 # Resolve and render
 
-All helper commands run from the installed plugin, not a repository checkout:
-
-```bash
-PLUGIN_DIR="${PLUGIN_ROOT:-${CLAUDE_PLUGIN_ROOT:?plugin root unavailable}}"
-BIB="${PLUGIN_DIR}/skills/using-bibliography"
-```
+[SKILL.md](../SKILL.md#installed-paths) says what `<skill-dir>` stands for.
 
 ## Resolve first
 
@@ -15,12 +10,12 @@ exports. It does not use a potentially stale project `.bib` as evidence that an
 item exists.
 
 ```bash
-uv run "$BIB/resolve.py" <bare-doi-or-citekey>
-uv run "$BIB/resolve.py" --citekey <exact-key>
-uv run "$BIB/resolve.py" --author <author-surname> --year <year>
-uv run "$BIB/resolve.py" --title "<distinctive title words>"
-uv run "$BIB/resolve.py" --doi <exact-doi>
-uv run "$BIB/resolve.py" --citekey <key> --library "<exact library>" --no-render
+uv run "<skill-dir>/resolve.py" <bare-doi-or-citekey>
+uv run "<skill-dir>/resolve.py" --citekey <exact-key>
+uv run "<skill-dir>/resolve.py" --author <author-surname> --year <year>
+uv run "<skill-dir>/resolve.py" --title "<distinctive title words>"
+uv run "<skill-dir>/resolve.py" --doi <exact-doi>
+uv run "<skill-dir>/resolve.py" --citekey <key> --library "<exact library>" --no-render
 ```
 
 The resolver searches every supplied key and unions candidates before applying
@@ -62,14 +57,14 @@ Copies in several libraries share one `papers/<citekey>/` render. Pin
 For papers already in Zotero:
 
 ```bash
-uv run "$BIB/ingest.py" 10.1145/1273445.1273458 10.1111/jels.12413
-uv run "$BIB/ingest.py" --force 10.1145/1273445.1273458
+uv run "<skill-dir>/ingest.py" 10.1145/1273445.1273458 10.1111/jels.12413
+uv run "<skill-dir>/ingest.py" --force 10.1145/1273445.1273458
 ```
 
 From stdin:
 
 ```bash
-uv run "$BIB/ingest.py" - < dois.txt
+uv run "<skill-dir>/ingest.py" - < dois.txt
 ```
 
 `ingest.py` is idempotent and uses a source hash to skip current renders.
@@ -83,7 +78,7 @@ Normal resolution auto-renders. For a known attachment path, the standalone
 entry point is:
 
 ```bash
-uv run "$BIB/render.py" "<absolute-attachment-path>" \
+uv run "<skill-dir>/render.py" "<absolute-attachment-path>" \
   "<zettelkasten-root>/papers/<citekey>"
 ```
 
@@ -102,7 +97,7 @@ near-empty OCR output. `NEEDS MOCR` is a decision point, not permission to start
 a GPU service. Ask before re-running:
 
 ```bash
-uv run "$BIB/resolve.py" --citekey <key> --force --allow-mocr
+uv run "<skill-dir>/resolve.py" --citekey <key> --force --allow-mocr
 ```
 
 The optional tier requires:
@@ -138,8 +133,8 @@ most pages under a text layer; the advice is about which render to read, not
 about whether a quotation is verified.
 
 ```bash
-uv run "$BIB/resolve.py" --citekey <key> --force-ocr
-uv run "$BIB/resolve.py" --citekey <key> --force-ocr --allow-mocr
+uv run "<skill-dir>/resolve.py" --citekey <key> --force-ocr
+uv run "<skill-dir>/resolve.py" --citekey <key> --force-ocr --allow-mocr
 ```
 
 ## Output contract

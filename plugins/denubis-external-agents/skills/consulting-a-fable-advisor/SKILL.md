@@ -33,13 +33,12 @@ so describe it
 honestly: the advisor is instructed not to implement, but the harness does not make that
 impossible.
 
-Use the pane variant when a restricted tool surface matters. Resolve `plugin_root` from
-this loaded SKILL.md path by ascending two directories, rather than assuming the caller is
-at the repository root:
+Use the pane variant when a restricted tool surface matters. `<skill-dir>` stands for the
+folder this `SKILL.md` was loaded from: write its absolute path.
 
 ```fish
-bash "$plugin_root/skills/consulting-a-fable-advisor/fable-advisor-spawn.sh" <cwd> <model> <effort>
-bash "$plugin_root/skills/consulting-a-fable-advisor/advisor-send.sh" <pane-id> -
+bash "<skill-dir>/fable-advisor-spawn.sh" <cwd> <model> <effort>
+bash "<skill-dir>/advisor-send.sh" <pane-id> -
 ```
 
 The pane launcher denies the known mutation, orchestration, network, and MCP tools. The

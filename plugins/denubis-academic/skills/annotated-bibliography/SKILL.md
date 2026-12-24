@@ -25,6 +25,8 @@ PDF text into a tracked project corpus or start another extraction pipeline.
 
 Read [entry contract](references/entry-contract.md) before drafting and
 [review and revision](references/review-and-revision.md) before verification.
+In the contract's command, `<skill-dir>` stands for the folder this `SKILL.md`
+was loaded from: write its absolute path.
 For a large batch, pilot a few diverse sources first and keep a per-source
 status/path list. Resume from artifacts that actually exist; an interrupted
 worker is not a completed entry.

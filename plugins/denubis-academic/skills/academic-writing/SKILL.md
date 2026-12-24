@@ -77,11 +77,12 @@ section announcement, and sentence-initial -ing word, each with its sentence. It
 no thresholds of its own. When the project register names targets in a
 `toml prose-shape` block (see the register template), pass the note with `--register`
 and the report adds those sections; command-line flags override the block.
+`<skill-dir>` stands for the folder this `SKILL.md` was loaded from: write its
+absolute path.
 
 ```bash
-PLUGIN_DIR="${PLUGIN_ROOT:-${CLAUDE_PLUGIN_ROOT:?plugin root unavailable}}"
 export PYO3_USE_ABI3_FORWARD_COMPATIBILITY=1   # first run only; builds one Rust wheel
-uv run "$PLUGIN_DIR/skills/academic-writing/prose_shape.py" manuscript.md \
+uv run "<skill-dir>/prose_shape.py" manuscript.md \
   --register .notes/reference_register.md --output prose-shape.md
 ```
 

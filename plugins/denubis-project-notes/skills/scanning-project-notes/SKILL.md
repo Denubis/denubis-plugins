@@ -23,11 +23,11 @@ reminder.
 ## 1. Inventory frontmatter
 
 Run the bundled inventory helper before selecting any note body. Do not substitute a
-filename listing, keyword search, or remembered inventory.
+filename listing, keyword search, or remembered inventory. `<skill-dir>` stands for the
+folder this `SKILL.md` was loaded from: write its absolute path.
 
 ```bash
-PLUGIN_DIR="${PLUGIN_ROOT:-${CLAUDE_PLUGIN_ROOT:?plugin root unavailable}}"
-uv run --no-project python3 "$PLUGIN_DIR/skills/scanning-project-notes/scripts/inventory.py" --cwd "$PWD"
+uv run --no-project python3 "<skill-dir>/scripts/inventory.py" --cwd "$PWD"
 ```
 
 The helper resolves the main repository root through Git's common directory so linked

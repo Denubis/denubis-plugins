@@ -29,16 +29,15 @@ Run OpenAI's `codex` as a single external critic over a target file, shaped by t
 
    **Do not hand-build context for codex.** The script stages the surrounding repo itself (next step). Do not assemble a `context/` directory of hand-picked files, and do not write the reviewer an orientation README — that is wasted effort the staging already covers. The focus note carries everything an orientation file would, in one line.
 
-3. **Resolve the plugin root from this loaded SKILL.md path**, ascending two directories,
-   then run the script with the target and focus note. This is stable in the source tree and
-   every provider cache; do not assume the caller is at this repository root. The script
-   stages the target's git repo (minus gitignored files and binaries) plus the rubric into
-   a throwaway `/tmp` dir, runs codex with that as its only root, and writes the review to
+3. **Run the script with the target and focus note.** `<skill-dir>` stands for the folder
+   this `SKILL.md` was loaded from: write its absolute path. The script stages the
+   target's git repo (minus gitignored files and binaries) plus the rubric into a throwaway
+   `/tmp` dir, runs codex with that as its only root, and writes the review to
    `./.review/<target>.<timestamp>.REVIEW.md` (gitignored and persistent; it auto-drops a
    self-ignoring `.gitignore` so output never leaks into the repo under review). If the
    target is not in a git repo, it reviews the file alone with no context.
    ```bash
-   bash "$plugin_root/skills/codex-peer-review/codex-peer-review.sh" <target> "<one-line focus note>"
+   bash "<skill-dir>/codex-peer-review.sh" <target> "<one-line focus note>"
    ```
    The focus note is optional and is injected as a priority hint, subordinate to the anti-fabrication grounding rules — it sharpens the review without narrowing the target's scope or relaxing the verbatim-quote requirement. The script prints the package dir, the staged target path, the focus note, the resolved model, the review path, and a ready-made smoke-check command.
 
@@ -82,7 +81,7 @@ A codex review enters the conversation only after its quotes are confirmed to ex
 | Step | Command / action |
 |------|------------------|
 | Run (any-to-any supervision loop) | `supervision_review_pass` MCP tool or `supervision-ctl review-pass` (enforces cross-harness split, gitignore staging, read-only spawn flags, `grep -nF` quote provenance, and auto-teardown) |
-| Run (standalone script) | `bash "$plugin_root/skills/codex-peer-review/codex-peer-review.sh" <target> "<one-line focus note>"` |
+| Run (standalone script) | `bash "<skill-dir>/codex-peer-review.sh" <target> "<one-line focus note>"` |
 | Find review | `./.review/<target>.<ts>.REVIEW.md` (path printed as `review: …`) |
 | Verify (mandatory) | `grep -nF '<quote>' '<cited file>'` (target or context) for several findings |
 | On quote mismatch | discard the review, report confabulation |

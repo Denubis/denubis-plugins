@@ -14,13 +14,9 @@ dropped, and the reasons are worth keeping:
   this repo. Nothing separates the two mechanically, so it reported change rather than
   defect.
 
-- **Undefined shell variables in snippets.** A real defect class: `impl-plan-write`
-  expands `$PLAN_DIR`, which the skill only ever introduces as a value the planner
-  "notes". But detecting it by regex means parsing shell, and the attempt produced more
-  bugs in the checker than it found in the corpus, mis-binding a variable named
-  `local_main` and discarding assignments from any block containing `awk`. The right
-  tool is `shellcheck` (SC2154 is exactly this), run over extracted fenced blocks. Until
-  it is wired up, the defect is tracked as ordinary work rather than approximated here.
+- **Undefined shell variables in snippets, by regex.** That means parsing shell, and the
+  attempt mis-bound names and discarded assignments. `test_skill_command_blocks.py`
+  gives each `bash` or `sh` block to a real shell instead.
 
 Also not tested: whether the instructions are any good. No structural assertion catches
 a workflow that reads coherently and cannot be used. That is a field test.

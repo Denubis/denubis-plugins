@@ -1,16 +1,15 @@
 # Troubleshooting
 
-Anchor every helper to the installed plugin root:
+[SKILL.md](../SKILL.md#installed-paths) says what `<skill-dir>` stands for. Check it
+first:
 
 ```bash
-PLUGIN_DIR="${PLUGIN_ROOT:-${CLAUDE_PLUGIN_ROOT:?plugin root unavailable}}"
-BIB="${PLUGIN_DIR}/skills/using-bibliography"
-uv run "$BIB/resolve.py" --help
+uv run "<skill-dir>/resolve.py" --help
 ```
 
-If neither provider root is set, the command is not running in an installed plugin
-context. Invoke the skill from the installed plugin and inspect the provider's plugin
-listing. Do not fall back to a source-tree-relative command.
+If the file is not found, load the skill again and take the folder from there: an
+update moves an installed plugin to a new folder. If the skill does not load, inspect the
+provider's plugin listing. Do not fall back to a source checkout.
 
 ## Plugin load errors
 
@@ -20,7 +19,6 @@ listing. Do not fall back to a source-tree-relative command.
 | `denubis-bibliography` still installed | Inspect installed IDs and marketplace revision | Follow the retired-name migration in `setup-and-migration.md` |
 | Marketplace says current but old code runs | Compare marketplace and installed versions; remember installs are cached copies | Run `claude plugin update denubis-academic@denubis-plugins --scope <discovered scope>`, restart, and compare again; if still stale, confirm the current-ID uninstall/reinstall branch |
 | Skill command not found | Verify manifest name `denubis-academic` and skill directory/frontmatter `using-bibliography` | Invoke `/denubis-academic:using-bibliography` |
-| Helper file not found | Print the resolved plugin root and test for the file | Use `$BIB`, resolved from the provider plugin root and independent of cwd |
 
 ## Resolver and Zotero failures
 
@@ -121,7 +119,7 @@ inspected; `NO MATCH` leaves it `unverified`.
   handles escaped and unescaped forms; a very old plugin reporting false
   `no-pdf` should be upgraded before further diagnosis.
 - PowerShell stdin equivalent for DOI ingest is
-  `Get-Content dois.txt | uv run "$env:CLAUDE_PLUGIN_ROOT/skills/using-bibliography/ingest.py" -`.
+  `Get-Content dois.txt | uv run "<skill-dir>/ingest.py" -`.
 - Do not move config or zettelkasten paths to platform-specific locations merely
   to silence an error; first compare them with the user's intended shared setup.
 

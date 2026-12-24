@@ -1,10 +1,11 @@
 # Codex hook wiring
 
 The supervision relay is **global**, in `~/.codex/hooks.json`. Install it once per
-machine:
+machine. [SKILL.md](../SKILL.md#control-surface-supervision-ctl-and-mcp-tools) says what
+`<skill-dir>` stands for.
 
 ```sh
-uv run "${CLAUDE_PLUGIN_ROOT}/skills/supervising-codex/hooks/install-codex-hooks.py"
+uv run "<skill-dir>/hooks/install-codex-hooks.py"
 ```
 
 Then run `/hooks` in Codex to trust the new entries, and restart any running Codex

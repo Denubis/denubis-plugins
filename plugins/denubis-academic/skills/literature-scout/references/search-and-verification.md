@@ -3,16 +3,15 @@
 The bundled helper makes one read-only request and emits a JSON envelope with
 the URL, retrieval time, HTTP status and original response. It uses Python's
 standard library. It does not write to Zotero or turn API success into a
-verification verdict.
+verification verdict. [SKILL.md](../SKILL.md#set-the-search-boundary) says what
+`<skill-dir>` stands for.
 
 ```bash
-PLUGIN_DIR="${PLUGIN_ROOT:-${CLAUDE_PLUGIN_ROOT:?plugin root unavailable}}"
-SCOUT="$PLUGIN_DIR/skills/literature-scout/search.py"
-uv run "$SCOUT" crossref search "latent interaction measurement" --limit 10
-uv run "$SCOUT" crossref metadata "10.1037/1082-989X.9.3.275"
-uv run "$SCOUT" semantic-scholar references "DOI:10.1037/1082-989X.9.3.275" --limit 20
-uv run "$SCOUT" semantic-scholar citations "DOI:10.1037/1082-989X.9.3.275" --limit 20
-uv run "$SCOUT" datacite metadata "10.48550/arXiv.1706.03762"
+uv run "<skill-dir>/search.py" crossref search "latent interaction measurement" --limit 10
+uv run "<skill-dir>/search.py" crossref metadata "10.1037/1082-989X.9.3.275"
+uv run "<skill-dir>/search.py" semantic-scholar references "DOI:10.1037/1082-989X.9.3.275" --limit 20
+uv run "<skill-dir>/search.py" semantic-scholar citations "DOI:10.1037/1082-989X.9.3.275" --limit 20
+uv run "<skill-dir>/search.py" datacite metadata "10.48550/arXiv.1706.03762"
 ```
 
 Crossref and DataCite support `search` and `metadata`; Semantic Scholar also

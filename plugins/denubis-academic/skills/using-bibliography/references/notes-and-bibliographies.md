@@ -3,10 +3,7 @@
 Project rules own note locations and write permissions. Inspect `AGENTS.md`,
 `CLAUDE.md`, and named `.notes/` files before proposing a write.
 
-```bash
-PLUGIN_DIR="${PLUGIN_ROOT:-${CLAUDE_PLUGIN_ROOT:?plugin root unavailable}}"
-BIB="${PLUGIN_DIR}/skills/using-bibliography"
-```
+[SKILL.md](../SKILL.md#installed-paths) says what `<skill-dir>` stands for.
 
 ## Literature notes
 
@@ -55,7 +52,7 @@ literature note is not a licence to smooth the paper into a stronger claim.
 Generate quotation blocks from rendered pages:
 
 ```bash
-uv run "$BIB/blockquote.py" \
+uv run "<skill-dir>/blockquote.py" \
   "<zettelkasten-root>/papers/<citekey>/pages" \
   "<citekey>" "<verbatim substring>"
 ```
@@ -112,7 +109,7 @@ Requires `zotero-api-plus` 0.4.0+ and an already registered **Keep updated** BBT
 export for the exact file. Use the resolver's one sanctioned path:
 
 ```bash
-uv run "$BIB/resolve.py" --citekey <exact-key> \
+uv run "<skill-dir>/resolve.py" --citekey <exact-key> \
   --bib /absolute/path/read/from/project/config.bib
 ```
 

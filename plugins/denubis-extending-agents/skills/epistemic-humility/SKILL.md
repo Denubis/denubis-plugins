@@ -78,7 +78,7 @@ The Observability section separates falsifiable DoD claims from authoritative-lo
 
 **Worked example.**
 - Fails Screen 2: `All tests pass.` (Passes vacuously against zero non-skipped tests.)
-- Passes all three screens (for a skill that ships tests): `pytest <skill-dir>/tests/ --strict-markers` exits 0 with ≥1 non-skipped test. (Actor: the command. Action: exits 0. Non-vacuous: requires at least one real test. Named falsifier: a non-zero exit code or a skipped-only run.)
+- Passes all three screens (for a skill that ships tests): `pytest <assessed-skill>/tests/ --strict-markers` exits 0 with ≥1 non-skipped test. (Actor: the command. Action: exits 0. Non-vacuous: requires at least one real test. Named falsifier: a non-zero exit code or a skipped-only run.)
 
 ## Process — Schön's four questions
 

@@ -19,14 +19,13 @@ Say: "I'm using the denubis-crash-recovery:triage skill to inspect session state
 
 ## Step 1: Run triage
 
-Resolve `plugin_root` from the loaded `skills/triage/SKILL.md` path by ascending two
-directories. This works from a source checkout and from each provider's installed cache;
-do not substitute a hard-coded Claude marketplace path.
+`<skill-dir>` stands for the folder this `SKILL.md` was loaded from: write its absolute
+path.
 
 Invoke the CLI and surface its output to the user verbatim. Do not summarise or reformat:
 
 ```bash
-uv run --project "$plugin_root/scripts/crash_recovery" crash-recovery triage
+uv run --project "<skill-dir>/../../scripts/crash_recovery" crash-recovery triage
 ```
 
 **The terminal view is lean by default.** It answers "what crashed / needs attention" at a glance: crash victims, currently-unfinished, ambiguous, and the genuine investigation rows (dangling tails, concluded-then-killed) render in full, plus any uncorrelated crash markers. The non-actionable bulk — concluded, irrecoverable, and unrecognised-ending sessions — collapses to a `## Collapsed` count summary. Pass `--all` for the complete all-means-all roster; `~/llm-resume.md` (written by `regenerate`) is always the full roster and stays searchable.
@@ -53,7 +52,7 @@ For each row, give the session's uuid, working directory, last activity, classif
 If the answer gives note text, invoke:
 
 ```bash
-uv run --project "$plugin_root/scripts/crash_recovery" crash-recovery note <uuid> "<text>"
+uv run --project "<skill-dir>/../../scripts/crash_recovery" crash-recovery note <uuid> "<text>"
 ```
 
 If the answer declines, move to the next row. If it asks to skip the rest, stop the annotation loop and continue to Step 3.
@@ -67,7 +66,7 @@ Prune permanently deletes concluded rows whose JSONLs have vanished from disk. T
 1. Run the dry-run and show output:
 
    ```bash
-   uv run --project "$plugin_root/scripts/crash_recovery" crash-recovery prune --dry-run
+   uv run --project "<skill-dir>/../../scripts/crash_recovery" crash-recovery prune --dry-run
    ```
 
 2. If candidates exist, ask one question as Step 2 describes. In the context, say how many concluded sessions would be deleted, that their JSONL transcripts are gone, and that deletion permanently removes their database rows with no audit trail. Ask:
@@ -77,7 +76,7 @@ Prune permanently deletes concluded rows whose JSONLs have vanished from disk. T
 3. Only on an unambiguous yes, run the destructive call and surface the deletion count:
 
    ```bash
-   uv run --project "$plugin_root/scripts/crash_recovery" crash-recovery prune --confirm
+   uv run --project "<skill-dir>/../../scripts/crash_recovery" crash-recovery prune --confirm
    ```
 
 4. If the answer asks to see the list again, re-run the dry-run and ask again.
@@ -90,7 +89,7 @@ Prune permanently deletes concluded rows whose JSONLs have vanished from disk. T
 After annotations or prune, regenerate `~/llm-resume.md` so the on-disk artefact reflects the new DB state:
 
 ```bash
-uv run --project "$plugin_root/scripts/crash_recovery" crash-recovery regenerate
+uv run --project "<skill-dir>/../../scripts/crash_recovery" crash-recovery regenerate
 ```
 
 Report the resulting path to the user.

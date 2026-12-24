@@ -17,9 +17,11 @@ ask only for missing decisions that change the search. State a practical search
 budget and stopping point. An exploratory search is not a systematic review.
 
 Read [search and verification](references/search-and-verification.md) for the
-query helper, evidence records, and verification handoff. Search public sources
-without requiring Zotero. Load [using-bibliography](../using-bibliography/SKILL.md)
-before checking the local collection or preparing full text. Metadata discovery
+query helper, evidence records, and verification handoff. In its commands,
+`<skill-dir>` stands for the folder this `SKILL.md` was loaded from: write its
+absolute path. Search public sources without requiring Zotero. Load
+[using-bibliography](../using-bibliography/SKILL.md) before checking the local
+collection or preparing full text. Metadata discovery
 may run outside Zotero; acquiring or reading source documents follows the
 [scout collection and reading gate](references/search-and-verification.md#scout-collection-and-reading-gate).
 

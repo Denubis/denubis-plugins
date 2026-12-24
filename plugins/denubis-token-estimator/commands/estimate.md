@@ -9,15 +9,12 @@ disable-model-invocation: true
 
 Run the estimator and present its table to the user. Execute via Bash:
 
-```
+```bash
 uv run --script "${CLAUDE_PLUGIN_ROOT}/scripts/estimate.py" $ARGUMENTS
 ```
 
 (`uv run --script` installs the log library the script declares in its inline
 metadata; a plain `python3` launch cannot import it.)
-
-(If `${CLAUDE_PLUGIN_ROOT}` is not set in your shell, resolve it to this plugin's
-installed directory — the `scripts/estimate.py` under `denubis-token-estimator`.)
 
 **Scope** (mutually exclusive; default is the current directory's project):
 - no flag, or `--dir <path>` — one project, resolved by rolling up `<path>` (or cwd)

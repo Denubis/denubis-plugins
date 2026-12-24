@@ -19,19 +19,19 @@ store.
 
 ## Run the estimator
 
-Resolve the provider-supplied plugin root, then invoke the report script with
-`uv run --script`, which installs the log library the script declares in its inline
-metadata. A plain `python3` launch cannot import that library.
+Invoke the report script with `uv run --script`, which installs the log library the
+script declares in its inline metadata. A plain `python3` launch cannot import that
+library. `<skill-dir>` stands for the folder this `SKILL.md` was loaded from: write its
+absolute path.
 
 ```bash
-PLUGIN_DIR="${PLUGIN_ROOT:-${CLAUDE_PLUGIN_ROOT:?plugin root unavailable}}"
-uv run --script "$PLUGIN_DIR/scripts/estimate.py"   # current project
-uv run --script "$PLUGIN_DIR/scripts/estimate.py" --dir <path> --month
-uv run --script "$PLUGIN_DIR/scripts/estimate.py" --dir <path> \
+uv run --script "<skill-dir>/../../scripts/estimate.py"   # current project
+uv run --script "<skill-dir>/../../scripts/estimate.py" --dir <path> --month
+uv run --script "<skill-dir>/../../scripts/estimate.py" --dir <path> \
   --start 2026-08-11T05:37:40Z --end 2026-08-16T07:44:15Z
-uv run --script "$PLUGIN_DIR/scripts/estimate.py" --person <name>
-uv run --script "$PLUGIN_DIR/scripts/estimate.py" --all
-uv run --script "$PLUGIN_DIR/scripts/estimate.py" --dir <path> --csv out.csv
+uv run --script "<skill-dir>/../../scripts/estimate.py" --person <name>
+uv run --script "<skill-dir>/../../scripts/estimate.py" --all
+uv run --script "<skill-dir>/../../scripts/estimate.py" --dir <path> --csv out.csv
 ```
 
 For the Claude logs only, the estimator reports on stderr how many transcript lines and
@@ -123,7 +123,7 @@ old paths so historical log entries still resolve.
 Run the live implementation checks:
 
 ```bash
-uv run --script "$PLUGIN_DIR/scripts/verify.py"
+uv run --script "<skill-dir>/../../scripts/verify.py"
 ```
 
 Require positive population evidence: thread/file inventory, Codex counter modes,

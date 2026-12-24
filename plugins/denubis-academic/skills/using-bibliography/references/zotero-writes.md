@@ -4,10 +4,7 @@ These operations modify Zotero and may sync to other devices. Resolve and
 preview first, state the exact item and destination/change, and obtain explicit
 confirmation before the write flag.
 
-```bash
-PLUGIN_DIR="${PLUGIN_ROOT:-${CLAUDE_PLUGIN_ROOT:?plugin root unavailable}}"
-BIB="${PLUGIN_DIR}/skills/using-bibliography"
-```
+[SKILL.md](../SKILL.md#installed-paths) says what `<skill-dir>` stands for.
 
 Probe the optional extension without exposing credentials:
 
@@ -81,15 +78,15 @@ obtain confirmation.
 ## File an existing item into a collection
 
 ```bash
-uv run "$BIB/item_collections.py" --key <item-key> --add "<collection name or key>"
-uv run "$BIB/item_collections.py" --key <item-key> --remove "<collection name or key>"
+uv run "<skill-dir>/item_collections.py" --key <item-key> --add "<collection name or key>"
+uv run "<skill-dir>/item_collections.py" --key <item-key> --remove "<collection name or key>"
 ```
 
 The preview shows the item's title, library, version, and its `collections`
 before and after, with names. After confirmation run the printed command:
 
 ```bash
-uv run "$BIB/item_collections.py" --key <item-key> --add "<collection>" \
+uv run "<skill-dir>/item_collections.py" --key <item-key> --add "<collection>" \
   --apply --expect-version <N>
 ```
 
@@ -100,8 +97,8 @@ with attachment top-up and must not be used to file an item.
 ## Trash or restore an item or attachment
 
 ```bash
-uv run "$BIB/trash_item.py" --key <item-or-attachment-key>
-uv run "$BIB/trash_item.py" --key <item-or-attachment-key> --restore
+uv run "<skill-dir>/trash_item.py" --key <item-or-attachment-key>
+uv run "<skill-dir>/trash_item.py" --key <item-or-attachment-key> --restore
 ```
 
 The preview shows the type, title, parent (for an attachment or note), the
@@ -125,7 +122,7 @@ Requires `zotero-api-plus` for name resolution only; the listing itself is the
 stock local API with the trash included.
 
 ```bash
-uv run "$BIB/collection.py" --list "<collection name or key>" --library "<library>"
+uv run "<skill-dir>/collection.py" --list "<collection name or key>" --library "<library>"
 ```
 
 `--library` defaults to My Library. An ambiguous name errors with every
@@ -146,7 +143,7 @@ Requires `zotero-api-plus` 0.3.0+.
 2. Preview the identifier list and resolved destination without writing:
 
    ```bash
-   uv run "$BIB/fetch.py" \
+   uv run "<skill-dir>/fetch.py" \
      --group "<group name or ID>" --collection "<collection name>" \
      <DOI-or-other-identifier>
    ```
@@ -159,7 +156,7 @@ Requires `zotero-api-plus` 0.3.0+.
 4. Only after yes, repeat the previewed command with `--fetch`:
 
    ```bash
-   uv run "$BIB/fetch.py" \
+   uv run "<skill-dir>/fetch.py" \
      --group "<group name or ID>" --collection "<collection name>" \
      --fetch <DOI-or-other-identifier>
    ```
@@ -177,8 +174,8 @@ set, then fetch it in one call. Do not infer consent from â€œingest these DOIs.â
 Requires `zotero-api-plus` 0.5.0+.
 
 ```bash
-uv run "$BIB/copy_item.py" --find "<title words>"
-uv run "$BIB/copy_item.py" --key <item-key> --from "<source>" \
+uv run "<skill-dir>/copy_item.py" --find "<title words>"
+uv run "<skill-dir>/copy_item.py" --key <item-key> --from "<source>" \
   --to "<destination>" --to-collection "<collection>"
 ```
 
@@ -186,7 +183,7 @@ The second command is a no-write preview. Show its resolved source,
 destination, item, attachment plan, and duplicate warnings. After confirmation:
 
 ```bash
-uv run "$BIB/copy_item.py" --key <item-key> --from "<source>" \
+uv run "<skill-dir>/copy_item.py" --key <item-key> --from "<source>" \
   --to "<destination>" --to-collection "<collection>" --copy
 ```
 
@@ -199,8 +196,8 @@ its hits is then not confirmed absent.
 Requires `zotero-api-plus` 0.6.0+.
 
 ```bash
-uv run "$BIB/update_item.py" --find "<title words>"
-uv run "$BIB/update_item.py" --key <item-key> --library "<library>" \
+uv run "<skill-dir>/update_item.py" --find "<title words>"
+uv run "<skill-dir>/update_item.py" --key <item-key> --library "<library>" \
   --type bookSection --set pages=53-82
 ```
 
@@ -208,7 +205,7 @@ Without `--apply`, the helper prints a dry-run diff. Confirm that exact diff,
 including creator order and fields being cleared. Then apply the same change:
 
 ```bash
-uv run "$BIB/update_item.py" --key <item-key> --library "<library>" \
+uv run "<skill-dir>/update_item.py" --key <item-key> --library "<library>" \
   --type bookSection --set pages=53-82 --apply
 ```
 
@@ -219,7 +216,7 @@ list; do not omit creators that should remain. Read the item back after success.
 ## Create an item
 
 ```bash
-uv run "$BIB/create_item.py" --type book --set title="<title>" --set date=2026 \
+uv run "<skill-dir>/create_item.py" --type book --set title="<title>" --set date=2026 \
   --author "Last, First" --creator editor="Last, First" \
   --collection "<collection name or key>" --library "<library>"
 ```
@@ -238,10 +235,10 @@ one (not a verification failure). The field grammar is `update_item.py`'s;
 ## Create, rename, trash, or restore a collection
 
 ```bash
-uv run "$BIB/collection.py" --create "<name>" [--parent "<name or key>"]
-uv run "$BIB/collection.py" --rename <key> "<new name>"
-uv run "$BIB/collection.py" --trash <key>
-uv run "$BIB/collection.py" --restore <key> [--descendants K1,K2,...]
+uv run "<skill-dir>/collection.py" --create "<name>" [--parent "<name or key>"]
+uv run "<skill-dir>/collection.py" --rename <key> "<new name>"
+uv run "<skill-dir>/collection.py" --trash <key>
+uv run "<skill-dir>/collection.py" --restore <key> [--descendants K1,K2,...]
 ```
 
 `--create` is the create class: the preview prints the body and the resolved
@@ -272,7 +269,7 @@ Member items are not trashed with their collection and keep their membership.
 ## Register a Better BibTeX auto-export
 
 ```bash
-uv run "$BIB/register_export.py" --collection "<library>/<collection>[/<sub>]" \
+uv run "<skill-dir>/register_export.py" --collection "<library>/<collection>[/<sub>]" \
   --path /absolute/project/references.bib [--translator "Better BibLaTeX"]
 ```
 
@@ -315,7 +312,7 @@ write even though the tool is idempotent. Resolve the exact physical PDF page,
 then preview:
 
 ```bash
-uv run "$BIB/annotate.py" <citekey> --page <physical-page> \
+uv run "<skill-dir>/annotate.py" <citekey> --page <physical-page> \
   --quote "<verbatim passage>" --note "<claim supported>" --dry-run
 ```
 
@@ -327,13 +324,13 @@ layer, it writes a page-anchored note instead and reports `noted` rather than
 Batch input is JSONL with `citekey`, `page`, `quote`, and optional `note`:
 
 ```bash
-uv run "$BIB/annotate.py" --batch <passages.jsonl> --dry-run
+uv run "<skill-dir>/annotate.py" --batch <passages.jsonl> --dry-run
 ```
 
 Inspect existing annotations read-only:
 
 ```bash
-uv run "$BIB/annotate.py" --list <citekey>
+uv run "<skill-dir>/annotate.py" --list <citekey>
 ```
 
 The physical PDF page is 1-based and may differ from printed pagination. The

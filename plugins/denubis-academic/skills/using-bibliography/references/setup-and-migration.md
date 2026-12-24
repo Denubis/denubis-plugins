@@ -171,23 +171,17 @@ After restart, first test skill discovery, then the installed helper path:
 ```
 
 Take `<installPath>` from the `denubis-academic@denubis-plugins` entry of
-`claude plugin list --json`. Claude Code does not set `CLAUDE_PLUGIN_ROOT` in a
-terminal or for the shell commands that Claude runs, so each block sets the root first.
+`claude plugin list --json`.
 
 ```bash
-PLUGIN_ROOT="<installPath>"
-PLUGIN_DIR="${PLUGIN_ROOT:-${CLAUDE_PLUGIN_ROOT:?plugin root unavailable}}"
-BIB="${PLUGIN_DIR}/skills/using-bibliography"
-uv run "$BIB/resolve.py" --help
+uv run "<installPath>/skills/using-bibliography/resolve.py" --help
 ```
 
 Then, with Zotero running and config present, resolve one citekey known to exist:
 
 ```bash
-PLUGIN_ROOT="<installPath>"
-PLUGIN_DIR="${PLUGIN_ROOT:-${CLAUDE_PLUGIN_ROOT:?plugin root unavailable}}"
-BIB="${PLUGIN_DIR}/skills/using-bibliography"
-uv run "$BIB/resolve.py" --citekey <known-citekey> --no-render
+uv run "<installPath>/skills/using-bibliography/resolve.py" \
+  --citekey <known-citekey> --no-render
 ```
 
 Success means the current skill loads, the helper runs from the installed copy, and

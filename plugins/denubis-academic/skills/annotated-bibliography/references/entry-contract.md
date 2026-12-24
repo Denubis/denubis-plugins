@@ -28,9 +28,10 @@ it is not a printed page label. If a claim spans a page boundary, use separate
 points/evidence spans and explain their relationship; do not manufacture a joined
 verbatim span on one page. Keep paraphrases and quotes distinct.
 
+[SKILL.md](../SKILL.md#prepare-once) says what `<skill-dir>` stands for.
+
 ```bash
-PLUGIN_DIR="${PLUGIN_ROOT:-${CLAUDE_PLUGIN_ROOT:?plugin root unavailable}}"
-uv run "$PLUGIN_DIR/skills/annotated-bibliography/check.py" \
+uv run "<skill-dir>/check.py" \
   /absolute/path/source.entry.json \
   /absolute/zettelkasten/papers/exactKeyReturnedByResolver
 ```
