@@ -555,6 +555,34 @@ def verify_quote_provenance(
     )
 
 
+def _codex_exec_argv(
+    staging: Path,
+    prompt: str,
+    model: str | None,
+    effort: str | None,
+    output: Path | None,
+) -> list[str]:
+    if output is None:
+        raise ReviewPassError("codex review execution requires an output file path")
+    argv = ["codex", "exec", "--skip-git-repo-check"]
+    argv.extend(["-s", "read-only", "-C", str(staging)])
+    if model:
+        argv.extend(["-m", model])
+    if effort:
+        argv.extend(["-c", f'model_reasoning_effort="{effort}"'])
+    return [*argv, "-o", str(output), prompt]
+
+
+def _claude_exec_argv(prompt: str, options: list[str]) -> list[str]:
+    denied = ",".join(CLAUDE_READONLY_DISALLOWED_TOOLS)
+    return ["claude", "-p", "--disallowed-tools", denied, *options, prompt]
+
+
+def _agy_exec_argv(staging: Path, prompt: str, options: list[str]) -> list[str]:
+    argv = ["agy", "--add-dir", str(staging), "--settings", AGY_READONLY_SETTINGS]
+    return [*argv, *options, f"-p={prompt}"]
+
+
 def _build_review_exec_argv(
     reviewer_harness: str,
     staging_dir: Path,
@@ -565,43 +593,14 @@ def _build_review_exec_argv(
     out_file: Path | None = None,
 ) -> list[str]:
     if reviewer_harness == "codex":
-        if out_file is None:
-            raise ReviewPassError("codex review execution requires an output file path")
-        return [
-            "codex",
-            "exec",
-            "--skip-git-repo-check",
-            "-s",
-            "read-only",
-            "-C",
-            str(staging_dir),
-            *(["-m", model] if model else []),
-            *(["-c", f'model_reasoning_effort="{effort}"'] if effort else []),
-            "-o",
-            str(out_file),
-            prompt,
-        ]
+        return _codex_exec_argv(staging_dir, prompt, model, effort, out_file)
+    options = ["--model", model] if model else []
+    if effort:
+        options.extend(["--effort", effort])
     if reviewer_harness == "claude":
-        return [
-            "claude",
-            "-p",
-            "--disallowed-tools",
-            ",".join(CLAUDE_READONLY_DISALLOWED_TOOLS),
-            *(["--model", model] if model else []),
-            *(["--effort", effort] if effort else []),
-            prompt,
-        ]
+        return _claude_exec_argv(prompt, options)
     if reviewer_harness == "agy":
-        return [
-            "agy",
-            "--add-dir",
-            str(staging_dir),
-            "--settings",
-            AGY_READONLY_SETTINGS,
-            *(["--model", model] if model else []),
-            *(["--effort", effort] if effort else []),
-            f"-p={prompt}",
-        ]
+        return _agy_exec_argv(staging_dir, prompt, options)
     raise ReviewPassError(f"unsupported reviewer harness: {reviewer_harness!r}")
 
 

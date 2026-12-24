@@ -285,25 +285,14 @@ class Events:
             return
         self.schedule_push_wake(stored)
 
-    def record_event(
+    def _report_presence(
         self,
-        *,
         producer_key: str,
         kind: str,
-        presence_id: str | None = None,
-        edge_id: str | None = None,
-        vendor_turn_id: str | None = None,
-        vendor_session_id: str | None = None,
-        tmux_pane: str | None = None,
-        payload_json: dict[str, Any] | None = None,
-        schedule_wake: bool = True,
-    ) -> dict[str, Any]:
-        """Record a deduplicated event and return its wake message.
-
-        A Claude tool call ends its own held request and is not stored. Nor is an
-        unsupervised session's event that no wait can return.
-        """
-        deadline = hook_deadline.get() or stop_deadline()
+        presence_id: str | None,
+        vendor_session_id: str | None,
+        tmux_pane: str | None,
+    ) -> str:
         if reserved(producer_key):
             raise ProtocolError(ErrorCode.REFUSED, "reserved review event producer key")
         if kind not in schema.EVENT_KINDS:
@@ -318,34 +307,7 @@ class Events:
                 ErrorCode.INVALID_REQUEST,
                 "presence_id could not be resolved from hook payload",
             )
-        if is_tool_call(producer_key, kind):
-            self._end_finished_call(resolved_presence, (payload_json or {}).get("call"))
-            return _not_stored(resolved_presence, kind)
-        continuing = False
-        if kind == "stop" and Key.AGY.matches(producer_key):
-            self._clear_agy_on_stop(resolved_presence)
-            continuing = bool((payload_json or {}).get("continuationActive"))
-        stored = self.record_resolved_event(
-            producer_key=producer_key,
-            kind=kind,
-            resolved_presence=resolved_presence,
-            edge_id=edge_id,
-            vendor_turn_id=vendor_turn_id,
-            payload_json=payload_json,
-            schedule_wake=schedule_wake,
-            silent=continuing,
-        )
-
-        if stored.get("edge_id") is not None:
-            stored["wake_pointer"] = self.event_wake(stored, siblings=False)
-        if kind != "stop" or continuing:
-            return stored
-        if _can_receive_wakes(producer_key, payload_json or {}):
-            pending = self.delivery.collect(resolved_presence, deadline=deadline)
-            if pending:
-                stored["pending_wake"] = pending
-        self.delivery.stopped(resolved_presence)
-        return stored
+        return resolved_presence
 
     def _permission_lock(self, pid: str) -> threading.Lock:
         with self._permission_guard:
@@ -425,6 +387,69 @@ class Events:
             if retry:
                 retry(worker, lambda ready: self.watch_result(worker, ready))
 
+    def _deliver_stop_wakes(
+        self,
+        stored: Row,
+        resolved_presence: str,
+        producer_key: str,
+        payload_json: Row | None,
+        deadline: float,
+    ) -> None:
+        if _can_receive_wakes(producer_key, payload_json or {}):
+            pending = self.delivery.collect(resolved_presence, deadline=deadline)
+            if pending:
+                stored["pending_wake"] = pending
+        self.delivery.stopped(resolved_presence)
+
+    def record_event(
+        self,
+        *,
+        producer_key: str,
+        kind: str,
+        presence_id: str | None = None,
+        edge_id: str | None = None,
+        vendor_turn_id: str | None = None,
+        vendor_session_id: str | None = None,
+        tmux_pane: str | None = None,
+        payload_json: dict[str, Any] | None = None,
+        schedule_wake: bool = True,
+    ) -> dict[str, Any]:
+        """Record a deduplicated event and return its wake message.
+
+        A Claude tool call ends its own held request and is not stored. Nor is an
+        unsupervised session's event that no wait can return.
+        """
+        deadline = hook_deadline.get() or stop_deadline()
+        resolved_presence = self._report_presence(
+            producer_key, kind, presence_id, vendor_session_id, tmux_pane
+        )
+        if is_tool_call(producer_key, kind):
+            self._end_finished_call(resolved_presence, (payload_json or {}).get("call"))
+            return _not_stored(resolved_presence, kind)
+        continuing = False
+        if kind == "stop" and Key.AGY.matches(producer_key):
+            self._clear_agy_on_stop(resolved_presence)
+            continuing = bool((payload_json or {}).get("continuationActive"))
+        stored = self.record_resolved_event(
+            producer_key=producer_key,
+            kind=kind,
+            resolved_presence=resolved_presence,
+            edge_id=edge_id,
+            vendor_turn_id=vendor_turn_id,
+            payload_json=payload_json,
+            schedule_wake=schedule_wake,
+            silent=continuing,
+        )
+
+        if stored.get("edge_id") is not None:
+            stored["wake_pointer"] = self.event_wake(stored, siblings=False)
+        if kind != "stop" or continuing:
+            return stored
+        self._deliver_stop_wakes(
+            stored, resolved_presence, producer_key, payload_json, deadline
+        )
+        return stored
+
     def record_resolved_event(
         self,
         *,
@@ -461,6 +486,28 @@ class Events:
                 schedule_wake = False
         if resolved_edge_in is None:
             return self._record_unsupervised_event(record, silent=silent)
+        stored, created, silent = self._store_supervised_event(
+            record, resolved_edge_in, silent=silent
+        )
+        stored["deduplicated"] = not created
+        if silent:
+            return stored
+        resolved_edge = stored.get("edge_id")
+        self._post_record_event_side_effects(
+            stored,
+            kind=kind,
+            resolved_edge=str(resolved_edge) if resolved_edge is not None else None,
+            created=created,
+            schedule_wake=schedule_wake,
+        )
+        return stored
+
+    def _store_supervised_event(
+        self, record: Row, resolved_edge_in: str, *, silent: bool
+    ) -> tuple[Row, bool, bool]:
+        """Check for an earlier answer and publish under the same binding lock."""
+        resolved_presence = record["presence_id"]
+        kind, producer_key = record["kind"], record["producer_key"]
         # Claude registers before publication. Serialise the audit
         # check and insert with answers from another approval's remaining list.
         # Codex offers instead hold the pending snapshot lock and reuse IDs.
@@ -484,18 +531,7 @@ class Events:
             if silent:
                 record["wake_suppressed"] = True
             stored, created = self.store.create_event_or_get(record)
-        stored["deduplicated"] = not created
-        if silent:
-            return stored
-        resolved_edge = stored.get("edge_id")
-        self._post_record_event_side_effects(
-            stored,
-            kind=kind,
-            resolved_edge=str(resolved_edge) if resolved_edge is not None else None,
-            created=created,
-            schedule_wake=schedule_wake,
-        )
-        return stored
+        return stored, created, silent
 
     def _record_unsupervised_event(
         self, record: dict[str, Any], *, silent: bool

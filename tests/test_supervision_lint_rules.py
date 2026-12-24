@@ -76,8 +76,6 @@ TO_GROUP = {
     "SupervisionService._execute_live_approval",
     "SupervisionService._register_spawned_worker",
     "SupervisionService._attach_spawn_presence",
-    "SupervisionService._start_bound_review",
-    "SupervisionService._start_async_review_pass",
     "TmuxController.respawn_pane",
 }
 

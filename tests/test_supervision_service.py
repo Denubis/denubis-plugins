@@ -70,6 +70,23 @@ def test_address_format() -> None:
 
 
 @pytest.mark.parametrize(
+    ("kind", "message"),
+    [
+        ("bogus", "invalid event kind: bogus"),
+        ("stop", "presence_id could not be resolved from hook payload"),
+    ],
+)
+def test_invalid_report_is_refused_before_storage(kind: str, message: str) -> None:
+    store = InMemoryStore()
+    service = SupervisionService(store, tmux=_pair_tmux())
+    with pytest.raises(ProtocolError) as error:
+        service.record_event(producer_key="claude:report", kind=kind)
+    assert error.value.code is ErrorCode.INVALID_REQUEST
+    assert str(error.value) == message
+    assert not store.events
+
+
+@pytest.mark.parametrize(
     "wake_kind", ["completion", "error", "stop", "permission_request"]
 )
 def test_supervisor_stop_skips_session_start_and_delivers_other_events(
@@ -410,6 +427,46 @@ def test_handle_request_catches_bad_params_and_normalize_row() -> None:
         "created_at": sample_dt.isoformat(),
         "mandate": "execute",
     }
+
+
+@pytest.mark.parametrize(
+    ("request_id", "reason", "code", "message"),
+    [
+        (None, "", ErrorCode.INVALID_REQUEST, "missing approval request details"),
+        ("r", " ", ErrorCode.MANDATE_VIOLATION, "one_line_reason is required"),
+        (
+            "r",
+            "ok",
+            ErrorCode.MANDATE_VIOLATION,
+            "approval mandate does not match edge",
+        ),
+    ],
+)
+def test_invalid_approval_leaves_no_audit(request_id, reason, code, message) -> None:
+    store = InMemoryStore()
+    service = SupervisionService(store, tmux=_pair_tmux("@1", "@2"))
+    _, _, _, edge = _setup_pair(service)
+    _, _, _, other = _setup_pair(service, window="@2")
+    grant = service.grant_approval_mandate(
+        other["edge_id"],
+        task_statement="run tests",
+        cwd_root="/repo",
+        expires_at=datetime.now(UTC) + timedelta(hours=1),
+        granted_by="human",
+    )
+    with pytest.raises(ProtocolError) as error:
+        service.record_approval_decision(
+            grant["mandate_id"],
+            edge["edge_id"],
+            request_id=request_id,
+            tool_name="Bash",
+            request_summary="pytest",
+            decision="accept",
+            one_line_reason=reason,
+        )
+    assert error.value.code is code
+    assert str(error.value) == message
+    assert not store.audits
 
 
 def test_approval_mandate_cross_family_and_single_action() -> None:

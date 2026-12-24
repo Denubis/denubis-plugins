@@ -17,6 +17,7 @@ import time
 import uuid
 from collections.abc import Mapping
 from concurrent.futures import Future, wait
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from functools import partial
 from operator import attrgetter
@@ -93,7 +94,7 @@ from denubis_supervision.wake import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator
+    from collections.abc import Callable, Generator
 
     from denubis_supervision.adapters.agy import AgyPendingToolCall
     from denubis_supervision.adapters.base import AdapterResult
@@ -130,6 +131,39 @@ def _adapter_result_to_dict(result: Any) -> dict[str, Any]:
     if isinstance(result, Mapping):
         return dict(result)
     return {"ok": True, "status": "ok", "payload": {"result": result}}
+
+
+@dataclass(frozen=True)
+class _ReviewRequest:
+    """Resolved inputs shared by all three review routes."""
+
+    reviewer_harness: str
+    source_root: str
+    prompt: str
+    model: str | None
+    effort: str | None
+    include: tuple[str, ...]
+    include_confirmed: bool
+    timeout: float
+
+
+def _review_origin(
+    params: Mapping[str, Any], caller: Mapping[str, Any] | None
+) -> tuple[str, str, str]:
+    if caller is None:
+        caller = {"harness": None, "project_realpath": ".", "tmux_window": ""}
+    supervisor = params.get("supervisor_harness") or caller["harness"]
+    if not supervisor or str(supervisor) == "unknown":
+        raise ProtocolError(
+            ErrorCode.REFUSED,
+            "supervisor_harness could not be resolved; register presence "
+            "or provide supervisor_harness",
+        )
+    return (
+        str(supervisor),
+        str(params.get("cwd") or caller["project_realpath"]),
+        str(params.get("target_window") or caller["tmux_window"]),
+    )
 
 
 def _serialize_review_pass_result(result: Any) -> dict[str, Any]:
@@ -815,6 +849,19 @@ class SupervisionService:
                 raise ProtocolError(ErrorCode.REFUSED, "request no longer waiting")
         return call
 
+    def _require_live_mandate(self, mandate_id: str, edge_id: str) -> dict[str, Any]:
+        mandate = self.store.get_approval_mandate(mandate_id)
+        if mandate is None or mandate["edge_id"] != edge_id:
+            raise ProtocolError(
+                ErrorCode.MANDATE_VIOLATION, "approval mandate does not match edge"
+            )
+        if inactive := inactive_reason(mandate):
+            reason = "is revoked" if inactive == "revoked" else "has expired"
+            raise ProtocolError(
+                ErrorCode.MANDATE_VIOLATION, f"approval mandate {reason}"
+            )
+        return mandate
+
     def record_approval_decision(
         self,
         mandate_id: str,
@@ -851,19 +898,7 @@ class SupervisionService:
                 ErrorCode.MANDATE_VIOLATION, "one_line_reason is required"
             )
         with self.binding.binding_lock(edge["supervisee_presence_id"]):
-            mandate = self.store.get_approval_mandate(mandate_id)
-            if mandate is None or mandate["edge_id"] != edge_id:
-                raise ProtocolError(
-                    ErrorCode.MANDATE_VIOLATION, "approval mandate does not match edge"
-                )
-            inactive = inactive_reason(mandate)
-            if inactive:
-                message = (
-                    "approval mandate is revoked"
-                    if inactive == "revoked"
-                    else "approval mandate has expired"
-                )
-                raise ProtocolError(ErrorCode.MANDATE_VIOLATION, message)
+            mandate = self._require_live_mandate(mandate_id, edge_id)
             agy_call = None
             if edge["supervisee_harness"] == "agy":
                 agy_call = self._agy_approval_call(
@@ -2325,7 +2360,7 @@ class SupervisionService:
         )
 
     @contextlib.contextmanager
-    def _agy_human_input_context(self, call: AgyPendingToolCall) -> Iterator[None]:
+    def _agy_human_input_context(self, call: AgyPendingToolCall) -> Generator[None]:
         with self.binding.binding_lock(call.presence_id):
             if call.edge_id not in (
                 self.binding.active_binding_ids(call.presence_id) or {None}
@@ -2469,16 +2504,12 @@ class SupervisionService:
                 if self.sessions.presence_confirmed(worker, tmux):
                     raise
 
-    def _cleanup_bound_review(self, start: Mapping[str, Any]) -> list[str]:
-        worker_id = str(start["presence_id"])
-        worker = self.store.get_presence(worker_id)
-        if worker is None:
-            return []
-        payload = start["payload_json"]
+    def _stop_bound_review(
+        self, worker: Mapping[str, Any], payload: Mapping[str, Any]
+    ) -> list[str]:
         parent = Path(worker["project_realpath"]).parent
         output = Path(payload["output_dir"])
         staging = Path(payload["review"]["staging_dir"])
-        cleanup_errors: list[str] = []
         try:
             output_matches = output.parent == parent and output.name.startswith(
                 "denubis-review-output-"
@@ -2496,12 +2527,19 @@ class SupervisionService:
             else:
                 self._close_review_pane(worker)
         except (ProcessCleanupError, ProtocolError, TmuxError, OSError) as exc:
-            cleanup_errors.append(str(exc))
-        else:
-            if output_matches:
-                shutil.rmtree(output, ignore_errors=True)
-            if staging.parent == parent and staging.name.startswith("denubis-review-"):
-                shutil.rmtree(staging, ignore_errors=True)
+            return [str(exc)]
+        if output_matches:
+            shutil.rmtree(output, ignore_errors=True)
+        if staging.parent == parent and staging.name.startswith("denubis-review-"):
+            shutil.rmtree(staging, ignore_errors=True)
+        return []
+
+    def _cleanup_bound_review(self, start: Mapping[str, Any]) -> list[str]:
+        worker_id = str(start["presence_id"])
+        worker = self.store.get_presence(worker_id)
+        if worker is None:
+            return []
+        cleanup_errors = self._stop_bound_review(worker, start["payload_json"])
         now = now_iso()
         edge_id = str(start["edge_id"])
         if cleanup_errors:
@@ -2635,24 +2673,14 @@ class SupervisionService:
         self._finish_bound_review(start, outcome)
 
     def _start_bound_review(
-        self,
-        caller: Mapping[str, Any],
-        *,
-        reviewer_harness: str,
-        source_root: str,
-        prompt: str,
-        model: str | None,
-        effort: str | None,
-        include: tuple[str, ...],
-        include_confirmed: bool,
-        timeout: float,
+        self, caller: Mapping[str, Any], request: _ReviewRequest
     ) -> dict[str, Any]:
         supervisor_harness = str(caller["harness"])
-        if supervisor_harness == reviewer_harness:
+        if supervisor_harness == request.reviewer_harness:
             raise ReviewPassError(
-                f"same-harness review-pass is refused ({reviewer_harness})"
+                f"same-harness review-pass is refused ({request.reviewer_harness})"
             )
-        if not prompt.strip():
+        if not request.prompt.strip():
             raise ReviewPassError("review-pass requires a non-empty prompt")
         tmux = self._tmux
         try:
@@ -2670,14 +2698,15 @@ class SupervisionService:
         ):
             raise ReviewPassError("registered supervisor pane identity changed")
         staging, locators = stage_review_tree_with_map(
-            source_root,
-            include=include,
-            include_confirmed=include_confirmed,
+            request.source_root,
+            include=request.include,
+            include_confirmed=request.include_confirmed,
             staging_parent=self._review_staging_root,
         )
         staging = staging.resolve()
         review_prompt = (
-            prompt + "\n\nReturn only one JSON object with keys summary and findings. "
+            request.prompt
+            + "\n\nReturn only one JSON object with keys summary and findings. "
             "Each finding has a relative path, a 1-based integer line, and a verbatim "
             "quote from that exact line. Use an empty findings list if there are no "
             "findings. If you must refuse the review, also set status to refused "
@@ -2689,10 +2718,11 @@ class SupervisionService:
         worker = None
         edge = None
         try:
+            model, effort = request.model, request.effort
             reviewer = self._bound_reviewer_spawner(
                 tmux,
                 str(caller["tmux_window"]),
-                reviewer_harness,
+                request.reviewer_harness,
                 staging,
                 review_prompt,
                 model=model,
@@ -2704,7 +2734,7 @@ class SupervisionService:
                 str(caller["presence_id"])
             )
             worker = self.register_presence(
-                harness=reviewer_harness,
+                harness=request.reviewer_harness,
                 project_realpath=str(staging),
                 tmux_server_pid=member.server_pid,
                 tmux_window=member.window_id,
@@ -2742,7 +2772,7 @@ class SupervisionService:
                 "mandate": "review",
                 "pane_id": reviewer.pane_id,
                 "supervisor_harness": supervisor_harness,
-                "reviewer_harness": reviewer_harness,
+                "reviewer_harness": request.reviewer_harness,
                 "staging_dir": str(staging),
                 "locator_map": locators,
             }
@@ -2772,7 +2802,7 @@ class SupervisionService:
                     str(edge["edge_id"]), now_iso(), "review_start_failed"
                 )
             raise
-        return self._launch_bound_review(start, reviewer, timeout=timeout)
+        return self._launch_bound_review(start, reviewer, timeout=request.timeout)
 
     def _cleanup_unstarted_review(
         self, reviewer: BoundReviewer | None, staging: Path
@@ -2901,29 +2931,22 @@ class SupervisionService:
 
     def _start_async_review_pass(
         self,
+        request: _ReviewRequest,
         *,
         supervisor_harness: str,
-        reviewer_harness: str,
-        source_root: str,
-        prompt: str,
-        model: str | None,
-        effort: str | None,
-        include: tuple[str, ...],
-        include_confirmed: bool,
         supervisor_presence_id: str | None,
-        timeout: float,
     ) -> dict[str, Any]:
-        if supervisor_harness == reviewer_harness:
+        if supervisor_harness == request.reviewer_harness:
             raise ReviewPassError(
                 f"same-harness review-pass is refused "
-                f"({supervisor_harness} -> {reviewer_harness})"
+                f"({supervisor_harness} -> {request.reviewer_harness})"
             )
-        if not prompt.strip():
+        if not request.prompt.strip():
             raise ReviewPassError("review-pass requires a non-empty prompt")
         staging_dir, locator_map = stage_review_tree_with_map(
-            source_root,
-            include=include,
-            include_confirmed=include_confirmed,
+            request.source_root,
+            include=request.include,
+            include_confirmed=request.include_confirmed,
             staging_parent=self._review_staging_root,
         )
         pass_id = str(uuid.uuid7())
@@ -2937,7 +2960,7 @@ class SupervisionService:
             "dispatch_id": dispatch_id,
             "mandate": "review",
             "supervisor_harness": supervisor_harness,
-            "reviewer_harness": reviewer_harness,
+            "reviewer_harness": request.reviewer_harness,
             "locator_map": dict(locator_map),
         }
         self._store_review_result(initial)
@@ -2948,14 +2971,14 @@ class SupervisionService:
                 "edge_id": edge_id,
                 "dispatch_id": dispatch_id,
                 "supervisor_harness": supervisor_harness,
-                "reviewer_harness": reviewer_harness,
+                "reviewer_harness": request.reviewer_harness,
                 "staging_dir": staging_dir,
                 "locator_map": locator_map,
-                "prompt": prompt,
-                "model": model,
-                "effort": effort,
+                "prompt": request.prompt,
+                "model": request.model,
+                "effort": request.effort,
                 "supervisor_presence_id": supervisor_presence_id,
-                "timeout": timeout,
+                "timeout": request.timeout,
             },
             daemon=True,
         ).start()
@@ -2976,15 +2999,11 @@ class SupervisionService:
             raise ProtocolError(ErrorCode.REFUSED, str(exc)) from exc
 
     def _handle_review_pass(
-        self,
-        params: dict[str, Any],
-        *,
-        caller_presence_id: str | None = None,
+        self, params: dict[str, Any], *, caller_presence_id: str | None = None
     ) -> dict[str, Any]:
         try:
-            timeout = parse_review_timeout(
-                params.get("timeout", DEFAULT_REVIEW_TIMEOUT)
-            )
+            raw_timeout = params.get("timeout", DEFAULT_REVIEW_TIMEOUT)
+            timeout = parse_review_timeout(raw_timeout)
         except ValueError as exc:
             raise ProtocolError(ErrorCode.INVALID_REQUEST, str(exc)) from exc
         reviewer_harness = str(
@@ -2992,56 +3011,30 @@ class SupervisionService:
         )
         adapter = self._require_adapter(reviewer_harness)
         caller = self.callers.caller_presence(caller_presence_id)
-        resolved_supervisor = params.get("supervisor_harness") or (
-            caller["harness"] if caller is not None else None
-        )
-        if not resolved_supervisor or str(resolved_supervisor) == "unknown":
-            raise ProtocolError(
-                ErrorCode.REFUSED,
-                "supervisor_harness could not be resolved; register presence "
-                "or provide supervisor_harness",
-            )
-        supervisor_harness = str(resolved_supervisor)
-        source_root = str(
-            params.get("cwd")
-            or (caller["project_realpath"] if caller is not None else ".")
-        )
-        target_window = str(
-            params.get("target_window")
-            or (caller["tmux_window"] if caller is not None else "")
-        )
+        supervisor_harness, source_root, target_window = _review_origin(params, caller)
         wait_sync = bool(params.get("wait", False))
         model, effort = self._review_settings(reviewer_harness, adapter, params)
+
+        request = _ReviewRequest(
+            reviewer_harness=reviewer_harness,
+            source_root=source_root,
+            prompt=str(params.get("prompt", "")),
+            model=model,
+            effort=effort,
+            include=tuple(params.get("paths") or ()),
+            include_confirmed=bool(params.get("include_confirmed", False)),
+            timeout=timeout,
+        )
+
         try:
             if self.review_pass_runner is None and not wait_sync:
                 if caller is not None:
                     with self._bound_review_lock:
-                        return self._start_bound_review(
-                            caller,
-                            reviewer_harness=reviewer_harness,
-                            source_root=source_root,
-                            prompt=str(params.get("prompt", "")),
-                            model=model,
-                            effort=effort,
-                            include=tuple(params.get("paths") or ()),
-                            include_confirmed=bool(
-                                params.get("include_confirmed", False)
-                            ),
-                            timeout=timeout,
-                        )
+                        return self._start_bound_review(caller, request)
                 return self._start_async_review_pass(
+                    request,
                     supervisor_harness=supervisor_harness,
-                    reviewer_harness=reviewer_harness,
-                    source_root=source_root,
-                    prompt=str(params.get("prompt", "")),
-                    model=model,
-                    effort=effort,
-                    include=tuple(params.get("paths") or ()),
-                    include_confirmed=bool(params.get("include_confirmed", False)),
-                    supervisor_presence_id=(
-                        str(caller["presence_id"]) if caller is not None else None
-                    ),
-                    timeout=timeout,
+                    supervisor_presence_id=None,
                 )
             runner = self.review_pass_runner or partial(
                 run_review_pass,
@@ -3050,26 +3043,17 @@ class SupervisionService:
             )
             result = runner(
                 supervisor_harness=supervisor_harness,
-                reviewer_harness=reviewer_harness,
-                source_root=source_root,
                 target_window=target_window,
-                prompt=str(params.get("prompt", "")),
-                model=model,
-                effort=effort,
-                include=tuple(params.get("paths") or ()),
-                include_confirmed=bool(params.get("include_confirmed", False)),
-                timeout=timeout,
+                **vars(request),
             )
         except ReviewPassError as exc:
             raise ProtocolError(ErrorCode.REFUSED, str(exc)) from exc
-        serialized = _serialize_review_pass_result(result)
-        serialized.setdefault("pass_id", str(uuid.uuid7()))
-        serialized.setdefault("dispatch_id", str(uuid.uuid7()))
-        serialized.setdefault(
-            "status", "completed" if serialized.get("ok") else "failed"
-        )
-        self._store_review_result(serialized)
-        return serialized
+        reply = _serialize_review_pass_result(result)
+        reply.setdefault("pass_id", str(uuid.uuid7()))
+        reply.setdefault("dispatch_id", str(uuid.uuid7()))
+        reply.setdefault("status", "completed" if reply.get("ok") else "failed")
+        self._store_review_result(reply)
+        return reply
 
     @property
     def rpc_verbs(self) -> tuple[str, ...]:

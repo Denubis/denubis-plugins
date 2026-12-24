@@ -36,6 +36,7 @@ from denubis_supervision.review_pass import (
     verify_quote_provenance,
 )
 from denubis_supervision.service import InMemoryStore, SupervisionService
+from denubis_supervision.sessions import PaneChanges, pane_changes
 from denubis_supervision.tmux import PaneMembership, TmuxController, TmuxPaneGone
 from supervision_fake_codex import codex_reviewer_adapter
 from supervision_fake_tmux import FakeTmux, ReviewPane
@@ -1323,3 +1324,81 @@ def _assert_worker_identity(
     assert worker is not None
     assert worker["presence_id"] == presence_id
     assert worker["pid"] == pid
+
+
+@pytest.mark.parametrize(
+    ("harness", "message"),
+    [
+        ("codex", "codex review execution requires an output file path"),
+        ("unknown", "unsupported reviewer harness: 'unknown'"),
+    ],
+)
+def test_review_command_refuses_invalid_launch(
+    tmp_path: Path, harness: str, message: str
+) -> None:
+    with pytest.raises(ReviewPassError) as error:
+        _build_review_exec_argv(harness, tmp_path, "Review")
+    assert str(error.value) == message
+
+
+def test_cleanup_without_reviewer_has_no_side_effects() -> None:
+    store = InMemoryStore()
+    service = SupervisionService(store)
+    with pane_changes.set(changes := PaneChanges()):
+        assert service._cleanup_bound_review({"presence_id": "gone"}) == []
+    assert changes == PaneChanges()
+    assert not store.events
+
+
+@pytest.mark.parametrize("ended", [True, False])
+def test_cleanup_preserves_unowned_directories(tmp_path: Path, *, ended: bool) -> None:
+    store = InMemoryStore()
+    tmux = FakeTmux(123, {"%1": ("@1", 201)})
+    service = SupervisionService(store, tmux=tmux)
+    staging = tmp_path / "source"
+    staging.mkdir()
+    output = tmp_path / "other-output"
+    output.mkdir()
+    worker = _registered_review_caller(service, staging, "codex")
+    if ended:
+        store.end_review_presence(worker, "2026-12-01T00:00:00Z")
+    start = {
+        "presence_id": worker,
+        "edge_id": "review",
+        "payload_json": {
+            "output_dir": str(output),
+            "review": {"staging_dir": str(staging)},
+            "owns_pane_group": False,
+        },
+    }
+    with pane_changes.set(changes := PaneChanges()):
+        assert service._cleanup_bound_review(start) == []
+    assert changes.ended == ({} if ended else {worker: None})
+    assert changes.retired == {"review": None}
+    assert staging.is_dir() and output.is_dir()
+
+
+def test_invalid_owned_output_records_cleanup_error_and_ends_presence(
+    tmp_path: Path,
+) -> None:
+    store = InMemoryStore()
+    tmux = FakeTmux(123, {"%1": ("@1", 201)})
+    service = SupervisionService(store, tmux=tmux)
+    staging = tmp_path / "denubis-review-fixture"
+    staging.mkdir()
+    worker = _registered_review_caller(service, staging, "codex")
+    start = {
+        "presence_id": worker,
+        "edge_id": "review",
+        "payload_json": {
+            "output_dir": str(tmp_path),
+            "review": {"staging_dir": str(staging)},
+            "owns_pane_group": True,
+        },
+    }
+    errors = service._cleanup_bound_review(start)
+    assert errors == [f"invalid bound reviewer output: {tmp_path}"]
+    [event] = [row for row in store.events.values() if row["kind"] == "error"]
+    assert event["payload_json"] == {"cleanup_errors": errors}
+    assert store.presences[worker]["ended_at"] == event["received_at"]
+    assert staging.is_dir() and not tmux.pane_exited("%1")
