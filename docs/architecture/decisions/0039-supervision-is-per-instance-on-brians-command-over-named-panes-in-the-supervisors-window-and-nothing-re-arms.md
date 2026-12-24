@@ -1,6 +1,9 @@
 # ADR 0039 — Supervision is per instance, on Brian's command, over named panes in the supervisor's own window; nothing persists a binding and no monitor re-arms
 
-**Status:** Accepted (2026-10-24). Withdraws design decision D3 ("Operational persistence
+**Status:** Accepted (2026-10-24). Clause 2 is amended by
+[ADR 2026-12-22](2026-12-22-bbs-explicit-cross-window-meta-supervisor.md) for explicit
+opt-in cross-window meta-supervision on direct human request; same-window remains the
+default. Withdraws design decision D3 ("Operational persistence
 and the Record boundary") of the stage-1 Codex-supervises-Claude design, Sol's draft
 against the October 2026 Claude supervision draft (now superseded by [ADR 2026-12-06](2026-12-06-bbs-any-to-any-supervision-core.md)). Applies ADR 0014's own-window rule
 and ADR 0009's "idle pane gets no monitor". Sets the direction that ADR 0018's

@@ -178,6 +178,8 @@ Scrubbed empirical summary preserved from the 2026-11-02 and 2026-11-03 live pro
    deferred to a separate Future Mail Milestone. v1 owns synchronous, same-window,
    explicitly bound supervision edges, epicycle review gates, and asynchronous review passes.
    That milestone's design is accepted: [ADR 2026-12-24, mail](2026-12-24-bbs-mail-between-sessions.md).
+   [ADR 2026-12-22](2026-12-22-bbs-explicit-cross-window-meta-supervisor.md) amends the
+   same-window rule only for explicit requests to meta-supervise named windows.
 
 ## Consequences
 

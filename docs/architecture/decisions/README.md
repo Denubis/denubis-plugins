@@ -146,6 +146,7 @@ and consequences section. One ADR per decision.
 - [2026-12-22-bbs-no-pinned-agent-models — Nothing shipped here fixes an agent to one release of a model](2026-12-22-bbs-no-pinned-agent-models.md)
   (extends 0027)
 - [2026-12-22-bbs-check-before-reporting — An agent checks what can be checked before it reports, and says why beside any claim it could not check](2026-12-22-bbs-check-before-reporting.md)
+- [2026-12-22-bbs-explicit-cross-window-meta-supervisor — Explicit opt-in cross-window meta-supervision on human request](2026-12-22-bbs-explicit-cross-window-meta-supervisor.md)
 - [2026-12-23-bbs-the-record-keeps-only-what-something-reads — The supervision record keeps only what something reads, and drops events a week after nothing can wait for them](2026-12-23-bbs-the-record-keeps-only-what-something-reads.md)
 - [2026-12-24-bbs-cleared-session-gets-fresh-address — A session that is cleared gets a fresh mail address, and mail to the old address does not follow it](2026-12-24-bbs-cleared-session-gets-fresh-address.md)
   (replaces clause (b) of 0019)

@@ -1,6 +1,9 @@
 # ADR 0014 — One supervisor may drive many supervisees, and all of them sit in the supervisor's own tmux window
 
-**Status:** Accepted (2026-10-09).
+**Status:** Accepted (2026-10-09). Amended by
+[ADR 2026-12-22](2026-12-22-bbs-explicit-cross-window-meta-supervisor.md): same-window
+remains the default, with an explicit opt-in cross-window meta-supervisor exception on
+direct human request.
 
 ## Authority evidence
 
