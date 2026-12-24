@@ -844,6 +844,13 @@ def test_check_bib_truncated_entry_is_not_well_formed():
     assert c.citeable is False
 
 
+def test_check_bib_entry_with_a_field_that_has_no_value_is_not_well_formed():
+    broken = "@article{smithFoo2020,\n  title = {Foo and Bar},\n  year\n}\n"
+    c = resolve.check_bib(broken, "smithFoo2020")
+    assert c.well_formed is False
+    assert c.citeable is False
+
+
 def test_check_bib_citekey_only_as_substring_is_not_present():
     # The citekey appears inside a field value, not as an entry key.
     other = (

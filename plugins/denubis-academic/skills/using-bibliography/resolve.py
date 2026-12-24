@@ -33,7 +33,7 @@ Endpoint contracts verified live against Zotero 9.0.4 + BBT, not transcribed.
 
 # /// script
 # requires-python = ">=3.14"  # uses PEP 758 parenthesis-less `except` (3.14+)
-# dependencies = ["httpx", "bibtexparser>=2.0.0b9"]  # v2 (beta) for failed_blocks
+# dependencies = ["httpx", "bibtexparser>=2.1.0"]  # v2 for failed_blocks
 # [tool.ty.environment]
 # python-version = "3.14"
 # root = ["."]  # resolve the sibling modules, as uv run does

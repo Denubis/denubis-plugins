@@ -11,7 +11,7 @@ dependencies = [
 [dependency-groups]
 dev = [
     "pytest>=8.0",
-    "bibtexparser>=2.0.0b9",
+    "bibtexparser>=2.1.0",
     "hypothesis>=6.0",
     # Lint, type and complexity tooling, added 2026-10-21 after the approver
     # project's 2026-10-13 layout. Exact pins where a release changes the

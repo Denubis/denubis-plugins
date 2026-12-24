@@ -48,7 +48,7 @@ for uniformity with the other write helpers.
 
 # /// script
 # requires-python = ">=3.14"  # imports resolve.py, which uses PEP 758 except clauses
-# dependencies = ["httpx", "bibtexparser>=2.0.0b9"]
+# dependencies = ["httpx", "bibtexparser>=2.1.0"]
 # [tool.ty.environment]
 # python-version = "3.14"
 # root = ["."]  # resolve the sibling modules, as uv run does
