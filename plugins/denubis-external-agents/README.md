@@ -397,6 +397,10 @@ folders recognised by [review staging](src/denubis_supervision/review_staging.py
 When a pane disappears, Sessions asks Workers to retire the link. A worker
 with another active link stays running.
 
+[Listing](src/denubis_supervision/listing.py) reports worker state, inspects
+links and tails events. [Health](src/denubis_supervision/health.py) checks
+the installation and process inventory and runs repairs requested through doctor.
+
 ### Presence messages and human approvals over `hub.sock`
 
 [SessionMessages](src/denubis_supervision/session_messages.py) handles voice

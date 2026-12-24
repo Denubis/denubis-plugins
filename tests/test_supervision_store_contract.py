@@ -1864,7 +1864,7 @@ def test_recorded_sibling(store, edge, state):
     try:
         start = time.monotonic()
         if state == "undelivered":
-            assert svc._siblings_waiting(edge["edge_id"]) == 1
+            assert svc.listing.siblings_waiting(edge["edge_id"]) == 1
         stop = record(edge["supervisee_presence_id"], "source")
         if state in ("undelivered", "stop", "completion", "error", "crash"):
             unread = store.get_event_by_producer_key("unread")
@@ -2150,12 +2150,14 @@ class _Offers:
             self.hook()
             _eventually(lambda: self.sent)
             assert len(self.sent) == 1 and "kind=lost_sight" in self.sent[0], self.sent
-            assert self.svc._worker_row(self.edge)["state"] == "lost_sight"
+            assert self.svc.listing._worker_row(self.edge)["state"] == "lost_sight"
             assert self.rpc("inspect_edge", edge_id=self.edge["edge_id"])["lost_sight"]
             self.thread["hasRollout"] = True
         _eventually(lambda: any("kind=permission_request" in p for p in self.sent))
         self.check(self.edge, 1)
-        _eventually(lambda: self.svc._worker_row(self.edge)["state"] == "waiting")
+        _eventually(
+            lambda: self.svc.listing._worker_row(self.edge)["state"] == "waiting"
+        )
         assert len(self.sent) == 1 + int(self.sequence == "outage")
 
     def unreachable(self):
@@ -2305,7 +2307,7 @@ class _Offers:
                 lambda: sum(self.edge["edge_id"] in p for p in self.sent) >= count
             )
         self.check(self.edge, count)
-        listed = self.svc._worker_row(self.edge)["requests"]
+        listed = self.svc.listing._worker_row(self.edge)["requests"]
         assert len(listed) == (1 if self.sequence == "reuse" else count)
         if self.sequence == "typed":
             self.verify_types()
@@ -2533,12 +2535,18 @@ def test_second_outage_without_replay(offer_case):
             offer_case.hook()
             _eventually(lambda count=count: len(offer_case.sent) >= count)
             offer_case.hook()
-            assert offer_case.svc._worker_row(offer_case.edge)["state"] == "lost_sight"
+            assert (
+                offer_case.svc.listing._worker_row(offer_case.edge)["state"]
+                == "lost_sight"
+            )
         finally:
             hidden.rename(path)
         _eventually(lambda: offer_case.adapter.has_live_subscription(offer_case.worker))
         _eventually(
-            lambda: offer_case.svc._worker_row(offer_case.edge)["state"] != "lost_sight"
+            lambda: (
+                offer_case.svc.listing._worker_row(offer_case.edge)["state"]
+                != "lost_sight"
+            )
         )
         offer_case.check(offer_case.edge, 0)
         assert len(set(offer_case.sent)) == len(offer_case.sent) == count
@@ -2668,7 +2676,7 @@ def test_inspect_reconnects_a_worker_nothing_else_is_watching(offer_case):
         case.hook()
         _eventually(case.sent.copy)
         case.adapter.close_watchers()  # the reader and its reconnect loop are gone
-    assert case.svc._worker_row(case.edge)["state"] == "lost_sight"
+    assert case.svc.listing._worker_row(case.edge)["state"] == "lost_sight"
     _eventually(
         lambda: case.rpc("inspect_edge", edge_id=case.edge["edge_id"]).get(
             "pending_approvals"
@@ -2830,7 +2838,7 @@ def test_claude_timeout_reminds_once(service, claude_hold):
     assert not service.permission_coordinator.expire(result["request_id"])
     assert service.events.delivery.collect(sup) is None
     assert not service.list_workers(sup)["workers"][0]["requests"]
-    assert not service._handle_inspect_edge({"edge_id": edge})["pending_approvals"]
+    assert not service.listing.inspect_edge({"edge_id": edge})["pending_approvals"]
     assert len(sent) == 2
 
 

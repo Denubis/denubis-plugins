@@ -748,7 +748,7 @@ def test_agy_inspect_can_report_sign_in_before_language_server_registration() ->
         pid=105,
         endpoint_kind="agy_agentapi",
     )
-    result = service._query_live_supervisee(
+    result = service.listing._query_live_supervisee(
         {"supervisee_harness": "agy", "supervisee_presence_id": worker["presence_id"]}
     )
     assert result["live_status"] == {

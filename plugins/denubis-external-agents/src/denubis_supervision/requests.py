@@ -569,7 +569,7 @@ OPERATIONS = {
         },
     ),
     "inspect_edge": Operation(
-        "_handle_inspect_edge",
+        "listing.inspect_edge",
         arguments="mapping",
         read_only=True,
         large_reply=True,
@@ -601,7 +601,7 @@ OPERATIONS = {
         },
     ),
     "tail_edge": Operation(
-        "_handle_tail_edge",
+        "listing.tail_edge",
         arguments="mapping",
         read_only=True,
         large_reply=True,
@@ -766,7 +766,7 @@ OPERATIONS = {
         large_reply=True,
     ),
     "wait_presence_event": Operation(
-        "wait_presence_event", caller=Caller.EXISTING_TARGET, read_only=True
+        "events.wait_presence_event", caller=Caller.EXISTING_TARGET, read_only=True
     ),
     "list_human_approvals": Operation(
         "list_human_approvals", caller=Caller.EXISTING_TARGET, read_only=True

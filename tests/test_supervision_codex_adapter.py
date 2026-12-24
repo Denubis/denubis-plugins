@@ -2081,7 +2081,7 @@ def test_codex_inspect_reports_structured_startup_blocker(
         endpoint_kind="codex_rpc",
         endpoint_addr=str(fake_server.socket_path),
     )
-    result = service._query_live_supervisee(
+    result = service.listing._query_live_supervisee(
         {"supervisee_harness": "codex", "supervisee_presence_id": worker["presence_id"]}
     )
     assert result["live_status"] == {"startup_blocker": "auth_required"}

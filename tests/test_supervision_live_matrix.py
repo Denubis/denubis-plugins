@@ -1350,7 +1350,7 @@ def test_live_supervision_bound_review(
         assert fresh.get_review_result(dispatch_id=dispatch) == result
         hub.stop_daemon()
         hub.start_daemon()
-        assert fresh._handle_inspect_edge({"edge_id": edge})["review_result"] == result
+        assert fresh.listing.inspect_edge({"edge_id": edge})["review_result"] == result
         assert not Path(result["staging_dir"]).exists()
         assert (
             hub.rpc("inspect_edge", {"edge_id": edge}, supervisor.presence)[

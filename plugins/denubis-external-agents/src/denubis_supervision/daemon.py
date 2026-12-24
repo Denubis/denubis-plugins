@@ -252,7 +252,7 @@ class SupervisionDaemon:
             for key, value in secrets_map.items():
                 self.secret_store.set(resolved_presence_id, key, value)
             if gained_token:
-                self.service.resume_wakes(resolved_presence_id)
+                self.service.events.resume_wakes(resolved_presence_id)
         return response
 
     def serve_forever(self) -> None:
@@ -274,7 +274,7 @@ class SupervisionDaemon:
                 os.umask(old_umask)
             try:
                 self.service.start_daemon_epoch()
-                for error in self.service.sweep_processes():
+                for error in self.service.health.sweep_processes():
                     print(
                         f"supervision-daemon startup cleanup: {error}", file=sys.stderr
                     )

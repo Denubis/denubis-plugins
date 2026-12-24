@@ -382,7 +382,7 @@ def test_bound_review_has_one_durable_terminal_transition(
         assert time.monotonic() < deadline
         time.sleep(0.01)
     result = fresh.get_review_result(dispatch_id=dispatch_id)
-    assert fresh._handle_inspect_edge({"edge_id": edge})["review_result"] == result
+    assert fresh.listing.inspect_edge({"edge_id": edge})["review_result"] == result
     assert fresh.wait_event(edge_id=edge, timeout=0)["timed_out"] is False
     later = "ffffffff-ffff-ffff-ffff-ffffffffffff"
     assert fresh.wait_event(edge_id=edge, timeout=0, after_event_id=later)["timed_out"]
