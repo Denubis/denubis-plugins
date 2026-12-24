@@ -48,17 +48,23 @@ the same pane ends the old registration and creates another with a new address
 3. Compacting and resuming still keep the address. The July answer said so, and this ruling is
    about `/clear` only.
 
-## What this leaves open
+## What this left open
 
-- How long mail to an old address is kept, and who can still read it. Brian was not asked.
-- What the sender is told when the address it wrote to has gone.
+The [mail design](../../design-plans/2026-12-24-mail-between-sessions.md), accepted the same day
+([ADR 2026-12-24, mail](2026-12-24-bbs-mail-between-sessions.md)), answers two points that this
+ruling did not:
+
+- When a conversation is cleared, its open mail closes. Seven days after a message's last delivery
+  closes, the message is deleted. Until then Brian can list and read it.
+- Writing to the old address stores nothing and answers that the conversation has ended. The sender
+  of a question still open there is told that no answer will come. This is the case that
   [ADR 0015](0015-unacknowledged-mail-climbs-an-escalation-ladder-and-withdrawals-leave-tombstones.md)
-  says an unacknowledged item is "never auto-acknowledged, expired, or dropped", and lists it for
-  Brian as stuck. It does not consider a recipient that no longer exists.
-- Whether a session may leave a note for the conversation that follows its own `/clear`. Brian asked
-  for "messages-to-future self" on 2026-08-09 and said "I'd prefer mail to be the mechanism for
-  resume prompts rather than local disk". Such a note carries its own context, so the reason given
-  here does not settle it.
+  did not consider.
+
+One point stays open until after the first version of mail: whether a session may leave a note for
+the conversation that follows its own `/clear`. Brian asked for "messages-to-future self" on
+2026-08-09 and said "I'd prefer mail to be the mechanism for resume prompts rather than local disk".
+Such a note carries its own context, so the reason given here does not settle it.
 
 ```sh
 sed -n '1598p;1784p' /home/brian/.codex/sessions/2026/08/09/rollout-2026-08-09T08-59-28-019fe39a-4c80-7fc2-9cdf-65e8ba571bb6.jsonl
@@ -69,7 +75,7 @@ sed -n '1598p;1784p' /home/brian/.codex/sessions/2026/08/09/rollout-2026-08-09T0
 - Mail needs no way of tying a Codex pane to its earlier address across `/clear`.
 - A supervisor's `new` puts a fresh session into a worker's pane and keeps the registration, with
   its address (`_handle_new_session` in the same file). That session remembers nothing either, so
-  the reason for this ruling applies to it. The mail design has to give it a fresh address too.
+  the reason for this ruling applies to it, and the mail design gives it a fresh address too.
 - The service looks for an existing registration by tmux window, pane and the pane's own process, as
   well as by session id. A session resumed in another pane, or whose pane moves to another window,
   therefore gets a new address. Mail must find the existing address by the session's own id in both

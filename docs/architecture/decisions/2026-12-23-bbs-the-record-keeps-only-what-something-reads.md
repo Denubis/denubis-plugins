@@ -2,6 +2,8 @@
 
 **Status:** Accepted (2026-12-23). Records two human rulings. Applies to the `agent_record`
 database of [ADR 0026](0026-the-record-lives-in-its-own-database-agent-record-with-three-roles.md).
+Mail has its own tables and times. The events table holds no mail
+([ADR 2026-12-24, mail](2026-12-24-bbs-mail-between-sessions.md)).
 
 ## Authority evidence
 

@@ -1,7 +1,18 @@
 # Local Mail Design
 
-**Status:** Superseded by [Mail between agent sessions](2026-12-24-mail-between-sessions.md).
-Never finished; kept for its goals.
+**Status:** Superseded by [Mail between agent sessions](2026-12-24-mail-between-sessions.md),
+which Brian accepted on 24 December 2026. Build from that design, not from this one. Never finished;
+kept for its goals.
+
+| Goal below | In the accepted design |
+|---|---|
+| Mail stays on this machine | Holds |
+| An address survives compacting and resuming; a clear or a fresh launch makes a new one | Holds |
+| Writing to one session, a project, a named list or everyone, as running when the message is sent | Holds. A path is written as `project:<folder>` |
+| Text only, replies, a short notice at start and stop, and nothing when there is no mail | Holds. There is no notice at the prompt |
+| Brian can see sessions and mail, write, manage lists and withdraw a message | Holds, by command. A screen comes after the first version, and a message cannot be corrected |
+| Sessions opt in; Claude and Codex only | Replaced. Every session in a pane takes part, Antigravity included |
+| No daemon; Markdown files with an SQLite index | Replaced by the supervision service and PostgreSQL |
 
 **GitHub Issue:** None
 

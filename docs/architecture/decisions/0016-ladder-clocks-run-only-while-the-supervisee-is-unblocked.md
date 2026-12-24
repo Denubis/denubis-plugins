@@ -4,6 +4,8 @@
 2026-08-09 design and ADR 0009's finding that every repeated reminder had been waiting
 behind a permission prompt. Amended the same day by ADR 0021: the clocks run while the
 supervisee is unblocked, whether idle or working, not only while idle.
+Amended by [ADR 2026-12-24, mail](2026-12-24-bbs-mail-between-sessions.md): the first version of mail runs
+no clock. This applies if a timed rung is added.
 
 ## Authority evidence
 

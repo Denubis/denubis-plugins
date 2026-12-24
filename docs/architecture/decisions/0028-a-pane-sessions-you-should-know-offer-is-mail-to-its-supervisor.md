@@ -4,6 +4,8 @@
 vendor's channel) and ADR 0025 (identity follows the pane) to one new message source.
 Interim carrier released as `denubis-external-agents` 0.24.0; the record sink waits on
 ADR 0026's `agent_record`.
+Amended by [ADR 2026-12-24, mail](2026-12-24-bbs-mail-between-sessions.md): the first version of mail carries no
+offers. The present detector stays for teams.
 
 ## Authority evidence
 

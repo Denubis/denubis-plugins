@@ -2,6 +2,9 @@
 
 **Status:** Accepted (2026-10-09). Qualifies ADR 0011: native same-family
 infrastructure carries supervision mechanics and the ping, not message content.
+Amended by [ADR 2026-12-24, mail](2026-12-24-bbs-mail-between-sessions.md): Claude Code is pinged through its
+messaging socket, not a listener. No ping is typed into a pane. An idle plain `codex` cannot be pinged and is told when it next
+stops. Group mail is announced at the recipient's next stop or start and never wakes it.
 
 ## Authority evidence
 
@@ -13,7 +16,7 @@ Original human messages in
   yes, or leave idle Claude sessions to the tmux path?"):
   "I mean, I'd prefer that mailbox pings be done through these things, rather than
   direct messages? but I don't understand the rest here."
-- Line 918, record `8e3f7f73-2886-46c0-93db-673d2977cc59` (2026-10-09T03:22:26Z),
+- Line 922, record `4a14fadf-0423-424b-9b5e-2827078fdd21` (2026-10-09T03:22:41Z),
   confirming the restatement ("pings go through each vendor's native channel where one
   exists, bodies are pulled from the record, and typing into a pane is the fallback for
   a vendor with no channel. Is that the ruling?"):
@@ -24,7 +27,7 @@ Original human messages in
 Exact raw-record resolver:
 
 ```sh
-sed -n '908p;918p' /home/brian/.claude/projects/-home-brian-people-Brian-brian-ed3d-plugins/f919e797-d858-4463-b37f-90a764516ed6.jsonl
+sed -n '908p;922p' /home/brian/.claude/projects/-home-brian-people-Brian-brian-ed3d-plugins/f919e797-d858-4463-b37f-90a764516ed6.jsonl
 ```
 
 Dropped as moot in the same exchange: a `crossSessionInbound: accept` setting for

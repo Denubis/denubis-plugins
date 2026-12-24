@@ -2,6 +2,9 @@
 
 **Status:** Accepted (2026-10-10). Amends ADR 0019 clause (a), which is withdrawn; closes
 ticket M14 (a sub-agent's acknowledgement does not count because it must not occur).
+Amended by [ADR 2026-12-24, mail](2026-12-24-bbs-mail-between-sessions.md): an address belongs to the conversation in
+the pane, not to the pane. It survives compacting, resuming and moving windows, and ends at `/clear`, unless that
+conversation is itself resumed. A detected sub-agent's attempt is refused and is not listed.
 
 ## Authority evidence
 

@@ -177,6 +177,7 @@ Scrubbed empirical summary preserved from the 2026-11-02 and 2026-11-03 live pro
    cross-session local mail, broadcast mailboxes, and persistent offline queues are
    deferred to a separate Future Mail Milestone. v1 owns synchronous, same-window,
    explicitly bound supervision edges, epicycle review gates, and asynchronous review passes.
+   That milestone's design is accepted: [ADR 2026-12-24, mail](2026-12-24-bbs-mail-between-sessions.md).
 
 ## Consequences
 

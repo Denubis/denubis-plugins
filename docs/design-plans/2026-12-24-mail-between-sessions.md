@@ -1,6 +1,8 @@
 # Mail between agent sessions
 
-**Status:** Draft. Replaces [the July draft](2026-07-10-local-mail.md).
+**Status:** Accepted by Brian on 24 December 2026
+([ADR 2026-12-24-bbs-mail-between-sessions](../architecture/decisions/2026-12-24-bbs-mail-between-sessions.md)).
+Replaces [the July draft](2026-07-10-local-mail.md).
 
 ## Purpose
 
@@ -41,8 +43,10 @@ Paths are under `plugins/denubis-external-agents/`, at `8ccc806f`. "The service"
 An **address** names one conversation, not one pane. Compacting, resuming and moving the pane to another
 window keep it. `/clear` ends it, and the next conversation gets a new one. If the cleared conversation is
 itself resumed, it has its context back, so its address works again; deliveries closed meanwhile stay
-closed. A **delivery** is one message for one recipient. It is open until it is read or, when the sender
-wants an answer, until it is answered. A **ping** is the one line that says mail has come, never the body.
+closed. A supervisor's `new` puts a fresh conversation into a worker's pane, so it gets a new address too,
+although today it keeps the registration (`_handle_new_session`, `service.py:5184`). A **delivery** is one
+message for one recipient. It is open until it is read or, when the sender wants an answer, until it is
+answered. A **ping** is the one line that says mail has come, never the body.
 
 ### Who may receive
 
@@ -126,8 +130,8 @@ adds one `PreToolUse` hook, matched to the five mail tools by name. It allows th
 refuses it when the hook input names a sub-agent (`agent_id`). Claude's own deny and ask rules still apply
 ([hooks reference](https://code.claude.com/docs/en/hooks), read 2026-12-24). Codex already approves this
 server's tools. Whether Antigravity's approver allows `supervision-ctl mail` is checked in phase 1. The hook
-sees only the tools: a sub-agent that runs `supervision-ctl mail` in a shell writes as its session. Letting
-Claude sessions use these tools without a prompt is Brian's to accept with this design.
+sees only the tools: a sub-agent that runs `supervision-ctl mail` in a shell writes as its session. Brian
+accepted, with this design, that Claude sessions use these tools without a prompt.
 
 ### What each session is told
 
@@ -189,7 +193,7 @@ either way for one recipient, never for a group. Fresh messages in place of repl
 
 - Group mail uses only the last two columns, so an idle session is told when its next turn ends, not at the
   prompt. Telling Claude at the prompt needs a hook on every prompt, which the repository forbids
-  (`docs/architecture/constraints.md:29`), and Brian asked for stopping points: "it just goes until it
+  (`docs/architecture/constraints.md:30`), and Brian asked for stopping points: "it just goes until it
   pauses".
 - At a start after resume or compaction the text that announced mail may be gone. The start text counts
   unread mail and read questions still unanswered, whatever `announced_at` says. For Antigravity the service
@@ -199,7 +203,10 @@ either way for one recipient, never for a group. Fresh messages in place of repl
   gives no reason, so a new conversation in its pane counts as a clear.
 - Every Stop hook already names its conversation. Claude's and Codex's will name their pane too, so the
   service learns at the next stop of a clear it missed while it was down. A session cleared in those seconds
-  that reads mail before its first stop sees the old conversation's mail.
+  that reads mail before its first stop sees the old conversation's mail. A Stop from a Codex sub-agent or
+  from `codex exec` never counts as a clear: the hook names no pane when `transcript_path` is null or
+  when `is_codex_child` (`tmux.py:79`) finds either as the source on the transcript's first line, a test
+  that only its SessionStart makes today.
 - Codex may not report a clear until the next prompt
   ([ADR 0007](../architecture/decisions/0007-supervisor-reads-codex-session-files.md), line 72). Before
   waking it, the service asks its app server which conversations are loaded. If there is one that is neither
@@ -303,18 +310,5 @@ after `/clear`; "You should know" notes from sessions outside a team.
 
 ## Changes to decision records
 
-Each gets a pointer to one new record, `2026-12-24-bbs-mail-between-sessions.md`, written when this design
-is accepted. It also records the `PreToolUse` permission and what identifies Brian's messages.
-
-| Record | Text to add |
-|---|---|
-| 0015 | "The first version of mail pings once for a message in each context, or twice if the service crashes mid-ping. It has no timed nudge and no interrupt. Unread and unanswered mail is listed for Brian by command. A delivery also closes when its recipient's conversation is cleared or has not run for 30 days; the sender of an unanswered question is then told." |
-| 0016, 0017, 0021 | "The first version of mail runs no clock. This applies if a timed rung is added." |
-| 0018 | "Claude Code is pinged through its messaging socket, not a listener. No ping is typed into a pane. An idle plain `codex` cannot be pinged and is told when it next stops. Group mail is announced at the recipient's next stop or start and never wakes it." |
-| 0019, clause (b) | Replaced by the record of Brian's `/clear` ruling, already drafted |
-| 0023 | "Mail is deleted seven days after its last delivery closes, not when its body is seen in a transcript. The citation rule stands." |
-| 0025 | "An address belongs to the conversation in the pane, not to the pane. It survives compacting, resuming and moving windows, and ends at `/clear`, unless that conversation is itself resumed. A detected sub-agent's attempt is refused and is not listed." |
-| 0028 | "The first version of mail carries no offers. The present detector stays for teams." |
-| 2026-12-23, the record keeps only what something reads | "Mail has its own tables and times. The events table holds no mail." |
-
-ADRs 0011, 0026, 0030, 0039 and 0040 need no change; 0018 already covers same-program mail.
+The older records that this design changes were amended when it was accepted, and
+[ADR 2026-12-24-bbs-mail-between-sessions](../architecture/decisions/2026-12-24-bbs-mail-between-sessions.md) names them.

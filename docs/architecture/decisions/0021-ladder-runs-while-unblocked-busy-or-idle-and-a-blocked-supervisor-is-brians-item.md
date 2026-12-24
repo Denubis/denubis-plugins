@@ -2,6 +2,8 @@
 
 **Status:** Accepted (2026-10-09). Amends ADR 0016, which said the clocks run only
 while the supervisee is idle; they run while it is unblocked, whether idle or working.
+Amended by [ADR 2026-12-24, mail](2026-12-24-bbs-mail-between-sessions.md): the first version of mail runs
+no clock. This applies if a timed rung is added.
 
 ## Authority evidence
 

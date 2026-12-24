@@ -1,6 +1,12 @@
 # ADR 0015 — Unacknowledged mail climbs an escalation ladder ending in an interrupt and Brian; a sender may withdraw a mooted message, leaving a tombstone
 
-**Status:** Accepted (2026-10-09).
+**Status:** Accepted (2026-10-09). Amended by
+[ADR 2026-12-24, mail](2026-12-24-bbs-mail-between-sessions.md): the first version of mail pings once for
+a message in each context, or twice if the service crashes mid-ping. It has no timed nudge and no
+interrupt. Unread and unanswered mail is listed for Brian by command. A delivery
+also closes when its recipient's conversation is cleared or has not run for 30 days; the sender
+of an unanswered question is then told. A withdrawn message keeps its tombstone for seven days
+after its last delivery closes, and is then deleted like other mail.
 
 ## Authority evidence
 

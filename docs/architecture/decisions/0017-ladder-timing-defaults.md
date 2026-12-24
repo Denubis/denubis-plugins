@@ -1,6 +1,8 @@
 # ADR 0017 — Escalation ladder timing defaults, accepted as revisable
 
 **Status:** Accepted (2026-10-09), as adopted defaults Brian expects to revise.
+Amended by [ADR 2026-12-24, mail](2026-12-24-bbs-mail-between-sessions.md): the first version of mail runs
+no clock. This applies if a timed rung is added.
 
 ## Authority evidence
 

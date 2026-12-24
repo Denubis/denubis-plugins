@@ -3,6 +3,8 @@
 **Status:** Accepted (2026-10-10). Supersedes property 10 of the 2026-08-09
 cross-model-coordination design for the Postgres record (cited mail resolving to a message
 file under the primary checkout).
+Amended by [ADR 2026-12-24, mail](2026-12-24-bbs-mail-between-sessions.md): mail is deleted seven days after its last
+delivery closes, not when its body is seen in a transcript. The citation rule stands.
 
 ## Authority evidence
 
