@@ -18,7 +18,7 @@ dev = [
     # finding set; bump deliberately and re-baseline scripts/lint.sh.
     "complexipy==8.0.1",
     "pre-commit>=4.6.2",
-    "ruff==0.16.9",
+    "ruff==0.17.6",
     "ty==0.0.84",
     "vulture>=2.16",
     "httpx>=0.28.1",
