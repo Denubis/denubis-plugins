@@ -26,6 +26,11 @@ dev = [
     "pytest-cov>=7.1.0",
 ]
 
+[tool.uv]
+# No package version younger than 14 days, for security. uv.lock records this gate,
+# and a uv run that does not find the setting drops it from the lock.
+exclude-newer = "14 days"
+
 [tool.uv.workspace]
 members = [
     "experiments/voice-bridge",
