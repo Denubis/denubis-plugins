@@ -7,6 +7,7 @@ import json
 import socket
 import threading
 from importlib.metadata import version
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
 from denubis_supervision import __version__
@@ -1096,6 +1097,65 @@ def test_stdio_answers_second_call_while_first_waits_and_drains_at_eof(
     replies = [json.loads(line) for line in output.getvalue().splitlines()]
     assert [reply["id"] for reply in replies] == [2, 1]
     assert all(not reply["result"]["isError"] for reply in replies)
+
+
+def test_stdio_answers_do_not_run_into_each_other(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    second_tried = threading.Event()
+
+    class Lock:
+        """A lock that says when an answer has to wait for it."""
+
+        def __init__(self) -> None:
+            self.lock = threading.Lock()
+
+        def __enter__(self) -> None:
+            if not self.lock.acquire(blocking=False):
+                second_tried.set()
+                self.lock.acquire()
+
+        def __exit__(self, *_exc: object) -> None:
+            self.lock.release()
+
+    class Output(io.StringIO):
+        """Holds the first write half done until the second answer has tried."""
+
+        first = True
+
+        def write(self, text: str) -> int:
+            if not self.first:
+                super().write(text)
+                second_tried.set()
+                return len(text)
+            self.first = False
+            half = len(text) // 2
+            super().write(text[:half])
+            second_tried.wait(5)
+            super().write(text[half:])
+            return len(text)
+
+    def call(
+        _client: SupervisionClient, method: str, _params: dict[str, Any], **_kwargs: Any
+    ) -> Response:
+        return Response.success("status", {"method": method})
+
+    monkeypatch.setattr(SupervisionClient, "call", call)
+    monkeypatch.setattr(
+        "denubis_supervision.mcp_server.threading",
+        SimpleNamespace(Lock=Lock, Thread=threading.Thread),
+    )
+    calls = [
+        {"id": i, "method": "tools/call", "params": {"name": "supervision_status"}}
+        for i in (1, 2)
+    ]
+    output = Output()
+    SupervisionMCPServer().serve_stdio(
+        io.StringIO("".join(json.dumps(call) + "\n" for call in calls)), output
+    )
+    assert second_tried.is_set()
+    replies = [json.loads(line) for line in output.getvalue().splitlines()]
+    assert sorted(reply["id"] for reply in replies) == [1, 2]
 
 
 def test_stdio_answers_client_exception_and_next_call(

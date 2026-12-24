@@ -52,9 +52,7 @@ list with `workers` while keeping the completed decision.
   compact (`compact`) when continuing the same thread. Below 30% remaining context, compact
   or respawn unless the human rules to proceed.
 - **Compaction takes minutes.** Codex compactions have taken up to 228 s, and `compact` waits
-  up to 285 s. Your other supervision tools wait until `supervision_compact` returns. To keep
-  them free, run `supervision-ctl compact --edge-id <edge>` as a background shell command, with
-  a time limit over 285 s. It finds your session from the shell's environment.
+  up to 285 s. The tool server answers other supervision calls while a compaction runs.
   - `running` means the worker is still compacting. Inspect it before sending work.
   - `uncertain` means Codex did not confirm the result. The compaction may not have started,
     or may still be running. Inspect the worker before trying again.
