@@ -1,8 +1,9 @@
 # Mail, phase 2: one session writes to another
 
 **Contract:** [the accepted design](../../design-plans/2026-12-24-mail-between-sessions.md). This plan adds what
-the design leaves open and does not repeat it. **Tables, queries and locks:**
-[schema-and-queries.md](schema-and-queries.md). **State:** [todo.md](todo.md), [worklog.md](worklog.md).
+the design leaves open and does not repeat it. **Tables and queries:** `schema.py` and `mail_store.py`.
+**Locks and indexes:** [schema-and-queries.md](schema-and-queries.md). **State:** [todo.md](todo.md),
+[worklog.md](worklog.md).
 
 ## What each piece adds
 
@@ -26,14 +27,12 @@ This plan is phase 2: AC4, AC9 and AC10 belong to phases 3 and 4, which get plan
 
 ## Where it is built
 
-- It starts after pieces 5 and 5b of the
+- Branch `mail`, in a worktree of its own, on the last commit of the
   [supervision split](../2026-12-11-supervision-lifecycle-restructure-and-peer-review/outcome-4-restructure.md).
-  `OPERATIONS`, `Operation`, `Command` and `Caller` in `requests.py`, and `Callers` in `callers.py`, are named
-  as the first half of piece 5 leaves them.
-- Branch `mail`, in a worktree of its own, from `main` as it is then. First bring in `mail-parts` (`ae0884a3`)
-  and `mail-ping` (`f7e707bb`).
+  "Where to look in the supervision package" in the plugin's README says which module owns what.
 - Paths are under `plugins/denubis-external-agents/`, modules under `src/denubis_supervision/`. No module may
-  pass the 1,000 lines of `tests/test_supervision_module_size.py`, and none with a ceiling of its own may grow.
+  pass the 1,000 lines of `tests/test_supervision_module_size.py`, and no new function may have a long parameter
+  list (`tests/test_supervision_lint_rules.py`). A part is given what it needs when it is built, never the service.
 
 | Work | Implementer | Starts after | Checker |
 |---|---|---|---|
@@ -79,7 +78,7 @@ No human check is left inside phase 2. The design's trial covers what only Brian
 | f | `CodexRpcClient.user_conversations()`: the loaded conversations whose `threadSource` is `user` or absent and that have no parent. The check before a ping and `codexw.py` both use it | Seen: `codexw.py` takes the last loaded conversation, whatever it is |
 | g | See "Texts" | |
 | h | The ping text stays. In phase 1's finished run each program answered rightly after one ping, and the looking around before that only read. Piece 10 prints what each session did before `mail_read` | Seen: phase 1's record |
-| i | [schema-and-queries.md](schema-and-queries.md) | Seen: run on PostgreSQL 18.7 |
+| i | [schema-and-queries.md](schema-and-queries.md) | Seen: `tests/test_mail_store.py`, run on PostgreSQL 18.7 |
 
 **Two facts are open**, and piece 10 records both:
 
@@ -117,7 +116,7 @@ What a request answers when it refuses, from `mail_text.py` as well:
 | `to` is a group, until phase 4 | `Mail goes to one address. Groups are not available yet.` |
 | The message is unknown, or not the caller's | `You have no message m-k3v7q2ab. Closed mail is deleted after 7 days.` |
 | An answer to a withdrawn question | `m-k3v7q2ab was withdrawn: <reason>` |
-| The caller is not a registered session, or another program runs in that session's pane | `This program has no mail address: it is not the session registered in its pane.` |
+| The caller is not a registered session, its address has ended or has no known conversation yet, or another program runs in that session's pane | `This program has no mail address: it is not the session registered in its pane.` |
 | The message id belongs to another sender | `That message id is in use. Send again.` |
 | The caller runs in a window opened with plain `codex` | `Windows opened with plain codex share one server, so this one cannot be told from the others. Quit it and run: codexw resume` |
 | No PostgreSQL | `Mail is unavailable: the service keeps no PostgreSQL record.` |
@@ -125,16 +124,15 @@ What a request answers when it refuses, from `mail_text.py` as well:
 ## Piece 1: tables
 
 **For:** the rules that the database keeps whatever the code does.
-**Files:** `schema.py` (the migration `add_mail`, grants, `TABLES`), new `mail_store.py`, `store_postgres.py`, new
-`tests/test_mail_store.py`.
+**Files:** `schema.py` (the migration `add_mail`, grants, `TABLES`), `migrate.py`, new `mail_store.py`,
+`store_postgres.py`, new `tests/test_mail_store.py`.
 
 1. Begin with failing tests: each refusal by a `CHECK`; the fill, with two addresses on one conversation; each
-   race marked * in the SQL file, asserting that the second transaction waited.
+   race marked * in [schema-and-queries.md](schema-and-queries.md), asserting that the second transaction waited.
 2. `MailStore` holds the queries, one method for each row of "The order of locks". `PostgresStore` gets one
    public `transaction()` for it. `store.py` and `store_memory.py` get no mail.
-3. The migration takes the next free number: 6 after piece 5b, or 7 if
-   the undisturbed restart of the service went in before it. Run it
-   on an empty copy of the live schema at the migration before.
+3. The migration is number 6. An upgrade grants the service's and the reader's role their privileges on the
+   tables that it creates, and leaves the grants on older tables as they are.
 
 ## Piece 2: who is calling
 
@@ -275,6 +273,8 @@ All have `caller=Caller.CALLING_PROCESS`, `pass_caller=True`, and neither `tool`
   wanted no answer closes nothing: that message stays unread if it was.
 - `waking` needs a message that wakes and a registration for which `has_push_wake_endpoint` holds. When two
   panes have one conversation open, the ping goes to the one seen last that can be woken.
+- `check_subject`, `check_body` and a check for an empty reason run before `MailStore` is called. The database
+  refuses the same, but PostgreSQL's own log then quotes the refused row.
 - A repeated id is answered from the stored message only to its own sender, whatever the second request
   contains, and also when the recipient has ended since.
 
@@ -296,7 +296,9 @@ than 32 KiB unread, and 70 messages without a body; a read that is never confirm
    returns a row. The text names the oldest unannounced message and counts all unread ones, and all those
    counted are marked. So a ping that a waking message causes also tells of the quiet ones, which are then
    not told again at the next stop. For `ended_questions` the text is `no_answer`, one line for each.
-3. `notify` is called after the commit of a send that wakes, and for each asker that `end_deliveries` returns.
+   `MailStore.untold` returns both, and `mark_told` takes back what was told. The text also names the sender's
+   program and project, which stand in the sender's latest registration: `waiting` has to bring them.
+3. `notify` is called after the commit of a send that wakes, and for each asker that `MailStore.end` returns.
 4. After an uncertain Codex push, `_confirmed` looks for the source's own text in place of `[supervision] event=`.
 5. Before a Codex ping, `user_conversations()` must show no conversation but the recorded one. Otherwise there is
    no ping, and the next hook settles it.
@@ -393,7 +395,8 @@ by a change of the texts.
   commands `mail` and `mail show` and lets `CALLING_PROCESS` return the human.
 - **Phase 4** needs none either: `audience`, `audience_name`, `mail_list_members` and its grants are there, and
   `send_mail` already locks and stores several recipients. It adds the groups to `to`, `mail_list`, and the
-  design's full descriptions.
+  design's full descriptions. `MailStore.send` refuses a message when one of its recipients has ended, so phase 4
+  decides what a group does then. To a group with nobody in it, `send` stores nothing and answers with no recipients.
 
 ## What goes
 

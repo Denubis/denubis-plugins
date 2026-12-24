@@ -129,9 +129,9 @@ use the same database and `--schema` as the daemon with an operator login.
 The login must be able to assume the existing tables’ owner. Conflicting owners
 stop the upgrade. Fresh records use `agent_record_owner` only if it
 exists and has CREATE on the selected schema. Otherwise the connected user
-creates the tables. Fresh setup grants each of `agent_record_app` and
-`agent_record_reader` its permissions if the role exists. The command creates no roles.
-Upgrades retain existing grants.
+creates the tables. Each of `agent_record_app` and `agent_record_reader` is granted its
+permissions on the tables that the command creates, if the role exists. An upgrade
+leaves the grants on older tables as they are. The command creates no roles.
 
 #### Rebuild the record
 
@@ -368,7 +368,7 @@ adapter callbacks after sessions, bindings and workers are ready.
 | Which session and worker does a pane represent? | [`tmux`](src/denubis_supervision/tmux.py) checks pane identity and launch policy. [`sessions`](src/denubis_supervision/sessions.py) registers and expires presences. [`binding`](src/denubis_supervision/binding.py) manages links, grants and restarts. [`workers`](src/denubis_supervision/workers.py) launches, controls and retires workers. |
 | What can a supervisor see or send? | [`listing`](src/denubis_supervision/listing.py) assembles worker lists, inspections and tails. [`session_messages`](src/denubis_supervision/session_messages.py) handles voice messages and replies. [`agy_transcript`](src/denubis_supervision/agy_transcript.py) reads Antigravity history. |
 | What creates a wake? | [`event_keys`](src/denubis_supervision/event_keys.py) defines stored keys and routes. [`events`](src/denubis_supervision/events.py) records events and notifies waiters. [`delivery`](src/denubis_supervision/delivery.py) serialises retries and acknowledgements. [`wake`](src/denubis_supervision/wake.py) formats messages. |
-| How does one session write to another? | [`mail_text`](src/denubis_supervision/mail_text.py) words the notices of mail and checks what a sender may write. |
+| How does one session write to another? | [`mail_store`](src/denubis_supervision/mail_store.py) keeps messages, answers and what each session was told. [`mail_text`](src/denubis_supervision/mail_text.py) words the notices of mail and checks what a sender may write. |
 | Who can answer a request? | [`pending_requests`](src/denubis_supervision/pending_requests.py) checks ownership and evidence. [`grants`](src/denubis_supervision/grants.py) validates authority and paths. [`approvals`](src/denubis_supervision/approvals.py) routes answers and records decisions. [`permission_holds`](src/denubis_supervision/permission_holds.py) waits for Claude answers. [`agy_dialogs`](src/denubis_supervision/agy_dialogs.py) watches Antigravity dialogs. |
 | How does a review finish? | [`dispatches`](src/denubis_supervision/dispatches.py) records dispatches, returns and decisions. [`review_gate`](src/denubis_supervision/review_gate.py) verifies manifests and writes escalation tickets. [`review_runs`](src/denubis_supervision/review_runs.py) manages runs and results. [`review_pass`](src/denubis_supervision/review_pass.py) executes reviewers and verifies quotations. [`review_staging`](src/denubis_supervision/review_staging.py) selects and copies files. |
 | Where do records live? | [`store`](src/denubis_supervision/store.py) defines the storage protocol. [`store_memory`](src/denubis_supervision/store_memory.py) and [`store_postgres`](src/denubis_supervision/store_postgres.py) implement it. [`schema`](src/denubis_supervision/schema.py) owns the database definitions. [`migrate`](src/denubis_supervision/migrate.py) applies migrations. [`retention`](src/denubis_supervision/retention.py) prunes events. |

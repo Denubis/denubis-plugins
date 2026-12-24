@@ -49,6 +49,7 @@ from denubis_supervision.process_owner import (
 from denubis_supervision.review_pass import readonly_spawn_args, verify_quote_provenance
 from denubis_supervision.schema import (
     HARNESSES,
+    MIGRATIONS,
     ROLE_APP,
     ROLE_OWNER,
     ROLE_READER,
@@ -737,7 +738,7 @@ def _private_hub() -> Generator[LiveHub]:
         live.install_tools()
         assert apply_migrations(
             dsn(ROLE_OWNER), schema=live.schema, apply_grants=True
-        ) == [4, 5]
+        ) == [migration.version for migration in MIGRATIONS]
         assert live.sql("SELECT current_setting('server_version_num'),current_user")[
             0
         ] == ("180007", ROLE_READER)

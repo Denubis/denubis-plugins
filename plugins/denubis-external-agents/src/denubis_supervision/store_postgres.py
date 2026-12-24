@@ -6,6 +6,7 @@ import importlib
 import json
 import time
 import uuid
+from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any, LiteralString
 
 from denubis_supervision import schema
@@ -21,8 +22,10 @@ from denubis_supervision.store import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Callable, Generator, Sequence
     from datetime import datetime
+
+    type Run = Callable[..., list[dict[str, Any]]]
 
 
 class PostgresStore(SupervisionStore):
@@ -48,6 +51,23 @@ class PostgresStore(SupervisionStore):
         return self._psycopg.Connection[dict[str, Any]].connect(
             self._dsn, autocommit=False, row_factory=self._dict_row
         )
+
+    @contextmanager
+    def transaction(self) -> Generator[Run]:
+        """Commit all the statements run here, or none. `{s}` in one is the schema."""
+        with self._connect() as conn:
+
+            def run(statement: LiteralString, **values: object) -> list[dict[str, Any]]:
+                try:
+                    cur = conn.execute(self._q(statement), values)
+                except self._psycopg.Error as error:
+                    # PostgreSQL's detail quotes the refused row, message and all.
+                    raise type(error)(
+                        error.diag.message_primary or str(error)
+                    ) from None
+                return [normalize_row(row) for row in cur] if cur.description else []
+
+            yield run
 
     def _fetch_one(self, query: Any, params: tuple[Any, ...]) -> dict[str, Any] | None:
         with self._connect() as conn, conn.cursor() as cur:

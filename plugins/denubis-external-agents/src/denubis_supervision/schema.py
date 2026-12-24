@@ -5,7 +5,10 @@ from __future__ import annotations
 import importlib
 import re
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
+
+if TYPE_CHECKING:
+    from collections.abc import Collection
 
 DEFAULT_SCHEMA = "public"
 ROLE_OWNER = "agent_record_owner"
@@ -32,18 +35,30 @@ EVENT_KINDS: tuple[str, ...] = (
     "crash",
 )
 
-TABLES: tuple[str, ...] = (
-    "schema_migrations",
-    "participants",
-    "participant_presence",
-    "supervisor_instances",
-    "supervision_edges",
-    "approval_mandates",
-    "approval_audit",
-    "dispatches",
-    "returns",
-    "events",
-)
+# What the service's role may do with each table. The reader's role may read them all.
+_APP_PRIVILEGES: dict[str, str] = {
+    "schema_migrations": "SELECT",
+    "participants": "SELECT, INSERT, UPDATE",
+    "participant_presence": "SELECT, INSERT, UPDATE",
+    "supervisor_instances": "SELECT, INSERT, UPDATE",
+    "supervision_edges": "SELECT, INSERT, UPDATE",
+    "approval_mandates": "SELECT, INSERT, UPDATE",
+    "approval_audit": "SELECT, INSERT",
+    "dispatches": (
+        "SELECT, INSERT, UPDATE (delivery_state, settled_at, vendor_turn_id)"
+    ),
+    "returns": "SELECT, INSERT, UPDATE",
+    "events": "SELECT, INSERT, DELETE, UPDATE (delivered_to_supervisor_at)",
+    "mail_messages": (
+        "SELECT, INSERT, DELETE, UPDATE (withdrawn_at, withdrawn_by, withdrawn_reason)"
+    ),
+    "mail_deliveries": (
+        "SELECT, INSERT, DELETE, "
+        "UPDATE (announced_at, read_at, closed_at, close_reason, sender_told_at)"
+    ),
+    "mail_list_members": "SELECT, INSERT, DELETE",
+}
+TABLES: tuple[str, ...] = tuple(_APP_PRIVILEGES)
 
 _IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
@@ -329,10 +344,115 @@ ALTER TABLE {s}.supervision_edges
         CHECK (allow_cross_window OR tmux_window = supervisee_tmux_window);
 """
 
+_ADD_MAIL = """\
+ALTER TABLE {s}.participants
+    DROP CONSTRAINT participants_address_check,
+    DROP CONSTRAINT participants_harness_check,
+    ADD COLUMN conversation_id TEXT CHECK (conversation_id <> ''),
+    ADD COLUMN ended_at TIMESTAMPTZ,
+    ADD CONSTRAINT participants_harness_check
+        CHECK (harness IN ('claude', 'codex', 'agy', 'human')),
+    ADD CONSTRAINT participants_address_check CHECK (
+        CASE WHEN harness = 'human'
+            THEN address = 'human' AND conversation_id IS NULL AND ended_at IS NULL
+            ELSE address ~ '^ag-[a-z2-7]{{10}}$'
+        END
+    ),
+    ADD CONSTRAINT participants_conversation_key UNIQUE (harness, conversation_id);
+
+INSERT INTO {s}.participants (address, harness) VALUES ('human', 'human');
+
+-- An address keeps its last conversation, and a conversation its newest address.
+WITH latest AS (
+    SELECT DISTINCT ON (address)
+        address, harness, vendor_session_id, seen_at, presence_id
+    FROM {s}.participant_presence
+    ORDER BY address, seen_at DESC, presence_id DESC
+), kept AS (
+    SELECT DISTINCT ON (harness, vendor_session_id) address, vendor_session_id
+    FROM latest
+    WHERE vendor_session_id <> ''
+    ORDER BY harness, vendor_session_id, seen_at DESC, presence_id DESC
+)
+UPDATE {s}.participants p
+SET conversation_id = kept.vendor_session_id
+FROM kept
+WHERE p.address = kept.address;
+
+CREATE INDEX idx_participant_presence_active_address
+    ON {s}.participant_presence (address)
+    WHERE ended_at IS NULL;
+
+CREATE TABLE {s}.mail_messages (
+    message_id TEXT PRIMARY KEY CHECK (message_id ~ '^m-[a-z2-7]{{8}}$'),
+    sender_address TEXT NOT NULL REFERENCES {s}.participants (address),
+    sent_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    audience TEXT NOT NULL CHECK (audience IN ('one', 'project', 'list', 'all')),
+    audience_name TEXT,
+    reply_to TEXT REFERENCES {s}.mail_messages (message_id) ON DELETE SET NULL,
+    subject TEXT NOT NULL CHECK (
+        char_length(subject) BETWEEN 1 AND 120 AND subject !~ '[[:cntrl:]]'
+    ),
+    body TEXT NOT NULL CHECK (octet_length(body) <= 16384),
+    wants_answer BOOLEAN NOT NULL,
+    wakes BOOLEAN NOT NULL,
+    withdrawn_at TIMESTAMPTZ,
+    withdrawn_by TEXT,
+    withdrawn_reason TEXT CHECK (btrim(withdrawn_reason) <> ''),
+    CONSTRAINT mail_messages_group_name
+        CHECK ((audience IN ('project', 'list')) = (audience_name IS NOT NULL)),
+    CONSTRAINT mail_messages_plain_group CHECK (
+        audience = 'one' OR (reply_to IS NULL AND NOT wants_answer AND NOT wakes)
+    ),
+    CONSTRAINT mail_messages_withdrawn_by_check
+        CHECK (withdrawn_by IN (sender_address, 'human')),
+    CONSTRAINT mail_messages_whole_withdrawal
+        CHECK (num_nulls(withdrawn_at, withdrawn_by, withdrawn_reason) IN (0, 3))
+);
+
+CREATE INDEX idx_mail_messages_sender ON {s}.mail_messages (sender_address);
+
+CREATE INDEX idx_mail_messages_reply_to
+    ON {s}.mail_messages (reply_to)
+    WHERE reply_to IS NOT NULL;
+
+CREATE TABLE {s}.mail_deliveries (
+    message_id TEXT NOT NULL
+        REFERENCES {s}.mail_messages (message_id) ON DELETE CASCADE,
+    recipient_address TEXT NOT NULL REFERENCES {s}.participants (address),
+    announced_at TIMESTAMPTZ,
+    read_at TIMESTAMPTZ,
+    closed_at TIMESTAMPTZ,
+    close_reason TEXT CHECK (
+        close_reason IN ('read', 'answered', 'withdrawn', 'ended')
+    ),
+    sender_told_at TIMESTAMPTZ,
+    PRIMARY KEY (message_id, recipient_address),
+    CONSTRAINT mail_deliveries_closed_with_reason
+        CHECK ((closed_at IS NULL) = (close_reason IS NULL)),
+    CONSTRAINT mail_deliveries_told_of_ending
+        CHECK (sender_told_at IS NULL OR COALESCE(close_reason, '') = 'ended')
+);
+
+CREATE INDEX idx_mail_deliveries_open
+    ON {s}.mail_deliveries (recipient_address)
+    WHERE closed_at IS NULL;
+
+CREATE TABLE {s}.mail_list_members (
+    list_name TEXT NOT NULL CHECK (list_name ~ '^[a-z0-9-]{{1,40}}$'),
+    address TEXT NOT NULL REFERENCES {s}.participants (address)
+        CHECK (address <> 'human'),
+    PRIMARY KEY (list_name, address)
+);
+
+CREATE INDEX idx_mail_list_members_address ON {s}.mail_list_members (address);
+"""
+
 # Versions 1 to 3 built records that no longer have an upgrade path.
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(4, "create_record", _CREATE_RECORD),
     Migration(5, "explicit_cross_window_supervision_edges", _CROSS_WINDOW_EDGES),
+    Migration(6, "add_mail", _ADD_MAIL),
 )
 
 
@@ -342,53 +462,25 @@ def build_grants_ddl(
     app_role: str = ROLE_APP,
     reader_role: str = ROLE_READER,
     grantees: frozenset[str] | Literal[True] = True,
+    tables: Collection[str] = TABLES,
 ) -> str:
     """Return role grant DDL separating app and reader roles per ADR 0026."""
     s = validate_identifier(schema)
     app = validate_identifier(app_role)
     reader = validate_identifier(reader_role)
-    mutable_tables = (
-        "participants",
-        "participant_presence",
-        "supervisor_instances",
-        "supervision_edges",
-        "approval_mandates",
-        "returns",
-    )
     selected = [role for role in (app, reader) if grantees is True or role in grantees]
-    if not selected:
+    if not selected or not tables:
         return ""
     recipients = ", ".join(selected)
-    lines = [
-        f"GRANT USAGE ON SCHEMA {s} TO {recipients};",
-        f"GRANT SELECT ON {s}.schema_migrations TO {recipients};",
-    ]
-    if app in selected:
-        lines.extend(
-            [
-                *[
-                    f"GRANT SELECT, INSERT, UPDATE ON {s}.{table} TO {app};"
-                    for table in mutable_tables
-                ],
-                f"GRANT SELECT, INSERT ON {s}.approval_audit TO {app};",
-                (
-                    f"GRANT SELECT, INSERT, "
-                    f"UPDATE (delivery_state, settled_at, vendor_turn_id) "
-                    f"ON {s}.dispatches TO {app};"
-                ),
-                (
-                    f"GRANT SELECT, INSERT, DELETE, "
-                    f"UPDATE (delivered_to_supervisor_at) "
-                    f"ON {s}.events TO {app};"
-                ),
-            ]
-        )
-    if reader in selected:
-        lines.extend(
-            f"GRANT SELECT ON {s}.{table} TO {reader};"
-            for table in TABLES
-            if table != "schema_migrations"
-        )
+    lines = [f"GRANT USAGE ON SCHEMA {s} TO {recipients};"]
+    for table in tables:
+        if _APP_PRIVILEGES[table] == "SELECT":
+            lines.append(f"GRANT SELECT ON {s}.{table} TO {recipients};")
+            continue
+        if app in selected:
+            lines.append(f"GRANT {_APP_PRIVILEGES[table]} ON {s}.{table} TO {app};")
+        if reader in selected:
+            lines.append(f"GRANT SELECT ON {s}.{table} TO {reader};")
     return "\n".join(lines)
 
 
@@ -449,6 +541,13 @@ def missing_versions(name: str, applied: set[int]) -> list[int]:
     return sorted(required - applied)
 
 
+def _existing_tables(cur: Any, name: str) -> set[str]:
+    cur.execute(
+        "SELECT tablename FROM pg_catalog.pg_tables WHERE schemaname = %s", (name,)
+    )
+    return {row[0] for row in cur.fetchall()}
+
+
 def apply_migrations(
     conn_or_dsn: Any,
     *,
@@ -456,6 +555,8 @@ def apply_migrations(
     apply_grants: bool | frozenset[str] = False,
 ) -> list[int]:
     """Apply pending agent_record migrations to a Postgres connection or DSN.
+
+    `apply_grants` covers the tables that this call creates. Older ones keep theirs.
 
     Lazy-imports `psycopg` only when given a DSN string so `schema.py` remains
     100% importable in stdlib-only environments.
@@ -473,6 +574,7 @@ def apply_migrations(
     schema_id = pg_sql.Identifier(s)
     try:
         with conn.cursor() as cur:
+            before = _existing_tables(cur, s)
             cur.execute(
                 pg_sql.SQL(
                     "CREATE TABLE IF NOT EXISTS {s}.schema_migrations ("
@@ -502,7 +604,13 @@ def apply_migrations(
                 )
                 applied.append(migration.version)
             if apply_grants:
-                cur.execute(build_grants_ddl(s, grantees=apply_grants).encode("ascii"))
+                created = _existing_tables(cur, s) - before
+                grants = build_grants_ddl(
+                    s,
+                    grantees=apply_grants,
+                    tables=[table for table in TABLES if table in created],
+                )
+                cur.execute(grants.encode("ascii"))
         conn.commit()
     except Exception:
         conn.rollback()

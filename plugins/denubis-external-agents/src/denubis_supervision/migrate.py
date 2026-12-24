@@ -15,7 +15,7 @@ if TYPE_CHECKING:
 
 
 def _prepare_owner(conn: Any, name: str) -> frozenset[str]:
-    """Select the record owner for this transaction and identify fresh role setup."""
+    """Take the record owner's role for this transaction. Return the roles to grant."""
     roles = [schema.ROLE_OWNER, schema.ROLE_APP, schema.ROLE_READER]
     current, owners, available, can_create = conn.execute(
         """
@@ -37,8 +37,7 @@ def _prepare_owner(conn: Any, name: str) -> frozenset[str]:
     if owner != current:
         sql = importlib.import_module("psycopg.sql")
         conn.execute(sql.SQL("SET LOCAL ROLE {}").format(sql.Identifier(owner)))
-    # Existing relations keep their own ACLs. Only provision a new record.
-    return frozenset() if owners else frozenset(available) - {schema.ROLE_OWNER}
+    return frozenset(available) - {schema.ROLE_OWNER}
 
 
 def main(argv: Sequence[str] | None = None) -> int:

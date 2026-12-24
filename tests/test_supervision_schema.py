@@ -503,7 +503,7 @@ def _migration_insert(
 @pytest.mark.live
 def test_migration_runner_applies_each_pending_version_once(migration_schema) -> None:
     conn, name, _ = migration_schema
-    assert schema.apply_migrations(conn, schema=name) == [4, 5]
+    assert schema.apply_migrations(conn, schema=name) == [4, 5, 6]
     assert schema.apply_migrations(conn, schema=name) == []
 
 
@@ -524,7 +524,7 @@ def test_migration_preserves_same_window_link(migration_schema, monkeypatch):
         (edge, instance, supervisor, worker),
     )
     conn.commit()
-    assert schema.apply_migrations(conn, schema=name) == [5]
+    assert schema.apply_migrations(conn, schema=name) == [5, 6]
     assert conn.execute(
         f"SELECT edge_id, tmux_window, supervisee_tmux_window, allow_cross_window, "
         f"retired_at FROM {name}.supervision_edges"
@@ -565,6 +565,7 @@ def test_a_new_record_allows_exactly_the_listed_values(migration_schema) -> None
         "FROM pg_constraint c JOIN pg_attribute a "
         "ON a.attrelid = c.conrelid AND a.attnum = ANY(c.conkey) "
         "WHERE contype = 'c' AND connamespace = %s::regnamespace "
+        "AND cardinality(conkey) = 1 "
         "AND pg_get_constraintdef(c.oid) LIKE '%%= ANY (ARRAY[%%'",
         (name,),
     ).fetchall()
@@ -575,7 +576,8 @@ def test_a_new_record_allows_exactly_the_listed_values(migration_schema) -> None
     harnesses = set(schema.HARNESSES)
     mandates = set(schema.MANDATES)
     assert allowed == {
-        ("participants", "harness"): harnesses,
+        # The human has an address and never registers.
+        ("participants", "harness"): harnesses | {"human"},
         ("participant_presence", "harness"): harnesses,
         ("participant_presence", "endpoint_kind"): set(schema.ENDPOINT_KINDS),
         ("supervisor_instances", "supervisor_harness"): harnesses,
@@ -589,59 +591,108 @@ def test_a_new_record_allows_exactly_the_listed_values(migration_schema) -> None
         ("dispatches", "delivery_state"): set(schema.DELIVERY_STATES),
         ("returns", "review_disposition"): set(schema.REVIEW_DISPOSITIONS),
         ("events", "kind"): set(schema.EVENT_KINDS),
+        ("mail_messages", "audience"): {"one", "project", "list", "all"},
+        ("mail_deliveries", "close_reason"): {
+            "read",
+            "answered",
+            "withdrawn",
+            "ended",
+        },
     }
+
+
+_READ, _ADD = {"SELECT"}, {"SELECT", "INSERT"}
+_APP_PRIVILEGES: dict[str, set[str]] = {
+    "schema_migrations": _READ,
+    "participants": _ADD | {"UPDATE"},
+    "participant_presence": _ADD | {"UPDATE"},
+    "supervisor_instances": _ADD | {"UPDATE"},
+    "supervision_edges": _ADD | {"UPDATE"},
+    "approval_mandates": _ADD | {"UPDATE"},
+    "returns": _ADD | {"UPDATE"},
+    "approval_audit": _ADD,
+    "dispatches": _ADD
+    | {"UPDATE delivery_state", "UPDATE settled_at", "UPDATE vendor_turn_id"},
+    "events": _ADD | {"DELETE", "UPDATE delivered_to_supervisor_at"},
+    "mail_messages": _ADD
+    | {
+        "DELETE",
+        "UPDATE withdrawn_at",
+        "UPDATE withdrawn_by",
+        "UPDATE withdrawn_reason",
+    },
+    "mail_deliveries": _ADD
+    | {
+        "DELETE",
+        "UPDATE announced_at",
+        "UPDATE read_at",
+        "UPDATE closed_at",
+        "UPDATE close_reason",
+        "UPDATE sender_told_at",
+    },
+    "mail_list_members": _ADD | {"DELETE"},
+}
+_READER_PRIVILEGES = dict.fromkeys(schema.TABLES, _READ)
+
+
+def _privileges(conn, name: str, role: str) -> dict[str, set[str]]:
+    """PostgreSQL answers for what a role can do, however it came by the privilege."""
+    rows = conn.execute(
+        "SELECT place, array_agg(privilege) FROM ("
+        "SELECT nspname AS place, privilege_type AS privilege "
+        "FROM pg_namespace AS n, aclexplode(acldefault('n', nspowner)) "
+        "WHERE nspname = %(schema)s "
+        "AND has_schema_privilege(%(role)s, n.oid, privilege_type) UNION ALL "
+        "SELECT relname, privilege_type "
+        "FROM pg_class AS c, aclexplode(acldefault('r', relowner)) "
+        "WHERE relnamespace = %(schema)s::regnamespace "
+        "AND has_table_privilege(%(role)s, c.oid, privilege_type) UNION ALL "
+        "SELECT relname, privilege || ' ' || attname "
+        "FROM pg_class AS c JOIN pg_attribute ON attrelid = c.oid AND attnum > 0, "
+        "unnest('{SELECT,INSERT,UPDATE,REFERENCES}'::text[]) AS privilege "
+        "WHERE relnamespace = %(schema)s::regnamespace "
+        "AND has_column_privilege(%(role)s, c.oid, attnum, privilege) "
+        "AND NOT has_table_privilege(%(role)s, c.oid, privilege)"
+        ") AS able GROUP BY place",
+        {"schema": name, "role": role},
+    )
+    return {place: set(able) for place, able in rows}
 
 
 @pytest.mark.live
 def test_each_role_gets_exactly_its_privileges(migration_schema) -> None:
-    """PostgreSQL answers for what a role can do, however it came by the privilege."""
     conn, name, _ = migration_schema
     schema.apply_migrations(conn, schema=name, apply_grants=True)
-
-    def privileges(role: str) -> dict[str, set[str]]:
-        rows = conn.execute(
-            "SELECT place, array_agg(privilege) FROM ("
-            "SELECT nspname AS place, privilege_type AS privilege "
-            "FROM pg_namespace AS n, aclexplode(acldefault('n', nspowner)) "
-            "WHERE nspname = %(schema)s "
-            "AND has_schema_privilege(%(role)s, n.oid, privilege_type) UNION ALL "
-            "SELECT relname, privilege_type "
-            "FROM pg_class AS c, aclexplode(acldefault('r', relowner)) "
-            "WHERE relnamespace = %(schema)s::regnamespace "
-            "AND has_table_privilege(%(role)s, c.oid, privilege_type) UNION ALL "
-            "SELECT relname, privilege || ' ' || attname "
-            "FROM pg_class AS c JOIN pg_attribute ON attrelid = c.oid AND attnum > 0, "
-            "unnest('{SELECT,INSERT,UPDATE,REFERENCES}'::text[]) AS privilege "
-            "WHERE relnamespace = %(schema)s::regnamespace "
-            "AND has_column_privilege(%(role)s, c.oid, attnum, privilege) "
-            "AND NOT has_table_privilege(%(role)s, c.oid, privilege)"
-            ") AS able GROUP BY place",
-            {"schema": name, "role": role},
-        )
-        return {place: set(able) for place, able in rows}
-
-    read, add = {"SELECT"}, {"SELECT", "INSERT"}
-    assert privileges(schema.ROLE_READER) == {
+    assert _privileges(conn, name, schema.ROLE_READER) == {
         name: {"USAGE"},
-        **dict.fromkeys(schema.TABLES, read),
+        **_READER_PRIVILEGES,
     }
-    assert privileges(schema.ROLE_APP) == {
+    assert _privileges(conn, name, schema.ROLE_APP) == {
         name: {"USAGE"},
-        "schema_migrations": read,
-        "participants": add | {"UPDATE"},
-        "participant_presence": add | {"UPDATE"},
-        "supervisor_instances": add | {"UPDATE"},
-        "supervision_edges": add | {"UPDATE"},
-        "approval_mandates": add | {"UPDATE"},
-        "returns": add | {"UPDATE"},
-        "approval_audit": add,
-        "dispatches": add
-        | {
-            "UPDATE delivery_state",
-            "UPDATE settled_at",
-            "UPDATE vendor_turn_id",
-        },
-        "events": add | {"DELETE", "UPDATE delivered_to_supervisor_at"},
+        **_APP_PRIVILEGES,
+    }
+
+
+@pytest.mark.live
+def test_an_upgrade_gives_the_roles_its_new_tables_and_nothing_else(
+    migration_schema, monkeypatch
+) -> None:
+    conn, name, _ = migration_schema
+    args = ["--dsn", dsn(), "--schema", name]
+    with monkeypatch.context() as patch:
+        patch.setattr(schema, "MIGRATIONS", schema.MIGRATIONS[:2])
+        assert migrate.main(args) == 0
+    conn.execute(f"REVOKE INSERT ON {name}.events FROM {schema.ROLE_APP}")
+    conn.commit()
+    assert migrate.main(args) == 0
+    assert _privileges(conn, name, schema.ROLE_APP) == {
+        name: {"USAGE"},
+        **_APP_PRIVILEGES,
+        "events": _APP_PRIVILEGES["events"] - {"INSERT"},
+    }
+    assert _privileges(conn, name, schema.ROLE_READER) == {
+        name: {"USAGE"},
+        **_READER_PRIVILEGES,
     }
 
 

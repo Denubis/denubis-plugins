@@ -1,8 +1,8 @@
 # To do: mail, phase 2
 
-Waits for piece 5b of the supervision split. Then, in this order, as [the plan](plan.md) describes them:
+In this order, as [the plan](plan.md) describes them:
 
-1. Tables
+1. ~~Tables~~: done
 2. Who is calling
 3. One address for one conversation
 4. What the programs report
