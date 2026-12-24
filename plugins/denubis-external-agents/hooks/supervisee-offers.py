@@ -128,40 +128,38 @@ def transcript_matches(head: bytes, team: str, member: Member) -> bool:
     return False
 
 
+def offer_from(entry: object, members: dict[str, Member]) -> Offer | None:
+    """The offer that this store entry shows in a teammate's session, if any."""
+    if not isinstance(entry, dict):
+        return None
+    sid = entry.get("id")
+    member = members.get(sid)
+    view = entry.get("view")
+    if member is None or not isinstance(view, dict):
+        return None
+    body_field = BODY_KINDS.get(view.get("kind"))
+    if body_field is None:
+        return None
+    shown_at = view.get("shownAt")
+    return Offer(
+        member=member,
+        session_id=str(sid),
+        tag=str(entry.get("tag") or "You should know"),
+        line=str(view.get("line") or ""),
+        explanation=str(view.get(body_field) or ""),
+        shown_at=int(shown_at) if isinstance(shown_at, (int, float)) else 0,
+        key=f"{sid}:{shown_at}",
+    )
+
+
 def offers_in(
     store: dict,
     sessions: Iterable[tuple[Member, str]],
     forwarded: set[str],
 ) -> list[Offer]:
-    by_session = {sid: m for m, sid in sessions}
-    offers = []
-    for entry in store.get("sessions") or []:
-        if not isinstance(entry, dict):
-            continue
-        sid = entry.get("id")
-        member = by_session.get(sid)
-        view = entry.get("view")
-        if member is None or not isinstance(view, dict):
-            continue
-        body_field = BODY_KINDS.get(view.get("kind"))
-        if body_field is None:
-            continue
-        shown_at = view.get("shownAt")
-        key = f"{sid}:{shown_at}"
-        if key in forwarded:
-            continue
-        offers.append(
-            Offer(
-                member=member,
-                session_id=str(sid),
-                tag=str(entry.get("tag") or "You should know"),
-                line=str(view.get("line") or ""),
-                explanation=str(view.get(body_field) or ""),
-                shown_at=int(shown_at) if isinstance(shown_at, (int, float)) else 0,
-                key=key,
-            )
-        )
-    return offers
+    members = {sid: member for member, sid in sessions}
+    shown = (offer_from(entry, members) for entry in store.get("sessions") or [])
+    return [o for o in shown if o is not None and o.key not in forwarded]
 
 
 def render(offers: Iterable[Offer]) -> str:
