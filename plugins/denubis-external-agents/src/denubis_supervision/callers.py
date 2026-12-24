@@ -74,7 +74,7 @@ class Callers:
         if not pane:
             return None
         try:
-            return self._confirmed(None, session, pane)
+            return self._confirmed(None, None, pane)
         except ProtocolError as exc:
             if exc.code != ErrorCode.SERVICE_UNAVAILABLE:
                 raise

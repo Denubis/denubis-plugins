@@ -14,9 +14,13 @@ APPROVAL_INPUT = "Supply either event_id or request_id, tool_name and request_su
 
 
 class Caller(Enum):
+    # Use when caller metadata may register or refresh the calling session.
     REGISTER_IF_KNOWN = auto()
+    # Use when the request names another presence and must preserve the caller.
     EXISTING_TARGET = auto()
+    # Use for listings that require a verified caller without changing session state.
     CONFIRMED = auto()
+    # Use for diagnostics that must still run when tmux is unavailable.
     BEST_EFFORT = auto()
 
 
@@ -32,18 +36,9 @@ class Command:
     name: str
     help: str
     options: tuple[Option, ...] = ()
-    order: int = 100
-    parameters: Literal[
-        "direct",
-        "registration",
-        "binding",
-        "return",
-        "inspection",
-        "retirement",
-        "review",
-        "approval",
-        "wait",
-    ] = "direct"
+    builder: Literal["registration", "binding", "return"] | None = None
+    local: tuple[str, ...] = ()
+    inspection: bool = False
     rename: tuple[tuple[str, str], ...] = ()
 
 
@@ -68,7 +63,7 @@ class Operation:
     review_timeout: bool = False
     command: Command | None = None
     tool: dict[str, Any] | None = None
-    tool_order: int = 100
+    defaults: tuple[tuple[str, str], ...] = ()
 
     def timeout(self, params: dict[str, Any], *, mcp: bool = False) -> float | None:
         if self.timeout_margin is not None and (
@@ -86,14 +81,58 @@ OPERATIONS = {
         "_handle_ping",
         arguments="none",
         read_only=True,
-        command=Command("ping", "Check daemon liveness and epoch", order=0),
+        command=Command("ping", "Check daemon liveness and epoch"),
+    ),
+    "doctor": Operation(
+        "doctor",
+        caller=Caller.BEST_EFFORT,
+        health_check=True,
+        cli_wait=30,
+        mcp_wait=30,
+        command=Command(
+            "doctor",
+            "Check daemon environment, presences and owned processes",
+            (
+                option(
+                    "--repair",
+                    action="store_true",
+                    help="Sweep dead presences and orphaned groups",
+                ),
+            ),
+        ),
+        tool={
+            "name": "supervision_doctor",
+            "description": "Check supervision health or run the startup sweep.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {"repair": {"type": "boolean", "default": False}},
+            },
+        },
+    ),
+    "list_workers": Operation(
+        "list_workers",
+        arguments="caller",
+        caller=Caller.CONFIRMED,
+        read_only=True,
+        cli_wait=DEFAULT_IO_TIMEOUT,
+        mcp_wait=30,
+        command=Command("workers", "List workers and waiting approvals"),
+        tool={
+            "name": "supervision_workers",
+            "annotations": {"readOnlyHint": True},
+            "description": (
+                "List active workers, requests and approval authority. "
+                "unlinked_panes cannot distinguish panes you spawned from panes "
+                "a human opened and you bound. Close only panes you spawned."
+            ),
+            "inputSchema": {"type": "object", "properties": {}},
+        },
     ),
     "status": Operation(
         "_handle_status",
         arguments="none",
         read_only=True,
-        command=Command("status", "Return daemon status", order=3),
-        tool_order=2,
+        command=Command("status", "Return daemon status"),
         tool={
             "name": "supervision_status",
             "annotations": {"readOnlyHint": True},
@@ -116,13 +155,48 @@ OPERATIONS = {
                 option("--endpoint-addr", default=None),
                 option("--vendor-session-id", default=None),
             ),
-            order=4,
-            parameters="registration",
+            builder="registration",
         ),
     ),
-    "start_supervisor": Operation("start_supervisor_instance"),
-    "restart_supervisor": Operation("restart_supervisor"),
-    "restart_daemon": Operation("_handle_restart_daemon", arguments="none"),
+    "spawn_worker": Operation(
+        "_handle_spawn_worker",
+        arguments="mapping",
+        pass_caller=True,
+        forward_identity=True,
+        fallback_pane=True,
+        harness_field="caller_harness",
+        cli_wait=30,
+        mcp_wait=30,
+        command=Command(
+            "spawn",
+            "Spawn a worker pane in current window",
+            (
+                option("--harness", required=True, choices=("agy", "claude", "codex")),
+                option("--cwd", required=True),
+                option("--model", default=None),
+                option("--effort", default=None),
+                option("--sandbox", default=None),
+                option("--target-window", default=None),
+                option("--extra-arg", action="append", default=[]),
+                option("--allow-agy-auto", action="store_true", default=False),
+            ),
+            rename=(("extra_arg", "extra_args"),),
+        ),
+        tool={
+            "name": "supervision_spawn",
+            "description": "Spawn a new worker pane in the current tmux window.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "harness": {"type": "string"},
+                    "cwd": {"type": "string"},
+                    "model": {"type": "string"},
+                    "effort": {"type": "string"},
+                },
+                "required": ["harness", "cwd"],
+            },
+        },
+    ),
     "bind_edge": Operation(
         "binding.handle_bind_edge",
         arguments="mapping",
@@ -144,10 +218,8 @@ OPERATIONS = {
                 option("--approval-expires-at", default=None),
                 option("--approval-granted-by", default=None),
             ),
-            order=6,
-            parameters="binding",
+            builder="binding",
         ),
-        tool_order=3,
         tool={
             "name": "supervision_bind",
             "description": "Bind a live supervisee pane to a supervisor instance.",
@@ -173,7 +245,132 @@ OPERATIONS = {
             },
         },
     ),
-    "grant_approval_mandate": Operation("grant_approval_mandate"),
+    "create_dispatch": Operation(
+        "create_dispatch",
+        cli_wait=30,
+        mcp_wait=30,
+        command=Command(
+            "send",
+            "Create a bounded dispatch on an edge",
+            (
+                option("--edge-id", required=True),
+                option("--mandate", required=True),
+                option("--subject", required=True),
+                option("--prompt", required=True),
+            ),
+            rename=(("prompt", "prompt_text"),),
+        ),
+        tool={
+            "name": "supervision_send",
+            "description": "Send a bounded dispatch on an active supervision edge.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "edge_id": {"type": "string"},
+                    "mandate": {"type": "string"},
+                    "subject": {"type": "string"},
+                    "prompt_text": {"type": "string"},
+                },
+                "required": ["edge_id", "mandate", "subject", "prompt_text"],
+            },
+        },
+    ),
+    "steer_edge": Operation(
+        "_handle_steer_edge",
+        arguments="mapping",
+        command=Command(
+            "steer",
+            "Send a mid-turn steering message",
+            (
+                option("--edge-id", required=True),
+                option("--message", required=True),
+            ),
+        ),
+        tool={
+            "name": "supervision_steer",
+            "description": "Send a steering message to an active supervisee.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "edge_id": {"type": "string"},
+                    "message": {"type": "string"},
+                },
+                "required": ["edge_id", "message"],
+            },
+        },
+    ),
+    "interrupt_edge": Operation(
+        "_handle_interrupt_edge",
+        arguments="mapping",
+        command=Command(
+            "interrupt",
+            "Interrupt the active supervisee turn",
+            (option("--edge-id", required=True),),
+        ),
+        tool={
+            "name": "supervision_interrupt",
+            "description": "Interrupt an active supervisee without scraping.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "edge_id": {"type": "string"},
+                },
+                "required": ["edge_id"],
+            },
+        },
+    ),
+    "compact_edge": Operation(
+        "_handle_compact_edge",
+        arguments="mapping",
+        cli_wait=COMPACT_IO_TIMEOUT,
+        mcp_wait=COMPACT_IO_TIMEOUT,
+        command=Command(
+            "compact",
+            "Compact supervisee context if supported",
+            (option("--edge-id", required=True),),
+        ),
+        tool={
+            "name": "supervision_compact",
+            "description": "Compact supervisee context where supported (Codex/agy).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "edge_id": {"type": "string"},
+                },
+                "required": ["edge_id"],
+            },
+        },
+    ),
+    "new_session": Operation(
+        "_handle_new_session",
+        arguments="mapping",
+        cli_wait=30,
+        mcp_wait=30,
+        command=Command(
+            "new",
+            "Start a fresh worker session in the same pane",
+            (
+                option("--edge-id", required=True),
+                option("--cwd", required=True),
+                option("--model", default=None),
+                option("--effort", default=None),
+            ),
+        ),
+        tool={
+            "name": "supervision_new",
+            "description": "Start a fresh session in an existing worker pane.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "edge_id": {"type": "string"},
+                    "cwd": {"type": "string"},
+                    "model": {"type": "string"},
+                    "effort": {"type": "string"},
+                },
+                "required": ["edge_id", "cwd"],
+            },
+        },
+    ),
     "record_approval": Operation(
         "record_approval_decision",
         large_reply=True,
@@ -205,11 +402,9 @@ OPERATIONS = {
                     help="Return the full JSON response (default)",
                 ),
             ),
-            order=12,
-            parameters="approval",
+            local=("json",),
             rename=(("reason", "one_line_reason"),),
         ),
-        tool_order=16,
         tool={
             "name": "supervision_approve",
             "description": (
@@ -238,40 +433,56 @@ OPERATIONS = {
             },
         },
     ),
-    "create_dispatch": Operation(
-        "create_dispatch",
-        cli_wait=30,
-        mcp_wait=30,
+    "retire_edge": Operation(
+        "_handle_retire_edge",
+        arguments="mapping",
         command=Command(
-            "send",
-            "Create a bounded dispatch on an edge",
+            "retire",
+            "Retire an active supervision edge and clean up its worker",
             (
                 option("--edge-id", required=True),
-                option("--mandate", required=True),
-                option("--subject", required=True),
-                option("--prompt", required=True),
+                option(
+                    "--no-kill-pane",
+                    dest="kill_pane",
+                    action="store_false",
+                    default=True,
+                ),
+                option("--reason", default="human_retired"),
             ),
-            order=7,
-            rename=(("prompt", "prompt_text"),),
         ),
-        tool_order=6,
         tool={
-            "name": "supervision_send",
-            "description": "Send a bounded dispatch on an active supervision edge.",
+            "name": "supervision_retire",
+            "description": (
+                "Retire a supervision edge, stop its watcher, terminate its worker "
+                "server, and optionally close its tmux pane."
+            ),
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "edge_id": {"type": "string"},
-                    "mandate": {"type": "string"},
-                    "subject": {"type": "string"},
-                    "prompt_text": {"type": "string"},
+                    "kill_pane": {"type": "boolean", "default": True},
+                    "reason": {"type": "string"},
                 },
-                "required": ["edge_id", "mandate", "subject", "prompt_text"],
+                "required": ["edge_id"],
             },
         },
     ),
-    "settle_dispatch": Operation("settle_dispatch"),
-    "replay_dispatch": Operation("replay_dispatch"),
+    "wait_event": Operation(
+        "wait_event",
+        read_only=True,
+        timeout_margin=10,
+        command=Command(
+            "wait",
+            "Block one-shot until the next wake-worthy event on an edge",
+            (
+                option("--edge-id", required=True),
+                option("--once", action="store_true", default=True),
+                option("--timeout", type="float", default=300.0),
+                option("--after-event-id", default=None),
+            ),
+            local=("once",),
+        ),
+    ),
     "record_return": Operation(
         "record_return",
         pass_caller=True,
@@ -292,10 +503,8 @@ OPERATIONS = {
                     ),
                 ),
             ),
-            order=15,
-            parameters="return",
+            builder="return",
         ),
-        tool_order=12,
         tool={
             "name": "supervision_return",
             "description": "Record a structured worker return for a dispatch.",
@@ -335,9 +544,7 @@ OPERATIONS = {
                 option("--disposition", required=True),
                 option("--demonstrated-gap", default=None),
             ),
-            order=16,
         ),
-        tool_order=13,
         tool={
             "name": "supervision_review",
             "description": "Record a supervisor review disposition for a return.",
@@ -353,6 +560,135 @@ OPERATIONS = {
             },
         },
     ),
+    "inspect_edge": Operation(
+        "_handle_inspect_edge",
+        arguments="mapping",
+        read_only=True,
+        large_reply=True,
+        cli_wait=DEFAULT_IO_TIMEOUT,
+        mcp_wait=30,
+        command=Command(
+            "inspect",
+            "Inspect an edge and recent events",
+            (
+                option("--edge-id", required=True),
+                option(
+                    "--json", action="store_true", help="Return the full RPC response"
+                ),
+                option("--limit", type="int", default=20),
+            ),
+            local=("json",),
+            inspection=True,
+        ),
+        tool={
+            "name": "supervision_inspect",
+            "description": "Inspect an active supervision edge and recent events.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "edge_id": {"type": "string"},
+                    "limit": {"type": "integer"},
+                },
+                "required": ["edge_id"],
+            },
+        },
+    ),
+    "tail_edge": Operation(
+        "_handle_tail_edge",
+        arguments="mapping",
+        read_only=True,
+        large_reply=True,
+        cli_wait=25,
+        mcp_wait=DEFAULT_IO_TIMEOUT,
+        command=Command(
+            "tail",
+            "Tail recent events for an edge",
+            (
+                option("--edge-id", required=True),
+                option("--limit", type="int", default=20),
+            ),
+        ),
+        tool={
+            "name": "supervision_tail",
+            "description": "Tail recent structured events for a supervision edge.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "edge_id": {"type": "string"},
+                    "limit": {"type": "integer"},
+                },
+                "required": ["edge_id"],
+            },
+        },
+    ),
+    "review_pass": Operation(
+        "_handle_review_pass",
+        arguments="mapping",
+        pass_caller=True,
+        harness_field="supervisor_harness",
+        cli_wait=60,
+        mcp_wait=600,
+        timeout_margin=60,
+        review_timeout=True,
+        defaults=(("mandate", "review"),),
+        command=Command(
+            "review-pass",
+            "Start an ephemeral cross-model review pass",
+            (
+                option("--target-harness", required=True),
+                option("--target-model", default=None),
+                option(
+                    "--effort", choices=("low", "medium", "high", "xhigh"), default=None
+                ),
+                option("--prompt", required=True),
+                option("--cwd", default=None),
+                option("--path", "--include", dest="path", action="append", default=[]),
+                option("--include-confirmed", action="store_true", default=False),
+                option("--wait", action="store_true", default=False),
+                option(
+                    "--timeout",
+                    type="duration",
+                    default=DEFAULT_REVIEW_TIMEOUT,
+                    help="Reviewer timeout in seconds (default: %(default)s)",
+                ),
+            ),
+            rename=(("path", "paths"),),
+        ),
+        tool={
+            "name": "supervision_review_pass",
+            "description": (
+                "Spawn an ephemeral review-mandate worker pass, collect its return, "
+                "and tear down the worker pane."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "target_harness": {"type": "string"},
+                    "supervisor_harness": {
+                        "type": "string",
+                        "enum": ["claude", "codex", "agy"],
+                    },
+                    "target_model": {"type": "string"},
+                    "effort": {
+                        "type": "string",
+                        "enum": ["low", "medium", "high", "xhigh"],
+                    },
+                    "prompt": {"type": "string"},
+                    "paths": {"type": "array", "items": {"type": "string"}},
+                    "include_confirmed": {"type": "boolean"},
+                    "wait": {"type": "boolean"},
+                    "timeout": {
+                        "type": "number",
+                        "default": DEFAULT_REVIEW_TIMEOUT,
+                        "exclusiveMinimum": 0,
+                    },
+                    "cwd": {"type": "string"},
+                    "mandate": {"type": "string", "default": "review"},
+                },
+                "required": ["target_harness", "prompt"],
+            },
+        },
+    ),
     "review_result": Operation(
         "get_review_result",
         read_only=True,
@@ -364,9 +700,7 @@ OPERATIONS = {
                 option("--edge-id", default=None),
                 option("--pass-id", default=None),
             ),
-            order=20,
         ),
-        tool_order=15,
         tool={
             "name": "supervision_review_result",
             "annotations": {"readOnlyHint": True},
@@ -384,6 +718,12 @@ OPERATIONS = {
             },
         },
     ),
+    "start_supervisor": Operation("start_supervisor_instance"),
+    "restart_supervisor": Operation("restart_supervisor"),
+    "restart_daemon": Operation("_handle_restart_daemon", arguments="none"),
+    "grant_approval_mandate": Operation("grant_approval_mandate"),
+    "settle_dispatch": Operation("settle_dispatch"),
+    "replay_dispatch": Operation("replay_dispatch"),
     "reconcile_live_panes": Operation("reconcile_live_panes", arguments="none"),
     "record_event": Operation(
         "record_event", forward_identity=True, reviewer_allowed=True
@@ -424,391 +764,11 @@ OPERATIONS = {
     "human_answer_approval": Operation(
         "human_answer_approval", caller=Caller.EXISTING_TARGET
     ),
-    "wait_event": Operation(
-        "wait_event",
-        read_only=True,
-        timeout_margin=10,
-        command=Command(
-            "wait",
-            "Block one-shot until the next wake-worthy event on an edge",
-            (
-                option("--edge-id", required=True),
-                option("--once", action="store_true", default=True),
-                option("--timeout", type="float", default=300.0),
-                option("--after-event-id", default=None),
-            ),
-            order=14,
-            parameters="wait",
-        ),
-    ),
-    "tail_edge": Operation(
-        "_handle_tail_edge",
-        arguments="mapping",
-        read_only=True,
-        large_reply=True,
-        cli_wait=25,
-        mcp_wait=DEFAULT_IO_TIMEOUT,
-        command=Command(
-            "tail",
-            "Tail recent events for an edge",
-            (
-                option("--edge-id", required=True),
-                option("--limit", type="int", default=20),
-            ),
-            order=18,
-        ),
-        tool_order=11,
-        tool={
-            "name": "supervision_tail",
-            "description": "Tail recent structured events for a supervision edge.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "edge_id": {"type": "string"},
-                    "limit": {"type": "integer"},
-                },
-                "required": ["edge_id"],
-            },
-        },
-    ),
-    "doctor": Operation(
-        "doctor",
-        caller=Caller.BEST_EFFORT,
-        health_check=True,
-        cli_wait=30,
-        mcp_wait=30,
-        command=Command(
-            "doctor",
-            "Check daemon environment, presences and owned processes",
-            (
-                option(
-                    "--repair",
-                    action="store_true",
-                    help="Sweep dead presences and orphaned groups",
-                ),
-            ),
-            order=1,
-        ),
-        tool_order=0,
-        tool={
-            "name": "supervision_doctor",
-            "description": "Check supervision health or run the startup sweep.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {"repair": {"type": "boolean", "default": False}},
-            },
-        },
-    ),
-    "list_workers": Operation(
-        "list_workers",
-        arguments="caller",
-        caller=Caller.CONFIRMED,
-        read_only=True,
-        cli_wait=DEFAULT_IO_TIMEOUT,
-        mcp_wait=30,
-        command=Command("workers", "List workers and waiting approvals", order=2),
-        tool_order=1,
-        tool={
-            "name": "supervision_workers",
-            "annotations": {"readOnlyHint": True},
-            "description": (
-                "List active workers, requests and approval authority. "
-                "unlinked_panes cannot distinguish panes you spawned from panes "
-                "a human opened and you bound. Close only panes you spawned."
-            ),
-            "inputSchema": {"type": "object", "properties": {}},
-        },
-    ),
-    "inspect_edge": Operation(
-        "_handle_inspect_edge",
-        arguments="mapping",
-        read_only=True,
-        large_reply=True,
-        cli_wait=DEFAULT_IO_TIMEOUT,
-        mcp_wait=30,
-        command=Command(
-            "inspect",
-            "Inspect an edge and recent events",
-            (
-                option("--edge-id", required=True),
-                option(
-                    "--json", action="store_true", help="Return the full RPC response"
-                ),
-                option("--limit", type="int", default=20),
-            ),
-            order=17,
-            parameters="inspection",
-        ),
-        tool_order=10,
-        tool={
-            "name": "supervision_inspect",
-            "description": "Inspect an active supervision edge and recent events.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "edge_id": {"type": "string"},
-                    "limit": {"type": "integer"},
-                },
-                "required": ["edge_id"],
-            },
-        },
-    ),
-    "spawn_worker": Operation(
-        "_handle_spawn_worker",
-        arguments="mapping",
-        pass_caller=True,
-        forward_identity=True,
-        fallback_pane=True,
-        harness_field="caller_harness",
-        cli_wait=30,
-        mcp_wait=30,
-        command=Command(
-            "spawn",
-            "Spawn a worker pane in current window",
-            (
-                option("--harness", required=True, choices=("agy", "claude", "codex")),
-                option("--cwd", required=True),
-                option("--model", default=None),
-                option("--effort", default=None),
-                option("--sandbox", default=None),
-                option("--target-window", default=None),
-                option("--extra-arg", action="append", default=[]),
-                option("--allow-agy-auto", action="store_true", default=False),
-            ),
-            order=5,
-            rename=(("extra_arg", "extra_args"),),
-        ),
-        tool_order=4,
-        tool={
-            "name": "supervision_spawn",
-            "description": "Spawn a new worker pane in the current tmux window.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "harness": {"type": "string"},
-                    "cwd": {"type": "string"},
-                    "model": {"type": "string"},
-                    "effort": {"type": "string"},
-                },
-                "required": ["harness", "cwd"],
-            },
-        },
-    ),
-    "new_session": Operation(
-        "_handle_new_session",
-        arguments="mapping",
-        cli_wait=30,
-        mcp_wait=30,
-        command=Command(
-            "new",
-            "Start a fresh worker session in the same pane",
-            (
-                option("--edge-id", required=True),
-                option("--cwd", required=True),
-                option("--model", default=None),
-                option("--effort", default=None),
-            ),
-            order=11,
-        ),
-        tool_order=5,
-        tool={
-            "name": "supervision_new",
-            "description": "Start a fresh session in an existing worker pane.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "edge_id": {"type": "string"},
-                    "cwd": {"type": "string"},
-                    "model": {"type": "string"},
-                    "effort": {"type": "string"},
-                },
-                "required": ["edge_id", "cwd"],
-            },
-        },
-    ),
-    "steer_edge": Operation(
-        "_handle_steer_edge",
-        arguments="mapping",
-        command=Command(
-            "steer",
-            "Send a mid-turn steering message",
-            (
-                option("--edge-id", required=True),
-                option("--message", required=True),
-            ),
-            order=8,
-        ),
-        tool_order=7,
-        tool={
-            "name": "supervision_steer",
-            "description": "Send a steering message to an active supervisee.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "edge_id": {"type": "string"},
-                    "message": {"type": "string"},
-                },
-                "required": ["edge_id", "message"],
-            },
-        },
-    ),
-    "interrupt_edge": Operation(
-        "_handle_interrupt_edge",
-        arguments="mapping",
-        command=Command(
-            "interrupt",
-            "Interrupt the active supervisee turn",
-            (option("--edge-id", required=True),),
-            order=9,
-        ),
-        tool_order=8,
-        tool={
-            "name": "supervision_interrupt",
-            "description": "Interrupt an active supervisee without scraping.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "edge_id": {"type": "string"},
-                },
-                "required": ["edge_id"],
-            },
-        },
-    ),
-    "compact_edge": Operation(
-        "_handle_compact_edge",
-        arguments="mapping",
-        cli_wait=COMPACT_IO_TIMEOUT,
-        mcp_wait=COMPACT_IO_TIMEOUT,
-        command=Command(
-            "compact",
-            "Compact supervisee context if supported",
-            (option("--edge-id", required=True),),
-            order=10,
-        ),
-        tool_order=9,
-        tool={
-            "name": "supervision_compact",
-            "description": "Compact supervisee context where supported (Codex/agy).",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "edge_id": {"type": "string"},
-                },
-                "required": ["edge_id"],
-            },
-        },
-    ),
-    "retire_edge": Operation(
-        "_handle_retire_edge",
-        arguments="mapping",
-        command=Command(
-            "retire",
-            "Retire an active supervision edge and clean up its worker",
-            (
-                option("--edge-id", required=True),
-                option("--no-kill-pane", action="store_true", default=False),
-                option("--reason", default="human_retired"),
-            ),
-            order=13,
-            parameters="retirement",
-        ),
-        tool_order=17,
-        tool={
-            "name": "supervision_retire",
-            "description": (
-                "Retire a supervision edge, stop its watcher, terminate its worker "
-                "server, and optionally close its tmux pane."
-            ),
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "edge_id": {"type": "string"},
-                    "kill_pane": {"type": "boolean", "default": True},
-                    "reason": {"type": "string"},
-                },
-                "required": ["edge_id"],
-            },
-        },
-    ),
-    "review_pass": Operation(
-        "_handle_review_pass",
-        arguments="mapping",
-        pass_caller=True,
-        harness_field="supervisor_harness",
-        cli_wait=60,
-        mcp_wait=600,
-        timeout_margin=60,
-        review_timeout=True,
-        command=Command(
-            "review-pass",
-            "Start an ephemeral cross-model review pass",
-            (
-                option("--target-harness", required=True),
-                option("--target-model", default=None),
-                option(
-                    "--effort", choices=("low", "medium", "high", "xhigh"), default=None
-                ),
-                option("--prompt", required=True),
-                option("--cwd", default=None),
-                option("--path", "--include", dest="path", action="append", default=[]),
-                option("--include-confirmed", action="store_true", default=False),
-                option("--wait", action="store_true", default=False),
-                option(
-                    "--timeout",
-                    type="duration",
-                    default=DEFAULT_REVIEW_TIMEOUT,
-                    help="Reviewer timeout in seconds (default: %(default)s)",
-                ),
-            ),
-            order=19,
-            parameters="review",
-            rename=(("path", "paths"),),
-        ),
-        tool_order=14,
-        tool={
-            "name": "supervision_review_pass",
-            "description": (
-                "Spawn an ephemeral review-mandate worker pass, collect its return, "
-                "and tear down the worker pane."
-            ),
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "target_harness": {"type": "string"},
-                    "supervisor_harness": {
-                        "type": "string",
-                        "enum": ["claude", "codex", "agy"],
-                    },
-                    "target_model": {"type": "string"},
-                    "effort": {
-                        "type": "string",
-                        "enum": ["low", "medium", "high", "xhigh"],
-                    },
-                    "prompt": {"type": "string"},
-                    "paths": {"type": "array", "items": {"type": "string"}},
-                    "include_confirmed": {"type": "boolean"},
-                    "wait": {"type": "boolean"},
-                    "timeout": {
-                        "type": "number",
-                        "default": DEFAULT_REVIEW_TIMEOUT,
-                        "exclusiveMinimum": 0,
-                    },
-                    "cwd": {"type": "string"},
-                    "mandate": {"type": "string", "default": "review"},
-                },
-                "required": ["target_harness", "prompt"],
-            },
-        },
-    ),
 }
 
 
 def tool_definitions() -> list[dict[str, Any]]:
-    return [
-        row.tool
-        for row in sorted(OPERATIONS.values(), key=lambda row: row.tool_order)
-        if row.tool is not None
-    ]
+    return [row.tool for row in OPERATIONS.values() if row.tool is not None]
 
 
 def tool_methods() -> dict[str, str]:

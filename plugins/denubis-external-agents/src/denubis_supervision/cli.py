@@ -55,7 +55,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sub = parser.add_subparsers(dest="command", required=True)
     types = {"int": int, "float": float, "duration": parse_review_timeout}
-    for _, command in sorted(_commands().values(), key=lambda pair: pair[1].order):
+    for _, command in _commands().values():
         child = sub.add_parser(command.name, help=command.help)
         for flags, settings in command.options:
             kwargs = settings.copy()
@@ -206,7 +206,7 @@ def command_to_rpc(
     env: Mapping[str, str] | None = None,
 ) -> tuple[str, dict[str, Any]]:
     method, command = _commands()[args.command]
-    mode = command.parameters
+    mode = command.builder
     if mode == "registration":
         return method, _build_register_params(args, os.environ if env is None else env)
     if mode == "binding":
@@ -215,21 +215,15 @@ def command_to_rpc(
         return method, _build_return_params(args)
 
     names = dict(command.rename)
-    params = {}
+    params: dict[str, Any] = dict(OPERATIONS[method].defaults)
     for flags, settings in command.options:
         dest = settings.get("dest", flags[0].removeprefix("--").replace("-", "_"))
-        params[names.get(dest, dest)] = getattr(args, dest, settings.get("default"))
-    if mode == "inspection":
-        if not params.pop("json"):
-            params["readable"] = True
-    elif mode == "approval":
-        params.pop("json")
-    elif mode == "wait":
-        params.pop("once")
-    elif mode == "retirement":
-        params["kill_pane"] = not params.pop("no_kill_pane")
-    elif mode == "review":
-        params["mandate"] = "review"
+        if dest in command.local:
+            continue
+        value = getattr(args, dest, settings.get("default"))
+        params[names.get(dest, dest)] = value
+    if command.inspection and not args.json:
+        params["readable"] = True
     return method, params
 
 
@@ -253,7 +247,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if row.approval:
         _validate_approval(parser, args)
     _, params = command_to_rpc(args, os.environ)
-    if not args.no_auto_caller and command.parameters != "registration":
+    if not args.no_auto_caller and command.builder != "registration":
         discovered = _automatic_caller(os.environ)
         for key, value in discovered.items():
             params.setdefault(key, value)
@@ -264,7 +258,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         caller_presence_id=args.caller_presence_id,
         io_timeout=row.timeout(params),
     )
-    if response.ok and command.parameters == "inspection" and not args.json:
+    if response.ok and command.inspection and not args.json:
         sys.stdout.write(format_inspection(response.result or {}) + "\n")
         return 0
     sys.stdout.write(json.dumps(response.to_dict(), sort_keys=True) + "\n")

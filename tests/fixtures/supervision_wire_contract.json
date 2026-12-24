@@ -428,8 +428,8 @@
         },
         {
           "choices": null,
-          "default": false,
-          "dest": "no_kill_pane",
+          "default": true,
+          "dest": "kill_pane",
           "option_strings": [
             "--no-kill-pane"
           ],

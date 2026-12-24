@@ -175,7 +175,8 @@ class SupervisionMCPServer:
                     is_error=True,
                 )
             rpc_params["timeout"] = timeout
-            rpc_params.setdefault("mandate", "review")
+        for key, value in row.defaults:
+            rpc_params.setdefault(key, value)
         response = self._client.call(
             rpc_method,
             rpc_params,
