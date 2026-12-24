@@ -56,7 +56,9 @@ find the flaws (ruled 2026-11-08).
 
 In Claude Code, give a worker that judges or reviews a `name` on the dispatch call. Claude
 Code can copy the human's latest message into an unnamed worker's context, so an opinion you
-kept out of the brief reaches it anyway.
+kept out of the brief reaches it anyway. While agent teams are enabled, a name also makes the
+worker a teammate, which reads your messages only when its turn ends, so leave a worker
+unnamed if you may have to redirect it while it works.
 
 ## Give it one workspace
 
