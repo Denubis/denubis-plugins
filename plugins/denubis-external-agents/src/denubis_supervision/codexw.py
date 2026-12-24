@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-import secrets
 import signal
 import socket
 import subprocess
@@ -19,6 +18,7 @@ from denubis_supervision.adapters.codex_connection import (
     CodexRpcError,
     CodexRpcWire,
 )
+from denubis_supervision.adapters.codex_launch import private_socket_path
 from denubis_supervision.client import call_fail_open, default_socket_path
 from denubis_supervision.process_owner import (
     OwnedProcess,
@@ -43,14 +43,6 @@ _CODEX_CAPABILITIES: list[str] = [
     "approve",
     "quota",
 ]
-
-
-def _private_socket_path() -> Path:
-    sock_dir = Path(tempfile.gettempdir()) / f"denubis-codexw-{os.getuid()}"
-    sock_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-    sock_dir.chmod(0o700)
-    token = secrets.token_hex(6)
-    return sock_dir / f"codexw-{os.getpid()}-{token}.sock"
 
 
 def _wait_for_socket(
@@ -167,7 +159,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         return 0
     user_args = list(sys.argv[1:] if argv is None else argv)
-    codex_socket = _private_socket_path()
+    codex_socket = private_socket_path()
     hub_socket = default_socket_path()
     cwd = str(Path.cwd())
 

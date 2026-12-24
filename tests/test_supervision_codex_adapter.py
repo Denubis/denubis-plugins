@@ -28,16 +28,16 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
 
 from denubis_supervision.adapters.base import Adapter, AdapterResult, Capability
-from denubis_supervision.adapters.codex import (
-    CodexAdapter,
+from denubis_supervision.adapters.codex import CodexAdapter
+from denubis_supervision.adapters.codex_connection import (
+    CodexAdapterError,
+    CodexRpcClient,
+)
+from denubis_supervision.adapters.codex_launch import (
     _default_launch_app_server,
     ensure_private_socket_dir,
     pin_model_catalogue,
     strip_question_tools,
-)
-from denubis_supervision.adapters.codex_connection import (
-    CodexAdapterError,
-    CodexRpcClient,
 )
 from denubis_supervision.adapters.codex_watcher import CodexSocketWatcher
 from denubis_supervision.client import SupervisionClient
@@ -2106,7 +2106,7 @@ def test_codex_spawn_reports_pane_exit_and_preserves_supplied_socket(
     proc = owner.start(["sleep", "30"], kind="test")
     try:
         if previously_owned:
-            adapter._server_procs[str(fake_server.socket_path)] = proc
+            adapter._launch._server_procs[str(fake_server.socket_path)] = proc
         result = adapter.spawn(
             "@1", cwd="/workspace/repo", socket_path=fake_server.socket_path
         )

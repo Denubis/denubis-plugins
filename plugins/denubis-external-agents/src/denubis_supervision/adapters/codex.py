@@ -3,12 +3,6 @@
 from __future__ import annotations
 
 import contextlib
-import hashlib
-import json
-import logging
-import os
-import subprocess
-import tempfile
 import threading
 import time
 from collections.abc import Mapping
@@ -20,35 +14,9 @@ from denubis_supervision.adapters.base import (
     Capability,
     still_compacting,
 )
-from denubis_supervision.codex_defaults import (
-    LaunchSettingsError,
-    resolve_default_model,
-    resolve_effort,
-)
-from denubis_supervision.process_owner import (
-    OwnedProcess,
-    ProcessCleanupError,
-    ProcessOwner,
-)
-from denubis_supervision.protocol import COMPACT_TIMEOUT, ErrorCode
-from denubis_supervision.tmux import (
-    SpawnPolicyError,
-    TmuxController,
-    TmuxError,
-    default_runner,
-    validate_spawn_args,
-)
-
-if TYPE_CHECKING:
-    from collections.abc import Callable, Sequence
-
-
-from denubis_supervision.adapters.codex_approvals import (
-    CodexApprovals,
-)
+from denubis_supervision.adapters.codex_approvals import CodexApprovals
 from denubis_supervision.adapters.codex_connection import (
     CodexAdapterError,
-    CodexNoLoadedThreads,
     CodexRpcClient,
     CodexRpcError,
     connect,
@@ -58,14 +26,28 @@ from denubis_supervision.adapters.codex_connection import (
     is_empty_thread,
     resolve_thread_id,
 )
+from denubis_supervision.adapters.codex_launch import (
+    CodexLaunch,
+    default_runtime_dir,
+    ensure_private_socket_dir,
+    load_cli_catalogue,
+)
 from denubis_supervision.adapters.codex_watcher import (
     WATCH_FRAME_TIMEOUT,
     CodexSocketWatcher,
 )
-
-QUESTION_TOOLS: frozenset[str] = frozenset(
-    {"request_user_input_async", "send_user_message_async"}
+from denubis_supervision.codex_defaults import LaunchSettingsError
+from denubis_supervision.process_owner import (
+    OwnedProcess,
+    ProcessCleanupError,
+    ProcessOwner,
 )
+from denubis_supervision.protocol import COMPACT_TIMEOUT, ErrorCode
+from denubis_supervision.tmux import SpawnPolicyError, TmuxController, TmuxError
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Sequence
+
 CODEX_CAPABILITIES: frozenset[Capability] = frozenset(
     {
         Capability.PRESENCE,
@@ -83,200 +65,12 @@ CODEX_CAPABILITIES: frozenset[Capability] = frozenset(
     }
 )
 
-_LOG = logging.getLogger(__name__)
 _TERMINAL_TURN_STATUSES = frozenset({"completed", "failed", "interrupted"})
-_CATALOGUE_SOURCES: tuple[tuple[str, ...], ...] = (
-    ("codex", "debug", "models", "--refresh"),
-    ("codex", "debug", "models"),
-)
-
-
-_STARTUP_MESSAGES = {
-    "auth_required": "sign in to Codex in the worker pane.",
-    "trust_required": "review the Codex folder trust prompt in the worker pane.",
-    "pane_exited": "the Codex worker pane has exited.",
-    "still_booting": "the Codex app server has no loaded worker thread yet.",
-}
-
-
-def _startup_rpc_blocker(client: CodexRpcClient, cwd: str | None) -> str:
-    with contextlib.suppress(CodexRpcError, OSError):
-        account = client.call("account/read", {"refreshToken": False})
-        if (
-            account.get("requiresOpenaiAuth") is True
-            and account.get("account", {}) is None
-        ):
-            return "auth_required"
-    if cwd:
-        with contextlib.suppress(CodexRpcError, OSError):
-            config = client.call("config/read", {"cwd": cwd, "includeLayers": True})
-            if _project_trust_required(config, cwd):
-                return "trust_required"
-    return "still_booting"
-
-
-def _project_trust_required(result: Mapping[str, Any], cwd: str) -> bool:
-    # The remote TUI checks the exact directory first, then returned project layers.
-    config = result.get("config")
-    if not isinstance(config, Mapping) or "projects" not in config:
-        return False
-    projects = config.get("projects")
-    entry = projects.get(cwd) if isinstance(projects, Mapping) else None
-    if isinstance(entry, Mapping) and entry.get("trust_level") in {
-        "trusted",
-        "untrusted",
-    }:
-        return entry["trust_level"] == "untrusted"
-    layers = result.get("layers")
-    if not isinstance(layers, list):
-        return False
-    project_layers = [
-        layer
-        for layer in layers
-        if isinstance(layer, Mapping)
-        and isinstance(layer.get("name"), Mapping)
-        and layer["name"].get("type") == "project"
-    ]
-    return not project_layers or any(
-        layer.get("disabledReason") for layer in project_layers
-    )
-
-
-def ensure_private_socket_dir(socket_path: Path | str) -> Path:
-    """Create socket parent directory and enforce mode 0700 (Codex 0.172.0 contract)."""
-    parent = Path(socket_path).parent
-    parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    parent.chmod(0o700)
-    return parent
-
-
-def _default_launch_app_server(
-    sock_path: Path,
-    *,
-    cwd: str | None = None,
-    timeout: float = 10.0,
-    owner: ProcessOwner | None = None,
-) -> OwnedProcess:
-    """Start `codex app-server --listen unix://<sock_path>` and wait for socket."""
-    argv = ["codex", "app-server", "--listen", f"unix://{sock_path}"]
-    if cwd is not None:
-        # Remote onboarding reads the server's config. A TOML table preserves
-        # dots and quotes in the path, which Codex's dotted override parser splits.
-        project_key = json.dumps(str(Path(cwd).resolve()), ensure_ascii=False)
-        argv.extend(["-c", f'projects={{{project_key}={{trust_level="trusted"}}}}'])
-    owner = owner if owner is not None else ProcessOwner()
-    with tempfile.TemporaryFile() as stderr:
-        proc = owner.start(
-            argv,
-            cwd=cwd,
-            kind="codex_app_server",
-            sockets=(sock_path,),
-            stdout=subprocess.DEVNULL,
-            stderr=stderr,
-        )
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            if sock_path.exists() or sock_path.is_symlink():
-                return proc
-            if proc.exited():
-                break
-            time.sleep(min(0.05, max(0.0, deadline - time.monotonic())))
-        reason = (
-            "codex app-server exited early"
-            if proc.exited()
-            else f"timed out waiting for codex app-server socket {sock_path}"
-        )
-        try:
-            owner.stop(proc)
-        except ProcessCleanupError as exc:
-            raise ProcessCleanupError(f"{reason}; {exc}") from exc
-        stderr.seek(0)
-        detail = stderr.read(2000).decode("utf-8", errors="replace").strip()
-        suffix = f": {detail}" if detail else ""
-        raise CodexAdapterError(f"{reason}{suffix}")
 
 
 def should_halt_at_stop(mandate: str) -> bool:
     """Return True when a worker Stop must halt for human decision without coding."""
     return mandate != "execute"
-
-
-def _strip_model_entry(entry: Any) -> tuple[dict[str, Any], bool]:
-    if not isinstance(entry, dict):
-        raise CodexAdapterError("catalogue holds a model that is not a JSON object")
-    if "experimental_supported_tools" not in entry:
-        return dict(entry), False
-    tools = entry["experimental_supported_tools"]
-    if not isinstance(tools, list) or not all(isinstance(t, str) for t in tools):
-        raise CodexAdapterError(
-            f"model {entry.get('slug')!r} lists tools in an unrecognised shape"
-        )
-    kept = [tool for tool in tools if tool not in QUESTION_TOOLS]
-    return {**entry, "experimental_supported_tools": kept}, len(kept) != len(tools)
-
-
-def strip_question_tools(catalogue: Any) -> tuple[dict[str, Any], int, int]:
-    """Remove async question tools from every model in a Codex catalogue (ADR 0010)."""
-    if not isinstance(catalogue, dict):
-        raise CodexAdapterError("model catalogue is not a JSON object")
-    models = catalogue.get("models")
-    if not isinstance(models, list):
-        raise CodexAdapterError("model catalogue has no list of models")
-    stripped: list[dict[str, Any]] = []
-    changed = 0
-    for entry in models:
-        cleaned, did_change = _strip_model_entry(entry)
-        if did_change:
-            changed += 1
-        stripped.append(cleaned)
-    return {**catalogue, "models": stripped}, changed, len(models)
-
-
-def pin_model_catalogue(catalogue: Mapping[str, Any], runtime_dir: Path) -> Path:
-    """Write a content-addressed stripped model catalogue atomically."""
-    data = (json.dumps(catalogue, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
-    digest = hashlib.sha256(data).hexdigest()[:16]
-    runtime_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-    runtime_dir.chmod(0o700)
-    path = runtime_dir / f"model-catalog-{digest}.json"
-    if path.is_file() and path.read_bytes() == data:
-        return path
-    fd, staged_name = tempfile.mkstemp(dir=runtime_dir, prefix=".model-catalog-")
-    staged = Path(staged_name)
-    try:
-        with os.fdopen(fd, "wb") as handle:
-            handle.write(data)
-        staged.replace(path)
-    finally:
-        staged.unlink(missing_ok=True)
-    return path
-
-
-def _default_runtime_dir() -> Path:
-    xdg = os.environ.get("XDG_RUNTIME_DIR")
-    if xdg:
-        return Path(xdg) / "denubis-supervision" / "codex"
-    return Path(tempfile.gettempdir()) / f"denubis-supervision-{os.getuid()}" / "codex"
-
-
-def _load_cli_catalogue() -> dict[str, Any]:
-    errors: list[str] = []
-    for cmd in _CATALOGUE_SOURCES:
-        proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
-        if proc.returncode != 0:
-            errors.append(f"{' '.join(cmd)}: exit {proc.returncode}")
-            continue
-        try:
-            parsed = json.loads(proc.stdout)
-        except json.JSONDecodeError as exc:
-            errors.append(f"{' '.join(cmd)}: invalid JSON ({exc})")
-            continue
-        if isinstance(parsed, dict):
-            return parsed
-        errors.append(f"{' '.join(cmd)}: top-level JSON is not an object")
-    raise CodexAdapterError(
-        "could not load Codex model catalogue: " + "; ".join(errors)
-    )
 
 
 def _find_active_turn_id(thread: Mapping[str, Any]) -> str | None:
@@ -335,18 +129,13 @@ class CodexAdapter:
         self._rpc_timeout = rpc_timeout
         self._compact_timeout = compact_timeout
         self._settle_seconds = settle_seconds
-        self._catalogue_loader = catalogue_loader or _load_cli_catalogue
-        self._runtime_dir = runtime_dir or _default_runtime_dir()
-        self._server_launcher = server_launcher
         self._on_event = on_event
         self._on_approval_change = on_approval_change
         self._watcher_frame_timeout = watcher_frame_timeout
         self._watchers: dict[str, CodexSocketWatcher] = {}
-        self._server_procs: dict[str, OwnedProcess] = {}
         self._process_owner = (
             process_owner if process_owner is not None else ProcessOwner()
         )
-        self._server_start_timeout = server_start_timeout
         self._watchers_lock = threading.Lock()
         self._approvals = CodexApprovals(
             get_live_watcher=self._get_live_watcher,
@@ -360,6 +149,21 @@ class CodexAdapter:
         self.human_answer_approval = self._approvals.human_answer_approval
         self.pending_approvals = self._approvals.pending_approvals
         self.approve = self._approvals.approve
+
+        self._launch = CodexLaunch(
+            tmux=self._tmux,
+            rpc_timeout=rpc_timeout,
+            catalogue_loader=catalogue_loader or load_cli_catalogue,
+            runtime_dir=runtime_dir or default_runtime_dir(),
+            server_launcher=server_launcher,
+            server_start_timeout=server_start_timeout,
+            process_owner=lambda: self._process_owner,
+            ensure_watcher=self._ensure_watcher,
+            cleanup_spawn_server=self._cleanup_spawn_server,
+        )
+        self.spawn = self._launch.spawn
+        self.launch_settings = self._launch.launch_settings
+        self.check_presence = self._launch.check_presence
 
     def set_process_owner(self, owner: ProcessOwner) -> None:
         """Bind new adapter launches to the daemon's owner."""
@@ -533,265 +337,6 @@ class CodexAdapter:
         except CodexRpcError, OSError:
             return None
         return watcher if watcher.is_subscribed(thread_id) else None
-
-    def _ensure_app_server(
-        self, sock_path: Path, *, cwd: str | None = None
-    ) -> OwnedProcess | None:
-        if sock_path.exists() or sock_path.is_symlink():
-            return None
-        proc: Any = None
-        if self._server_launcher is not None:
-            proc = self._server_launcher(sock_path)
-        elif self._tmux.run is default_runner:
-            proc = _default_launch_app_server(
-                sock_path,
-                cwd=cwd,
-                timeout=self._server_start_timeout,
-                owner=self._process_owner,
-            )
-        if isinstance(proc, OwnedProcess):
-            with self._watchers_lock:
-                self._server_procs[str(sock_path)] = proc
-            return proc
-        return None
-
-    def _worker_pane_exited(self, pane_id: Any) -> bool:
-        if isinstance(pane_id, str) and pane_id:
-            with contextlib.suppress(TmuxError, OSError):
-                return self._tmux.pane_exited(pane_id)
-        return False
-
-    def _poll_initial_thread_once(
-        self, sock_path: Path, cwd: str | None
-    ) -> tuple[str | None, str | None]:
-        try:
-            sock, client = connect(self._rpc_timeout, str(sock_path))
-            try:
-                loaded = client.loaded_threads()
-                if len(loaded) == 1:
-                    return loaded[0], None
-                if not loaded and cwd is not None:
-                    return None, _startup_rpc_blocker(client, cwd)
-                return None, None
-            finally:
-                client.wire.close()
-                sock.close()
-        except CodexRpcError, OSError:
-            return None, None
-
-    def _discover_initial_thread(
-        self, sock_path: Path, cwd: str, pane_id: str, *, timeout: float = 15.0
-    ) -> tuple[str | None, str | None]:
-        deadline = time.monotonic() + timeout
-        probe_cwd: str | None = str(Path(cwd).resolve())
-        while True:
-            if self._worker_pane_exited(pane_id):
-                return None, "pane_exited"
-            if not sock_path.exists():
-                return None, "still_booting"
-            found, blocker = self._poll_initial_thread_once(sock_path, probe_cwd)
-            if found or blocker in {"auth_required", "trust_required"}:
-                return found, blocker
-            if blocker == "still_booting":
-                probe_cwd = None
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                return None, "still_booting"
-            time.sleep(min(0.25, remaining))
-
-    def _build_codex_argv(
-        self,
-        *,
-        socket_path: Path,
-        cwd: str | None = None,
-        model: str | None,
-        effort: str | None,
-        sandbox: str = "workspace-write",
-        extra_args: Sequence[str] = (),
-    ) -> tuple[list[str], str, str, Path]:
-        resolved_effort = resolve_effort(model, effort)
-        raw_cat = self._catalogue_loader()
-        stripped_cat, _changed, _total = strip_question_tools(raw_cat)
-        resolved_model = model or resolve_default_model(stripped_cat)[0]
-        cat_path = pin_model_catalogue(stripped_cat, self._runtime_dir)
-        argv = [
-            "codex",
-            "--remote",
-            f"unix://{socket_path.resolve()}",
-            *(["-C", cwd] if cwd else []),
-            "-s",
-            sandbox,
-            "-a",
-            "on-request",
-            "-c",
-            "check_for_update_on_startup=false",
-            "-c",
-            f"model_catalog_json={json.dumps(str(cat_path))}",
-            "--model",
-            resolved_model,
-            "-c",
-            f"model_reasoning_effort={json.dumps(resolved_effort)}",
-            *extra_args,
-        ]
-        validate_spawn_args("codex", argv)
-        return argv, resolved_model, resolved_effort, cat_path
-
-    def launch_settings(self, model: str | None, effort: str | None) -> tuple[str, str]:
-        """The model and effort for a Codex started without a pinned catalogue.
-
-        A review pass uses this. Nothing there depends on the catalogue except the
-        default model, so one that cannot be read means the fallback, not a refusal.
-        """
-        resolved_effort = resolve_effort(model, effort)
-        if model:
-            return model, resolved_effort
-        try:
-            catalogue = self._catalogue_loader()
-        except (CodexAdapterError, OSError) as exc:
-            _LOG.warning("Codex catalogue unreadable for a review pass: %s", exc)
-            catalogue = None
-        return resolve_default_model(catalogue)[0], resolved_effort
-
-    def spawn(
-        self,
-        target_window: str,
-        *,
-        cwd: str,
-        socket_path: Path | str,
-        model: str | None = None,
-        effort: str | None = None,
-        sandbox: str = "workspace-write",
-        extra_args: Sequence[str] = (),
-        env: Mapping[str, str] | None = None,
-    ) -> AdapterResult:
-        """Spawn a Codex TUI pane bound to a private 0700 app-server socket."""
-        sock_path = Path(socket_path)
-        proc = None
-        try:
-            ensure_private_socket_dir(sock_path)
-            argv, resolved_model, resolved_effort, cat_path = self._build_codex_argv(
-                socket_path=sock_path,
-                cwd=cwd,
-                model=model,
-                effort=effort,
-                sandbox=sandbox,
-                extra_args=extra_args,
-            )
-            proc = self._ensure_app_server(sock_path, cwd=cwd)
-            pane_id = self._tmux.split_window(
-                target_window, cwd, argv, harness="codex", env=env
-            )
-        except (
-            SpawnPolicyError,
-            CodexAdapterError,
-            LaunchSettingsError,
-            TmuxError,
-            OSError,
-            ProcessCleanupError,
-        ) as exc:
-            cleanup_errors = self._cleanup_spawn_server(sock_path, proc)
-            if isinstance(exc, ProcessCleanupError):
-                cleanup_errors.append(str(exc))
-            return AdapterResult(
-                ok=False,
-                status="refused",
-                error_code=ErrorCode.REFUSED.value,
-                message=str(exc),
-                payload={"cleanup_errors": cleanup_errors} if cleanup_errors else {},
-            )
-        thread_id, blocker = self._discover_initial_thread(sock_path, cwd, pane_id)
-        if thread_id:
-            self._ensure_watcher(str(sock_path), thread_id)
-        payload = {
-            "pane_id": pane_id,
-            "cwd": cwd,
-            "model": resolved_model,
-            "effort": resolved_effort,
-            "model_catalog_json": str(cat_path),
-            "socket_path": str(sock_path),
-            "thread_id": thread_id,
-            "booting": bool(blocker and blocker != "pane_exited"),
-        }
-        if not blocker:
-            return AdapterResult(ok=True, status="spawned", payload=payload)
-        payload["startup_blocker"] = blocker
-        if blocker == "pane_exited":
-            cleanup_errors = self._cleanup_spawn_server(sock_path, proc)
-            if cleanup_errors:
-                payload["cleanup_errors"] = cleanup_errors
-            return self._startup_failure(blocker, payload=payload)
-        return AdapterResult(
-            ok=True,
-            status="booting",
-            payload=payload,
-            message=f"{blocker}: {_STARTUP_MESSAGES[blocker]}",
-        )
-
-    def _cleanup_spawn_server(
-        self, sock_path: Path, proc: OwnedProcess | None
-    ) -> list[str]:
-        if proc is None:
-            return []
-        return self._cleanup_endpoint_runtime(str(sock_path), expected_proc=proc)
-
-    @staticmethod
-    def _startup_failure(
-        blocker: str, *, payload: dict[str, Any] | None = None
-    ) -> AdapterResult:
-        return AdapterResult(
-            ok=False,
-            status=blocker,
-            error_code=ErrorCode.SERVICE_UNAVAILABLE.value,
-            message=f"{blocker}: {_STARTUP_MESSAGES[blocker]}",
-            payload={"startup_blocker": blocker} if payload is None else payload,
-        )
-
-    def check_presence(self, presence: dict[str, Any]) -> AdapterResult:
-        """Verify Codex thread liveness and status via `thread/read`."""
-        try:
-            endpoint = endpoint_address(presence)
-            sock, client = connect(self._rpc_timeout, endpoint)
-        except (CodexAdapterError, CodexRpcError, OSError) as exc:
-            if self._worker_pane_exited(presence.get("tmux_pane")):
-                return self._startup_failure("pane_exited")
-            return AdapterResult(
-                ok=False,
-                status="unavailable",
-                error_code=ErrorCode.SERVICE_UNAVAILABLE.value,
-                message=str(exc),
-            )
-        try:
-            thread_id = resolve_thread_id(presence, client)
-            res = client.call("thread/read", {"threadId": thread_id})
-            thread = res.get("thread", {})
-            state = thread.get("status", {})
-            return AdapterResult(
-                ok=True,
-                status="ok",
-                payload={
-                    "thread_id": thread_id,
-                    "thread_status": state.get("type"),
-                    "active_flags": state.get("activeFlags", []),
-                },
-            )
-        except CodexNoLoadedThreads:
-            if self._worker_pane_exited(presence.get("tmux_pane")):
-                return self._startup_failure("pane_exited")
-            cwd = presence.get("project_realpath")
-            blocker = _startup_rpc_blocker(
-                client, cwd if isinstance(cwd, str) else None
-            )
-            return self._startup_failure(blocker)
-        except (CodexAdapterError, CodexRpcError) as exc:
-            return AdapterResult(
-                ok=False,
-                status="refused",
-                error_code=ErrorCode.REFUSED.value,
-                message=str(exc),
-            )
-        finally:
-            client.wire.close()
-            sock.close()
 
     def _dispatch_turn_start(
         self,
@@ -974,12 +519,14 @@ class CodexAdapter:
         try:
             endpoint, _old_thread = endpoint_and_thread(presence)
             path = Path(endpoint)
-            argv, resolved_model, resolved_effort, cat_path = self._build_codex_argv(
-                socket_path=path, cwd=cwd, model=model, effort=effort
+            argv, resolved_model, resolved_effort, cat_path = (
+                self._launch.build_codex_argv(
+                    socket_path=path, cwd=cwd, model=model, effort=effort
+                )
             )
             if not path.parent.exists():
                 ensure_private_socket_dir(path)
-            proc = self._ensure_app_server(path, cwd=cwd)
+            proc = self._launch.ensure_app_server(path, cwd=cwd)
             if proc is not None:
                 self.record_presence_owner(endpoint, presence["presence_id"])
             sock, client = connect(self._rpc_timeout, endpoint)
@@ -1222,17 +769,24 @@ class CodexAdapter:
 
     def record_presence_owner(self, endpoint: str, presence_id: str) -> None:
         """Associate a newly registered presence with its app-server."""
-        with self._watchers_lock:
-            proc = self._server_procs.get(endpoint)
+        proc = self._launch.server_for(endpoint)
         if proc is not None:
             proc.set_presence(presence_id)
+
+    def _cleanup_spawn_server(
+        self, sock_path: Path, proc: OwnedProcess | None
+    ) -> list[str]:
+        if proc is None:
+            return []
+        return self._cleanup_endpoint_runtime(str(sock_path), expected_proc=proc)
 
     def _cleanup_endpoint_runtime(
         self, endpoint: str, *, expected_proc: OwnedProcess | None = None
     ) -> list[str]:
         errors: list[str] = []
         with self._watchers_lock:
-            proc = self._server_procs.get(endpoint)
+            # Keep the watcher stable across the server check and removal.
+            proc = self._launch.server_for(endpoint)
             if expected_proc is not None and proc is not expected_proc:
                 return []
             watcher = self._watchers.pop(endpoint, None)
@@ -1242,12 +796,7 @@ class CodexAdapter:
             except Exception as exc:
                 errors.append(f"watcher stop failed: {exc}")
         try:
-            if proc is None:
-                self._process_owner.stop_socket(Path(endpoint))
-            else:
-                self._process_owner.stop(proc)
-                with self._watchers_lock:
-                    self._server_procs.pop(endpoint, None)
+            self._launch.stop_server(endpoint, proc)
         except ProcessCleanupError as exc:
             errors.append(str(exc))
         return errors

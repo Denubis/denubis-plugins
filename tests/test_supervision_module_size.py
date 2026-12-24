@@ -1,4 +1,4 @@
-"""Ratchet down the four exceptions as the package is split."""
+"""Ratchet down the exceptions as the package is split."""
 
 from pathlib import Path
 
@@ -8,7 +8,6 @@ PACKAGE = Path(denubis_supervision.__file__).parent
 LIMIT = 1000
 CEILINGS = {
     "service.py": 3207,
-    "adapters/codex.py": 3729,
     "adapters/agy.py": 1058,
     "review_pass.py": 1048,
 }
