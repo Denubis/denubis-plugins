@@ -2,10 +2,19 @@
   "mcpServers": {
     "sup": {
       "default_tools_approval_mode": "approve",
-      "command": "/bin/sh",
+      "cwd": ".",
+      "env_vars": ["TMUX_PANE", "TMUX"],
+      "command": "uv",
       "args": [
-        "-c",
-        "exec uv run --project \"$PLUGIN_ROOT\" --python \">=3.14\" supervision-mcp --harness codex"
+        "tool",
+        "run",
+        "--from",
+        ".",
+        "--python",
+        ">=3.14",
+        "supervision-mcp",
+        "--harness",
+        "codex"
       ]
     }
   }

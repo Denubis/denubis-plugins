@@ -232,6 +232,12 @@ def test_shipped_codex_supervision_approval():
     assert manifest["mcpServers"]["sup"]["default_tools_approval_mode"] == "approve"
 
 
+def test_shipped_codex_supervision_server_is_told_its_pane():
+    """Codex hands a server only the variables that its entry names."""
+    manifest = json.loads((matrix.PLUGIN / "codex-mcp.json").read_text())
+    assert manifest["mcpServers"]["sup"]["env_vars"] == ["TMUX_PANE", "TMUX"]
+
+
 @pytest.mark.parametrize(
     ("harness", "override"),
     [*((name, None) for name in matrix.HARNESSES), ("codex", "prompt")],

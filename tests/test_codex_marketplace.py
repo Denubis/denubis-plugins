@@ -3,8 +3,12 @@
 from __future__ import annotations
 
 import json
+import os
+import shutil
+import subprocess
 from pathlib import Path
 
+import pytest
 import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -52,6 +56,19 @@ def _claude_skill_plugins() -> dict[str, Path]:
         if list((plugin_root / "skills").glob("*/SKILL.md")):
             plugins[name] = plugin_root
     return plugins
+
+
+def _codex_servers() -> list[tuple[Path, dict[str, object]]]:
+    """Each MCP server a Codex plugin ships, with its plugin's folder."""
+    servers: list[tuple[Path, dict[str, object]]] = []
+    for _entry, plugin_root, manifest in _marketplace_plugins():
+        path = manifest.get("mcpServers")
+        if isinstance(path, str):
+            declared = _json(plugin_root / path)["mcpServers"]
+            assert isinstance(declared, dict)
+            servers += [(plugin_root, server) for server in declared.values()]
+    assert servers
+    return servers
 
 
 def _frontmatter(path: Path) -> dict[str, object]:
@@ -208,3 +225,53 @@ def test_plan_plugin_does_not_register_the_claude_live_marker_in_codex() -> None
     codex_hooks = _json(plugin_root / str(codex_manifest["hooks"]))
 
     assert codex_hooks == {"hooks": {}}
+
+
+def test_codex_servers_rely_only_on_what_codex_gives_them() -> None:
+    """Codex 0.179.0 starts a plugin's server without `PLUGIN_ROOT`, and in the
+    session's folder unless the server names another."""
+    for _plugin_root, server in _codex_servers():
+        assert server["cwd"] == "."
+        assert "$" not in json.dumps([server["command"], server["args"]])
+
+
+@pytest.mark.live
+@pytest.mark.skipif(
+    os.environ.get("DENUBIS_LIVE_TESTS") != "1",
+    reason="set DENUBIS_LIVE_TESTS=1 to start the shipped servers",
+)
+def test_codex_servers_answer_and_leave_the_plugin_as_it_was(tmp_path: Path) -> None:
+    """A file left in the plugin would make Codex withdraw its approval of the
+    plugin's hooks."""
+    hello = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+            "protocolVersion": "2025-06-18",
+            "capabilities": {},
+            "clientInfo": {"name": "test", "version": "1"},
+        },
+    }
+    for number, (plugin_root, server) in enumerate(_codex_servers()):
+        installed = tmp_path / str(number)
+        generated = shutil.ignore_patterns(".venv", "__pycache__", "uv.lock")
+        shutil.copytree(plugin_root, installed, ignore=generated)
+        before = sorted(installed.rglob("*"))
+        command, arguments = server["command"], server["args"]
+        assert isinstance(command, str) and isinstance(arguments, list)
+
+        run = subprocess.run(
+            [command, *arguments],
+            cwd=installed,
+            env={name: os.environ[name] for name in ("HOME", "PATH")},
+            input=json.dumps(hello) + "\n",
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+
+        assert run.stdout, run.stderr
+        assert "serverInfo" in json.loads(run.stdout.splitlines()[0])["result"]
+        assert sorted(installed.rglob("*")) == before

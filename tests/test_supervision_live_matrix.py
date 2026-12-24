@@ -2815,15 +2815,15 @@ def _supervisor_setup(hub: LiveHub, harness: str) -> None:
         with (home / "config.toml").open("a") as file:
             print(f"[mcp_servers.{SUPERVISION_SERVER}]", file=file)
             manifest = json.loads((PLUGIN / "codex-mcp.json").read_text())
-            mode = manifest["mcpServers"]["sup"]["default_tools_approval_mode"]
-            print("default_tools_approval_mode =", json.dumps(mode), file=file)
+            shipped = manifest["mcpServers"]["sup"]
+            for setting in ("default_tools_approval_mode", "env_vars"):
+                print(setting, "=", json.dumps(shipped[setting]), file=file)
             print(f"command = {json.dumps(binary)}", file=file)
             print(
                 "args =",
                 json.dumps(["--socket", str(hub.socket), "--harness", "codex"]),
                 file=file,
             )
-            print('env_vars = ["TMUX_PANE", "TMUX"]', file=file)
     elif harness == "agy":
         hooks = json.loads((PLUGIN / "hooks.json").read_text())["denubis-supervision"]
         folder = hub.repo / ".agents"
