@@ -129,7 +129,7 @@ class Dispatches:
             thread_id = str(payload["thread_id"])
             settled["thread_id"] = thread_id
             if not presence.get("vendor_session_id"):
-                self.store.update_presence_vendor_session_id(
+                self.sessions.begin_conversation(
                     str(presence["presence_id"]), thread_id
                 )
         return settled

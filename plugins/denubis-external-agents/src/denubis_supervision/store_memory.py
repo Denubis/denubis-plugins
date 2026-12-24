@@ -19,7 +19,49 @@ from denubis_supervision.store import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Collection, Mapping, Sequence
+
+    from denubis_supervision.store import RunField
+
+
+class InMemoryAddresses:
+    """`Addresses` in memory."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self.rows: dict[str, dict[str, Any]] = {}
+
+    def create(self, address: str, harness: str) -> None:
+        with self._lock:
+            self._add(address, harness)
+
+    def of_conversation(self, harness: str, conversation: str, spare: str) -> str:
+        named = {"harness": harness, "conversation_id": conversation}
+        with self._lock:
+            for row in self.rows.values():
+                if named.items() <= row.items():
+                    row["ended_at"] = None
+                    return row["address"]
+            row = self.rows.get(spare) or self._add(spare, harness)
+            if row["conversation_id"] is not None:
+                raise ValueError(f"{spare} is another conversation's address")
+            row |= {"conversation_id": conversation, "ended_at": None}
+            return spare
+
+    def end(self, address: str) -> None:
+        with self._lock:
+            row = self.rows[address]
+            row["ended_at"] = row["ended_at"] or now_iso()
+
+    def _add(self, address: str, harness: str) -> dict[str, Any]:
+        row = {
+            "address": address,
+            "harness": harness,
+            "conversation_id": None,
+            "ended_at": None,
+        }
+        self.rows[address] = row
+        return row
 
 
 class InMemoryStore(SupervisionStore):
@@ -28,7 +70,7 @@ class InMemoryStore(SupervisionStore):
     def __init__(self) -> None:
         self._lock = threading.RLock()
         self.read_errors: tuple[type[Exception], ...] = (OSError,)
-        self.participants: dict[str, dict[str, Any]] = {}
+        self.addresses = InMemoryAddresses()
         self.presences: dict[str, dict[str, Any]] = {}
         self.instances: dict[str, dict[str, Any]] = {}
         self.edges: dict[str, dict[str, Any]] = {}
@@ -46,17 +88,6 @@ class InMemoryStore(SupervisionStore):
 
     def effective_role(self) -> None:
         return None
-
-    def create_participant(self, address: str, harness: str) -> dict[str, Any]:
-        with self._lock:
-            rec = {"address": address, "harness": harness}
-            self.participants[address] = rec
-            return dict(rec)
-
-    def get_participant(self, address: str) -> dict[str, Any] | None:
-        with self._lock:
-            rec = self.participants.get(address)
-            return dict(rec) if rec is not None else None
 
     def create_presence(self, record: dict[str, Any]) -> dict[str, Any]:
         with self._lock:
@@ -126,15 +157,6 @@ class InMemoryStore(SupervisionStore):
                 reverse=True,
             )
 
-    def update_presence_vendor_session_id(
-        self, presence_id: str, vendor_session_id: str
-    ) -> None:
-        with self._lock:
-            rec = self.presences.get(presence_id)
-            if rec is not None:
-                rec["vendor_session_id"] = vendor_session_id
-                rec["seen_at"] = now_iso()
-
     def find_matching_presence_for_upsert(
         self,
         *,
@@ -169,12 +191,15 @@ class InMemoryStore(SupervisionStore):
         self,
         presence_id: str,
         *,
+        address: str | None = None,
         vendor_session_id: str | None = None,
         endpoint_kind: str | None = None,
         endpoint_addr: str | None = None,
+        project_realpath: str | None = None,
         pid: int | None = None,
         capabilities: list[str] | None = None,
         seen_at: str | None = None,
+        forget: Collection[RunField] = (),
     ) -> dict[str, Any]:
         with self._lock:
             rec = self.presences.get(presence_id)
@@ -182,17 +207,18 @@ class InMemoryStore(SupervisionStore):
                 raise ProtocolError(
                     ErrorCode.NOT_FOUND, f"presence not found: {presence_id}"
                 )
-            if vendor_session_id:
-                rec["vendor_session_id"] = vendor_session_id
-            if endpoint_kind and endpoint_kind != "none":
-                rec["endpoint_kind"] = endpoint_kind
-            if endpoint_addr:
-                rec["endpoint_addr"] = endpoint_addr
-            if pid and pid > 0:
-                rec["pid"] = pid
-            if capabilities:
-                rec["capabilities"] = list(capabilities)
-            rec["seen_at"] = seen_at or now_iso()
+            given = {
+                "address": address,
+                "vendor_session_id": vendor_session_id,
+                "endpoint_kind": endpoint_kind if endpoint_kind != "none" else None,
+                "endpoint_addr": endpoint_addr,
+                "project_realpath": project_realpath,
+                "pid": pid if pid and pid > 0 else None,
+                "capabilities": list(capabilities or ()),
+                "seen_at": seen_at or now_iso(),
+            }
+            rec |= dict.fromkeys(forget)
+            rec |= {column: value for column, value in given.items() if value}
             return dict(rec)
 
     def create_supervisor_instance(self, record: dict[str, Any]) -> dict[str, Any]:

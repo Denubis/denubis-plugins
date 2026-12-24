@@ -99,6 +99,8 @@ def _discover_claude_env(env: Mapping[str, str]) -> dict[str, Any]:
         "caller_harness": "claude",
         "caller_endpoint_kind": "claude_inbox",
     }
+    if env.get("CLAUDE_CODE_SESSION_ID"):
+        meta["caller_vendor_session_id"] = env["CLAUDE_CODE_SESSION_ID"]
     if env.get("CLAUDE_CODE_MESSAGING_SOCKET"):
         meta["caller_endpoint_addr"] = env["CLAUDE_CODE_MESSAGING_SOCKET"]
     return meta

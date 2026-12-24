@@ -13,34 +13,13 @@ from enum import StrEnum
 from typing import TYPE_CHECKING, Any
 
 from denubis_supervision.mail_text import HUMAN
+from denubis_supervision.postgres_addresses import END_ADDRESS
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
     from datetime import datetime
 
     from denubis_supervision.store_postgres import PostgresStore, Run
-
-_ADDRESS_OF = """
-SELECT address, ended_at
-FROM {s}.participants
-WHERE harness = %(harness)s AND conversation_id = %(conversation)s
-"""
-
-_NEW_ADDRESS = """
-INSERT INTO {s}.participants (address, harness, conversation_id)
-VALUES (%(me)s, %(harness)s, %(conversation)s)
-"""
-
-_LEARN_CONVERSATION = """
-UPDATE {s}.participants
-SET conversation_id = %(conversation)s
-WHERE address = %(me)s AND conversation_id IS NULL
-"""
-
-_RESUME_ADDRESS = """
-UPDATE {s}.participants SET ended_at = NULL
-WHERE address = %(me)s AND ended_at IS NOT NULL
-"""
 
 _SESSIONS = """
 SELECT r.*
@@ -246,13 +225,6 @@ FROM open
 WHERE d.message_id = open.message_id AND d.recipient_address = open.recipient_address
 """
 
-_END_ADDRESS = """
-UPDATE {s}.participants
-SET ended_at = now()
-WHERE address = %(me)s AND ended_at IS NULL
-RETURNING address
-"""
-
 # An asker that ends is marked as told, so it is not told when it is resumed later.
 _END_DELIVERIES = """
 WITH open AS (
@@ -371,32 +343,8 @@ class Inbox:
 
 
 class MailStore:
-    """Mail, and the addresses that it goes to."""
-
     def __init__(self, record: PostgresStore) -> None:
         self._transaction = record.transaction
-
-    def address_of(self, harness: str, conversation: str) -> dict[str, Any] | None:
-        """Return the address of this conversation and when it ended, if it has one."""
-        with self._transaction() as run:
-            rows = run(_ADDRESS_OF, harness=harness, conversation=conversation)
-            return rows[0] if rows else None
-
-    def new_address(
-        self, address: str, harness: str, conversation: str | None = None
-    ) -> None:
-        with self._transaction() as run:
-            run(_NEW_ADDRESS, me=address, harness=harness, conversation=conversation)
-
-    def learn_conversation(self, address: str, conversation: str) -> None:
-        """Name the conversation of an address that had none."""
-        with self._transaction() as run:
-            run(_LEARN_CONVERSATION, me=address, conversation=conversation)
-
-    def resume_address(self, address: str) -> None:
-        """Let an ended address take mail again. Mail closed meanwhile stays closed."""
-        with self._transaction() as run:
-            run(_RESUME_ADDRESS, me=address)
 
     def sessions(self) -> list[dict[str, Any]]:
         """Return the live registrations of every address that can take mail."""
@@ -475,7 +423,7 @@ class MailStore:
     def end(self, address: str) -> list[str]:
         """End an address with its mail. Return who waited for an answer from it."""
         with self._transaction() as run:
-            if not run(_END_ADDRESS, me=address):
+            if not run(END_ADDRESS, me=address):
                 return []
             closed = run(_END_DELIVERIES, me=address)
             run(_LEAVE_LISTS, me=address)

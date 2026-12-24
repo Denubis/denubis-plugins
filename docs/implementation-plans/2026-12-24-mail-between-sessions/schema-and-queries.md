@@ -3,8 +3,10 @@
 Part of [the plan](plan.md). The tables are the migration `add_mail` in
 [`schema.py`](../../../plugins/denubis-external-agents/src/denubis_supervision/schema.py), beside the privileges
 of the service's role. The statements are the constants of
-[`mail_store.py`](../../../plugins/denubis-external-agents/src/denubis_supervision/mail_store.py), and this file
-uses their names: `question` is `_QUESTION`. `tests/test_mail_store.py` runs them as the service's role.
+[`mail_store.py`](../../../plugins/denubis-external-agents/src/denubis_supervision/mail_store.py) and
+[`postgres_addresses.py`](../../../plugins/denubis-external-agents/src/denubis_supervision/postgres_addresses.py),
+and this file uses their names: `question` is `_QUESTION`. `tests/test_mail_store.py` and
+`tests/test_mail_addresses.py` run them as the service's role.
 
 ## Which index serves which statement
 
@@ -25,7 +27,7 @@ most 31 messages come in one read, and one message always fits.
 | `end_deliveries` | `idx_mail_deliveries_open`, `idx_mail_messages_sender`, both primary keys |
 | `leave_lists` | `idx_mail_list_members_address` |
 
-`new_address`, `learn_conversation`, `resume_address`, `end_address`, `store_*` and `withdraw_message` name their
+`create`, `name_conversation`, `resume_address`, `end_address`, `store_*` and `withdraw_message` name their
 row by address or message id. `sessions` reads the running sessions. `long_unused` and `forget_closed` read whole
 tables, once an hour; when `forget_closed` deletes a message, `idx_mail_messages_reply_to` finds its answers.
 
@@ -56,16 +58,28 @@ the id was stored meanwhile: roll back and begin again, and `stored` then answer
 A sender takes mail itself, or it is refused: one rule serves sender and recipient. The question of an address that
 has ended, or whose conversation is not known, would stay open for good, because nobody could answer it.
 
+A registration locks one row of `participants` at a time, in a transaction that takes no other lock, and none when
+its conversation has an address that has not ended. The registration's own row, written afterwards, takes the
+lock of its foreign key on the address, which `FOR SHARE` lets through. So mail never waits for a registration's
+row, and most registrations do not wait for mail. One that gives an address its conversation, takes back an ended
+one or ends one waits for a send that has locked the same row. The service's registration lock then keeps every
+other registration waiting behind it.
+
+A send holds its locks from `lock_addresses` to its commit, for its own few statements. With 2,000 addresses, 6,000
+registrations and 20,000 messages that is about 2 ms for one recipient, 3 ms for 20 and 27 ms for all 2,000, with
+38 ms the longest seen. The commit's flush to disk comes on top, as below.
+
 `FOR SHARE` is needed because the lock that a foreign key takes would let `ended_at` change. No database lock
 is held while a program is called.
 
 In memory, the one lock of a registration's receiver in `WakeDelivery` covers push, stop and start. The
 service's registration lock covers `address_of` up to the row it leads to, so two registrations of one
-conversation cannot both make an address. The clean-up holds that lock from `long_unused` to the last address
-it ends, so no conversation is resumed in between. With 2,000 addresses, 6,000 registrations and 20,000
-messages a registration then waits about 4 ms when none has run out, 12 ms when 20 have, 350 ms when all have.
-The test server does not flush to disk; on this machine's disk a flush adds about 0.5 ms for each address
-ended.
+conversation cannot both make an address. Without that lock the key `participants_conversation_key` decides: the
+second `name_conversation` waits, is refused, and finds the address of the first. The clean-up holds that lock
+from `long_unused` to the last address it ends, so no conversation is resumed in between. With 2,000 addresses,
+6,000 registrations and 20,000 messages a registration then waits about 4 ms when none has run out, 12 ms when
+20 have, 350 ms when all have. The test server does not flush to disk; on this machine's disk a flush adds about
+0.5 ms for each address ended.
 
 ## What can happen at the same time
 
@@ -83,6 +97,8 @@ table says that it does not wait.
 | A second try, and the recipient is cleared after the first * | The second try finds its message and is not refused |
 | Two senders with one id * | The first is stored. The second is refused and learns nothing of the first |
 | Reply, and `forget_closed` deletes the message answered * (both orders) | They meet at the row in `mail_messages`. Reply first: it is stored, and the deletion then empties its `reply_to`. Deletion first: the reply is refused as one to an unknown message |
+| Two registrations of one conversation *, in `tests/test_mail_addresses.py` | They meet at the key. Both get the address that the first made |
+| Send, and a registration at its recipient's address, in the same file | The registration does not wait when that address is open and its conversation's *. When it names, takes back or ends the address, it waits for the send's commit |
 | Two panes with one conversation, each told at the same time | Each registration has its own receiver, so both may be told once. Nothing is lost |
 | Push, and a stop or start of the same session | The hook does not wait for the receiver's lock. It says nothing of mail, and the push says it |
 | Push, and the message is read or withdrawn | One needless ping at worst |

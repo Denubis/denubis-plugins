@@ -756,7 +756,6 @@ def test_replacement_retires_links_before_cleanup_failure(monkeypatch):
             harness="claude",
             tmux_pane="%2",
             project_realpath="/repo",
-            address=worker["address"],
         )
     assert error.value.code == ErrorCode.SERVICE_UNAVAILABLE
     ended = svc.store.get_presence(worker["presence_id"])

@@ -25,6 +25,7 @@ from denubis_supervision.client import SupervisionClient
 from denubis_supervision.daemon import SupervisionDaemon, _UnixNDJSONServer
 from denubis_supervision.protocol import Request, encode_message
 from supervision_fake_tmux import FakeTmux
+from test_mail_addresses import address_row
 from test_supervision_store_contract import store
 
 if TYPE_CHECKING:
@@ -376,13 +377,13 @@ def test_the_record_has_no_field_that_nothing_reads(hub: Hub) -> None:
     worker = store.get_presence(hub.worker)
     assert worker is not None
     kept = {
-        "participants": store.get_participant(worker["address"]),
+        "participants": address_row(store, worker["address"]),
         "participant_presence": worker,
         "dispatches": store.get_dispatch(dispatch["dispatch_id"]),
         "events": hub.rows()[0],
     }
     unread = {
-        "participants": {"created_at", "ended_at"},
+        "participants": {"created_at"},
         "participant_presence": {"proc_start"},
         "dispatches": {"prompt_sha256", "created_at"},
         "events": {"observed_at"},

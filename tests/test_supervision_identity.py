@@ -597,6 +597,8 @@ def test_a_headless_claudes_command_keeps_the_panes_inbox(
             "TMUX_PANE": "%1",
             "CLAUDECODE": "1",
             "CLAUDE_CODE_MESSAGING_SOCKET": "/inbox/other",
+            # A headless run has a conversation of its own.
+            "CLAUDE_CODE_SESSION_ID": "run" if session == "headless" else "session-1",
             **_claude_env(session),
         }
     )
@@ -606,6 +608,35 @@ def test_a_headless_claudes_command_keeps_the_panes_inbox(
     assert caller == parent, response
     inbox = service.store.get_presence(parent)["endpoint_addr"]
     assert inbox == ("/inbox/1" if session == "headless" else "/inbox/other")
+
+
+@pytest.mark.parametrize("moved", [False, True])
+def test_a_claude_command_names_its_conversation(supervising, moved: bool) -> None:
+    """The service may have ended the registration of a pane that was moved."""
+    from denubis_supervision import cli
+
+    service, parent = supervising
+    before = service.store.get_presence(parent)
+    if moved:
+        service._tmux.panes["%1"] = ("@7", 201)
+        service.reconcile_live_panes()
+        assert service.store.get_presence(parent)["ended_at"] is not None
+    found = cli._automatic_caller(
+        {
+            "TMUX_PANE": "%1",
+            "CLAUDECODE": "1",
+            "CLAUDE_CODE_SESSION_ID": "session-1",
+            "CLAUDE_CODE_MESSAGING_SOCKET": "/inbox/1",
+        }
+    )
+    response, caller = service.handle_request_with_context(
+        Request(method="reconcile_live_panes", params=found)
+    )
+    assert response.ok
+    assert (caller == parent) == (not moved)
+    after = service.store.get_presence(caller)
+    assert after["vendor_session_id"] == "session-1"
+    assert after["address"] == before["address"]
 
 
 @pytest.mark.parametrize(

@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any, LiteralString
 
 from denubis_supervision import schema
 from denubis_supervision.event_keys import PENDING_WAKE_SQL, Key
+from denubis_supervision.postgres_addresses import PostgresAddresses
 from denubis_supervision.protocol import ErrorCode, ProtocolError
 from denubis_supervision.schema import migration_instructions
 from denubis_supervision.store import (
@@ -22,8 +23,10 @@ from denubis_supervision.store import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Generator, Sequence
+    from collections.abc import Callable, Collection, Generator, Sequence
     from datetime import datetime
+
+    from denubis_supervision.store import RunField
 
     type Run = Callable[..., list[dict[str, Any]]]
 
@@ -39,6 +42,9 @@ class PostgresStore(SupervisionStore):
         self._dict_row = importlib.import_module("psycopg.rows").dict_row
         self._sql = importlib.import_module("psycopg.sql")
         self._schema_id = self._sql.Identifier(self._schema)
+        self.addresses = PostgresAddresses(
+            self.transaction, self._psycopg.errors.UniqueViolation
+        )
 
     def _q(self, template: LiteralString) -> Any:
         return self._sql.SQL(template).format(s=self._schema_id)
@@ -90,24 +96,6 @@ class PostgresStore(SupervisionStore):
             row = cur.fetchone()
             conn.commit()
             return normalize_row(row) if row is not None else None
-
-    def create_participant(self, address: str, harness: str) -> dict[str, Any]:
-        row = self._execute_returning_one(
-            self._q(
-                "INSERT INTO {s}.participants (address, harness) "
-                "VALUES (%s, %s) RETURNING *"
-            ),
-            (address, harness),
-        )
-        if row is None:
-            raise ProtocolError(ErrorCode.INTERNAL_ERROR, "participant insert failed")
-        return row
-
-    def get_participant(self, address: str) -> dict[str, Any] | None:
-        return self._fetch_one(
-            self._q("SELECT * FROM {s}.participants WHERE address = %s"),
-            (address,),
-        )
 
     def create_presence(self, record: dict[str, Any]) -> dict[str, Any]:
         pane = (record["tmux_server_pid"], record["tmux_pane"])
@@ -214,18 +202,6 @@ class PostgresStore(SupervisionStore):
             )
             return [normalize_row(row) for row in cur.fetchall()]
 
-    def update_presence_vendor_session_id(
-        self, presence_id: str, vendor_session_id: str
-    ) -> None:
-        self._execute(
-            self._q(
-                "UPDATE {s}.participant_presence "
-                "SET vendor_session_id = %s, seen_at = now() "
-                "WHERE presence_id = %s"
-            ),
-            (vendor_session_id, presence_id),
-        )
-
     def find_matching_presence_for_upsert(
         self,
         *,
@@ -259,12 +235,15 @@ class PostgresStore(SupervisionStore):
         self,
         presence_id: str,
         *,
+        address: str | None = None,
         vendor_session_id: str | None = None,
         endpoint_kind: str | None = None,
         endpoint_addr: str | None = None,
+        project_realpath: str | None = None,
         pid: int | None = None,
         capabilities: list[str] | None = None,
         seen_at: str | None = None,
+        forget: Collection[RunField] = (),
     ) -> dict[str, Any]:
         eff_kind = endpoint_kind if endpoint_kind and endpoint_kind != "none" else None
         eff_pid = pid if pid and pid > 0 else None
@@ -272,18 +251,26 @@ class PostgresStore(SupervisionStore):
         row = self._execute_returning_one(
             self._q(
                 "UPDATE {s}.participant_presence SET "
-                "vendor_session_id = COALESCE(%s::text, vendor_session_id), "
+                "address = COALESCE(%s::text, address), "
+                "vendor_session_id = COALESCE(%s::text, "
+                "CASE WHEN NOT %s THEN vendor_session_id END), "
                 "endpoint_kind = COALESCE(%s::text, endpoint_kind), "
-                "endpoint_addr = COALESCE(%s::text, endpoint_addr), "
+                "endpoint_addr = COALESCE(%s::text, "
+                "CASE WHEN NOT %s THEN endpoint_addr END), "
+                "project_realpath = COALESCE(%s::text, project_realpath), "
                 "pid = COALESCE(%s::integer, pid), "
                 "capabilities = COALESCE(%s::jsonb, capabilities), "
                 "seen_at = COALESCE(%s::timestamptz, now()) "
                 "WHERE presence_id = %s RETURNING *"
             ),
             (
+                address,
                 vendor_session_id or None,
+                "vendor_session_id" in forget,
                 eff_kind,
                 endpoint_addr or None,
+                "endpoint_addr" in forget,
+                project_realpath or None,
                 eff_pid,
                 eff_caps,
                 seen_at,

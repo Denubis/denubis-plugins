@@ -1,7 +1,8 @@
 # Mail, phase 2: one session writes to another
 
 **Contract:** [the accepted design](../../design-plans/2026-12-24-mail-between-sessions.md). This plan adds what
-the design leaves open and does not repeat it. **Tables and queries:** `schema.py` and `mail_store.py`.
+the design leaves open and does not repeat it. **Tables and queries:** `schema.py`, `postgres_addresses.py`
+and `mail_store.py`.
 **Locks and indexes:** [schema-and-queries.md](schema-and-queries.md). **State:** [todo.md](todo.md),
 [worklog.md](worklog.md).
 
@@ -188,19 +189,34 @@ server that is neither (refused); `codex exec` in a Claude pane (refused); a reu
 ## Piece 3: one address for one conversation
 
 **For:** the service's half of AC5 and AC6.
-**Files:** `sessions.py`, `store.py`, `store_postgres.py`, `store_memory.py`, `service.py`
-(`_handle_new_session`); tests on both stores.
+**Files:** `sessions.py`, `callers.py`, `store.py`, `store_postgres.py`, `store_memory.py`, new
+`postgres_addresses.py`, `dispatches.py`, `workers.py` (`handle_new_session`), `schema.py` (`_ADD_MAIL`), `cli.py`;
+new `tests/test_mail_addresses.py`, on both stores.
 
 1. A registration with a known conversation gets that conversation's address, in any pane or window, and clears
-   its `ended_at`. Only an unknown conversation makes a new address.
+   its `ended_at`. Only an unknown conversation makes a new address. No request can name an address. A command
+   that names no conversation counts as the pane's session, also after the pane moved to another window.
+   `supervision-ctl` names the conversation of the shell it runs in, for all three programs, because the service
+   may have ended the registration of a moved pane before the command comes. The migration points every open
+   registration with a known conversation at that conversation's address.
 2. A registration without a conversation gets an address that nobody can see or write to. When the
-   conversation is learnt and has an address, the registration takes that one and the first one ends. The
-   links are safe: they refer to the registration, not to its address.
-3. `register_presence` takes `source`: `startup`, `resume`, `clear`, `compact`, `fork` or none. `clear` ends
-   the address of the pane's previous conversation, if `calling_session()` finds that pane's registration.
-   Every other source, and a `clear` from elsewhere, only replaces the registration.
-4. `_handle_new_session` keeps the registration, gives it the new conversation's address, and ends the old one.
+   conversation is learnt, from a hook or from a worker's first turn, this address becomes the conversation's. If
+   the conversation has one already, the registration takes that one and the first one ends. The links are safe:
+   they refer to the registration, not to its address. An address that never learns a conversation ends after 30
+   days, like any other (piece 8).
+3. `Callers.register_presence`, which handles the request, takes `source`: `startup`, `resume`, `clear`,
+   `compact`, `fork` or none. `clear` ends the address of the pane's previous conversation, if `calling_session()`
+   finds that pane's registration. `Sessions` is told only which registration was cleared. Every other source,
+   and a `clear` from elsewhere, only replaces the registration. The address ends also when another pane has the
+   same conversation open, because a quit program leaves its pane registered and must not keep the address alive.
+   A session that does run in the other pane takes it back when it next registers.
+4. `Workers.handle_new_session` keeps the registration, and with it link, grant and dispatches, for all three
+   programs. It ends the old address. `begin_conversation` then leaves the registration as that of a worker just
+   started: the pane's new process, the folder of the `new`, and no conversation or server address of the ended
+   process. Only Codex tells which conversation it began, and keeps its server. For the others the registration
+   gets an address that nobody can see, and the start hook of the new program completes it.
 5. Ending an address only sets `ended_at` here. Piece 5 adds the closing of its mail in the same transaction.
+   `Sessions._leave_address` is the one place that ends an address.
 
 First tests: resumed in another window; two panes on one conversation; `clear` against `startup`; a `clear`
 that names another pane (no address ends); `new`.
@@ -209,14 +225,14 @@ that names another pane (no address ends); `new`.
 
 **For:** the hooks' half of AC5 and AC6.
 **Files:** `hooks/supervision-claude.py`, `hooks/supervision-codex.py`, `scripts/agy_hook.py`, `tmux.py`,
-`cli.py`, `events.py`, `sessions.py`, `agy_transcript.py`, `adapters/codex.py` (`codex_connection.py` once
-piece 7 of the split is in), `codexw.py`; the hooks' tests.
+`cli.py`, `callers.py`, `events.py`, `sessions.py`, `agy_transcript.py`, `adapters/codex_connection.py`,
+`codexw.py`; the hooks' tests.
 
 1. The start hooks of Claude and Codex pass on `source`, which both programs give in the same five words.
 2. Their Stop hooks send the fields that the start hook sends. If the pane's registered conversation is another
-   one, `record_event` first registers this one with `source` `clear`: that is a clear the service missed. It
-   does so only for a process that `calling_session()` finds in that pane. Otherwise the event is handled as
-   today.
+   one, `record_event` first registers this one through `Callers.register_presence` with `source` `clear`: that
+   is a clear the service missed. It does so only for a process that `calling_session()` finds in that pane.
+   Otherwise the event is handled as today.
 3. `tmux.codex_session(transcript)` replaces `is_codex_child`, for both hooks and `cli.py`. It reads `source` and
    `thread_source` on the transcript's first line:
 
@@ -244,7 +260,8 @@ piece 7 of the split is in), `codexw.py`; the hooks' tests.
    the next stop in that pane, because a ping could reach a conversation that was cleared. The service
    remembers this in memory: after a restart it has no token either, and cannot ping.
 5. An Antigravity start without an address clears the recorded one, which belonged to an earlier process.
-   `update_presence` keeps an old value where the new one is null, so this needs its own argument.
+   `update_presence` keeps an old value where the new one is null, unless `forget` names it: here
+   `forget=("endpoint_addr",)`.
 6. `user_conversations()` as in point (f), and `codexw.py` uses it.
 
 First tests: a recorded hook input of each program for each source; a clear found at Stop, and the same Stop

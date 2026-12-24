@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import inspect
 import logging
+import os
 import tempfile
 import uuid
 from collections.abc import Mapping
@@ -18,6 +19,7 @@ from denubis_supervision.adapters.base import (
 from denubis_supervision.protocol import ErrorCode, ProtocolError
 from denubis_supervision.sessions import (
     HARNESS_ENDPOINT_KIND,
+    Registration,
     Sessions,
     presence_status,
 )
@@ -98,13 +100,15 @@ class Workers:
             c.value if hasattr(c, "value") else str(c) for c in raw_caps
         )
         return self.sessions.register_presence(
-            harness=harness,
-            project_realpath=cwd,
-            tmux_pane=pane_id,
-            endpoint_kind=HARNESS_ENDPOINT_KIND.get(harness, "none"),
-            endpoint_addr=endpoint_addr,
-            vendor_session_id=vendor_session_id,
-            capabilities=capabilities,
+            Registration(
+                harness=harness,
+                project_realpath=cwd,
+                tmux_pane=pane_id,
+                endpoint_kind=HARNESS_ENDPOINT_KIND.get(harness, "none"),
+                endpoint_addr=endpoint_addr,
+                vendor_session_id=vendor_session_id,
+                capabilities=capabilities,
+            )
         )
 
     def _build_spawn_kwargs(
@@ -253,20 +257,21 @@ class Workers:
         )
         res_dict = adapter_result_to_dict(result)
         payload = res_dict.get("payload")
-        if res_dict.get("ok") and isinstance(payload, Mapping):
-            new_tid = payload.get("thread_id") or payload.get("vendor_session_id")
-            if isinstance(new_tid, str) and new_tid:
-                pid = None
-                if presence["harness"] == "codex":
-                    pane = self.sessions.require_tmux_pane(presence["tmux_pane"])
-                    if not pane.matches_presence(presence | {"pid": pane.pane_pid}):
-                        raise ProtocolError(
-                            ErrorCode.EDGE_EXPIRED, "worker pane changed"
-                        )
-                    pid = pane.pane_pid
-                self.store.update_presence(
-                    presence["presence_id"], vendor_session_id=new_tid, pid=pid
-                )
+        if res_dict.get("ok"):
+            named = payload if isinstance(payload, Mapping) else {}
+            new_tid = named.get("thread_id") or named.get("vendor_session_id")
+            pane = self.sessions.require_tmux_pane(presence["tmux_pane"])
+            if not pane.matches_presence(presence | {"pid": pane.pane_pid}):
+                raise ProtocolError(ErrorCode.EDGE_EXPIRED, "worker pane changed")
+            # A Codex server outlives its window. The others end with their program.
+            keeps_server = presence["harness"] == "codex"
+            self.sessions.begin_conversation(
+                str(presence["presence_id"]),
+                new_tid or None,
+                pid=pane.pane_pid,
+                project_realpath=os.path.realpath(str(params["cwd"])),
+                endpoint_addr=presence["endpoint_addr"] if keeps_server else None,
+            )
         return res_dict
 
     def handle_steer_edge(self, params: dict[str, Any]) -> dict[str, Any]:

@@ -5,10 +5,13 @@ from __future__ import annotations
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import TYPE_CHECKING, Any, Literal, Protocol
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Collection, Mapping, Sequence
+
+# What a registration knows of one run of its program, and not of the pane.
+type RunField = Literal["vendor_session_id", "endpoint_addr"]
 
 WAIT_EVENT_KINDS = frozenset(
     {"permission_request", "stop", "completion", "error", "crash"}
@@ -56,17 +59,39 @@ class Sibling:
     pending_wake: bool
 
 
+class Addresses(Protocol):
+    """Who can be written to: one address for each conversation of a program.
+
+    A registration that names no conversation has an address that nobody can see.
+    """
+
+    def create(self, address: str, harness: str) -> None:
+        """Store an address whose conversation is not known yet."""
+        ...
+
+    def of_conversation(self, harness: str, conversation: str, spare: str) -> str:
+        """Return the conversation's address, which takes mail again if it had ended.
+
+        A conversation without one gets `spare`: a new address, or one that names no
+        conversation yet.
+        """
+        ...
+
+    def end(self, address: str) -> None:
+        """Let an address take no more mail, until its conversation is resumed."""
+        ...
+
+
 class SupervisionStore(Protocol):
     """Storage boundary implemented by InMemoryStore and PostgresStore."""
 
     read_errors: tuple[type[Exception], ...]
+    addresses: Addresses
 
     def database_versions(self) -> list[int] | None: ...
     def effective_role(self) -> str | None: ...
     def wake_pending(self, event_id: str) -> bool: ...
 
-    def create_participant(self, address: str, harness: str) -> dict[str, Any]: ...
-    def get_participant(self, address: str) -> dict[str, Any] | None: ...
     def create_presence(self, record: dict[str, Any]) -> dict[str, Any]: ...
     def get_presence(self, presence_id: str) -> dict[str, Any] | None: ...
     def find_active_presence(
@@ -78,9 +103,6 @@ class SupervisionStore(Protocol):
         tmux_server_pid: int | None = None,
     ) -> dict[str, Any] | None: ...
     def list_active_presences(self) -> list[dict[str, Any]]: ...
-    def update_presence_vendor_session_id(
-        self, presence_id: str, vendor_session_id: str
-    ) -> None: ...
     def find_matching_presence_for_upsert(
         self,
         *,
@@ -94,13 +116,19 @@ class SupervisionStore(Protocol):
         self,
         presence_id: str,
         *,
+        address: str | None = None,
         vendor_session_id: str | None = None,
         endpoint_kind: str | None = None,
         endpoint_addr: str | None = None,
+        project_realpath: str | None = None,
         pid: int | None = None,
         capabilities: list[str] | None = None,
         seen_at: str | None = None,
-    ) -> dict[str, Any]: ...
+        forget: Collection[RunField] = (),
+    ) -> dict[str, Any]:
+        """Set the values given. Any other stays, unless `forget` names it."""
+        ...
+
     def create_supervisor_instance(self, record: dict[str, Any]) -> dict[str, Any]: ...
     def get_supervisor_instance(self, instance_id: str) -> dict[str, Any] | None: ...
     def list_active_supervisor_instances(self) -> list[dict[str, Any]]: ...

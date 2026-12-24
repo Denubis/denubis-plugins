@@ -38,7 +38,7 @@ KEYWORD_INTERFACES = {
     "PostgresStore.update_presence",
     "PostgresStore.list_events_for_presence",
     "SupervisionService.__init__",
-    "Sessions.register_presence",
+    "Callers.register_presence",
     "Binding._grant",
     "Approvals.record_approval_decision",
     "Dispatches.create_dispatch",

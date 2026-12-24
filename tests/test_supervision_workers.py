@@ -94,6 +94,7 @@ def test_worker_retirement_failures(mode, monkeypatch):
 
 @pytest.mark.parametrize("mode", ["changed", "no_id", "refused", "agy"])
 def test_new_session_identity(mode):
+    """A pane that left its window during `new` is no longer the worker's."""
     panes = _tmux()
 
     def new(*args, **kwargs):
@@ -111,11 +112,11 @@ def test_new_session_identity(mode):
     params = {"edge_id": edge["edge_id"]}
     with pytest.raises(ProtocolError, match="compact not supported"):
         svc.workers.handle_compact_edge(params)
-    if mode == "changed":
+    if mode == "refused":
+        svc.workers.handle_new_session(params | {"cwd": "/tmp"})
+    else:
         with pytest.raises(ProtocolError, match="worker pane changed"):
             svc.workers.handle_new_session(params | {"cwd": "/tmp"})
-    else:
-        svc.workers.handle_new_session(params | {"cwd": "/tmp"})
     row = svc.store.get_presence(edge["supervisee_presence_id"])
     assert row is not None
-    assert row["vendor_session_id"] == ("next" if mode == "agy" else None)
+    assert row["vendor_session_id"] is None

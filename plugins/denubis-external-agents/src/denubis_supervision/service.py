@@ -124,7 +124,6 @@ class SupervisionService:
             review_results=self.review_results,
             retire_vanished=retire_vanished,
         )
-        self.register_presence = self.sessions.register_presence
         self.start_supervisor_instance = self.sessions.start_supervisor_instance
         self.restart_supervisor = self.sessions.restart_supervisor
         self.reconcile_live_panes = self.sessions.reconcile_live_panes
@@ -135,6 +134,7 @@ class SupervisionService:
             events=self.events,
             process_owner=self.process_owner,
         )
+        self.register_presence = self.callers.register_presence
         self.binding = Binding(
             tmux=self._tmux,
             callers=self.callers,

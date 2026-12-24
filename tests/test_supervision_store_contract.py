@@ -165,8 +165,6 @@ def test_presence_lifecycle(
 ) -> None:
     presence = _presence(service, 1, session="before")
     ident = presence["presence_id"]
-    participant = store.get_participant(presence["address"])
-    assert participant is not None and participant["harness"] == "codex"
     assert store.get_presence(ident) is not None
 
     updated = store.update_presence(
@@ -181,10 +179,17 @@ def test_presence_lifecycle(
         "example.sock",
     )
     assert datetime.fromisoformat(updated["seen_at"]) == datetime.fromisoformat(EARLIER)
-    store.update_presence_vendor_session_id(ident, "after")
+    store.update_presence(ident, vendor_session_id="after")
     found = store.find_active_presence(vendor_session_id="after")
     assert found is not None and found["presence_id"] == ident
     assert store.find_active_presence(vendor_session_id="before") is None
+
+    fields = ("vendor_session_id", "endpoint_addr")
+    kept = store.update_presence(ident, forget=fields, endpoint_addr="next.sock")
+    assert [kept[field] for field in fields] == [None, "next.sock"]
+    gone = store.update_presence(ident, forget=("endpoint_addr",))
+    assert (gone["endpoint_addr"], gone["pid"]) == (None, 802)
+    store.update_presence(ident, vendor_session_id="after")
 
     identity: dict[str, Any] = {
         "harness": "codex",
@@ -557,7 +562,7 @@ def test_vendor_session_update_refreshes_seen_at(
 ) -> None:
     ident = _presence(service, 1)["presence_id"]
     store.update_presence(ident, seen_at=EARLIER)
-    store.update_presence_vendor_session_id(ident, "assigned-after-launch")
+    store.update_presence(ident, vendor_session_id="assigned-after-launch")
     updated = store.get_presence(ident)
     assert updated is not None
     seen_at = datetime.fromisoformat(updated["seen_at"])

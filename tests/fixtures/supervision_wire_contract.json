@@ -1977,11 +1977,6 @@
       "register_presence": [
         {
           "default": null,
-          "name": "address",
-          "required": false
-        },
-        {
-          "default": null,
           "name": "capabilities",
           "required": false
         },
@@ -2007,6 +2002,11 @@
         {
           "name": "project_realpath",
           "required": true
+        },
+        {
+          "default": null,
+          "name": "source",
+          "required": false
         },
         {
           "name": "tmux_pane",

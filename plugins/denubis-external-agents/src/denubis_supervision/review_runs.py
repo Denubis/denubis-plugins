@@ -35,6 +35,7 @@ from denubis_supervision.review_staging import (
     stage_review_tree_with_map,
 )
 from denubis_supervision.sessions import (
+    Registration,
     Sessions,
     pane_changes,
     presence_status,
@@ -482,12 +483,12 @@ class ReviewRuns:
                 str(caller["presence_id"])
             )
             worker = self.sessions.register_presence(
-                harness=request.reviewer_harness,
-                project_realpath=str(staging),
-                tmux_server_pid=member.server_pid,
-                tmux_window=member.window_id,
-                tmux_pane=member.pane_id,
-                pid=member.pane_pid,
+                Registration(
+                    harness=request.reviewer_harness,
+                    project_realpath=str(staging),
+                    tmux_server_pid=member.server_pid,
+                    tmux_pane=member.pane_id,
+                )
             )
             if reviewer.owner_record is not None:
                 self.process_owner.set_external_presence(

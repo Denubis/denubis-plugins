@@ -17,7 +17,7 @@ from denubis_supervision.store import now_iso
 from denubis_supervision.tmux import TmuxError, TmuxPaneGone
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping
+    from collections.abc import Callable, Mapping, Sequence
 
     from denubis_supervision.events import Events
     from denubis_supervision.process_owner import ProcessOwner
@@ -57,6 +57,30 @@ def presence_status(presence: Mapping[str, Any], tmux: TmuxController) -> str:
     if membership.server_pid != server:
         return "dead-server"
     return "live" if membership.matches_presence(presence) else "identity-mismatch"
+
+
+def _runs_on(previous: Mapping[str, Any] | None, record: Mapping[str, Any]) -> bool:
+    """Whether a registration follows one of the same session, in another window."""
+    if previous is None or any(
+        previous[key] != record[key] for key in ("harness", "pid")
+    ):
+        return False
+    before, now = previous["vendor_session_id"], record["vendor_session_id"]
+    return not before or not now or before == now
+
+
+@dataclass(frozen=True, kw_only=True)
+class Registration:
+    """What is told of the session in a pane. The rest is read from tmux."""
+
+    harness: str
+    project_realpath: str
+    tmux_pane: str
+    tmux_server_pid: int | None = None
+    endpoint_kind: str = "none"
+    endpoint_addr: str | None = None
+    vendor_session_id: str | None = None
+    capabilities: Sequence[str] = ()
 
 
 @dataclass
@@ -147,54 +171,45 @@ class Sessions:
         return presence
 
     def register_presence(
-        self,
-        *,
-        harness: str,
-        project_realpath: str,
-        tmux_server_pid: int | None = None,
-        tmux_window: str | None = None,
-        tmux_pane: str,
-        pid: int | None = None,
-        endpoint_kind: str = "none",
-        endpoint_addr: str | None = None,
-        vendor_session_id: str | None = None,
-        address: str | None = None,
-        capabilities: list[str] | None = None,
+        self, told: Registration, *, cleared: str | None = None
     ) -> dict[str, Any]:
-        """Register or refresh a live pane-backed participant presence."""
-        # Older clients also supplied window and pane PID. Always observe both.
-        del tmux_window, pid
-        if harness not in schema.HARNESSES:
+        """Register or refresh a live pane-backed participant presence.
+
+        `cleared` is the registration whose conversation a clear has just ended.
+        """
+        if told.harness not in schema.HARNESSES:
             raise ProtocolError(
-                ErrorCode.INVALID_REQUEST, f"invalid harness: {harness}"
+                ErrorCode.INVALID_REQUEST, f"invalid harness: {told.harness}"
             )
-        if endpoint_kind not in schema.ENDPOINT_KINDS:
+        if told.endpoint_kind not in schema.ENDPOINT_KINDS:
             raise ProtocolError(
-                ErrorCode.INVALID_REQUEST, f"invalid endpoint_kind: {endpoint_kind}"
+                ErrorCode.INVALID_REQUEST,
+                f"invalid endpoint_kind: {told.endpoint_kind}",
             )
-        membership = self.require_tmux_pane(tmux_pane)
-        if tmux_server_pid and membership.server_pid != tmux_server_pid:
+        membership = self.require_tmux_pane(told.tmux_pane)
+        if told.tmux_server_pid and membership.server_pid != told.tmux_server_pid:
             raise ProtocolError(ErrorCode.SERVICE_UNAVAILABLE, "tmux server mismatch")
         record = {
             "presence_id": str(uuid.uuid7()),
-            "address": address,
-            "harness": harness,
-            "vendor_session_id": vendor_session_id,
-            "project_realpath": project_realpath,
+            "harness": told.harness,
+            "vendor_session_id": told.vendor_session_id or None,
+            "project_realpath": told.project_realpath,
             "tmux_server_pid": membership.server_pid,
             "tmux_window": membership.window_id,
             "tmux_pane": membership.pane_id,
             "pid": membership.pane_pid,
-            "endpoint_kind": endpoint_kind,
-            "endpoint_addr": endpoint_addr,
-            "capabilities": list(capabilities or []),
+            "endpoint_kind": told.endpoint_kind,
+            "endpoint_addr": told.endpoint_addr,
+            "capabilities": list(told.capabilities),
             "seen_at": now_iso(),
             "ended_at": None,
         }
         with self._presence_lock:
-            registered, previous, route_changed = self._upsert_observed_presence(record)
+            registered, previous, route_changed = self._upsert_observed_presence(
+                record, cleared
+            )
         record_owner = getattr(
-            self.adapters.get(harness), "record_presence_owner", None
+            self.adapters.get(told.harness), "record_presence_owner", None
         )
         if callable(record_owner) and registered["endpoint_addr"]:
             presence_id = str(registered["presence_id"])
@@ -208,12 +223,12 @@ class Sessions:
                 ) from exc
         if previous is not None:
             self._retire_replaced_presence(previous)
-        if endpoint_addr and route_changed:
+        if told.endpoint_addr and route_changed:
             self.events.resume_wakes(registered["presence_id"])
         return registered
 
     def _upsert_observed_presence(
-        self, record: dict[str, Any]
+        self, record: dict[str, Any], cleared: str | None
     ) -> tuple[dict[str, Any], dict[str, Any] | None, bool]:
         existing = self.store.find_matching_presence_for_upsert(
             harness=record["harness"],
@@ -223,14 +238,17 @@ class Sessions:
             vendor_session_id=record["vendor_session_id"],
         )
         if existing is not None and existing["pid"] == record["pid"]:
+            address = self._address_of(record, existing)
             updated = self.store.update_presence(
                 str(existing["presence_id"]),
+                address=address,
                 vendor_session_id=record["vendor_session_id"],
                 endpoint_kind=record["endpoint_kind"],
                 endpoint_addr=record["endpoint_addr"],
                 capabilities=record["capabilities"],
                 seen_at=record["seen_at"],
             )
+            self._leave_address(existing, address)
             changed = any(
                 existing.get(key) != updated.get(key)
                 for key in ("endpoint_addr", "vendor_session_id")
@@ -239,13 +257,79 @@ class Sessions:
         previous = self.store.find_active_presence(
             tmux_server_pid=record["tmux_server_pid"], tmux_pane=record["tmux_pane"]
         )
-        address = record["address"]
-        if address is None:
-            address = generate_address()
-            record["address"] = address
-        if self.store.get_participant(address) is None:
-            self.store.create_participant(address, record["harness"])
-        return self.store.create_presence(record), previous, False
+        moved = previous if _runs_on(previous, record) else None
+        if moved is not None:
+            record["vendor_session_id"] = (
+                record["vendor_session_id"] or moved["vendor_session_id"]
+            )
+        record["address"] = self._address_of(record, moved)
+        created = self.store.create_presence(record)
+        if previous is not None and (moved or previous["presence_id"] == cleared):
+            self._leave_address(previous, record["address"])
+        return created, previous, False
+
+    def _address_of(
+        self, record: Mapping[str, Any], held: Mapping[str, Any] | None
+    ) -> str:
+        """Return the address of this conversation, or of a session that names none.
+
+        `held` is the registration that the same program had in this pane until now.
+        """
+        conversation = record["vendor_session_id"]
+        spare = None
+        if held is not None:
+            conversation = conversation or held["vendor_session_id"]
+            if not held["vendor_session_id"]:
+                spare = str(held["address"])
+        if conversation:
+            return self.store.addresses.of_conversation(
+                record["harness"], conversation, spare or generate_address()
+            )
+        if spare is None:
+            spare = generate_address()
+            self.store.addresses.create(spare, record["harness"])
+        return spare
+
+    def _leave_address(self, left: Mapping[str, Any], address: str | None) -> None:
+        """End the address that a registration had, unless it is still the same one."""
+        if left["address"] != address:
+            self.store.addresses.end(str(left["address"]))
+
+    def begin_conversation(
+        self,
+        presence_id: str,
+        conversation: str | None,
+        *,
+        pid: int | None = None,
+        project_realpath: str | None = None,
+        endpoint_addr: str | None = None,
+    ) -> None:
+        """Record that a registered session began a conversation, and end its last one.
+
+        `pid` says that the program was started again in the pane. Nothing of the ended
+        run then stays: a conversation or a server that is None is still to be learnt,
+        from the start hook.
+        """
+        with self._presence_lock:
+            presence = self.store.get_presence(presence_id)
+            if presence is None:
+                raise ProtocolError(
+                    ErrorCode.NOT_FOUND, f"presence not found: {presence_id}"
+                )
+            address = self._address_of(
+                presence | {"vendor_session_id": conversation},
+                presence if pid is None else None,
+            )
+            self.store.update_presence(
+                presence_id,
+                address=address,
+                vendor_session_id=conversation,
+                endpoint_addr=endpoint_addr,
+                project_realpath=project_realpath,
+                pid=pid,
+                forget=() if pid is None else ("vendor_session_id", "endpoint_addr"),
+            )
+            self._leave_address(presence, address)
 
     def _retire_replaced_presence(self, previous: Mapping[str, Any]) -> None:
         presence_id = str(previous["presence_id"])

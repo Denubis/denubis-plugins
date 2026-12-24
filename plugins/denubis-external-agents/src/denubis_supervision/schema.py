@@ -379,6 +379,12 @@ SET conversation_id = kept.vendor_session_id
 FROM kept
 WHERE p.address = kept.address;
 
+UPDATE {s}.participant_presence r
+SET address = p.address
+FROM {s}.participants p
+WHERE r.ended_at IS NULL AND r.address <> p.address
+    AND (r.harness, r.vendor_session_id) = (p.harness, p.conversation_id);
+
 CREATE INDEX idx_participant_presence_active_address
     ON {s}.participant_presence (address)
     WHERE ended_at IS NULL;

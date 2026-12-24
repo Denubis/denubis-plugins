@@ -69,8 +69,18 @@ class Record:
         owner = dsn(schema.ROLE_OWNER)
         return schema.apply_migrations(owner, schema=self.schema, apply_grants=True)
 
+    def store(self, store: type[PostgresStore] = PostgresStore) -> PostgresStore:
+        return store(dsn(schema.ROLE_APP), schema_name=self.schema)
+
     def mail(self, store: type[PostgresStore] = PostgresStore) -> MailStore:
-        return MailStore(store(dsn(schema.ROLE_APP), schema_name=self.schema))
+        return MailStore(self.store(store))
+
+    def add_address(self, address: str, conversation: str | None = None) -> None:
+        addresses = self.store().addresses
+        if conversation is None:
+            addresses.create(address, "claude")
+        else:
+            addresses.of_conversation("claude", conversation, address)
 
     def register(
         self,
@@ -125,7 +135,7 @@ def record() -> Record:
     record = Record(new_schema())
     record.migrate()
     for address in (A, B, C):
-        record.mail().new_address(address, "claude", f"conversation of {address}")
+        record.add_address(address, f"conversation of {address}")
         record.register(address, f"conversation of {address}")
     return record
 
@@ -169,12 +179,12 @@ def test_the_migration_gives_each_conversation_to_its_newest_address(monkeypatch
         )
     hour = timedelta(hours=1)
     # The session moved to another window, got the address A there, and quit.
-    record.register(moved, "shared", age=2 * hour)
+    left = record.register(moved, "shared", age=2 * hour)
     record.register(A, "shared", age=hour, ended=True)
-    record.register(unknown, None)
+    unnamed = record.register(unknown, None)
     record.register(B, "")
     # The pane's conversation was replaced, and its address was kept.
-    record.register(changed, "first", age=2 * hour, ended=True)
+    replaced = record.register(changed, "first", age=2 * hour, ended=True)
     record.register(changed, "last", age=hour)
 
     assert record.migrate() == [6]
@@ -189,6 +199,11 @@ def test_the_migration_gives_each_conversation_to_its_newest_address(monkeypatch
         "human": None,
     }
     assert all(row["ended_at"] is None for row in rows)
+    # An open registration has its conversation's address. No other is touched.
+    held = record.rows("SELECT presence_id, address FROM {s}.participant_presence")
+    addresses = {str(row["presence_id"]): row["address"] for row in held}
+    assert addresses[left] == A
+    assert (addresses[unnamed], addresses[replaced]) == (unknown, changed)
 
 
 # ---- what the tables refuse ----
@@ -357,22 +372,11 @@ def test_an_error_undoes_all_and_quotes_nothing(record, mail):
 # ---- addresses ----
 
 
-def test_an_address_belongs_to_one_conversation(mail):
-    new = "ag-dddddddddd"
-    mail.new_address(new, "codex")
-    assert mail.address_of("codex", "later") is None
-    mail.learn_conversation(new, "later")
-    assert mail.address_of("codex", "later") == {"address": new, "ended_at": None}
-    assert mail.address_of("claude", "later") is None
-    mail.learn_conversation(new, "another")
-    assert mail.address_of("codex", "another") is None
-
-
 def test_sessions_are_the_running_ones_whose_conversation_is_known(record, mail):
     record.register(B, "again")
-    mail.new_address("ag-dddddddddd", "claude")
+    record.add_address("ag-dddddddddd")
     record.register("ag-dddddddddd", None)
-    mail.new_address("ag-eeeeeeeeee", "claude", "quit")
+    record.add_address("ag-eeeeeeeeee", "quit")
     record.register("ag-eeeeeeeeee", "quit", ended=True)
     mail.end(C)
     assert [row["address"] for row in mail.sessions()] == [A, B, B]
@@ -388,13 +392,16 @@ def test_the_registration_seen_last_comes_first(record, mail):
 
 def test_long_unused_addresses_are_those_no_registration_was_seen_for(record, mail):
     ago = timedelta(days=31)
-    mail.new_address("ag-dddddddddd", "claude", "old")
+    record.add_address("ag-dddddddddd", "old")
     record.register("ag-dddddddddd", "old", age=ago, ended=True)
+    # A session that never named its conversation leaves an address behind too.
+    record.add_address("ag-eeeeeeeeee")
+    record.register("ag-eeeeeeeeee", None, age=ago)
     record.register(A, "x", age=ago, ended=True)
     before = datetime.now(UTC) - timedelta(days=30)
-    assert mail.long_unused(before) == ["ag-dddddddddd"]
+    assert sorted(mail.long_unused(before)) == ["ag-dddddddddd", "ag-eeeeeeeeee"]
     mail.end("ag-dddddddddd")
-    assert mail.long_unused(before) == []
+    assert mail.long_unused(before) == ["ag-eeeeeeeeee"]
 
 
 # ---- send, read, answer ----
@@ -482,7 +489,7 @@ def test_the_human_may_be_answered(mail):
 
 
 def test_a_send_that_cannot_arrive_stores_nothing(record, mail):
-    mail.new_address("ag-dddddddddd", "claude")
+    record.add_address("ag-dddddddddd")
     for new, expected in (
         (message(to=("ag-dddddddddd",)), Refusal.UNKNOWN_ADDRESS),
         (message(to=("ag-zzzzzzzzzz",)), Refusal.UNKNOWN_ADDRESS),
@@ -622,9 +629,7 @@ def test_an_ended_address_takes_its_mail_with_it(record, mail):
     members = record.rows("SELECT address FROM {s}.mail_list_members")
     assert members == [{"address": C}]
 
-    mail.resume_address(B)
-    resumed = mail.address_of("claude", f"conversation of {B}")
-    assert resumed == {"address": B, "ended_at": None}
+    record.add_address("ag-dddddddddd", f"conversation of {B}")
     assert mail.untold(B).mail == mail.untold(B).ended_questions == []
     assert mail.send(message("m-aaaaaaa6")).recipients == [B]
 

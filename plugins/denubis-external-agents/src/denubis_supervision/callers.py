@@ -15,7 +15,7 @@ from denubis_supervision.mail_caller import (
 )
 from denubis_supervision.protocol import ErrorCode, ProtocolError
 from denubis_supervision.requests import OPERATIONS, UNKNOWN, Caller
-from denubis_supervision.sessions import HARNESS_ENDPOINT_KIND
+from denubis_supervision.sessions import HARNESS_ENDPOINT_KIND, Registration
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -171,6 +171,44 @@ class Callers:
             presence, request.params
         )
 
+    def register_presence(
+        self,
+        *,
+        harness: str,
+        project_realpath: str,
+        tmux_server_pid: int | None = None,
+        tmux_window: str | None = None,
+        tmux_pane: str,
+        pid: int | None = None,
+        endpoint_kind: str = "none",
+        endpoint_addr: str | None = None,
+        vendor_session_id: str | None = None,
+        source: str | None = None,
+        capabilities: list[str] | None = None,
+    ) -> dict[str, Any]:
+        """Register the session that a request names.
+
+        `source` is the program's reason for a start: `startup`, `resume`, `clear`,
+        `compact` or `fork`.
+        """
+        # Older clients also supplied window and pane PID. Always observe both.
+        del tmux_window, pid
+        # A clear that comes from elsewhere ends no conversation of this pane.
+        caller = self.calling_session() if source == "clear" else None
+        return self.sessions.register_presence(
+            Registration(
+                harness=harness,
+                project_realpath=project_realpath,
+                tmux_server_pid=tmux_server_pid,
+                tmux_pane=tmux_pane,
+                endpoint_kind=endpoint_kind,
+                endpoint_addr=endpoint_addr,
+                vendor_session_id=vendor_session_id,
+                capabilities=capabilities or (),
+            ),
+            cleared=str(caller["presence_id"]) if caller is not None else None,
+        )
+
     def _best_effort(self, session: str | None, pane: str | None) -> str | None:
         if session:
             presence = self.store.find_active_presence(vendor_session_id=session)
@@ -226,12 +264,14 @@ class Callers:
         cwd = str(params.get("caller_cwd") or ".")
         try:
             upserted = self.sessions.register_presence(
-                harness=harness,
-                project_realpath=os.path.realpath(cwd) if cwd != "." else ".",
-                tmux_pane=pane if isinstance(pane, str) else "",
-                endpoint_kind=endpoint_kind,
-                endpoint_addr=str(endpoint_addr) if endpoint_addr else None,
-                vendor_session_id=str(vendor_id) if vendor_id else None,
+                Registration(
+                    harness=harness,
+                    project_realpath=os.path.realpath(cwd) if cwd != "." else ".",
+                    tmux_pane=pane if isinstance(pane, str) else "",
+                    endpoint_kind=endpoint_kind,
+                    endpoint_addr=str(endpoint_addr) if endpoint_addr else None,
+                    vendor_session_id=str(vendor_id) if vendor_id else None,
+                )
             )
         except ProtocolError as exc:
             if exc.code != ErrorCode.SERVICE_UNAVAILABLE:
@@ -304,15 +344,17 @@ class Callers:
         raw_harness = str(params.get("caller_harness") or "agy")
         harness = raw_harness if raw_harness in schema.HARNESSES else "agy"
         return self.sessions.register_presence(
-            harness=harness,
-            project_realpath=default_cwd,
-            tmux_pane=str(tmux_pane),
-            vendor_session_id=(
-                str(params["vendor_session_id"])
-                if params.get("vendor_session_id")
-                else None
-            ),
-            endpoint_kind=HARNESS_ENDPOINT_KIND.get(harness, "none"),
+            Registration(
+                harness=harness,
+                project_realpath=default_cwd,
+                tmux_pane=str(tmux_pane),
+                vendor_session_id=(
+                    str(params["vendor_session_id"])
+                    if params.get("vendor_session_id")
+                    else None
+                ),
+                endpoint_kind=HARNESS_ENDPOINT_KIND.get(harness, "none"),
+            )
         )
 
 
