@@ -63,20 +63,19 @@ def _mail_tools() -> dict[str, dict[str, Any]]:
 
 
 def test_the_descriptions_are_the_designs() -> None:
-    """Every session with the plugin carries these words, whether it has mail or not.
-
-    Until groups exist, `mail_send` names none and `mail_sessions` no lists.
-    """
+    """Every session with the plugin carries these words, whether it has mail or not."""
     assert {name: tool["description"] for name, tool in _mail_tools().items()} == {
         "mail_sessions": (
-            "List agent sessions running on this machine and your own address."
+            "List agent sessions running on this machine, your own address, and "
+            "named lists."
         ),
         "mail_send": (
-            "Write to another session. Not for agents you started inside your own "
-            "session. Do not send thanks or acknowledgements."
+            "Write to another session, a project, a list or all. Not for agents you "
+            "started inside your own session. Do not send thanks or acknowledgements."
         ),
         "mail_read": "Read your unread mail, or one message by id.",
         "mail_withdraw": "Withdraw a message you sent.",
+        "mail_list": "Add addresses to a named list, or remove them.",
     }
 
 
@@ -88,7 +87,9 @@ def test_the_parameters_are_described_only_where_their_names_do_not_say_it() -> 
         if "description" in schema
     }
     assert described == {
-        "mail_send.to": "Address",
+        "mail_send.to": (
+            'An address, "project", "project:<folder>", "list:<name>" or "all"'
+        ),
         "mail_send.reply_to": "Message id, instead of to",
         "mail_send.subject": "At most 120 characters",
         "mail_send.body": "At most 16 KiB",
@@ -106,10 +107,11 @@ def test_the_size_of_what_every_session_carries() -> None:
         for name, tool in _mail_tools().items()
     }
     assert sizes == {
-        "mail_sessions": 190,
-        "mail_send": 704,
+        "mail_sessions": 204,
+        "mail_send": 796,
         "mail_read": 159,
         "mail_withdraw": 209,
+        "mail_list": 276,
     }
 
 
@@ -220,8 +222,10 @@ def _words(name: str, given: dict[str, Any]) -> list[str]:
     words = ["mail", name]
     for key, value in given.items():
         flag = key.replace("_", "-")
-        if key == "message_id":
+        if key in {"message_id", "name"}:
             words.append(value)
+        elif isinstance(value, list):
+            words += [word for each in value for word in (f"--{flag}", each)]
         elif isinstance(value, bool):
             words.append(f"--{flag}" if value else f"--no-{flag}")
         else:
@@ -235,7 +239,7 @@ def use(
 ) -> Use:
     """Use mail as the session that is named, and return the text that it sees."""
 
-    def used(session: Session, name: str, **given: Any) -> dict[str, Any]:
+    def used(session: Session, name: str, /, **given: Any) -> dict[str, Any]:
         line.speaker = session
         if request.param == "tool":
             ok, text = _tool(line, name, given)
@@ -282,6 +286,25 @@ def test_a_question_goes_and_its_answer_returns(
     del message["how_to_answer"]
     again = use(asker, "read", message_id=sent["message_id"])
     assert again["messages"] == [message]
+
+
+@live
+@pytest.mark.usefixtures("hub")
+def test_a_list_is_made_written_to_and_emptied(
+    use: Use, asker: Session, other: Session, third: Session
+) -> None:
+    both = [other.address, third.address]
+    made = use(asker, "list", name="reviewers", add=both)
+    assert [member["address"] for member in made["members"]] == sorted(both)
+    assert use(third, "sessions")["lists"] == {"reviewers": sorted(both)}
+    note = {"subject": "s", "body": "b"}
+    sent = use(asker, "send", to="list:reviewers", **note)
+    assert sent["recipients"] == {"later": 2}
+    [message] = use(other, "read")["messages"]
+    assert message["to"] == "list:reviewers"
+    assert use(other, "list", name="reviewers", remove=both)["members"] == []
+    refused = use(other, "list", name="reviewers")["error"]
+    assert refused["message"] == "No list is called reviewers."
 
 
 @live
@@ -512,6 +535,7 @@ GIVEN: dict[str, dict[str, Any]] = {
     "send": {"to": "ag-aaaaaaaaaa", "subject": "s", "body": "b"},
     "read": {},
     "withdraw": {"message_id": "m-aaaaaaa2", "reason": "r"},
+    "list": {"name": "reviewers", "add": ["ag-aaaaaaaaaa"]},
 }
 
 

@@ -644,10 +644,13 @@ def test_rich_status_spawn_autoregister_ergonomic_bind_and_live_dispatch(
         thread.join(timeout=2.0)
 
 
-def test_spawn_worker_populates_capabilities_and_vendor_session_id(
+def test_spawn_worker_stores_capabilities_conversation_and_real_folder(
     tmp_path: Path,
 ) -> None:
-    """spawn_worker stores non-empty capabilities and vendor_session_id on worker."""
+    folder = tmp_path / "work"
+    folder.mkdir()
+    link = tmp_path / "link"
+    link.symlink_to(folder)
 
     class _CapableStubAdapter(_StubCodexAdapter):
         capabilities = frozenset(
@@ -692,7 +695,7 @@ def test_spawn_worker_populates_capabilities_and_vendor_session_id(
             "spawn_worker",
             {
                 "harness": "codex",
-                "cwd": str(tmp_path),
+                "cwd": str(link),
                 "socket_path": str(tmp_path / "codex.sock"),
             },
             caller_presence_id=str(sup["presence_id"]),
@@ -701,6 +704,7 @@ def test_spawn_worker_populates_capabilities_and_vendor_session_id(
         worker_id = str(spawn_resp.result["supervisee_presence_id"])
         worker = store.get_presence(worker_id)
         assert worker is not None
+        assert worker["project_realpath"] == str(folder.resolve())
         assert worker["vendor_session_id"] == "thr-spawn-42"
         assert worker["capabilities"] == sorted(c.value for c in adapter.capabilities)
         assert len(worker["capabilities"]) == 3

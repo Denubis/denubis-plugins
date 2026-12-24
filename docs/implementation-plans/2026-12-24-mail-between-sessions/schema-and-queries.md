@@ -6,8 +6,8 @@ of the service's role. The statements are the constants of
 [`mail_store.py`](../../../plugins/denubis-external-agents/src/denubis_supervision/mail_store.py) and
 [`postgres_addresses.py`](../../../plugins/denubis-external-agents/src/denubis_supervision/postgres_addresses.py),
 and this file uses their names: `question` is `_QUESTION`. `tests/test_mail_store.py` and
-`tests/test_mail_addresses.py` run them as the service's role, and `tests/test_mail_overview.py` those of `mail` and
-`mail show`.
+`tests/test_mail_addresses.py` run them as the service's role, `tests/test_mail_overview.py` those of `mail` and
+`mail show`, and `tests/test_mail_groups.py` those of lists.
 
 ## Which index serves which statement
 
@@ -41,13 +41,15 @@ most 31 messages come in one read, and one message always fits.
 | `mark_told` | `mail_deliveries_pkey`, `mail_messages_pkey` |
 | `end_deliveries` | `idx_mail_deliveries_open`, `idx_mail_messages_sender`, both primary keys |
 | `leave_lists` | `idx_mail_list_members_address` |
+| `remove_members`, `add_members` | `mail_list_members_pkey` |
 | `note_running` | `idx_participant_presence_active_pane`, which holds only the running sessions |
 
 `create`, `name_conversation`, `resume_address`, `end_address`, `store_*`, `withdraw_message` and `session` name
 their row by address, message id or registration. `sessions` reads the running sessions, and `on_review` the links
 that are not retired. `note_running` also reads the whole table of registrations to update them: of 11,000 it took
 2 ms for 20 addresses and 22 ms for 2,000. `long_unused` and `forget_closed` read whole tables. All three run once
-an hour. When `forget_closed` deletes a message, `idx_mail_messages_reply_to` finds its answers.
+an hour. When `forget_closed` deletes a message, `idx_mail_messages_reply_to` finds its answers. `lists` and `members`
+read the table of the lists, which is small.
 
 With those 20,000 messages, 40 of them open, `overview` took 6 to 8 ms for the open mail of the human or of a session,
 and 10 to 44 ms for all of it. That is enough for a command that a person types, so there is no index for it.
@@ -56,8 +58,8 @@ and 10 to 44 ms for all of it. That is enough for a command that a person types,
 
 Every transaction but `forget_closed` and `note_running` takes row locks in this order, and rows of one table in the
 order of their keys: `participants`, then rows of `mail_messages` and `mail_deliveries` for one message after another.
-One lock comes earlier: `question` takes `FOR KEY SHARE` on the message that is answered. Only the delete in
-`forget_closed` conflicts with it, and that takes no lock on `participants`.
+`mail_list_members` comes last. One lock comes earlier: `question` takes `FOR KEY SHARE` on the message that is
+answered. Only the delete in `forget_closed` conflicts with it, and that takes no lock on `participants`.
 
 That delete also takes the deliveries of each message, by their foreign key and in no fixed order. So it can meet a
 `mark_told` for two or more questions that ended over seven days ago the other way round. PostgreSQL then ends one of
@@ -72,13 +74,15 @@ meet itself.
 
 | Method of `MailStore` | Statements, in one transaction for each method |
 |---|---|
-| `send` | For a reply, `question` names the recipient. `lock_addresses` for the sender and every recipient. `stored`, before any refusal: the caller's own message is answered from it, and another sender's id is refused. `on_review` refuses a recipient on a read-only review, and takes no lock; `session` and `sessions` use it too. With no recipient it stops here and stores nothing. For a reply, `close_question`; when that closes nothing, `question` again says whether it was withdrawn. `store_message`, `store_deliveries` |
+| `send` | For a reply, `question` names the recipient. `lock_addresses` for the sender and every recipient. `stored`, before any refusal: the caller's own message is answered from it, and another sender's id is refused. `on_review` finds the recipients on a read-only review, and takes no lock; `session` and `sessions` use it too. One address that takes no mail is refused, and a group leaves such addresses out. With no recipient it stops here and stores nothing. For a reply, `close_question`; when that closes nothing, `question` again says whether it was withdrawn. `store_message`, `store_deliveries` |
 | `untold`, then the push or the hook's answer, then `mark_told` | `waiting`, `people` for its senders, and `ended_questions` take no lock. After the push or the answer, `mark_announced` and `mark_told`, which marks only questions that this address asked |
 | `read`, then `confirm_read` | `unread_bodies` or `one_message`, `waiting` and `awaiting_answer` take no lock. `confirm_read` passes over mail that has gone, which is no error. For the human, `untold` before the answer and `mark_told` after `confirm_read`: two transactions, because together they would not take the messages in one order |
 | `overview` | `one_moment`, `overview`, `ended_questions`, `people`. No lock |
 | `deliveries` | `one_moment`, `deliveries`, which refuses an unknown message and one of two others, `answers`, `people`. No lock |
 | `announce_again`, at a start, and at a stop that shows a missed start | `announce_again` |
 | `withdraw` | `stored`, which refuses an unknown message and another sender's. `withdraw_message`, `withdraw_deliveries`. `stored` again, for the answer |
+| `lists` | `lists`. No lock |
+| `change_list` | `lock_addresses` and `on_review` for the addresses to add, each of which is refused as `send` refuses one. `lock_lists`. With nothing to add `members`: when there is none, the name is unknown and is refused. `remove_members`, `add_members`. `members` and `people`, for the answer |
 | `note_running`, before `long_unused` | `note_running` |
 | `end`, at a clear or after 30 days | `end_address`, `end_deliveries`, `leave_lists`, one transaction for each address |
 
@@ -104,6 +108,14 @@ A send holds its locks from `lock_addresses` to its commit, for its own few stat
 registrations and 20,000 messages that is about 2 ms for one recipient, 3 ms for 20 and 27 ms for all 2,000, with
 38 ms the longest seen. The commit's flush to disk comes on top, as below.
 
+A group is chosen before its send begins: no lock is held while Git or `/proc` is asked.
+
+`lock_lists` locks the whole table (`SHARE ROW EXCLUSIVE`). The service's role has no `UPDATE` on `mail_list_members`, so
+`FOR UPDATE` is refused, and members that do not exist yet cannot be locked. Its `DELETE` is enough for the table lock.
+Without it, two changes of a new list, "add A, take out B" and "add B, take out A", left both A and B, which neither order
+gives. Reading and sending do not wait for the lock. Another change does, and so does the `leave_lists` of every
+ending, for the few statements of one change.
+
 `FOR SHARE` is needed because the lock that a foreign key takes would let `ended_at` change. No database lock
 is held while a program is called.
 
@@ -118,8 +130,8 @@ from `long_unused` to the last address it ends, so no conversation is resumed in
 
 ## What can happen at the same time
 
-`tests/test_mail_store.py` runs those marked *, and sees the second transaction wait for the first, except where the
-table says that it does not wait.
+`tests/test_mail_store.py`, and for groups and lists `tests/test_mail_groups.py`, runs those marked *, and sees the
+second transaction wait for the first, except where the table says that it does not wait.
 
 | Two at once | Result |
 |---|---|
@@ -132,6 +144,13 @@ table says that it does not wait.
 | A second try, and the recipient is cleared after the first * | The second try finds its message and is not refused |
 | Two senders with one id * | The first is stored. The second is refused and learns nothing of the first |
 | Reply, and `forget_closed` deletes the message answered * (both orders) | They meet at the row in `mail_messages`. Reply first: it is stored, and the deletion then empties its `reply_to`. Deletion first: the reply is refused as one to an unknown message |
+| Group send, and one recipient is cleared * (both orders) | They meet at the row in `participants`. Send first: that delivery closes as `ended`. Ending first: the recipient is left out, and the others get the message |
+| Two group sends to the same sessions * | Both take shared locks, so neither waits |
+| Group send, and a member of the list is added or removed * | Neither waits. The message goes to the members that were read, and the sender's answer says how many |
+| Group send, and a session starts meanwhile | It gets nothing: it was not running when the message was sent |
+| A list gets a member, and that member is cleared * (both orders) | They meet at the row in `participants`. Change first: the ending then removes the member. Ending first: the change is refused |
+| A list is changed, and an address that the change does not add is cleared * (both orders) | They meet at the table. The change holds no row in `participants` that the ending wants, so neither waits for the other in turn. Both hold |
+| Two changes of lists, of a new one too * | The second waits at the table until the first has committed, and then works on what it left |
 | Two registrations of one conversation *, in `tests/test_mail_addresses.py` | They meet at the key. Both get the address that the first made |
 | Send, and a registration at its recipient's address, in the same file | The registration does not wait when that address is open and its conversation's *. When it names, takes back or ends the address, it waits for the send's commit |
 | The clean-up ends an address, and its conversation is resumed *, in `tests/test_mail_retention.py` | The registration waits for the service's registration lock, and then takes the address back. The mail that closed stays closed |

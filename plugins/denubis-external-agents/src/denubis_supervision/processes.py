@@ -73,6 +73,14 @@ def read_running(pid: int) -> Process | None:
     return None if process is None or process.exited else process
 
 
+def working_folder(pid: int) -> str | None:
+    """Return the folder that a process is in, or None if that cannot be read."""
+    try:
+        return str(Path("/proc", str(pid), "cwd").readlink())
+    except OSError:
+        return None
+
+
 def agent_program(process: Process) -> str | None:
     """Name the agent program that a process runs, one of `HARNESSES`, or None."""
     if process.name in HARNESSES:

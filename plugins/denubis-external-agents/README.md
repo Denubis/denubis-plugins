@@ -32,16 +32,18 @@ Tool calls sent together may finish in any order, so send a call that needs anot
 ## Mail between sessions
 
 A session in Claude Code, Codex or Antigravity can write to any other session on the same
-machine, ask it something and get the answer back. Each conversation has an address of its
+machine, ask it something and get the answer back. It can also tell a whole project, a named
+list or every session something, and interrupts nobody. Each conversation has an address of its
 own, such as `ag-7h2kd53mzx`. It keeps the address when it is compacted, resumed or moved to
 another window, and loses it with `/clear`.
 
 | Tool in Claude Code and Codex | Command, as Antigravity uses it | What it does |
 |---|---|---|
-| `mail_sessions` | `supervision-ctl mail sessions` | Lists the running sessions, with the tmux window (`main:2`) and pane title of each, whether it can be woken and what it is doing, and the caller's own address |
-| `mail_send` | `supervision-ctl mail send` | Writes to an address (`--to`) or answers a message (`--reply-to`). The body comes from `--body TEXT` or `--body-file FILE`, where `-` is standard input |
+| `mail_sessions` | `supervision-ctl mail sessions` | Lists the running sessions, with the tmux window (`main:2`) and pane title of each, whether it can be woken and what it is doing, the caller's own address, and the named lists |
+| `mail_send` | `supervision-ctl mail send` | Writes to an address or a group (`--to`), or answers a message (`--reply-to`). The body comes from `--body TEXT` or `--body-file FILE`, where `-` is standard input |
 | `mail_read` | `supervision-ctl mail read` | Shows the unread mail and marks it as read, or shows one message (`mail read MESSAGE_ID`) |
 | `mail_withdraw` | `supervision-ctl mail withdraw` | Takes back a message that the caller sent (`mail withdraw MESSAGE_ID --reason TEXT`) |
+| `mail_list` | `supervision-ctl mail list` | Shows who is on a named list (`mail list NAME`), or changes it with `--add ADDRESS` and `--remove ADDRESS`. Both can be repeated |
 | | `supervision-ctl mail` | Lists all mail that is unread or unanswered. `--all` lists closed mail too |
 | | `supervision-ctl mail show` | Shows a message, how it stands, and when it was told, read and closed (`mail show MESSAGE_ID`) |
 
@@ -67,6 +69,30 @@ supervision-ctl mail sessions
 supervision-ctl mail send --to ADDRESS --subject "..." --body "..." --wants-answer
 supervision-ctl mail read
 ```
+
+To tell several sessions the same thing:
+
+```bash
+supervision-ctl mail send --to project --subject "..." --body "..."
+supervision-ctl mail list reviewers --add ADDRESS --add ADDRESS
+supervision-ctl mail send --to list:reviewers --subject "..." --body "..."
+```
+
+| `--to` | Who gets it, of the sessions that are running then |
+|---|---|
+| `project` | Those in the repository that you, or the session that writes, are in, with all its worktrees |
+| `project:<folder>` | Those in the repository that holds this folder. The folder may be relative or begin with `~`. One outside Git stands for itself |
+| `list:<name>` | The members of a list. A list begins with its first member and ends with its last |
+| `all` | Every session |
+
+- **Mail to a group starts no turn.** Each session is told of it when it next stops or starts, and an
+  idle one does neither until somebody gives it work. So a group cannot be woken or asked: write to
+  one address for that.
+- **The sender gets no copy,** nor does a worker on a read-only review, or a session that starts later.
+  The answer says how many got it, and which members of a list did not.
+- **A cleared session leaves its lists,** because its address has ended.
+
+What holds for all mail:
 
 - **The service finds out who writes.** In a terminal with no agent program above the command,
   that is you, and the session is told so. After `!` in Claude Code it is that session. Without
@@ -459,7 +485,7 @@ adapter callbacks after sessions, bindings and workers are ready.
 | Which session and worker does a pane represent? | [`tmux`](src/denubis_supervision/tmux.py) checks pane identity and launch policy. [`sessions`](src/denubis_supervision/sessions.py) registers and expires presences. [`binding`](src/denubis_supervision/binding.py) manages links, grants and restarts. [`workers`](src/denubis_supervision/workers.py) launches, controls and retires workers. |
 | What can a supervisor see or send? | [`listing`](src/denubis_supervision/listing.py) assembles worker lists, inspections and tails. [`session_messages`](src/denubis_supervision/session_messages.py) handles voice messages and replies. [`agy_transcript`](src/denubis_supervision/agy_transcript.py) reads Antigravity history and tells a sub-agent's conversation from a session's. |
 | What creates a wake? | [`event_keys`](src/denubis_supervision/event_keys.py) defines stored keys and routes. [`events`](src/denubis_supervision/events.py) records events and notifies waiters. [`delivery`](src/denubis_supervision/delivery.py) tells each session what its sources, events and mail, have waiting, one text at a time, and serialises retries and acknowledgements. [`wake`](src/denubis_supervision/wake.py) formats messages. |
-| How does one session write to another? | [`mail`](src/denubis_supervision/mail.py) answers the requests of mail and is the source of its pings. [`mail_store`](src/denubis_supervision/mail_store.py) keeps messages, answers and what each session was told. [`mail_overview`](src/denubis_supervision/mail_overview.py) decides how a message stands, for `mail` and `mail show`. [`mail_text`](src/denubis_supervision/mail_text.py) words the notices of mail and checks what a sender may write. [`mail_view`](src/denubis_supervision/mail_view.py) shows mail to the human as text. |
+| How does one session write to another? | [`mail`](src/denubis_supervision/mail.py) answers the requests of mail and is the source of its pings. [`mail_groups`](src/denubis_supervision/mail_groups.py) finds the sessions of a project, a list or all. [`mail_store`](src/denubis_supervision/mail_store.py) keeps messages, answers, lists and what each session was told. [`mail_overview`](src/denubis_supervision/mail_overview.py) decides how a message stands, for `mail` and `mail show`. [`mail_text`](src/denubis_supervision/mail_text.py) words the notices of mail and checks what a sender may write. [`mail_view`](src/denubis_supervision/mail_view.py) shows mail to the human as text. |
 | Who can answer a request? | [`pending_requests`](src/denubis_supervision/pending_requests.py) checks ownership and evidence. [`grants`](src/denubis_supervision/grants.py) validates authority and paths. [`approvals`](src/denubis_supervision/approvals.py) routes answers and records decisions. [`permission_holds`](src/denubis_supervision/permission_holds.py) waits for Claude answers. [`agy_dialogs`](src/denubis_supervision/agy_dialogs.py) watches Antigravity dialogs. |
 | How does a review finish? | [`dispatches`](src/denubis_supervision/dispatches.py) records dispatches, returns and decisions. [`review_gate`](src/denubis_supervision/review_gate.py) verifies manifests and writes escalation tickets. [`review_runs`](src/denubis_supervision/review_runs.py) manages runs and results. [`review_pass`](src/denubis_supervision/review_pass.py) executes reviewers and verifies quotations. [`review_staging`](src/denubis_supervision/review_staging.py) selects and copies files. |
 | Where do records live? | [`store`](src/denubis_supervision/store.py) defines the storage protocol. [`store_memory`](src/denubis_supervision/store_memory.py) and [`store_postgres`](src/denubis_supervision/store_postgres.py) implement it. [`postgres_addresses`](src/denubis_supervision/postgres_addresses.py) gives each conversation its address in PostgreSQL. [`schema`](src/denubis_supervision/schema.py) owns the database definitions. [`migrate`](src/denubis_supervision/migrate.py) applies migrations. [`retention`](src/denubis_supervision/retention.py) deletes old events and closed mail, and ends unused addresses. |

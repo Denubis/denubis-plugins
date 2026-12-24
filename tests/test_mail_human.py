@@ -617,7 +617,7 @@ def test_a_withdrawal_says_whom_it_came_too_late_for(
 
 
 def test_no_session_is_running() -> None:
-    reply = {"address": "human", "sessions": []}
+    reply = {"address": "human", "sessions": [], "lists": {}}
     shown = mail_view.shown("mail sessions", {}, reply, size=screen(80), now=NOW)
     assert shown == "No session that takes mail is running."
 
@@ -662,7 +662,7 @@ def test_the_title_of_a_session_is_cut_to_one_line(
 
 def sessions(row: dict[str, Any], *, width: int = 80) -> list[str]:
     """Show one session, without how to write to it."""
-    reply = {"address": "human", "sessions": [row]}
+    reply = {"address": "human", "sessions": [row], "lists": {}}
     shown = mail_view.shown("mail sessions", {}, reply, size=screen(width), now=NOW)
     return shown.split("\n\n")[0].split("\n")
 

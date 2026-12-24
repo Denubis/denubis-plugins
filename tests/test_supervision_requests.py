@@ -162,6 +162,7 @@ EXPECTED = {
     "read_mail": ("process", False, (), 5.0, 5.0),
     "confirm_mail": ("process", False, (), None, None),
     "withdraw_mail": ("process", False, (), 5.0, 5.0),
+    "change_mail_list": ("process", False, (), 30.0, 30.0),
     "ping": ("register", True, (), 5.0, None),
     "status": ("register", True, (), 5.0, 5.0),
     "register_presence": ("register", False, IDENTITY, 5.0, None),

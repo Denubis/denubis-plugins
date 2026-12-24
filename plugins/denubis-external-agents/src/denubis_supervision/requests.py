@@ -24,6 +24,9 @@ _JSON = option(
     help="Print JSON in a terminal too",
 )
 
+_TO = 'An address, "project", "project:<folder>", "list:<name>" or "all"'
+_AGAIN = "Can be given more than once"
+
 # Unknown verbs still undergo caller resolution and permission checks before refusal.
 UNKNOWN = Operation("")
 OPERATIONS = {
@@ -731,7 +734,7 @@ OPERATIONS = {
         wait=30,
         command=Command(
             "mail sessions",
-            "List the running sessions and your own address",
+            "List the running sessions, your own address, and the lists",
             (_JSON,),
             local=("json",),
             as_tool=True,
@@ -740,7 +743,8 @@ OPERATIONS = {
             "name": "mail_sessions",
             "annotations": {"readOnlyHint": True},
             "description": (
-                "List agent sessions running on this machine and your own address."
+                "List agent sessions running on this machine, your own address, and "
+                "named lists."
             ),
             "inputSchema": {"type": "object", "properties": {}},
         },
@@ -790,9 +794,9 @@ OPERATIONS = {
         names_message=True,
         command=Command(
             "mail send",
-            "Write to another session, or answer its message",
+            "Write to a session or a group, or answer a message",
             (
-                option("--to", metavar="ADDRESS"),
+                option("--to", metavar="ADDRESS", help=_TO),
                 option("--reply-to", metavar="MESSAGE_ID"),
                 option("--subject", required=True, help="At most 120 characters"),
                 option("--body", metavar="TEXT", help="At most 16 KiB"),
@@ -832,13 +836,14 @@ OPERATIONS = {
         tool={
             "name": "mail_send",
             "description": (
-                "Write to another session. Not for agents you started inside your own "
-                "session. Do not send thanks or acknowledgements."
+                "Write to another session, a project, a list or all. Not for agents "
+                "you started inside your own session. Do not send thanks or "
+                "acknowledgements."
             ),
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "to": {"type": "string", "description": "Address"},
+                    "to": {"type": "string", "description": _TO},
                     "reply_to": {
                         "type": "string",
                         "description": "Message id, instead of to",
@@ -921,6 +926,37 @@ OPERATIONS = {
                     "reason": {"type": "string"},
                 },
                 "required": ["message_id", "reason"],
+            },
+        },
+    ),
+    "change_mail_list": Operation(
+        "mail.change_list",
+        pass_caller=True,
+        caller=Caller.CALLING_PROCESS,
+        wait=30,
+        command=Command(
+            "mail list",
+            "Show who is on a named list, or change it",
+            (
+                option("name", metavar="NAME"),
+                option("--add", metavar="ADDRESS", action="append", help=_AGAIN),
+                option("--remove", metavar="ADDRESS", action="append", help=_AGAIN),
+                _JSON,
+            ),
+            local=("json",),
+            as_tool=True,
+        ),
+        tool={
+            "name": "mail_list",
+            "description": "Add addresses to a named list, or remove them.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string"},
+                    "add": {"type": "array", "items": {"type": "string"}},
+                    "remove": {"type": "array", "items": {"type": "string"}},
+                },
+                "required": ["name"],
             },
         },
     ),

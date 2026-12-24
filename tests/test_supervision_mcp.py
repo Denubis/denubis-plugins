@@ -50,6 +50,7 @@ ALL_TOOLS = frozenset(
         "mail_send",
         "mail_read",
         "mail_withdraw",
+        "mail_list",
     }
 )
 
@@ -256,6 +257,7 @@ def test_mcp_wait_given_to_the_client_for_every_tool(
         ("mail_send", {}, 5.0),
         ("mail_read", {}, 5.0),
         ("mail_withdraw", {}, 5.0),
+        ("mail_list", {}, 30.0),
     ]
     assert {name for name, _arguments, _wait in expected} == ALL_TOOLS
 

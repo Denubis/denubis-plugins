@@ -8,13 +8,13 @@ from __future__ import annotations
 
 import threading
 from concurrent.futures import Future, wait
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from itertools import chain, groupby
 from operator import itemgetter
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
-from denubis_supervision import mail_overview, mail_text
+from denubis_supervision import mail_groups, mail_overview, mail_text
 from denubis_supervision.adapters.base import reported_state, safe_adapter_query
 from denubis_supervision.delivery import Telling
 from denubis_supervision.mail_store import NewMessage, Refusal, RefusedError, Untold
@@ -24,7 +24,7 @@ from denubis_supervision.protocol import ErrorCode, ProtocolError
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Mapping, Sequence
 
-    from denubis_supervision.mail_store import MailStore, Overview
+    from denubis_supervision.mail_store import MailStore
     from denubis_supervision.tmux import PanePlace
 
 STATES = frozenset({"running", "idle", "waiting"})
@@ -258,7 +258,7 @@ class Mail:
     def sessions(self, caller_presence_id: str | None) -> dict[str, Any]:
         """List the sessions that take mail and whose program still runs."""
         me = self._caller(caller_presence_id)
-        listed = self.source.panes(self.store.sessions())
+        listed = self._running()
         places = self.places()
         return {
             "address": me["address"],
@@ -273,12 +273,20 @@ class Mail:
                 }
                 for row, state in zip(listed, self._states(listed), strict=True)
             ],
+            "lists": self.store.lists(),
         }
+
+    def _running(self) -> list[dict[str, Any]]:
+        """Return each session that takes mail, once, in the pane a ping goes to."""
+        return self.source.panes(self.store.sessions())
 
     def send(
         self, params: dict[str, Any], *, caller_presence_id: str | None
     ) -> dict[str, Any]:
-        """Store a message once, and say which recipients are pinged."""
+        """Store a message once, and say which recipients are pinged.
+
+        To a group nobody is, and how many get it is said in place of who.
+        """
         me = self._caller(caller_presence_id)
         to, reply_to = params.get("to"), params.get("reply_to")
         message = NewMessage(
@@ -291,7 +299,9 @@ class Mail:
             wants_answer=params.get("wants_answer") or False,
             wakes=params.get("wake"),
         )
-        _check(message)
+        asked = _check(message)
+        if asked is not None:
+            return self._send_to_group(message, asked, me)
         try:
             sent = self.store.send(message)
         except RefusedError as refused:
@@ -304,6 +314,58 @@ class Mail:
                 for address in sent.recipients
             },
         }
+
+    def _send_to_group(
+        self, message: NewMessage, asked: tuple[str, str], me: Mapping[str, Any]
+    ) -> dict[str, Any]:
+        lists = self.store.lists() if asked[0] == "list" else {}
+        group = mail_groups.find(asked, me, self._running(), lists)
+        message = replace(
+            message,
+            to=group.sessions,
+            audience=group.audience,
+            audience_name=group.name,
+        )
+        try:
+            recipients = self.store.send(message).recipients
+        except RefusedError as refused:
+            raise _refused(refused, None) from None
+        if not recipients:
+            if group.audience == "list" and not group.members:
+                raise _refused(RefusedError(Refusal.UNKNOWN_LIST), group.name)
+            raise ProtocolError(ErrorCode.REFUSED, mail_text.NOBODY)
+        reply: dict[str, Any] = {"message_id": message.message_id}
+        reply["recipients"] = {"later": len(recipients)}
+        got_it = {*recipients, me["address"]}
+        if missed := [each for each in group.members if each not in got_it]:
+            reply["not_sent_to"] = missed
+        return reply
+
+    def change_list(
+        self,
+        *,
+        name: str,
+        add: list[str] | None = None,
+        remove: list[str] | None = None,
+        caller_presence_id: str | None,
+    ) -> dict[str, Any]:
+        """Change a list, if there is something to change, and show its members."""
+        self._caller(caller_presence_id)
+        mail_text.check_list_name(name)
+        adding = set(add or ())
+        if mail_text.HUMAN.address in adding:
+            text = mail_text.list_unchanged(mail_text.HUMAN.address, mail_text.TO_HUMAN)
+            raise ProtocolError(ErrorCode.REFUSED, text)
+        try:
+            found = self.store.change_list(name, adding, remove or ())
+        except RefusedError as refused:
+            if refused.about is None:
+                raise _refused(refused, name) from None
+            why = refusal_text(refused.refusal, refused.about, "")
+            text = mail_text.list_unchanged(refused.about, why)
+            raise ProtocolError(ErrorCode.REFUSED, text) from None
+        people = self._people(found, list(found))
+        return {"name": name, "members": [people[address] for address in found]}
 
     def read(
         self, *, message_id: str | None = None, caller_presence_id: str | None
@@ -343,7 +405,8 @@ class Mail:
         """
         address = self._caller(caller_presence_id)["address"]
         found = self.store.overview(address, closed_too=closed_too)
-        listed = mail_overview.entries(found.rows, self._people(found), address)
+        people = self._people(found.people, mail_overview.awaited(found.rows))
+        listed = mail_overview.entries(found.rows, people, address)
         reply: dict[str, Any] = {"messages": listed}
         if address == mail_text.HUMAN.address:
             reply["replies"] = len(_unread(_open_for(address, found.rows)))
@@ -361,7 +424,7 @@ class Mail:
             raise _refused(refused, message_id) from None
         mine = _open_for(me["address"], found.rows)
         to_answer = [row["message_id"] for row in mine if row["wants_answer"]]
-        people = self._people(found)
+        people = self._people(found.people, mail_overview.awaited(found.rows))
         shown = {
             "message": _shown(found.rows[0], to_answer, reader=me["harness"]),
             "state": mail_overview.state(found.rows),
@@ -414,28 +477,29 @@ class Mail:
             found["more"] = mail_text.more_unread(inbox.left, reader=me["harness"])
         return found
 
-    def _people(self, found: Overview) -> dict[str, dict[str, Any]]:
-        """Say who and where each is, and what those are doing that open mail awaits.
+    def _people(
+        self, known_people: Mapping[str, Mapping[str, Any]], ask: Sequence[str]
+    ) -> dict[str, dict[str, Any]]:
+        """Say who and where each is, and what those are doing that are to be asked.
 
         Each of those is asked once, in the pane that a ping would go to.
         """
-        registered = self.store.running_at(sorted(found.people))
+        registered = self.store.running_at(sorted(known_people))
         running = {
             row["address"]: row
             for row in self.source.panes(chain.from_iterable(registered.values()))
         }
         places = self.places() if running else {}
         people = {}
-        for address, known in found.people.items():
+        for address, known in known_people.items():
             people[address] = {"address": address, "program": known["harness"]}
             if known["project"] is not None:
                 people[address]["project"] = known["project"]
             seen = _seen(running[address], places) if address in running else {}
             if "window" in seen:
                 people[address]["window"] = seen["window"]
-        awaited = mail_overview.awaited(found.rows)
-        asked = [running[address] for address in awaited if address in running]
-        doing = dict.fromkeys(awaited, "not_running")
+        asked = [running[address] for address in ask if address in running]
+        doing = dict.fromkeys(ask, "not_running")
         for row, state in zip(asked, self._states(asked), strict=True):
             doing[row["address"]] = state
         for address, state in doing.items():
@@ -483,18 +547,25 @@ def _seen(
     return {"window": place.window} | ({"title": title} if title else {})
 
 
-def _check(message: NewMessage) -> None:
-    """Refuse here what the database would refuse: its own log may quote the row."""
+def _check(message: NewMessage) -> tuple[str, str] | None:
+    """Refuse here what the database would refuse: its own log may quote the row.
+
+    Return the kind and name of the group that a message is addressed to, if any.
+    """
     mail_text.check_message_id(message.message_id)
     mail_text.check_subject(message.subject)
     mail_text.check_body(message.body)
     if bool(message.to) == bool(message.reply_to):
         raise ValueError("Give to or reply_to, and not both.")
-    for address in message.to:
-        if address == mail_text.HUMAN.address:
-            raise ProtocolError(ErrorCode.REFUSED, mail_text.TO_HUMAN)
-        if address.partition(":")[0] in {"project", "list", "all"}:
-            raise ProtocolError(ErrorCode.REFUSED, mail_text.TO_GROUP)
+    if not message.to:
+        return None
+    [to] = message.to
+    if to == mail_text.HUMAN.address:
+        raise ProtocolError(ErrorCode.REFUSED, mail_text.TO_HUMAN)
+    group = mail_groups.asked_for(to)
+    if group is not None and (message.wakes or message.wants_answer):
+        raise ProtocolError(ErrorCode.REFUSED, mail_text.PLAIN_GROUP)
+    return group
 
 
 def _shown(
@@ -510,6 +581,9 @@ def _shown(
         "subject": row["subject"],
         "body": row["body"],
     }
+    if group := mail_overview.group(row):
+        # Others have it too, and its reader may write to them all.
+        shown["to"] = group
     if row["reply_to"] is not None:
         shown["reply_to"] = row["reply_to"]
     if message_id in to_answer:
@@ -525,10 +599,12 @@ def _refused(refused: RefusedError, about: str | None) -> ProtocolError:
 
 
 def refusal_text(refusal: Refusal, about: str, reason: str) -> str:
-    """Word a refusal of the record. `about` is the address or message asked for."""
+    """Word a refusal of the record. `about` is what was asked for."""
     match refusal:
         case Refusal.UNKNOWN_ADDRESS:
             return mail_text.unknown_address(about)
+        case Refusal.UNKNOWN_LIST:
+            return mail_text.unknown_list(about)
         case Refusal.UNKNOWN_MESSAGE:
             return mail_text.unknown_message(about)
         case Refusal.WITHDRAWN:

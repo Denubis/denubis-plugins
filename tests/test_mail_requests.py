@@ -64,10 +64,15 @@ class Session:
     presence: str = ""
     address: str = ""
 
-    def register(self, conversation: str | None, endpoint: str | None = None) -> None:
+    def register(
+        self,
+        conversation: str | None,
+        endpoint: str | None = None,
+        folder: Path | None = None,
+    ) -> None:
         row = self.service.register_presence(
             harness=self.harness,
-            project_realpath=f"/work/{self.harness}",
+            project_realpath=str(folder or f"/work/{self.harness}"),
             tmux_pane=self.pane,
             vendor_session_id=conversation,
             endpoint_addr=endpoint,
@@ -118,6 +123,7 @@ ASKED: dict[str, dict[str, Any]] = {
     "read_mail": {},
     "confirm_mail": {"message_ids": [FIRST]},
     "withdraw_mail": {"message_id": FIRST, "reason": "r"},
+    "change_mail_list": {"name": "reviewers", "add": ["ag-aaaaaaaaaa"]},
 }
 
 
@@ -427,9 +433,6 @@ def test_without_postgresql_there_is_no_mail(
     )
 
 
-GROUP = "Mail goes to one address. Groups are not available yet."
-
-
 @live
 @pytest.mark.parametrize(
     ("method", "params", "text"),
@@ -446,10 +449,6 @@ GROUP = "Mail goes to one address. Groups are not available yet."
             "The human takes only replies. Put a question to them in your "
             "question queue.",
         ),
-        ("send_mail", new(to="project"), GROUP),
-        ("send_mail", new(to="project:plugins"), GROUP),
-        ("send_mail", new(to="list:reviewers"), GROUP),
-        ("send_mail", new(to="all"), GROUP),
         (
             "send_mail",
             new(reply_to=SECOND),

@@ -331,6 +331,32 @@ _LEAVE_LISTS = """
 DELETE FROM {s}.mail_list_members WHERE address = %(me)s
 """
 
+_LISTS = """
+SELECT list_name, address FROM {s}.mail_list_members ORDER BY list_name, address
+"""
+
+_MEMBERS = """
+SELECT address FROM {s}.mail_list_members
+WHERE list_name = %(name)s
+ORDER BY address
+"""
+
+# Members that do not exist yet cannot be locked, and the service may not lock the
+# others. Reading goes on meanwhile.
+_LOCK_LISTS = "LOCK TABLE {s}.mail_list_members IN SHARE ROW EXCLUSIVE MODE"
+
+_REMOVE_MEMBERS = """
+DELETE FROM {s}.mail_list_members
+WHERE list_name = %(name)s AND address = ANY(%(addresses)s)
+"""
+
+_ADD_MEMBERS = """
+INSERT INTO {s}.mail_list_members (list_name, address)
+SELECT %(name)s, address FROM unnest(%(addresses)s::text[]) address
+ORDER BY address
+ON CONFLICT DO NOTHING
+"""
+
 # Of the panes with one conversation, some may have quit. The one seen last is noted
 # all the same, so that the order in which they were seen stays as it was.
 _NOTE_RUNNING = """
@@ -380,15 +406,22 @@ class Refusal(StrEnum):
     WITHDRAWN = "withdrawn"
     ID_IN_USE = "id_in_use"
     HUMAN_ASKED = "human_asked"
+    UNKNOWN_LIST = "unknown_list"
 
 
 class RefusedError(Exception):
-    """Nothing was stored. `reason` is why a question was withdrawn."""
+    """Nothing was stored. `reason` is why a question was withdrawn.
 
-    def __init__(self, refusal: Refusal, reason: str | None = None) -> None:
+    `about` is the recipient that takes no mail.
+    """
+
+    def __init__(
+        self, refusal: Refusal, reason: str | None = None, about: str | None = None
+    ) -> None:
         super().__init__(refusal.value)
         self.refusal = refusal
         self.reason = reason
+        self.about = about
 
 
 class _StoredMeanwhileError(Exception):
@@ -398,6 +431,9 @@ class _StoredMeanwhileError(Exception):
 @dataclass(frozen=True, kw_only=True)
 class NewMessage:
     """A message to send, to one or more addresses or as a reply.
+
+    A group leaves out whoever takes no mail when it is stored, and one address
+    that takes none is refused.
 
     A reply goes to the sender of the message it answers. With `wakes` left out, a
     message to one address wakes, except a reply that answers no open question.
@@ -491,6 +527,34 @@ class MailStore:
                 return _send(run, message)
         except _StoredMeanwhileError:
             return self.send(message)
+
+    def lists(self) -> dict[str, list[str]]:
+        """Return the members of every list."""
+        found = defaultdict(list)
+        with self._transaction() as run:
+            for row in run(_LISTS):
+                found[row["list_name"]].append(row["address"])
+        return dict(found)
+
+    def change_list(
+        self, name: str, add: Collection[str], remove: Collection[str]
+    ) -> dict[str, dict[str, Any]]:
+        """Change a list, whole or not at all, and return who is on it then.
+
+        A list exists while it has a member. Raise RefusedError when it does not
+        exist and nobody is added, or for one to add that takes no mail.
+        """
+        with self._transaction() as run:
+            locked = run(_LOCK_ADDRESSES, addresses=list(add))
+            _check_recipients(run, locked, sorted(add))
+            run(_LOCK_LISTS)
+            if not add and not run(_MEMBERS, name=name):
+                raise RefusedError(Refusal.UNKNOWN_LIST)
+            run(_REMOVE_MEMBERS, name=name, addresses=list(remove))
+            run(_ADD_MEMBERS, name=name, addresses=list(add))
+            members = run(_MEMBERS, name=name)
+            people = _people(run, members, "address")
+            return {row["address"]: people[row["address"]] for row in members}
 
     def untold(self, address: str, *, deadline: float | None = None) -> Untold:
         """Return what this address may have to be told, oldest first."""
@@ -629,9 +693,9 @@ def _send(run: Run, message: NewMessage) -> Sent:
         return Sent([row["recipient_address"] for row in stored], stored[0]["wakes"])
     if message.reply_to is not None and not recipients:
         raise RefusedError(Refusal.UNKNOWN_MESSAGE)
-    _check_addresses(locked, message.sender, recipients)
-    if not _reviewing(run).isdisjoint(recipients):
-        raise RefusedError(Refusal.ON_REVIEW)
+    if message.sender not in _takes_mail(locked):
+        raise RefusedError(Refusal.NO_SENDER)
+    recipients = _who_gets_it(run, locked, message.audience, recipients)
     if message.wants_answer and HUMAN.address in recipients:
         raise RefusedError(Refusal.HUMAN_ASKED)
     if not recipients:
@@ -658,20 +722,39 @@ def _send(run: Run, message: NewMessage) -> Sent:
     return Sent(sorted(recipients), wakes)
 
 
-def _check_addresses(
-    locked: list[dict[str, Any]], sender: str, recipients: list[str]
+def _takes_mail(locked: list[dict[str, Any]]) -> set[str]:
+    """Return those with a conversation that has not ended, and the human."""
+    return {HUMAN.address} | {
+        row["address"]
+        for row in locked
+        if row["conversation_id"] is not None and row["ended_at"] is None
+    }
+
+
+def _who_gets_it(
+    run: Run, locked: list[dict[str, Any]], audience: str, recipients: list[str]
+) -> list[str]:
+    """Refuse one address that takes no mail, and leave such ones out of a group."""
+    if audience == "one":
+        _check_recipients(run, locked, recipients)
+        return recipients
+    able = _takes_mail(locked) - _reviewing(run)
+    return [address for address in recipients if address in able]
+
+
+def _check_recipients(
+    run: Run, locked: list[dict[str, Any]], recipients: list[str]
 ) -> None:
-    """Refuse a sender that nobody could answer, and a recipient that takes no mail."""
+    """Refuse a recipient that takes no mail."""
     ended = {row["address"] for row in locked if row["ended_at"] is not None}
-    known = {row["address"] for row in locked if row["conversation_id"] is not None}
-    takes_mail = (known | {HUMAN.address}) - ended
-    if sender not in takes_mail:
-        raise RefusedError(Refusal.NO_SENDER)
+    takes_mail, reviewing = _takes_mail(locked), _reviewing(run)
     for address in recipients:
         if address in ended:
-            raise RefusedError(Refusal.RECIPIENT_ENDED)
+            raise RefusedError(Refusal.RECIPIENT_ENDED, about=address)
         if address not in takes_mail:
-            raise RefusedError(Refusal.UNKNOWN_ADDRESS)
+            raise RefusedError(Refusal.UNKNOWN_ADDRESS, about=address)
+        if address in reviewing:
+            raise RefusedError(Refusal.ON_REVIEW, about=address)
 
 
 def _closings(run: Run, address: str, message_id: str) -> dict[str, str | None]:

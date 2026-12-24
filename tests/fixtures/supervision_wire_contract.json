@@ -326,7 +326,8 @@
             "show",
             "send",
             "read",
-            "withdraw"
+            "withdraw",
+            "list"
           ],
           "default": null,
           "dest": "==SUPPRESS==",
@@ -338,6 +339,50 @@
         "closed_too"
       ],
       "rpc": "list_mail"
+    },
+    "mail list": {
+      "arguments": [
+        {
+          "choices": null,
+          "default": null,
+          "dest": "name",
+          "option_strings": [],
+          "required": true
+        },
+        {
+          "choices": null,
+          "default": null,
+          "dest": "add",
+          "option_strings": [
+            "--add"
+          ],
+          "required": false
+        },
+        {
+          "choices": null,
+          "default": null,
+          "dest": "remove",
+          "option_strings": [
+            "--remove"
+          ],
+          "required": false
+        },
+        {
+          "choices": null,
+          "default": "==SUPPRESS==",
+          "dest": "json",
+          "option_strings": [
+            "--json"
+          ],
+          "required": false
+        }
+      ],
+      "parameter_keys": [
+        "add",
+        "name",
+        "remove"
+      ],
+      "rpc": "change_mail_list"
     },
     "mail read": {
       "arguments": [
@@ -1186,6 +1231,32 @@
   },
   "lost_sight_pointer": "[supervision] event=event edge=edge kind=lost_sight",
   "mcp_tools": {
+    "mail_list": {
+      "input_schema": {
+        "properties": {
+          "add": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "name": {
+            "type": "string"
+          },
+          "remove": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
+      "rpc": "change_mail_list"
+    },
     "mail_read": {
       "input_schema": {
         "properties": {
@@ -1213,7 +1284,7 @@
             "type": "string"
           },
           "to": {
-            "description": "Address",
+            "description": "An address, \"project\", \"project:<folder>\", \"list:<name>\" or \"all\"",
             "type": "string"
           },
           "wake": {
@@ -1763,6 +1834,7 @@
           "vendor_session_id"
         ],
         "verbs": [
+          "change_mail_list",
           "compact_edge",
           "confirm_mail",
           "create_dispatch",
@@ -1927,6 +1999,22 @@
         {
           "name": "vendor_session_id",
           "required": true
+        }
+      ],
+      "change_mail_list": [
+        {
+          "default": null,
+          "name": "add",
+          "required": false
+        },
+        {
+          "name": "name",
+          "required": true
+        },
+        {
+          "default": null,
+          "name": "remove",
+          "required": false
         }
       ],
       "compact_edge": [

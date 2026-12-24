@@ -122,7 +122,6 @@ What a request answers when it refuses, from `mail_text.py` as well:
 | No such address, or its conversation is not known yet | `No session has the address ag-7h2kd53mzx. Look it up in the list of sessions.` |
 | The recipient's or the caller's conversation is on a read-only review | `A conversation on a read-only review neither sends nor gets mail.` |
 | `to` is `human` | `The human takes only replies. Put a question to them in your question queue.` |
-| `to` is a group, until phase 4 | `Mail goes to one address. Groups are not available yet.` |
 | The message is unknown, or not the caller's | `You have no message m-k3v7q2ab. Closed mail is deleted after 7 days.` |
 | An answer to a withdrawn question | `m-k3v7q2ab was withdrawn: "<reason>"` |
 | The caller is neither the human nor a registered session, its address has ended or has no known conversation yet, or another program runs in that session's pane | `This program has no mail address: above it the service finds neither an open agent session nor the human's terminal.` |
@@ -353,7 +352,7 @@ on a read-only review. Without PostgreSQL there is no `Mail`, and `service.mail`
   refuses the same, but PostgreSQL's own log then quotes the refused row.
 - A repeated id is answered from the stored message only to its own sender, and also when the recipient has
   ended since. The second request is not compared with the message. One that is itself malformed, or addressed
-  to `human` or a group, is refused before the record is asked; no client changes a message under one id.
+  to `human`, is refused before the record is asked; no client changes a message under one id.
 
 First tests: one for each refusal; an answer, a second answer, an answer to a withdrawn question; a reply to an
 unread message that wanted no answer; a send repeated with its id, also after the recipient has ended; more
@@ -497,8 +496,7 @@ a conversation.
 `skills/mail-between-sessions/SKILL.md`, `README.md`, new `tests/test_mail_clients.py`.
 
 - Tools `mail_sessions`, `mail_send`, `mail_read`, `mail_withdraw`; commands `mail sessions`, `send`, `read`,
-  `withdraw`. The descriptions are the design's, but until phase 4 `mail_send` says "Write to another session."
-  and `mail_sessions` leaves out "and named lists".
+  `withdraw`. The descriptions are the design's. Groups and `mail_list` came with phase 4.
 - `client.py` makes the message id. If the connection breaks after the request was written, or the service fails
   on the way (`internal_error`), it sends once more with the same id. After a whole reply to `read_mail` it sends
   `confirm_mail` with the ids it holds. The rows of `OPERATIONS` say which requests get this: `names_message` and
@@ -555,8 +553,8 @@ by a change of the texts.
   commands `mail` and `mail show` and lets `CALLING_PROCESS` return the human.
 - **Phase 4** needs none either: `audience`, `audience_name`, `mail_list_members` and its grants are there, and
   `send_mail` already locks and stores several recipients. It adds the groups to `to`, `mail_list`, and the
-  design's full descriptions. `MailStore.send` refuses a message when one of its recipients has ended, so phase 4
-  decides what a group does then. To a group with nobody in it, `send` stores nothing and answers with no recipients.
+  design's full descriptions. `MailStore.send` refuses a message to one address that has ended, and leaves such an
+  address out of a group. To a group with nobody in it, it stores nothing and answers with no recipients.
 
 ## What goes
 

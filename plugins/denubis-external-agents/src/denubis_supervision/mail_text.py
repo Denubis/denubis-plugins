@@ -32,7 +32,15 @@ HUMAN_ASKED = (
     "The human takes no questions by mail. Send this without wants_answer, and put the "
     "question in your question queue."
 )
-TO_GROUP = "Mail goes to one address. Groups are not available yet."
+PLAIN_GROUP = (
+    "Mail to a group wakes nobody and asks nothing. Write to one address for that."
+)
+NO_GROUP = 'A group is "project", "project:<folder>", "list:<name>" or "all".'
+NOBODY = "Nobody else is running there, so nothing was sent."
+NO_FOLDER = (
+    "The service cannot see the folder that this runs in. Give it in full: "
+    "project:<folder>"
+)
 ID_IN_USE = "That message id is in use. Send again."
 _FIND_OUT = "Read it by that id before you send again: if it is there, it was."
 _ID_CHARACTERS = "abcdefghijklmnopqrstuvwxyz234567"
@@ -120,6 +128,15 @@ def unknown_address(address: str) -> str:
         f"No session has the address {_harmless(address)}. "
         "Look it up in the list of sessions."
     )
+
+
+def unknown_list(name: str) -> str:
+    return f"No list is called {_harmless(name)}."
+
+
+def list_unchanged(address: str, why: str) -> str:
+    """Refuse a whole change, for one address that takes no mail."""
+    return f"The list is unchanged, because of {_harmless(address)}. {why}"
 
 
 def unknown_message(message_id: str) -> str:

@@ -102,7 +102,7 @@ class Workers:
         return self.sessions.register_presence(
             Registration(
                 harness=harness,
-                project_realpath=cwd,
+                project_realpath=os.path.realpath(cwd),
                 tmux_pane=pane_id,
                 endpoint_kind=HARNESS_ENDPOINT_KIND.get(harness, "none"),
                 endpoint_addr=endpoint_addr,

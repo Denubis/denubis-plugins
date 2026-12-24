@@ -2,7 +2,8 @@
 
 **Contract:** [the accepted design](../../design-plans/2026-12-24-mail-between-sessions.md), phases 3 and 4.
 **Before it:** [phase 2](../2026-12-24-mail-between-sessions/plan.md), whose pieces 1 to 10 this plan continues.
-It repeats neither. **Locks and statements:** [statements-and-locks.md](statements-and-locks.md).
+It repeats neither. **Locks and statements:** phase 2's
+[schema-and-queries.md](../2026-12-24-mail-between-sessions/schema-and-queries.md).
 **State:** [todo.md](todo.md), [worklog.md](worklog.md).
 
 ## What each piece adds
@@ -210,10 +211,10 @@ The other commands answer the human in a line or two:
 | Command | Piece | Text |
 |---|---|---|
 | `mail send` | 11 | `Sent m-w4b2k7sd. ag-q5m2xw7rta is being told now.`, or `… is told when it next stops or starts.` With `--wants-answer` also `See its answer with: supervision-ctl mail read` |
-| `mail send`, to a group | 13 | `Sent m-w2c6t4zd to 3 sessions. Each is told when it next stops or starts.` |
+| `mail send`, to a group | 13 | `Sent m-w2c6t4zd to 3 sessions. Each is told when it next stops or starts.` For a list with members that got nothing also `Not sent to ag-c4v6n2pjye: not running, or on a review.` |
 | `mail withdraw` | 11 | `Withdrawn: m-w2c6t4zd. Already read by 2.` For one recipient its address stands in place of the number. A question that was read and not answered counts as read, because somebody may be acting on it. Also `Already answered by ag-q5m2xw7rta.` and `The conversation of ag-q5m2xw7rta had ended.` For another's message also `Its sender is not told: ag-7h2kd53mzx.` |
-| `mail sessions` | 11 | For each a line and the title of its pane, as below. Then `Write with:` and the command. With nobody to list, `No session that takes mail is running.` Piece 13 puts the lists with their members below |
-| `mail list NAME` | 13 | `reviewers: 2 members`, then one line for each. After the last one is taken out, `reviewers: no members, so the list is gone.` |
+| `mail sessions` | 11 | For each a line and the title of its pane, as below. Then `Write with:` and the command. With nobody to list, `No session that takes mail is running.` Piece 13 puts the lists with their members above that, as below |
+| `mail list NAME` | 13 | `reviewers: 2 members`, then one line for each, then `Write with:` and the command. After the last one is taken out, `reviewers: no members, so the list is gone.` |
 | Any refusal | 11 | The sentence alone, on standard error, with status 1 |
 
 Piece 11 builds the screen of `mail read`, and piece 12 adds its line `No answer will come`. Piece 12 builds `mail` and
@@ -228,6 +229,13 @@ ag-7h2kd53mzx  codex   brian-ed3d-plugins, main:3, idle
                        AGENTS.md audit
 ag-q5m2xw7rta  claude  thesis, main:2, waiting for you
                        ✳ Chapter three, second draft
+```
+
+The lists stand below the sessions. A member that is not among them has quit or is on a review:
+
+```text
+Lists, each written to with --to list:NAME
+  reviewers: ag-7h2kd53mzx, ag-c4v6n2pjye (takes no mail now)
 ```
 
 When the service does not answer, nobody can say who reads, so the command prints the error as all others do.
@@ -356,15 +364,21 @@ the skill, `README.md`, the wire contract; new `tests/test_mail_groups.py`; `tes
    takes over 2 seconds stands for itself.
 3. `project` means the caller's own folder, and `project:<folder>` may be relative to it. That is the folder of the
    session's registration, and for the human the working folder of the calling process (`/proc/<pid>/cwd`). The
-   tool server cannot say it: Codex starts it in the plugin's folder.
+   tool server cannot say it: Codex starts it in the plugin's folder. `~` is the home folder, because no shell replaces
+   one that stands behind a colon. When the caller's folder cannot be read, or its command has ended:
+   `The service cannot see the folder that this runs in. Give it in full: project:<folder>`
 4. `MailStore.send` locks the addresses in their order, then leaves out of a group whoever has ended or gone on a review
-   since. The sender is still refused as now. A second try of a stored message finds it, whatever the group is by then.
-5. To the sender: `"recipients": {"later": 3}`. For a list also `not_running`, the addresses of members that get
-   nothing. Nobody left is a refusal, because the id would name nothing: `Nobody else is running there, so nothing was
-   sent.`
+   since. The sender is still refused as now. A second try of a stored message finds it, whatever the group is by then:
+   so that a group is empty, or a list unknown, is said only after the record has been asked for the message.
+   Known limit: `not_sent_to` of a second try compares with the list as it is then.
+5. To the sender: `"recipients": {"later": 3}`. For a list also `not_sent_to`, the addresses of members that get
+   nothing: they do not run, or are on a review. Nobody left is a refusal, because the id would name nothing:
+   `Nobody else is running there, so nothing was sent.`
 6. `_check` refuses `wake` and `wants_answer` for a group:
    `Mail to a group wakes nobody and asks nothing. Write to one address for that.` Without `wake`, `_send`
    already stores a group message as one that does not wake, and the database refuses any other.
+   Something that begins as a group's name and goes on as none, such as `project:`, is a malformed request:
+   `A group is "project", "project:<folder>", "list:<name>" or "all".`
 7. **Why a group is never pinged.** Mail's source from piece 6, in `mail.py`, pushes only when an unannounced
    message has `wakes`, or when an asked conversation ended. A group message never has it. The three ways
    that piece 7 adds (`collect` at a stop, `mail_waiting` at a start, `resume_wakes` when the service starts) keep this:
@@ -375,13 +389,14 @@ the skill, `README.md`, the wire contract; new `tests/test_mail_groups.py`; `tes
 9. A message to a group shows its reader `to`: `project:/home/brian/people/Brian/brian-ed3d-plugins`,
    `list:reviewers` or `all`. So the reader knows that others have it, and can write to the same group.
 10. `mail_list` with tool and command (`mail list NAME --add ADDRESS --remove ADDRESS`, both repeatable). It answers with
-    the members after the change, and with neither option it only shows them.
+    the members after the change, each with its program, folder, window and what it is doing, and with neither option
+    it only shows them.
     - The first `--add` with a new name makes the list. Without `--add` an unknown name is refused:
       `No list is called reviewers.`
     - To take out an address that is no member changes nothing and is no error.
     - One address to add that is unknown, ended, without a conversation, on a review or `human` refuses the whole
-      change, by the checks that `send` uses: the part of `_check_addresses` that is about recipients, `_reviewing`,
-      and `TO_HUMAN`. The caller's own address may be added.
+      change, by the checks that `send` uses, and in its words behind the address: `The list is unchanged, because of
+      ag-c4v6n2pjye. That conversation has ended.` The caller's own address may be added.
 11. `mail_sessions` gives `lists`, each name with its members. An address that ends leaves its lists, and a resumed one
     does not come back. A list whose last member went is gone; messages sent to it keep its name.
 12. The descriptions become the design's full ones. `to` is described as `An address, "project", "project:<folder>",

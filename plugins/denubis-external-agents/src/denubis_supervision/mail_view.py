@@ -66,6 +66,8 @@ def shown(
             blocks = _read(reply, width, now, by_id=asked["message_id"] is not None)
         case "mail withdraw":
             blocks = [_withdrawn(reply, width)]
+        case "mail list":
+            blocks = _list(reply, width)
         case _:
             raise ValueError(f"there is no text for {command}")
     return "\n\n".join("\n".join(lines) for lines in blocks)
@@ -171,7 +173,7 @@ def _heading(
 def _group_now(to: Mapping[str, Any]) -> str:
     """Name a group, and count what those are doing that have not read its message."""
     kind, _, name = to["group"].partition(":")
-    called = _GROUPS[kind] + _visible(Path(name).name)
+    called = _GROUPS[kind] + _visible(Path(name).name or name)
     counts = [
         f"{to['doing'][key]} {_DOING[key]}" for key in _DOING if key in to["doing"]
     ]
@@ -209,8 +211,7 @@ def _opened(reply: Mapping[str, Any], width: int, now: datetime) -> list[list[st
 def _deliveries(reply: Mapping[str, Any], width: int, now: datetime) -> list[str]:
     label, below, lines = "To       ", " " * 9, []
     if "group" in reply:
-        kind, _, name = reply["group"].partition(":")
-        lines = _hanging(label, _GROUPS[kind] + _visible(name), width)
+        lines = _hanging(label, _group(reply["group"]), width)
         # The times of each then stand a little further in than the names.
         label, below = below, " " * 11
     for row in reply["to"]:
@@ -219,6 +220,12 @@ def _deliveries(reply: Mapping[str, Any], width: int, now: datetime) -> list[str
             lines += _hanging(below, times, width)
         label = " " * 9
     return lines
+
+
+def _group(to: str) -> str:
+    """Name a group in full, as it stands in one message."""
+    kind, _, name = to.partition(":")
+    return _GROUPS[kind] + _visible(name)
 
 
 def _times(row: Mapping[str, Any], now: datetime) -> str:
@@ -240,16 +247,33 @@ def _times(row: Mapping[str, Any], now: datetime) -> str:
 
 
 def _sessions(reply: Mapping[str, Any], width: int) -> list[list[str]]:
-    if not reply["sessions"]:
-        return [["No session that takes mail is running."]]
-    lines = []
+    lines, lists = [], []
+    here = {row["address"] for row in reply["sessions"]}
+    for name, members in reply["lists"].items():
+        said = [
+            each if each in here else f"{each} (takes no mail now)" for each in members
+        ]
+        lists += _hanging(f"  {name}: ", ", ".join(said), width)
+    lists = [["Lists, each written to with --to list:NAME", *lists]] if lists else []
+    if not here:
+        return [["No session that takes mail is running."], *lists]
     for row in reply["sessions"]:
         more = () if row["can_wake"] else ("cannot be woken",)
         lines += _person(row | {"doing": row["state"]}, "", width, *more)
         if "title" in row:
             lines.append(_cut(" " * _BEFORE_FACTS, row["title"], width))
     write = _SEND.format("--to ADDRESS")
-    return [lines, ["Write with:", f"  {write}"]]
+    return [lines, *lists, ["Write with:", f"  {write}"]]
+
+
+def _list(reply: Mapping[str, Any], width: int) -> list[list[str]]:
+    name, members = reply["name"], reply["members"]
+    if not members:
+        return [_fold(f"{name}: no members, so the list is gone.", width)]
+    count = f"{len(members)} member{'' if len(members) == 1 else 's'}"
+    lines = [line for each in members for line in _person(each, "", width)]
+    write = _SEND.format(f"--to list:{name}")
+    return [[*_fold(f"{name}: {count}", width), *lines], ["Write with:", f"  {write}"]]
 
 
 def _person(who: Mapping[str, Any], label: str, width: int, *more: str) -> list[str]:
@@ -270,11 +294,23 @@ def _person(who: Mapping[str, Any], label: str, width: int, *more: str) -> list[
 
 
 def _sent(reply: Mapping[str, Any], width: int, *, wants_answer: bool) -> list[str]:
+    if "later" in reply["recipients"]:
+        return _sent_to_group(reply, width)
     [(address, how)] = reply["recipients"].items()
     told = "being told now" if how == "waking" else "told when it next stops or starts"
     lines = _fold(f"Sent {reply['message_id']}. {address} is {told}.", width)
     if wants_answer:
         lines += _command("See its answer with:", READ, width)
+    return lines
+
+
+def _sent_to_group(reply: Mapping[str, Any], width: int) -> list[str]:
+    count = reply["recipients"]["later"]
+    whom, each = ("1 session", "It") if count == 1 else (f"{count} sessions", "Each")
+    told = f"{each} is told when it next stops or starts."
+    lines = _fold(f"Sent {reply['message_id']} to {whom}. {told}", width)
+    if missed := ", ".join(reply.get("not_sent_to", ())):
+        lines += _fold(f"Not sent to {missed}: not running, or on a review.", width)
     return lines
 
 
@@ -319,6 +355,8 @@ def _message(message: Mapping[str, Any], width: int, now: datetime) -> list[list
         *_labelled("Subject", message["subject"], width),
         *_labelled("From", _name(message["from"]), width),
     ]
+    if "to" in message:
+        facts += _hanging("To       ", _group(message["to"]), width)
     facts += _links(message, width)
     body = _body(message["body"], width)
     return [facts, body] if body else [facts]

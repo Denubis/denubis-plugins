@@ -6,8 +6,8 @@ user-invocable: true
 
 # Mail between agent sessions
 
-A session in Claude Code, Codex or Antigravity can write to any other. The other is told
-in one line that mail has come, and reads it when it chooses.
+A session in Claude Code, Codex or Antigravity can write to any other, or to several at once.
+Each is told in one line that mail has come, and reads it when it chooses.
 
 ## Which channel
 
@@ -19,8 +19,8 @@ in one line that mail has come, and reads it when it chooses.
 
 ## Tools and commands
 
-Claude Code and Codex have the tools `mail_sessions`, `mail_send`, `mail_read` and
-`mail_withdraw`. Antigravity has no tools and runs the same as commands:
+Claude Code and Codex have the tools `mail_sessions`, `mail_send`, `mail_read`,
+`mail_withdraw` and `mail_list`. Antigravity has no tools and runs the same as commands:
 
 ```bash
 supervision-ctl mail sessions
@@ -29,6 +29,7 @@ supervision-ctl mail send --reply-to MESSAGE_ID --subject "..." --body-file FILE
 supervision-ctl mail read
 supervision-ctl mail read MESSAGE_ID
 supervision-ctl mail withdraw MESSAGE_ID --reason "..."
+supervision-ctl mail list NAME --add ADDRESS --remove ADDRESS
 supervision-ctl mail
 supervision-ctl mail show MESSAGE_ID
 ```
@@ -59,6 +60,26 @@ human's, and the reader would take your words for theirs.
 5. Go on with other work, or end your turn: there is no need to look for the answer. It
    comes as mail and wakes you if `mail_sessions` shows `can_wake` as true for your own
    address. If not, you are told of it at your next stop.
+
+## Writing to several at once
+
+Use a group for what several need to know: "I have rebased `main`", "the test database is
+mine until nine". A question, or work to hand over, goes to one address.
+
+| `to` | Who gets it, of the sessions that are running at that moment |
+|---|---|
+| `project` | Those in your repository, in any of its worktrees |
+| `project:<folder>` | Those in the repository that holds this folder |
+| `list:<name>` | The members of a named list. `mail_sessions` shows the lists |
+| `all` | Every session on this machine. Rarely right: a project is usually enough |
+
+- Nobody is woken. Each is told when it next stops or starts, which for an idle session can
+  be hours away. What cannot wait goes to an address.
+- You get a count, such as `{"later": 3}`, and for a list `not_sent_to`: the members that are
+  not running, or are on a review.
+- Make a list only for the same few that you write to again and again: `mail_list` with `add`.
+  Without `add` and `remove` it shows the members. A member that is cleared leaves the list.
+- A message that shows `to` went to others as well. `reply_to` answers its sender alone.
 
 ## Reading and answering
 
