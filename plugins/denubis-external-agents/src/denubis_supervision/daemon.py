@@ -11,6 +11,7 @@ import signal
 import socket
 import socketserver
 import stat
+import struct
 import sys
 import threading
 from functools import partial
@@ -21,6 +22,7 @@ from denubis_supervision.adapters.codex import CodexAdapter
 from denubis_supervision.build import EphemeralSecretStore, build_service
 from denubis_supervision.client import default_socket_path
 from denubis_supervision.delivery import caller_gone
+from denubis_supervision.mail_caller import calling_process
 from denubis_supervision.protocol import (
     ProtocolError,
     Request,
@@ -150,6 +152,22 @@ def _has_gone(connection: socket.socket) -> bool:
     return any(flags & select.POLLHUP for _, flags in poll.poll(0))
 
 
+def _process_of(connection: socket.socket) -> int | None:
+    """Ask the system for the number of the process that opened the connection.
+
+    None where the system has no such question, as on macOS.
+    """
+    question = getattr(socket, "SO_PEERCRED", None)
+    if question is None:
+        return None
+    size = struct.calcsize("3i")
+    pid, _uid, _gid = struct.unpack(
+        "3i", connection.getsockopt(socket.SOL_SOCKET, question, size)
+    )
+    # The system says 0 for a process that this one cannot see.
+    return pid or None
+
+
 class _RequestHandler(socketserver.StreamRequestHandler):
     def handle(self) -> None:
         if not isinstance(self.server, _UnixNDJSONServer):
@@ -157,7 +175,10 @@ class _RequestHandler(socketserver.StreamRequestHandler):
         raw_line = self.rfile.readline(1024 * 1024)
         if not raw_line:
             return
-        with caller_gone.set(partial(_has_gone, self.connection)):
+        with (
+            caller_gone.set(partial(_has_gone, self.connection)),
+            calling_process.set(_process_of(self.connection)),
+        ):
             response = self.server.daemon_ref.process_raw_line(raw_line)
         with contextlib.suppress(BrokenPipeError, ConnectionResetError):
             self.wfile.write(encode_message(response).encode("utf-8"))
@@ -245,6 +266,7 @@ class SupervisionDaemon:
             secrets_map
             and resolved_presence_id
             and not OPERATIONS.get(request.method, UNKNOWN).health_check
+            and self.service.callers.keeps_route(clean_req, resolved_presence_id)
         ):
             gained_token = secrets_map.get(
                 "antigravity_csrf_token"

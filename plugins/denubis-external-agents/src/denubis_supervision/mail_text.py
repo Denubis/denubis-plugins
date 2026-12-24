@@ -13,6 +13,13 @@ from dataclasses import dataclass
 
 SUBJECT_CHARACTERS = 120
 BODY_BYTES = 16 * 1024
+NO_ADDRESS = (
+    "This program has no mail address: the service knows no open conversation for it."
+)
+PLAIN_CODEX = (
+    "Windows opened with plain codex share one server, so this one cannot be told "
+    "from the others. Quit it and run: codexw resume"
+)
 _MESSAGE_ID = re.compile(r"m-[a-z2-7]{8}")
 _LIST_NAME = re.compile(r"[a-z0-9-]{1,40}")
 # Control characters, and the two separators that also break a line.

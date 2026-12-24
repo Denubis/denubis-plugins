@@ -9,8 +9,8 @@
 
 Correlates Stop/PermissionRequest strictly by `session_id` (Codex thread ID)
 from stdin JSON; never trusts `TMUX_PANE` from hook environment for event
-correlation under a shared daemon. On `SessionStart`, registers standalone or
-`codexw` presence when `DENUBIS_CODEX_SOCKET` or `TMUX_PANE` is available.
+correlation under a shared daemon. On `SessionStart`, asks the service to register
+the session of the pane in `TMUX_PANE`. The service refuses that below a shared daemon.
 """
 
 from __future__ import annotations

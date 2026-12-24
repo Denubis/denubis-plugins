@@ -16,17 +16,19 @@ import pytest
 from denubis_supervision.mail_caller import (
     HUMAN,
     Caller,
-    Process,
     find_caller,
-    read_process,
+    shares_codex_server,
 )
+from denubis_supervision.processes import Process, read_process
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
 
-TMUX = Process(10, 0, 10, False, 1, "tmux: server", "tmux")
-SHELL = Process(20, 10, 20, True, 2, "fish", "-fish")
-CALLER = Process(90, 20, 20, True, 9, "supervision-ctl", "/usr/bin/python3")
+TMUX = Process(10, 0, 10, 10, "S", False, 1, "tmux: server", ("tmux",))
+SHELL = Process(20, 10, 20, 20, "S", True, 2, "fish", ("-fish",))
+CALLER = Process(90, 20, 90, 20, "S", True, 9, "supervision-ctl", ("python3",))
+# Seen with Codex 0.179.0 and 0.180.0. The first window starts it with these arguments.
+SHARED_SERVER = "codex app-server --listen unix:// --managed-daemon"
 
 
 def _find(*processes: Process) -> Caller | None:
@@ -44,17 +46,18 @@ def _under(*programs: Process) -> Caller | None:
 
 
 def _program(pid: int, name: str, command: str) -> Process:
-    return Process(pid, 0, SHELL.session, True, 3, name, command)
+    words = tuple(command.split())
+    return Process(pid, 0, pid, SHELL.session, "S", True, 3, name, words)
 
 
 def test_a_command_in_the_humans_shell() -> None:
-    assert _find(TMUX, SHELL, CALLER) == Caller(HUMAN, (90, 20, 10))
+    assert _find(TMUX, SHELL, CALLER) == Caller(HUMAN, ((90, 9), (20, 2), (10, 1)))
 
 
 @pytest.mark.parametrize("program", ["claude", "codex", "agy"])
 def test_a_command_under_a_program(program: str) -> None:
     caller = _under(_program(30, program, f"/usr/local/bin/{program}"))
-    assert caller == Caller(program, (90, 30, 20, 10))
+    assert caller == Caller(program, ((90, 9), (30, 3), (20, 2), (10, 1)))
 
 
 def test_a_teammate_named_by_its_version() -> None:
@@ -79,9 +82,9 @@ def test_the_nearest_program_writes() -> None:
 
 
 def test_a_program_needs_no_terminal() -> None:
-    server = Process(30, 0, 30, False, 3, "codex", "codex")
+    server = replace(_program(30, "codex", "codex"), session=30, has_terminal=False)
     caller = _find(server, replace(CALLER, parent=30, session=90, has_terminal=False))
-    assert caller == Caller("codex", (90, 30))
+    assert caller == Caller("codex", ((90, 9), (30, 3)))
 
 
 def test_nobody_is_known_without_a_terminal_or_a_program() -> None:
@@ -95,7 +98,7 @@ def test_a_parent_that_cannot_be_read_is_not_the_human() -> None:
 
 def test_a_caller_whose_agent_has_ended_is_not_the_human() -> None:
     """Its children pass to the system, which is no agent, and keep the terminal."""
-    system = Process(1, 0, 1, False, 1, "systemd", "/sbin/init")
+    system = Process(1, 0, 1, 1, "S", False, 1, "systemd", ("/sbin/init",))
     assert _find(system, replace(CALLER, parent=1)) is None
 
 
@@ -114,6 +117,68 @@ def test_a_chain_that_changes_while_it_is_read(after: Process) -> None:
         return next(readings) if pid == CALLER.pid else others.get(pid)
 
     assert find_caller(CALLER.pid, read) is None
+
+
+def test_a_parent_that_starts_to_work_while_it_is_read() -> None:
+    """A program runs and waits by turns, and stays the same program."""
+    states = iter("SR")
+    others = {process.pid: process for process in (TMUX, CALLER)}
+
+    def read(pid: int) -> Process | None:
+        if pid == SHELL.pid:
+            return replace(SHELL, state=next(states))
+        return others.get(pid)
+
+    assert find_caller(CALLER.pid, read) is not None
+
+
+@pytest.mark.parametrize("state", ["Z", "X"])
+def test_an_exited_or_unreadable_process_is_no_caller(
+    monkeypatch: pytest.MonkeyPatch, state: str
+) -> None:
+    from denubis_supervision import mail_caller
+
+    table = {process.pid: process for process in (TMUX, SHELL, CALLER)}
+
+    def read(pid: int, *, with_command: bool) -> Process | None:
+        assert with_command
+        return table.get(pid)
+
+    monkeypatch.setattr(mail_caller, "read_process", read)
+    assert find_caller(CALLER.pid) is not None
+    table[CALLER.pid] = replace(CALLER, state=state)
+    assert find_caller(CALLER.pid) is None
+
+    def refuse(pid: int, *, with_command: bool) -> Process | None:
+        raise PermissionError(pid)
+
+    monkeypatch.setattr(mail_caller, "read_process", refuse)
+    assert find_caller(CALLER.pid) is None
+    assert not shares_codex_server(CALLER.pid)
+
+
+def test_a_process_that_the_system_does_not_show_is_no_caller() -> None:
+    assert find_caller(0) is None
+
+
+@pytest.mark.parametrize(
+    ("command", "shared"),
+    [
+        (SHARED_SERVER, True),
+        ("codex app-server --listen unix:///tmp/codexw.sock", False),
+        ("codex", False),
+        ("other --managed-daemon", False),
+    ],
+)
+def test_the_server_that_plain_codex_windows_share(command: str, shared: bool) -> None:
+    server = _program(30, "codex", command)
+    first_window = replace(_program(25, "codex", "codex"), parent=SHELL.pid)
+    tool = replace(CALLER, pid=60, parent=server.pid)
+    caller = replace(CALLER, parent=tool.pid)
+    for above in (first_window, replace(TMUX, pid=1)):
+        table = [replace(server, parent=above.pid), above, SHELL, TMUX, tool, caller]
+        read = {process.pid: process for process in table}.get
+        assert shares_codex_server(caller.pid, read) == shared
 
 
 @pytest.fixture
@@ -156,21 +221,12 @@ def run_in_terminal(tmp_path: Path) -> Iterator[Callable[..., int]]:
 SLEEP = "sleep 60 & echo $!; wait"
 
 
-def _below_this_test(pid: int) -> Process | None:
-    """Read real processes, without the agent or shell that runs the tests."""
-    process = read_process(pid)
-    if process is not None and pid == os.getpid():
-        return replace(process, parent=0, name="pytest", command="", has_terminal=False)
-    return process
-
-
 def test_a_real_command_in_a_terminal(run_in_terminal: Callable[..., int]) -> None:
     pid = run_in_terminal("odd) (shell", SLEEP)
-    caller = find_caller(pid, _below_this_test)
+    caller = find_caller(pid)
     assert caller is not None
     assert caller.writer == HUMAN
-    assert caller.lineage[0] == pid
-    assert caller.lineage[-1] == os.getpid()
+    assert (caller.lineage[0][0], caller.lineage[-1][0]) == (pid, os.getpid())
 
 
 @pytest.mark.parametrize(
@@ -184,7 +240,7 @@ def test_a_real_command_under_a_program(
     named.parent.mkdir(parents=True)
     named.symlink_to("/bin/sh")
     pid = run_in_terminal("shell", f"{shlex.join([str(named), '-c', SLEEP])}; true")
-    caller = find_caller(pid, _below_this_test)
+    caller = find_caller(pid)
     assert caller is not None
     assert caller.writer == program
 
@@ -197,9 +253,9 @@ def test_a_real_command_whose_parent_ended(
     assert find_caller(pid) is None
 
 
-def test_a_process_that_has_ended() -> None:
+def test_a_real_process_that_has_ended() -> None:
     process = subprocess.Popen(["true"])
     os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOWAIT)
-    assert read_process(process.pid) is None, "exited, and not yet collected"
+    assert find_caller(process.pid) is None, "exited, and not yet collected"
     process.wait()
     assert find_caller(process.pid) is None

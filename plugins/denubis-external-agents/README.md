@@ -364,7 +364,7 @@ adapter callbacks after sessions, bindings and workers are ready.
 |---|---|
 | Where does a socket request go? | [`daemon`](src/denubis_supervision/daemon.py) accepts connections. [`protocol`](src/denubis_supervision/protocol.py) decodes requests and encodes replies. [`service`](src/denubis_supervision/service.py) assembles the components and routes each request. [`callers`](src/denubis_supervision/callers.py) identifies the session. [`mail_caller`](src/denubis_supervision/mail_caller.py) finds the agent program that a process runs under. |
 | Which operations and timeouts do clients share? | [`requests`](src/denubis_supervision/requests.py) defines the operation table. [`cli`](src/denubis_supervision/cli.py) parses commands. [`mcp_server`](src/denubis_supervision/mcp_server.py) exposes tools. [`client`](src/denubis_supervision/client.py) calls the daemon. [`inspection`](src/denubis_supervision/inspection.py) renders terminal output. |
-| Who owns a process? | [`build`](src/denubis_supervision/build.py) creates the daemon’s shared resources. [`process_owner`](src/denubis_supervision/process_owner.py) tracks process groups and cleans them up. [`health`](src/denubis_supervision/health.py) checks the installation and sweeps stale groups. |
+| Who owns a process? | [`build`](src/denubis_supervision/build.py) creates the daemon’s shared resources. [`process_owner`](src/denubis_supervision/process_owner.py) tracks process groups and cleans them up. [`processes`](src/denubis_supervision/processes.py) reads one process from `/proc`. [`health`](src/denubis_supervision/health.py) checks the installation and sweeps stale groups. |
 | Which session and worker does a pane represent? | [`tmux`](src/denubis_supervision/tmux.py) checks pane identity and launch policy. [`sessions`](src/denubis_supervision/sessions.py) registers and expires presences. [`binding`](src/denubis_supervision/binding.py) manages links, grants and restarts. [`workers`](src/denubis_supervision/workers.py) launches, controls and retires workers. |
 | What can a supervisor see or send? | [`listing`](src/denubis_supervision/listing.py) assembles worker lists, inspections and tails. [`session_messages`](src/denubis_supervision/session_messages.py) handles voice messages and replies. [`agy_transcript`](src/denubis_supervision/agy_transcript.py) reads Antigravity history. |
 | What creates a wake? | [`event_keys`](src/denubis_supervision/event_keys.py) defines stored keys and routes. [`events`](src/denubis_supervision/events.py) records events and notifies waiters. [`delivery`](src/denubis_supervision/delivery.py) serialises retries and acknowledgements. [`wake`](src/denubis_supervision/wake.py) formats messages. |
@@ -492,6 +492,12 @@ acts for the session that owns the pane. If that session has a supervisor, the s
 also receives the permission requests of a `claude -p` run. A session that began as
 `codex exec` stays unregistered if you resume it interactively, until it runs
 `supervision-ctl register`.
+
+Windows opened with plain `codex` are not registered. They share one background server, and
+everything that server starts names the pane of the first such window, so the service cannot
+tell them apart. Their supervision tools and commands are refused, with a message that names
+`codexw resume`, which opens the same conversation in a window of its own. `codexw` and
+`codex --no-daemon` are registered as usual.
 
 ### After a daemon restart
 

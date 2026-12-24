@@ -15,6 +15,8 @@ from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from denubis_supervision.processes import read_process
+
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
     from concurrent.futures import Future
@@ -49,13 +51,10 @@ class ProcessStatus:
 
 
 def _proc_status(pid: int) -> ProcessStatus | None:
-    try:
-        stat = (_PROC / str(pid) / "stat").read_text()
-    except FileNotFoundError, ProcessLookupError:
+    process = read_process(pid)
+    if process is None:
         return None
-    # comm can contain spaces and parentheses. The suffix starts at field 3.
-    fields = stat[stat.rindex(")") + 2 :].split()
-    return ProcessStatus(pid, int(fields[2]), fields[0], int(fields[19]))
+    return ProcessStatus(pid, process.group, process.state, process.start_time)
 
 
 def _ps_statuses() -> list[ProcessStatus]:
@@ -512,6 +511,25 @@ class ProcessOwner:
         with self._lock:
             self._owned.discard(child)
         return status
+
+    def presence_of(self, pid: int, start_time: int) -> str | None:
+        """Name the session of the owned process with this number and start time."""
+        with self._lock:
+            records = [child.record for child in self._owned]
+        # A service that was killed leaves its processes running and only their files.
+        for path in self.records():
+            try:
+                records.append(read_owner_record(path))
+            except ProcessCleanupError:
+                continue  # It names no session. `diagnostics` reports the file.
+        return next(
+            (
+                record.presence_id
+                for record in records
+                if (record.pgid, record.start_time) == (pid, start_time)
+            ),
+            None,
+        )
 
     def stop_presence(self, presence_id: str) -> None:
         with self._lock:

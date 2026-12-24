@@ -116,7 +116,7 @@ What a request answers when it refuses, from `mail_text.py` as well:
 | `to` is a group, until phase 4 | `Mail goes to one address. Groups are not available yet.` |
 | The message is unknown, or not the caller's | `You have no message m-k3v7q2ab. Closed mail is deleted after 7 days.` |
 | An answer to a withdrawn question | `m-k3v7q2ab was withdrawn: <reason>` |
-| The caller is not a registered session, its address has ended or has no known conversation yet, or another program runs in that session's pane | `This program has no mail address: it is not the session registered in its pane.` |
+| The caller is not a registered session, its address has ended or has no known conversation yet, or another program runs in that session's pane | `This program has no mail address: the service knows no open conversation for it.` |
 | The message id belongs to another sender | `That message id is in use. Send again.` |
 | The caller runs in a window opened with plain `codex` | `Windows opened with plain codex share one server, so this one cannot be told from the others. Quit it and run: codexw resume` |
 | No PostgreSQL | `Mail is unavailable: the service keeps no PostgreSQL record.` |
@@ -138,10 +138,13 @@ What a request answers when it refuses, from `mail_text.py` as well:
 
 **For:** no tool can name a wrong session, and phase 3 can recognise the human.
 **Files:** new `processes.py`; `mail_caller.py`, `process_owner.py`, `daemon.py`, `requests.py`, `callers.py`;
-their tests, new `tests/test_processes.py`.
+their tests, new `tests/test_processes.py`, `tests/test_mail_calling_session.py` and
+`tests/test_supervision_shared_codex.py`.
 
-1. `processes.read_process(pid)` returns number, parent, group, session, state, terminal, start time, name and
-   command, or None when the process has gone. It reports an exited process and raises when it cannot read.
+1. `processes.read_process(pid)` returns number, parent, group, session, state, terminal, start time and name, or
+   None when the process has gone. It reports an exited process and raises when it cannot read. `with_command=True`
+   adds the command line, which `process_owner.py` does without: it looks at every process again and again while it
+   stops one, and the command line is read from the other process's memory.
 
    | Caller | Needs | Its own rule |
    |---|---|---|
@@ -150,10 +153,12 @@ their tests, new `tests/test_processes.py`.
 
 2. `mail_caller.Caller.lineage` holds pairs of number and start time.
 3. The daemon's request handler puts the number of the calling process (`SO_PEERCRED`) in a `ContextVar`, beside
-   `caller_gone`.
+   `caller_gone`. macOS does not give it, so mail is refused there and supervision goes on as before.
 4. `Callers.calling_session()` finds the registration as point (a) says and changes nothing;
-   `ProcessOwner.presence_of(pid, start_time)` answers the second half. The session's program must be the nearest
-   agent program among the parents.
+   `ProcessOwner.presence_of(pid, start_time)` answers the second half, also for a server that outlived the service
+   that started it. The session's program must be the nearest agent program among the parents. The record has no
+   start time for a pane's process, so tmux must still name that process for the pane, and the process must stand
+   below the pane's tmux server. The window is not compared: a pane that moved to another one is the same session.
 
    | Program | What stands above its hooks, tool server and commands | Found by |
    |---|---|---|
@@ -169,10 +174,10 @@ their tests, new `tests/test_processes.py`.
    `process_raw_line` in `daemon.py`, which keeps the token, follows the same rule. A mail request never changes a
    conversation, a pane or an address.
 6. A process whose command line holds both `app-server` and `--managed-daemon`, anywhere above the caller, means
-   a window opened with plain `codex`. `calling_session()` then finds nothing, and every request that names a
-   pane, registration included, is refused with the text for it. Today the service checks only that the named
-   pane exists (`register_observed_presence`, `sessions.py`), so a second such window takes over the first one's
-   registration, or ends the registration and links of another program that runs in that pane by then.
+   a window opened with plain `codex`. `calling_session()` then finds nothing, and every request that names the
+   caller's pane (`caller_tmux_pane` or `tmux_pane`), registration included, is refused with the text for it. Without
+   this a second such window takes over the first one's registration, or ends the registration and links of another
+   program that runs in that pane by then.
 
 First tests: a nested program that reports another conversation leaves the pane's registration as it was; the
 start hook of a second plain `codex` window leaves the registration of the pane that it names as it was, and

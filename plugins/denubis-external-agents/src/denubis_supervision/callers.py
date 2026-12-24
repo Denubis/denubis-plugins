@@ -6,14 +6,23 @@ import os
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from denubis_supervision import schema
+from denubis_supervision import mail_text, schema
+from denubis_supervision.delivery import caller_gone
+from denubis_supervision.mail_caller import (
+    calling_process,
+    find_caller,
+    shares_codex_server,
+)
 from denubis_supervision.protocol import ErrorCode, ProtocolError
-from denubis_supervision.requests import Caller
+from denubis_supervision.requests import OPERATIONS, UNKNOWN, Caller
 from denubis_supervision.sessions import HARNESS_ENDPOINT_KIND
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
+    from denubis_supervision.events import Events
+    from denubis_supervision.process_owner import ProcessOwner
+    from denubis_supervision.protocol import Request
     from denubis_supervision.requests import Operation
     from denubis_supervision.sessions import Sessions
     from denubis_supervision.store import SupervisionStore
@@ -36,6 +45,8 @@ class Callers:
     sessions: Sessions
     store: SupervisionStore
     tmux: TmuxController
+    events: Events
+    process_owner: ProcessOwner
 
     def resolve(
         self,
@@ -45,6 +56,14 @@ class Callers:
         context: CallerContext,
     ) -> str | None:
         """Choose identity sources before checking permission or forwarding fields."""
+        if (
+            row.caller is Caller.CALLING_PROCESS
+            or params.get("caller_tmux_pane")
+            or params.get("tmux_pane")
+        ):
+            self._refuse_shared_server()
+        if row.caller is Caller.CALLING_PROCESS:
+            return self._calling(params, context)
         if row.caller is Caller.BEST_EFFORT and supplied:
             return context.remember(supplied)
         if row.caller is Caller.REGISTER_IF_KNOWN:
@@ -67,6 +86,90 @@ class Callers:
                 supplied, session, pane, allow_unverified=row.read_only
             )
         return context.remember(resolved)
+
+    @staticmethod
+    def _refuse_shared_server() -> None:
+        pid = calling_process.get()
+        if pid is not None and shares_codex_server(pid):
+            raise ProtocolError(ErrorCode.REFUSED, mail_text.PLAIN_CODEX)
+
+    def _calling(self, params: Mapping[str, Any], context: CallerContext) -> str:
+        presence = self.calling_session()
+        if presence is None:
+            raise ProtocolError(ErrorCode.REFUSED, mail_text.NO_ADDRESS)
+        presence_id = str(presence["presence_id"])
+        context.remember(presence_id)
+        server = params.get("caller_endpoint_addr")
+        if (
+            server
+            and server != presence["endpoint_addr"]
+            and _reports_its_conversation(presence, params)
+        ):
+            self.store.update_presence(presence_id, endpoint_addr=str(server))
+            self.events.resume_wakes(presence_id)
+        return presence_id
+
+    def calling_session(self) -> dict[str, Any] | None:
+        """Find the session that the calling process runs in. Change nothing.
+
+        That is the nearest session whose pane, or whose Codex server that the service
+        started, is among the parents of the process, if no other agent program is
+        nearer. A window opened with plain `codex` is no session.
+        """
+        pid = calling_process.get()
+        if pid is None or shares_codex_server(pid):
+            return None
+        caller = find_caller(pid)
+        if caller is None:
+            return None
+        found = self._session_above(caller.lineage)
+        if found is None or found["harness"] != caller.writer:
+            return None
+        # The number of a caller that has gone may by now be another process's.
+        return None if caller_gone.get()() else found
+
+    def _session_above(
+        self, lineage: tuple[tuple[int, int], ...]
+    ) -> dict[str, Any] | None:
+        active = self.store.list_active_presences()
+        parents = [pid for pid, _start_time in lineage[1:]]
+        for (pid, start_time), parent in zip(lineage, [*parents, 0], strict=True):
+            owned = self.process_owner.presence_of(pid, start_time)
+            for presence in active:
+                # The record has no start time for a pane's process. A process that
+                # took its number later does not stand below the pane's tmux server.
+                in_pane = (
+                    pid == presence["pid"] and parent == presence["tmux_server_pid"]
+                )
+                if (in_pane or owned == presence["presence_id"]) and self._pane_lives(
+                    presence
+                ):
+                    return presence
+        return None
+
+    def _pane_lives(self, presence: Mapping[str, Any]) -> bool:
+        """Whether tmux names the recorded process for the pane, in whichever window.
+
+        Under `remain-on-exit` it goes on naming a process that has ended.
+        """
+        pane = self.sessions.observe_tmux_pane(str(presence["tmux_pane"]), self.tmux)
+        return pane is not None and (pane.server_pid, pane.pane_pid) == (
+            presence["tmux_server_pid"],
+            presence["pid"],
+        )
+
+    def keeps_route(self, request: Request, presence_id: str) -> bool:
+        """Whether a request may leave its server address and token with a session.
+
+        A sub-agent's shell reports its own conversation, whose route is not its
+        session's.
+        """
+        if OPERATIONS.get(request.method, UNKNOWN).caller is not Caller.CALLING_PROCESS:
+            return True
+        presence = self.store.get_presence(presence_id)
+        return presence is not None and _reports_its_conversation(
+            presence, request.params
+        )
 
     def _best_effort(self, session: str | None, pane: str | None) -> str | None:
         if session:
@@ -211,3 +314,15 @@ class Callers:
             ),
             endpoint_kind=HARNESS_ENDPOINT_KIND.get(harness, "none"),
         )
+
+
+def _reports_its_conversation(
+    presence: Mapping[str, Any], params: Mapping[str, Any]
+) -> bool:
+    """Whether an Antigravity command names the conversation of its session."""
+    conversation = params.get("caller_vendor_session_id")
+    return (
+        presence["harness"] == "agy"
+        and bool(conversation)
+        and conversation == presence["vendor_session_id"]
+    )

@@ -1,14 +1,34 @@
 """Shared fixtures for hook testing."""
 
 import json
+import os
 import subprocess
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
+from denubis_supervision import mail_caller
+from denubis_supervision.processes import Process, read_process
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 PLUGINS_DIR = REPO_ROOT / "plugins"
+
+
+@pytest.fixture(autouse=True)
+def outside_the_launching_session(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Hide the program that runs pytest from code that looks for its caller.
+
+    A caller is known by its parents, and pytest often runs below an agent program.
+    """
+
+    def read(pid: int, *, with_command: bool = False) -> Process | None:
+        process = read_process(pid, with_command=with_command)
+        if process is None or pid != os.getpid():
+            return process
+        return replace(process, parent=0, name="pytest", command=(), has_terminal=False)
+
+    monkeypatch.setattr(mail_caller, "read_process", read)
 
 
 @pytest.fixture

@@ -23,6 +23,8 @@ class Caller(Enum):
     CONFIRMED = auto()
     # Use for diagnostics that must still run when tmux is unavailable.
     BEST_EFFORT = auto()
+    # Use when the service must find the session itself. Nothing is registered.
+    CALLING_PROCESS = auto()
 
 
 type Option = tuple[tuple[str, ...], dict[str, Any]]

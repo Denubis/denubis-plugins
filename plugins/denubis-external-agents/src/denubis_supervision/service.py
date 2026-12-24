@@ -128,7 +128,13 @@ class SupervisionService:
         self.start_supervisor_instance = self.sessions.start_supervisor_instance
         self.restart_supervisor = self.sessions.restart_supervisor
         self.reconcile_live_panes = self.sessions.reconcile_live_panes
-        self.callers = Callers(sessions=self.sessions, store=store, tmux=self._tmux)
+        self.callers = Callers(
+            sessions=self.sessions,
+            store=store,
+            tmux=self._tmux,
+            events=self.events,
+            process_owner=self.process_owner,
+        )
         self.binding = Binding(
             tmux=self._tmux,
             callers=self.callers,

@@ -3,7 +3,7 @@
 In this order, as [the plan](plan.md) describes them:
 
 1. ~~Tables~~: done
-2. Who is calling
+2. ~~Who is calling~~: done
 3. One address for one conversation
 4. What the programs report
 5. Mail in the service
