@@ -373,7 +373,9 @@ def test_vendor_session_update_refreshes_seen_at(
     store.update_presence_vendor_session_id(ident, "assigned-after-launch")
     updated = store.get_presence(ident)
     assert updated is not None
-    assert datetime.fromisoformat(updated["seen_at"]) > datetime.fromisoformat(EARLIER)
+    seen_at = datetime.fromisoformat(updated["seen_at"])
+    assert seen_at.tzinfo is not None
+    assert seen_at.timestamp() > datetime.fromisoformat(EARLIER).timestamp()
 
 
 @pytest.mark.parametrize("collection", ["instances", "edges"])

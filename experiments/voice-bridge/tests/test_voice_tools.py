@@ -20,7 +20,7 @@ from denubis_supervision.tmux import PaneMembership, TmuxController
 from voice_bridge.tools import Tools
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Callable, Mapping
+    from collections.abc import AsyncGenerator, Callable, Mapping
     from pathlib import Path
 
 type Payload = dict[str, Any]
@@ -193,7 +193,7 @@ async def _call(tools: Tools, name: str, **args: Any) -> Payload:
 
 
 @asynccontextmanager
-async def _pump(tools: Tools, hub: FakeHub) -> AsyncIterator[None]:
+async def _pump(tools: Tools, hub: FakeHub) -> AsyncGenerator[None]:
     task = asyncio.create_task(tools.pump())
     try:
         yield

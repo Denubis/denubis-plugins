@@ -1,7 +1,7 @@
 """The lint report blocks only on findings in the files being committed.
 
 Sample outputs are in the format that the locked tool versions print
-(ruff 0.17.6 and ty 0.0.84 with ``--output-format concise``, complexipy 9.0.0
+(ruff 0.17.6 and ty 1.3.0 with ``--output-format concise``, complexipy 9.0.0
 with ``--failed --plain``, vulture 2.16).
 """
 

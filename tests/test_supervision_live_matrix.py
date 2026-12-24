@@ -56,7 +56,7 @@ from denubis_supervision.tmux import TmuxController
 from supervision_postgres import dsn, new_schema
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Generator
 
 pytestmark = [
     pytest.mark.live,
@@ -487,7 +487,7 @@ class LiveHub:
     @contextlib.contextmanager
     def supervisor(
         self, harness: str, *, permission_case: bool = False
-    ) -> Iterator[Supervisor]:
+    ) -> Generator[Supervisor]:
         window, pane = self.launch(harness, permission_case=permission_case)
         try:
             self.tmux("set-window-option", "-t", window, "window-size", "manual")
@@ -653,7 +653,7 @@ def _failure_screens():
 
 
 @contextlib.contextmanager
-def _private_hub() -> Iterator[LiveHub]:
+def _private_hub() -> Generator[LiveHub]:
     pg = importlib.import_module("psycopg")
     for binary in ("tmux", "git", "uv", "agy", "claude", "codex", DAEMON):
         assert shutil.which(binary), f"live harness prerequisite not on PATH: {binary}"
@@ -697,7 +697,7 @@ def _private_hub() -> Iterator[LiveHub]:
 
 
 @pytest.fixture(scope="module")
-def hub() -> Iterator[LiveHub]:
+def hub() -> Generator[LiveHub]:
     with _private_hub() as live, contextlib.ExitStack() as cleanup:
         live.start_daemon()
         cleanup.callback(live.assert_clean_teardown)
@@ -1586,7 +1586,7 @@ def _wait_for_wake(hub: LiveHub, edge: str, kind: str) -> tuple:
 @contextlib.contextmanager
 def _agy_bridge(
     hub: LiveHub, *, permission_case: bool = False
-) -> Iterator[tuple[Supervisor, str, str, str, Path]]:
+) -> Generator[tuple[Supervisor, str, str, str, Path]]:
     from datetime import UTC, datetime, timedelta
 
     calls = _install_live_agy_tool_fixture(hub)
@@ -1813,7 +1813,7 @@ def test_live_supervision_agy_idle_wakes_and_fixed_pointer(hub: LiveHub) -> None
 
 
 @contextlib.contextmanager
-def _record_agy_wakes(hub: LiveHub, supervisor: Supervisor) -> Iterator[Path]:
+def _record_agy_wakes(hub: LiveHub, supervisor: Supervisor) -> Generator[Path]:
     """Observe successful native sends in the private daemon's existing PATH."""
     [(recipient,)] = hub.sql(
         "SELECT vendor_session_id FROM participant_presence WHERE presence_id=%s",
@@ -1974,7 +1974,7 @@ def _check_second_agy_binding(
 @contextlib.contextmanager
 def _observable_daemon(
     live: LiveHub, service: SupervisionService | None = None
-) -> Iterator[CodexAdapter]:
+) -> Generator[CodexAdapter]:
     """Run the private daemon in this process so we can drop its socket alone."""
     with patch.dict(os.environ, live.env, clear=True), ThreadPoolExecutor(1) as pool:
         service = service or SupervisionService(
@@ -1994,7 +1994,7 @@ def _observable_daemon(
 
 
 @contextlib.contextmanager
-def _manual_codexw(live: LiveHub, supervisor: Supervisor) -> Iterator[tuple[str, str]]:
+def _manual_codexw(live: LiveHub, supervisor: Supervisor) -> Generator[tuple[str, str]]:
     cmd = shlex.join(
         [
             "env",

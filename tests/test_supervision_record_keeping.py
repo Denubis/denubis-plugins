@@ -28,7 +28,7 @@ from supervision_fake_tmux import FakeTmux
 from test_supervision_store_contract import store
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator
+    from collections.abc import Callable, Generator, Iterator
 
     from denubis_supervision.protocol import Response
     from denubis_supervision.service import SupervisionStore
@@ -111,7 +111,7 @@ class Hub(NamedTuple):
         assert proc.returncode == 0
 
     @contextmanager
-    def held(self, call: dict[str, Any]) -> Iterator[Held]:
+    def held(self, call: dict[str, Any]) -> Generator[Held]:
         """Hold a call through the real hook, as Claude does while it asks."""
         before = {row["request_id"] for row in self.holds.list_pending()}
         proc = self.start_hook("PermissionRequest", **call)

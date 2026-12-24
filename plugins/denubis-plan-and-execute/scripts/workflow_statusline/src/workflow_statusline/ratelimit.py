@@ -37,10 +37,10 @@ def active_seconds_in_range(
     day = start_dt.date()
     while day <= end_dt.date():
         day_active_start = datetime.datetime.combine(
-            day, datetime.time(active_start_hour, 0, 0)
+            day, datetime.time(active_start_hour, 0, 0), tzinfo=None
         )
         day_active_end = datetime.datetime.combine(
-            day, datetime.time(active_end_hour, 0, 0)
+            day, datetime.time(active_end_hour, 0, 0), tzinfo=None
         )
         overlap_start = max(day_active_start, start_dt)
         overlap_end = min(day_active_end, end_dt)
@@ -59,7 +59,7 @@ def next_active_end(now: float, active_end_hour: int = 22) -> float:
     """
     dt = datetime.datetime.fromtimestamp(now)
     today_end = datetime.datetime.combine(
-        dt.date(), datetime.time(active_end_hour, 0, 0)
+        dt.date(), datetime.time(active_end_hour, 0, 0), tzinfo=None
     )
     if dt < today_end:
         return today_end.timestamp()
