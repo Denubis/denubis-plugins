@@ -79,7 +79,11 @@ def _server_directory() -> str:
     with psycopg.connect(
         host=directory, user=SUPERUSER, dbname="postgres"
     ) as connection:
-        connection.execute(schema.build_roles_ddl().encode("ascii"))
+        sql = importlib.import_module("psycopg.sql")
+        for role in (schema.ROLE_OWNER, schema.ROLE_APP, schema.ROLE_READER):
+            connection.execute(
+                sql.SQL("CREATE ROLE {} LOGIN").format(sql.Identifier(role))
+            )
     return directory
 
 

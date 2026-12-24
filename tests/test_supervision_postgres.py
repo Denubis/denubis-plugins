@@ -57,10 +57,6 @@ def test_a_new_server_gets_the_three_record_roles() -> None:
     }
     dsn = supervision_postgres.dsn()
     assert set(_rows(dsn, roles)) == expected
-    psycopg = importlib.import_module("psycopg")
-    with psycopg.connect(dsn) as connection:
-        connection.execute(schema.build_roles_ddl().encode("ascii"))
-    assert set(_rows(dsn, roles)) == expected
 
 
 @pytest.mark.live

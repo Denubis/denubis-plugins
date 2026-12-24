@@ -119,11 +119,6 @@ def test_ddl_contains_declarative_invariants_and_roles() -> None:
     )
     assert "ON ALL TABLES IN SCHEMA agent_s TO agent_record_app" not in grants
 
-    roles_ddl = schema.build_roles_ddl()
-    assert schema.ROLE_OWNER in roles_ddl
-    assert schema.ROLE_APP in roles_ddl
-    assert schema.ROLE_READER in roles_ddl
-
 
 def _edge_participants(conn, test_schema):
     p1 = str(uuid.uuid7())

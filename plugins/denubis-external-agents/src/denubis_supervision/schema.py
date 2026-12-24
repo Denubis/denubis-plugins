@@ -64,27 +64,6 @@ class Migration:
     ddl: str
 
 
-_ROLE_CHECK_TEMPLATE = (
-    "  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '__ROLE__') THEN\n"
-    "    CREATE ROLE __ROLE__ LOGIN;\n"
-    "  END IF;"
-)
-
-
-def build_roles_ddl(
-    *,
-    owner_role: str = ROLE_OWNER,
-    app_role: str = ROLE_APP,
-    reader_role: str = ROLE_READER,
-) -> str:
-    """Return idempotent role creation DDL per ADR 0026."""
-    validated = [
-        validate_identifier(role) for role in (owner_role, app_role, reader_role)
-    ]
-    blocks = [_ROLE_CHECK_TEMPLATE.replace("__ROLE__", role) for role in validated]
-    return "\n".join(["DO $$", "BEGIN", *blocks, "END", "$$;"])
-
-
 # The allowed values are written out. A new one in the lists above needs a migration.
 _CREATE_RECORD = """\
 CREATE TABLE {s}.participants (
