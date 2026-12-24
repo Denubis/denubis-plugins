@@ -74,4 +74,5 @@ for plugin_name in "${plugin_names[@]}"; do
     agy plugin install "$projection_root/$plugin_name"
 done
 
-echo "Start a new agy session to load the installed plugins."
+echo "Open agy sessions run updated hook scripts at once."
+echo "Start a new session if a plugin is new or its hooks.json changed."

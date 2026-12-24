@@ -122,8 +122,9 @@ scripts/install_antigravity_plugins.sh
 The installer projects each bundle to a temporary Antigravity copy, validates every copy
 before installing any, and installs those copies. Agent model tiers are set to `inherit`
 in the copy and Claude tool names are translated to Antigravity tool names while keeping
-shared skills intact. Antigravity does not load the `commands/` files. Start a new `agy`
-session after installation and run `agy plugin list` to inspect the imported set.
+shared skills intact. Antigravity does not load the `commands/` files. Open `agy`
+sessions run updated hook scripts at once. Start a new session if a plugin is new or its
+`hooks.json` changed, and run `agy plugin list` to inspect the imported set.
 
 The installer does not remove renamed plugins. If an older install still has
 `denubis-extending-claude`, run `agy plugin uninstall denubis-extending-claude`.

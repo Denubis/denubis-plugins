@@ -1,5 +1,15 @@
 # Changelog
 
+## [denubis-hook-reload-plugins] 1.0.0
+
+**New:** when a refresh script asks, every open Claude Code session runs `/reload-plugins` once, and
+records whether it reloaded, is waiting for its turn to end, or was refused.
+
+## Antigravity installer
+
+**Fixed:** its closing message says that open sessions run updated hook scripts at once, and
+when a new session is needed.
+
 ## [denubis-external-agents] 0.30.2
 
 **Fixed:** a supervisor can answer a Claude session's permission request while other calls run. Until

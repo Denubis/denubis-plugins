@@ -150,6 +150,7 @@ and consequences section. One ADR per decision.
   (replaces clause (b) of 0019)
 - [2026-12-24-bbs-mail-between-sessions — Any agent session in a pane can write to others by mail, is pinged and reads when it chooses; Claude sessions use the mail tools without a prompt](2026-12-24-bbs-mail-between-sessions.md)
   (amends 0015 to 0018, 0021, 0023, 0025, 0028 and 2026-12-23-bbs-the-record-keeps-only-what-something-reads; ends the deferral in 2026-12-06-bbs-any-to-any-supervision-core)
+- [2026-12-24-bbs-the-update-script-reloads-open-sessions — An update reaches the sessions that are already open](2026-12-24-bbs-the-update-script-reloads-open-sessions.md)
 
 ## Status lifecycle
 

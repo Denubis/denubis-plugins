@@ -83,7 +83,7 @@ This validates and installs all 11 skill-bearing plugins (including `denubis-ext
 agy plugin uninstall denubis-extending-claude
 ```
 
-Start a new `agy` session after installing. Do **not** expect an MCP server entry for `denubis-external-agents` in Antigravity — none is shipped by design.
+Open `agy` sessions run updated hook scripts at once; start a new one after the first installation or when `hooks.json` changed. Do **not** expect an MCP server entry for `denubis-external-agents` in Antigravity — none is shipped by design.
 
 ### 2. Install the `denubis-supervision` CLI tools (non-editable)
 
