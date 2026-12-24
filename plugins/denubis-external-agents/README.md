@@ -356,6 +356,9 @@ coordinator and Antigravity secret store. When embedding the daemon, use
 `SupervisionService`. The daemon checks any repeated settings against the service
 and leaves its configuration intact.
 
+[Dispatches](src/denubis_supervision/dispatches.py) records delivery, worker
+returns and review decisions. It tracks verified files between return and review.
+
 ### Presence messages and human approvals over `hub.sock`
 
 Use `SupervisionClient.call(method, params)` on the private Unix socket. These

@@ -951,3 +951,149 @@ def test_bind_skips_another_supervisors_instance():
     assert (
         reply.result and reply.result["supervisor_presence_id"] == worker["presence_id"]
     )
+
+
+@pytest.fixture
+def dispatch_pair():
+    store = InMemoryStore()
+    service = SupervisionService(store, tmux=_pair_tmux())
+    _, worker, _, edge = _setup_pair(service)
+    return service, store, worker["presence_id"], edge["edge_id"]
+
+
+def test_invalid_dispatch_fields_leave_no_dispatch(dispatch_pair):
+    service, store, _, edge = dispatch_pair
+    for invalid in ({"mandate": "absent"}, {"delivery_state": "absent"}):
+        with pytest.raises(ProtocolError) as error:
+            service.create_dispatch(
+                edge,
+                subject="task",
+                prompt_text="work",
+                **({"mandate": "execute"} | invalid),
+            )
+        assert error.value.code == ErrorCode.INVALID_REQUEST
+    assert not store.dispatches
+
+
+@pytest.mark.parametrize("ok", [True, False])
+def test_unrecognised_delivery_status_uses_success_flag(dispatch_pair, ok):
+    from denubis_supervision.adapters.base import AdapterResult
+
+    class Worker:
+        def send(self, presence, **kwargs):
+            return AdapterResult(ok=ok, status="other", payload={"thread_id": "thread"})
+
+    service, store, worker, edge = dispatch_pair
+    service.adapters["codex"] = Worker()
+    store.update_presence(worker, endpoint_addr="/worker.sock")
+    result = service.create_dispatch(
+        edge, mandate="execute", subject="task", prompt_text="work"
+    )
+    assert result["delivery_state"] == ("confirmed" if ok else "refused")
+    assert store.presences[worker]["vendor_session_id"] == ("thread" if ok else None)
+
+
+def test_unknown_dispatch_and_return_ids(dispatch_pair):
+    service, _, _, _ = dispatch_pair
+    for operation in (
+        lambda: service.settle_dispatch("absent", "confirmed"),
+        lambda: service.replay_dispatch("absent"),
+        lambda: service.record_return(
+            "absent", summary="done", artifact_manifest_sha256="abc"
+        ),
+        lambda: service.review_return(
+            "absent", disposition="accepted", artifact_manifest_sha256="abc"
+        ),
+    ):
+        with pytest.raises(ProtocolError) as error:
+            operation()
+        assert error.value.code == ErrorCode.NOT_FOUND
+
+
+def test_bound_review_rejects_worker_return(dispatch_pair):
+    from denubis_supervision.event_keys import Key
+
+    service, store, worker, edge = dispatch_pair
+    row = service.create_dispatch(
+        edge, mandate="review", subject="task", prompt_text="check"
+    )
+    store.create_event_or_get(
+        {
+            "producer_key": Key.REVIEW_START.build(edge),
+            "kind": "session_start",
+            "event_id": "start",
+            "presence_id": worker,
+            "edge_id": edge,
+        }
+    )
+    with pytest.raises(ProtocolError, match="bound review") as error:
+        service.record_return(
+            row["dispatch_id"], summary="done", artifact_manifest_sha256="abc"
+        )
+    assert error.value.code == ErrorCode.REFUSED
+    assert not store.returns
+
+
+def test_return_validation_and_halt_without_ticket(
+    dispatch_pair, tmp_path, monkeypatch
+):
+    service, store, _, edge = dispatch_pair
+    row = service.create_dispatch(
+        edge, mandate="execute", subject="task", prompt_text="work"
+    )
+    with pytest.raises(ProtocolError, match="artifact_manifest_sha256 is required"):
+        service.record_return(
+            row["dispatch_id"], summary="done", artifact_manifest_sha256=" "
+        )
+    findings = [{"detail": "Missing index"}]
+    returned = service.record_return(
+        row["dispatch_id"],
+        summary="done",
+        artifact_manifest_sha256="abc",
+        findings=findings,
+    )
+    assert returned["findings"] == findings
+    rid = returned["return_id"]
+    with pytest.raises(ProtocolError, match="invalid disposition"):
+        service.review_return(
+            rid, disposition="invalid", artifact_manifest_sha256="abc"
+        )
+    assert store.returns[rid]["review_disposition"] == "pending"
+    monkeypatch.setattr(
+        "denubis_supervision.review_gate.resolve_open_questions_path", lambda root: None
+    )
+    result = service.review_return(
+        rid,
+        disposition="changes_requested",
+        artifact_manifest_sha256="abc",
+        review_cap=0,
+        demonstrated_gap="Missing index on dispatch_id",
+        open_questions_root=str(tmp_path),
+    )
+    assert result["review_disposition"] == "halted"
+    assert "escalation_notice" in result
+    assert "open_question_path" not in result
+
+
+@pytest.mark.parametrize("missing", ["dispatches", "edges", "presences"])
+def test_return_survives_project_lookup_loss(dispatch_pair, missing):
+    service, store, worker, edge = dispatch_pair
+    row = service.create_dispatch(
+        edge, mandate="execute", subject="task", prompt_text="work"
+    )
+    returned = service.record_return(
+        row["dispatch_id"], summary="done", artifact_manifest_sha256="abc"
+    )
+    key = {"dispatches": row["dispatch_id"], "edges": edge, "presences": worker}[
+        missing
+    ]
+    del getattr(store, missing)[key]
+    result = service.review_return(
+        returned["return_id"],
+        disposition="changes_requested",
+        artifact_manifest_sha256="abc",
+        review_cap=0,
+        demonstrated_gap="Missing index on dispatch_id",
+    )
+    assert result["escalated"]
+    assert "open_question_path" not in result

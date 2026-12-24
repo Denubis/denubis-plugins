@@ -258,7 +258,7 @@ OPERATIONS = {
         },
     ),
     "create_dispatch": Operation(
-        "create_dispatch",
+        "dispatches.create_dispatch",
         wait=30,
         command=Command(
             "send",
@@ -492,7 +492,7 @@ OPERATIONS = {
         ),
     ),
     "record_return": Operation(
-        "record_return",
+        "dispatches.record_return",
         pass_caller=True,
         reviewer_allowed=True,
         command=Command(
@@ -542,7 +542,7 @@ OPERATIONS = {
         },
     ),
     "review_return": Operation(
-        "review_return",
+        "dispatches.review_return",
         command=Command(
             "review",
             "Record a supervisor review disposition",
@@ -727,8 +727,8 @@ OPERATIONS = {
     "restart_supervisor": Operation("restart_supervisor"),
     "restart_daemon": Operation("_handle_restart_daemon", arguments="none"),
     "grant_approval_mandate": Operation("grant_approval_mandate"),
-    "settle_dispatch": Operation("settle_dispatch"),
-    "replay_dispatch": Operation("replay_dispatch"),
+    "settle_dispatch": Operation("dispatches.settle_dispatch"),
+    "replay_dispatch": Operation("dispatches.replay_dispatch"),
     "reconcile_live_panes": Operation("reconcile_live_panes", arguments="none"),
     "record_event": Operation(
         "record_event",
