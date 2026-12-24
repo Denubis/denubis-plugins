@@ -7,6 +7,11 @@
 
 **Fixed:** `consulting-a-fable-advisor` gives a chat reference that resolves.
 
+**Fixed:** the Codex hook installer reads its options, so `--help` no longer installs. It refuses to
+install from a linked worktree or the plugin cache, because the hooks would break when that copy goes.
+
+**Changed:** the commands in its skills name the skill's own folder as `<skill-dir>`.
+
 The supervision service's own code is unchanged, so its package stays at 0.30.2 and the service
 needs no restart.
 
@@ -39,6 +44,8 @@ repairs it. Before, the failure passed in silence.
 **Fixed:** in a linked worktree, a missing `../page.md` no longer blocks a commit as a citation of
 a worktree.
 
+**Changed:** the `commit` skill gives the durable-record check as one complete command.
+
 **New:** a README covers committing, the durable-record check and its exceptions.
 
 ## [denubis-plan-and-execute] 4.6.2
@@ -60,6 +67,13 @@ last 12 hours, or since the last reset. The unused five-hour files are no longer
 **Removed:** the status line's fast-burn gate and nine forecasting functions, which nothing calls.
 
 ## [denubis-extending-agents] 2.2.1
+
+**Fixed:** `creating-a-plugin` and `creating-an-agent` show the hook, manifest and agent forms that
+Claude Code loads today, with a complete example plugin that the tests validate. They no longer give
+the model one computer's cache folder in place of the plugin folder variable.
+
+**Fixed:** `maintaining-a-marketplace` says where relative plugin paths work: in a marketplace added
+from a Git repository or a local folder.
 
 **Changed:** `maintaining-project-context` and `project-claude-librarian` keep one instruction file
 in a directory. They no longer add a `CLAUDE.md` that points at an `AGENTS.md`.
@@ -93,20 +107,29 @@ bibliography scripts are split; what they print is the same.
 that folder.
 
 **Changed:** the README's commands work as typed, and `--help` describes each command in plain words.
+The `triage` skill names its own folder as `<skill-dir>` in its commands.
 
 **Fixed:** the package's own lock names Python 3.14, so a fresh installation no longer resolves its
 packages again.
 
-## [denubis-token-estimator] 0.4.3
+## [denubis-token-estimator] 0.5.0
+
+**Fixed:** Codex threads that were resumed, restarted or forked are counted once and in full. Before,
+a resumed thread counted twice, a restarted counter lost its earlier output, and some copies of a
+parent's log counted as new work. Codex totals change, so rerun any figure you have cited.
+
+**Changed:** `--month` divides a Codex thread by calendar month in UTC, so each month equals the exact
+window of that month. Before, a whole thread went to the month in which it began. A Claude message
+is in the month it began, as in an exact window.
+
+**Changed:** the verifier checks every Codex thread, and names the threads or messages that the logs
+do not account for.
 
 **Fixed:** the commands in its skills name the skill's own folder as `<skill-dir>`, so they no longer
 stop with "plugin root unavailable".
 
-**Changed:** the design states the rules for months, timestamps and records that are left out, and two
-known miscounts of Codex output: a resumed thread counts twice, and output before a counter restart is
-lost.
-
-**Removed:** a record in `verify.py` that no result used. Counts and reports do not change.
+**Changed:** the design states the rules for months, timestamps and records that are left out, and its
+known limits.
 
 ## [denubis-00-getting-started] 1.6.3
 
