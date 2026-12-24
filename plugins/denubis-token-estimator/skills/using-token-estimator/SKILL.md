@@ -131,9 +131,9 @@ replay/parent comparisons, monotonicity, and attribution reconciliation. An empt
 defect list without those bounds is not evidence.
 
 The verifier tests the implemented method, not the method's truth. For an independent
-audit, give another engine `docs/AUDIT-BRIEF.md`, `docs/DESIGN.md`, and read-only log
-access. Do not give the actor `docs/AUDIT-ORACLE.md`; use that separate file to evaluate
-its report.
+audit, give another engine `docs/AUDIT-BRIEF.md`, `docs/DESIGN.md`,
+`docs/findings.schema.json`, and read-only log access. Do not give the actor
+`docs/AUDIT-ORACLE.md`; use that separate file to evaluate its report.
 
 Do not publish adjusted totals until the structural result, every scope adjustment,
 and the independent audit are all reproducible.

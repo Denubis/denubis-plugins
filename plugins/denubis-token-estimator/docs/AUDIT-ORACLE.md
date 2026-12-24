@@ -18,6 +18,10 @@ should expect the actor to test, not instructions the actor should imitate.
 - For replay-bearing children, the replay maximum should equal the parent's cumulative
   value at fork, and the owned post-task series should be monotonic. A mismatch is a
   methodology failure, not an ignorable anomaly.
+- `DESIGN.md` admits two Codex miscounts under its known limits: a resumed thread is
+  added twice, and output before a counter restart is lost. An actor should size both,
+  in root threads as well as subagents, rather than restate them. The bundled verifier
+  does not report a restart in a root thread.
 - Exact Claude windows are message-grained and origin-based. Exact Codex windows are
   deltas of replay-adjusted cumulative counters. These are deliberately different
   because the sources expose different identities.

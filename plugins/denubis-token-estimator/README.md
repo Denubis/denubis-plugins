@@ -17,9 +17,9 @@ from other Claude sessions, Escape boilerplate, and the named wrapper tags. Past
 made before Claude Code added its paste wrapper look like typing, so the own-word
 figure is an upper bound for older sessions; the verifier lists the largest blocks.
 
-> **Status: WIP.** Fixture tests and the live verifier exercise the implemented
-> methodology, but the independent audit in `docs/AUDIT-BRIEF.md` remains pending.
-> Treat publication numbers as corrected-pending-audit.
+> **Status: WIP.** Two kinds of Codex thread are counted wrongly (see
+> [Known limits](docs/DESIGN.md#known-limits)), and the independent audit in
+> `docs/AUDIT-BRIEF.md` remains pending. Treat publication numbers as provisional.
 
 **Requirements:** Python ≥3.14 and `uv`. The scripts use the standard library and this
 plugin's own log library, `scripts/agent_logs/` (`denubis-agent-logs`), which
@@ -76,8 +76,9 @@ the method itself.
 
 - `uv run --script scripts/verify.py` — re-derives every headline figure from the live logs;
   PASS/FAIL on structural invariants, `[base]` on point-in-time counts that drift.
-- `docs/AUDIT-BRIEF.md` + `docs/findings.schema.json` — give the brief, but not the
-  evaluator-only `docs/AUDIT-ORACLE.md`, to a different engine for a read-only audit.
+- For a read-only audit, give a different engine `docs/AUDIT-BRIEF.md`,
+  `docs/DESIGN.md` and `docs/findings.schema.json`, but not the evaluator-only
+  `docs/AUDIT-ORACLE.md`.
 
 ## Layout
 

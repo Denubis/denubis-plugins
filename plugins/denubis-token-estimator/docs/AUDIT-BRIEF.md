@@ -21,7 +21,9 @@ finding is more useful than a padded list.
 
 ## Constraints
 
-- Read logs only. Write probes and the final report outside the log stores.
+- Read logs only. Claude Code's are under `$CLAUDE_CONFIG_DIR/projects` (default
+  `~/.claude/projects`), and Codex's under `$CODEX_HOME/sessions` (default
+  `~/.codex/sessions`). Write probes and the final report outside both.
 - Use an implementation independent of `verify.py`, `estimate.py` and the
   `denubis-agent-logs` library under `scripts/agent_logs/`, which holds the
   deduplication, record-selection and subagent rules those scripts apply. Do not import

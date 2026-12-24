@@ -1,8 +1,8 @@
 # Token and word estimator design
 
-Status: implemented and fixture-tested. The bundled verifier reproduces the live
-corpus using the rules below; an independent methodological audit remains required
-before publication.
+Status: implemented and fixture-tested. Two kinds of Codex thread are counted wrongly,
+as [Known limits](#known-limits) says, and the live verifier can fail on a corpus that
+holds them. An independent methodological audit remains required before publication.
 
 ## Purpose
 
@@ -26,12 +26,14 @@ mechanisms.
 
 Claude assistant records have a stable `message.id`.
 
-1. Scan main and subagent JSONL files.
+1. Scan main and subagent JSONL files. Leave out assistant records without a message
+   ID or a model, and those whose model name contains `synthetic`.
 2. Group assistant records globally by `message.id`.
 3. Use the maximum `output_tokens` recorded for that ID. Repeated records may be
    streaming updates or context replay; summing them double-counts output.
-4. Classify the message as main if its ID occurs in any main-thread file; otherwise
-   classify it as subagent output.
+4. Classify the message as main if any record with its ID is a main-thread record: one
+   outside a `subagents` directory and not marked `isSidechain`. Otherwise classify it
+   as subagent output.
 5. Attribute the retained maximum to the `cwd` on the occurrence that supplied it,
    using lexical `cwd` order as the deterministic tie-break for equal maxima.
 
@@ -53,8 +55,8 @@ cumulative series:
 
 1. A root thread uses its recorded cumulative counter unchanged.
 2. A legacy subagent with no `NEW_TASK` boundary retains its per-file cumulative
-   counter. The live verifier flags a large initial value because that would make
-   replay indistinguishable from independent work.
+   counter. The live verifier flags an initial value of 2,000 or more, because that
+   would make replay indistinguishable from independent work.
 3. A modern subagent with no token events before `NEW_TASK` starts a fresh counter.
 4. A modern subagent with replay before `NEW_TASK` uses the maximum replayed value as
    its baseline.
@@ -66,7 +68,8 @@ cumulative series:
 The replay baseline is independently compared with the parent's cumulative value at
 the fork time. Post-task counters must be monotonic. The verifier reports classifier
 mode counts and fails the boundary check on an unresolved replay parent, a replay
-mismatch, a post-task regression, or an ambiguous legacy start.
+mismatch, a post-task regression, or an ambiguous legacy start. It checks subagent
+threads only: a root thread whose counter falls is not reported.
 
 Thread-owned final output is the maximum of the owned cumulative series. Root and
 child totals are additive only after replay removal.
@@ -124,6 +127,7 @@ must precede `end`, and exact windows cannot be combined with `--month`.
 - Claude output is included by the deduplicated message origin described above.
 - Codex output is `max(owned counter before end) - max(owned counter before start)`.
 - Human turns are included by their retained timestamp.
+- Anything without a readable timestamp is left out.
 
 This is a structural time slice, not a topical one. Excluding unrelated work requires
 a separately documented audit adjustment; project names, dates, and topic exclusions
@@ -132,6 +136,15 @@ must never be hard-coded into the estimator.
 Boundary precision is limited by the source logs. Claude assigns a whole assistant
 message to its origin time. Codex assigns increments between emitted cumulative counter
 events. A publication should state those granularities.
+
+## Months
+
+`--month` groups totals more coarsely than an exact window:
+
+- A Claude message belongs to the month of the record that supplied its maximum.
+- A Claude human turn belongs to the month of its retained timestamp.
+- A whole Codex thread, output and human words, belongs to the month in its rollout's
+  file name, even if the thread ran into the next month.
 
 ## Attribution and rollup
 
@@ -168,8 +181,14 @@ an empty defect list is bounded by a positive inventory.
   same ID; the external audit must continue trying to falsify that assumption.
 - Legacy Codex children lack an explicit task boundary. Their counters are accepted
   only while the verifier's ambiguity diagnostic remains clear.
-- True Codex resume semantics remain unobserved; repeated own IDs would require an
-  explicit continuation rule before they could be counted safely.
+- A resumed Codex thread is counted twice up to the point where it resumed. The resume
+  writes a second rollout with the same thread ID, whose counter carries on from the
+  first, and the estimator adds both files in full. The verifier's `no resumes` check
+  fails when any ID repeats.
+- A Codex counter can restart from zero inside one thread. The maximum then keeps only
+  the largest stretch, so the total is too low.
+- The Codex pass skips an unreadable file or line, and a rollout that never names its
+  thread, without reporting it. The Claude pass counts what it skips on stderr.
 - The structural estimator does not decide which project activity is topically in
   scope for a particular disclosure.
 - Claude pastes older than the `pasted_content` wrapper, and every Codex paste, are
@@ -192,4 +211,5 @@ scripts/estimate.py report collection, rollup, exact-window CLI
 tests/              fixture corpora with explicit expected answers
 docs/AUDIT-BRIEF.md independent actor instructions
 docs/AUDIT-ORACLE.md evaluator-only expected conclusions
+docs/findings.schema.json format of the auditor's report
 ```
