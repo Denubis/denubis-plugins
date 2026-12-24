@@ -306,8 +306,15 @@
           "choices": null,
           "default": null,
           "dest": "message_id",
+          "option_strings": [],
+          "required": false
+        },
+        {
+          "choices": null,
+          "default": false,
+          "dest": "json",
           "option_strings": [
-            "--message-id"
+            "--json"
           ],
           "required": false
         }
@@ -390,6 +397,15 @@
             "--no-wake"
           ],
           "required": false
+        },
+        {
+          "choices": null,
+          "default": false,
+          "dest": "json",
+          "option_strings": [
+            "--json"
+          ],
+          "required": false
         }
       ],
       "one_of": [
@@ -413,7 +429,17 @@
       "rpc": "send_mail"
     },
     "mail sessions": {
-      "arguments": [],
+      "arguments": [
+        {
+          "choices": null,
+          "default": false,
+          "dest": "json",
+          "option_strings": [
+            "--json"
+          ],
+          "required": false
+        }
+      ],
       "parameter_keys": [],
       "rpc": "mail_sessions"
     },
@@ -423,9 +449,7 @@
           "choices": null,
           "default": null,
           "dest": "message_id",
-          "option_strings": [
-            "--message-id"
-          ],
+          "option_strings": [],
           "required": true
         },
         {
@@ -436,6 +460,15 @@
             "--reason"
           ],
           "required": true
+        },
+        {
+          "choices": null,
+          "default": false,
+          "dest": "json",
+          "option_strings": [
+            "--json"
+          ],
+          "required": false
         }
       ],
       "parameter_keys": [

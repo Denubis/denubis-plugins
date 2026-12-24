@@ -25,6 +25,7 @@ if TYPE_CHECKING:
     from collections.abc import Mapping
 
 DEFAULT_CONNECT_TIMEOUT = 0.4
+MAX_REQUEST_BYTES = 1024 * 1024
 MAX_RESPONSE_BYTES = 1024 * 1024
 MAX_LARGE_RESPONSE_BYTES = 64 * 1024 * 1024
 
@@ -121,11 +122,13 @@ class SupervisionClient:
 
     def _send_message(self, req: Request, read_timeout: float) -> Response:
         """Send a message, once more if no answer comes, and say if it may be stored."""
-        try:
-            # The service closes the line on a request of 1 MiB, without a word.
-            mail_text.check_body(str(req.params.get("body", "")))
-        except ValueError as exc:
-            return Response.failure(req.request_id, ErrorCode.INVALID_REQUEST, str(exc))
+        if len(encode_message(req)) >= MAX_REQUEST_BYTES:
+            # The service closes the line on so long a request, without a word.
+            try:
+                mail_text.check_body(str(req.params.get("body", "")))
+            except ValueError as exc:
+                code = ErrorCode.INVALID_REQUEST
+                return Response.failure(req.request_id, code, str(exc))
         first = self._try(req, read_timeout)
         error = first.response.error
         if first.answered or error is None:
@@ -150,6 +153,7 @@ class SupervisionClient:
                 req.request_id,
                 ErrorCode.SERVICE_UNAVAILABLE,
                 mail_text.may_be_stored(message_id),
+                details=error.details,
             )
         # The service may refuse a sender before it looks for the message.
         return Response.failure(

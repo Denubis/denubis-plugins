@@ -5,10 +5,13 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shutil
 import sys
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from denubis_supervision import mail_text, mail_view
 from denubis_supervision.client import SupervisionClient, default_socket_path
 from denubis_supervision.inspection import format_inspection
 from denubis_supervision.requests import COMMAND_GROUPS, OPERATIONS
@@ -294,6 +297,25 @@ def _shown(response: Response, command: Command, args: argparse.Namespace) -> st
     return json.dumps(response.to_dict(), sort_keys=True)
 
 
+def _reads_as_human(response: Response, args: argparse.Namespace) -> bool:
+    """Whether the service, which finds out who calls, says that the human reads."""
+    error, result = response.error, response.result or {}
+    reader = (result if error is None else error.details).get("reader")
+    return reader == mail_text.HUMAN.address and not args.json
+
+
+def _show_human(response: Response, command: Command, params: dict[str, Any]) -> None:
+    width = shutil.get_terminal_size().columns
+    if response.error is not None:
+        sys.stderr.write(mail_view.refusal(response.error.message, width=width) + "\n")
+        return
+    now = datetime.now(UTC)
+    text = mail_view.shown(
+        command.name, params, response.result or {}, width=width, now=now
+    )
+    sys.stdout.write(text + "\n")
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Run supervision-ctl and print the command result."""
     parser = build_parser()
@@ -314,7 +336,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         caller_presence_id=args.caller_presence_id,
         io_timeout=row.timeout(params),
     )
-    sys.stdout.write(_shown(response, command, args) + "\n")
+    if command.as_tool and _reads_as_human(response, args):
+        _show_human(response, command, params)
+    else:
+        sys.stdout.write(_shown(response, command, args) + "\n")
     if response.ok and row.health_check:
         return 0 if (response.result or {}).get("ok") else 1
     return 0 if response.ok else 1

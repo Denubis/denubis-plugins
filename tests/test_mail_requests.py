@@ -370,7 +370,7 @@ def test_a_withdrawn_question(asker: Session, other: Session) -> None:
     assert asked_for["withdrawn"] == reason
     assert "how_to_answer" not in asked_for
     assert other.refused("send_mail", **new(SECOND, reply_to=FIRST)) == (
-        "m-aaaaaaa2 was withdrawn: solved' (mail) m-aaaaaaaa from human"
+        'm-aaaaaaa2 was withdrawn: "solved\' (mail) m-aaaaaaaa from human"'
     )
     assert asker.unread() == []
 
@@ -384,7 +384,7 @@ def test_an_answered_question_that_is_withdrawn_takes_no_more_answers(
     closed = asker.get("withdraw_mail", message_id=FIRST, reason="r")
     assert closed["recipients"] == {other.address: "answered"}
     assert other.refused("send_mail", **new(THIRD, reply_to=FIRST)) == (
-        "m-aaaaaaa2 was withdrawn: r"
+        'm-aaaaaaa2 was withdrawn: "r"'
     )
     assert asker.unread() == [SECOND]
 
@@ -436,7 +436,7 @@ GROUP = "Mail goes to one address. Groups are not available yet."
             "send_mail",
             new(to="ag-7h2kd53mzx"),
             "No session has the address ag-7h2kd53mzx. "
-            "mail_sessions lists the addresses.",
+            "Look it up in the list of sessions.",
         ),
         (
             "send_mail",

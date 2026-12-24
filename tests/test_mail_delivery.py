@@ -29,6 +29,7 @@ from test_mail_requests import (
     THIRD,
     Session,
     needs_proc,
+    new,
     open_session,
     record,
     review,
@@ -282,6 +283,26 @@ def test_an_answer_wakes_its_asker_and_the_thanks_for_it_wake_nobody(
     thanks = asker.send(THIRD, reply_to=SECOND)
     assert thanks["recipients"] == {other.address: "later"}
     assert look(other) is None
+    assert texts(server) == []
+
+
+def test_the_human_is_named_in_a_ping_and_gets_none(
+    start: Start, service: SupervisionService, other: Session, server: CodexServer
+) -> None:
+    """They have no pane, so an answer that wakes is no failed push either."""
+    for message_id in (FIRST, THIRD):
+        asked = new(message_id, to=other.address, wants_answer=True)
+        service.mail.send(asked, caller_presence_id="human")
+    first, _second = texts(server)
+    assert first == f'[mail] {FIRST} from human: "s" Answer wanted. {READ}'
+    answered = other.send(SECOND, reply_to=FIRST, wake=True)
+    assert answered["recipients"] == {"human": "later"}
+    # One question stays, and now nobody will answer it.
+    other.clear()
+    again = start()
+    again.start_daemon_epoch()
+    for each in (service, again):
+        assert not each.doctor()["wake_failures"]
     assert texts(server) == []
 
 

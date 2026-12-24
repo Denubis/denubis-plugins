@@ -10,6 +10,8 @@ and this file uses their names: `question` is `_QUESTION`. `tests/test_mail_stor
 
 ## Which index serves which statement
 
+`one_message` gives a session the messages that it sent or received, and `human` any message.
+
 `unread_bodies` counts 1 KiB for each message besides its body: subject, names, times and standing text. So at
 most 31 messages come in one read, and one message always fits.
 

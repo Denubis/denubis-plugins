@@ -101,10 +101,10 @@ Beside each question that `mail_read` returns and that is still open, from `mail
 | Reader | Text | Size |
 |---|---|---|
 | Claude Code, Codex | `Answer with mail_send: reply_to "m-k3v7q2ab", a subject and a body.` | 67 characters |
-| Antigravity | `Answer with supervision-ctl mail send --reply-to m-k3v7q2ab --subject "..." --body-file FILE (- reads standard input).` | 118 characters |
+| Antigravity, the human | `Answer with supervision-ctl mail send --reply-to m-k3v7q2ab --subject "..." --body-file FILE (- reads standard input).` | 118 characters |
 
-Beside a read that could not hold all unread mail, in `more`: `2 more unread. Read them with mail_read.`, in
-Antigravity `supervision-ctl mail read`. The number in `left` alone does not say what it counts or what to do.
+Beside a read that could not hold all unread mail, in `more`: `2 more unread. Read them with mail_read.`, for
+Antigravity and the human `supervision-ctl mail read`. The number in `left` alone does not say what it counts or what to do.
 
 What the client tells a sender when a try got no answer:
 
@@ -119,13 +119,13 @@ What a request answers when it refuses, from `mail_text.py` as well:
 | When | Text |
 |---|---|
 | The recipient's address has ended | `That conversation has ended.` |
-| No such address, or its conversation is not known yet | `No session has the address ag-7h2kd53mzx. mail_sessions lists the addresses.` |
+| No such address, or its conversation is not known yet | `No session has the address ag-7h2kd53mzx. Look it up in the list of sessions.` |
 | The recipient's or the caller's conversation is on a read-only review | `A conversation on a read-only review neither sends nor gets mail.` |
 | `to` is `human` | `The human takes only replies. Put a question to them in your question queue.` |
 | `to` is a group, until phase 4 | `Mail goes to one address. Groups are not available yet.` |
 | The message is unknown, or not the caller's | `You have no message m-k3v7q2ab. Closed mail is deleted after 7 days.` |
-| An answer to a withdrawn question | `m-k3v7q2ab was withdrawn: <reason>` |
-| The caller is not a registered session, its address has ended or has no known conversation yet, or another program runs in that session's pane | `This program has no mail address: the service knows no open conversation for it.` |
+| An answer to a withdrawn question | `m-k3v7q2ab was withdrawn: "<reason>"` |
+| The caller is neither the human nor a registered session, its address has ended or has no known conversation yet, or another program runs in that session's pane | `This program has no mail address: above it the service finds neither an open agent session nor the human's terminal.` |
 | The message id belongs to another sender | `That message id is in use. Send again.` |
 | The caller runs in a window opened with plain `codex` | `Windows opened with plain codex share one server, so this one cannot be told from the others. Quit it and run: codexw resume` |
 | No PostgreSQL | `Mail is unavailable: the service keeps no PostgreSQL record.` |
@@ -317,7 +317,7 @@ and `listing.py`.
 | `send_mail` | `message_id`, made by the client; `to` or `reply_to`; `subject`, `body`; optional `wants_answer` (false), `wake` | `message_id`; `recipients`: `waking` or `later` for each address, as it stands at that moment |
 | `read_mail` | optional `message_id` | `messages`, `left`, `to_answer`, `awaiting_answer`; `more`, a sentence, when `left` is not 0 |
 | `confirm_mail` | `message_ids` | `confirmed`, a number |
-| `withdraw_mail` | `message_id`, `reason` | `message`, as `read_mail` shows it; `recipients`: for each address how its delivery closed |
+| `withdraw_mail` | `message_id`, `reason` | `message`, as `read_mail` shows it; `recipients`: for each address `withdrawn` if it had not read the message, else `read`, `answered` or `ended`. The record keeps `withdrawn` for a question that was read and not answered |
 
 All have `caller=Caller.CALLING_PROCESS`. Tools and commands come with piece 9. `mail_sessions` has
 `arguments="caller"`, the others `pass_caller=True`. `reviewer_allowed` stays false, which refuses them to a worker
@@ -501,8 +501,8 @@ a conversation.
   on the way (`internal_error`), it sends once more with the same id. After a whole reply to `read_mail` it sends
   `confirm_mail` with the ids it holds. The rows of `OPERATIONS` say which requests get this: `names_message` and
   `confirm_with`.
-- `client.py` refuses a body over 16 KiB itself, in the words of `check_body`. The service reads at most 1 MiB of a
-  request and then closes the connection, so its own refusal would not arrive.
+- The service refuses a body over 16 KiB. It reads at most 1 MiB of a request and then closes the connection, so its
+  refusal of a longer one would not arrive. `client.py` refuses that one itself, in the words of `check_body`.
 - `mail send` takes `--body TEXT` or `--body-file FILE`, where `-` is standard input. `Command.one_of` asks for
   exactly one of them, and of `--to` and `--reply-to`.
 - A command's name may be two words, the first in `COMMAND_GROUPS`. With `as_tool` it prints what the tool gives.

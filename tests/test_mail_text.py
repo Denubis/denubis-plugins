@@ -99,10 +99,13 @@ def test_the_line_beside_a_message_says_whose_word_it_is() -> None:
             "codex",
             'Answer with mail_send: reply_to "m-k3v7q2ab", a subject and a body.',
         ),
-        (
-            "agy",
-            "Answer with supervision-ctl mail send --reply-to m-k3v7q2ab "
-            '--subject "..." --body-file FILE (- reads standard input).',
+        *(
+            (
+                reader,
+                "Answer with supervision-ctl mail send --reply-to m-k3v7q2ab "
+                '--subject "..." --body-file FILE (- reads standard input).',
+            )
+            for reader in ("agy", "human")
         ),
     ],
 )
@@ -152,7 +155,7 @@ def test_a_senders_text_cannot_pass_as_a_second_message(
         (
             mail_text.unknown_address,
             "No session has the address ag-1' (mail) \u2039b\u203a x. "
-            "mail_sessions lists the addresses.",
+            "Look it up in the list of sessions.",
         ),
         (
             mail_text.unknown_message,
@@ -161,7 +164,7 @@ def test_a_senders_text_cannot_pass_as_a_second_message(
         ),
         (
             lambda asked: mail_text.withdrawn(asked, "solved"),
-            "ag-1' (mail) \u2039b\u203a x was withdrawn: solved",
+            'ag-1\' (mail) \u2039b\u203a x was withdrawn: "solved"',
         ),
     ],
     ids=["unknown address", "unknown message", "withdrawn"],

@@ -52,7 +52,7 @@ ORDER BY address, seen_at DESC
 """
 
 _STORED = """
-SELECT m.sender_address, m.wakes, d.recipient_address, d.close_reason
+SELECT m.sender_address, m.wakes, d.recipient_address, d.close_reason, d.read_at
 FROM {s}.mail_messages m
 JOIN {s}.mail_deliveries d USING (message_id)
 WHERE m.message_id = %(id)s
@@ -198,7 +198,7 @@ FROM {s}.mail_messages m
 LEFT JOIN {s}.mail_deliveries d
     ON d.message_id = m.message_id AND d.recipient_address = %(me)s
 WHERE m.message_id = %(id)s
-    AND (m.sender_address = %(me)s OR d.recipient_address IS NOT NULL)
+    AND (%(me)s IN ('human', m.sender_address) OR d.recipient_address IS NOT NULL)
 """
 
 _AWAITING_ANSWER = """
@@ -404,8 +404,11 @@ class MailStore:
     ) -> dict[str, Any] | None:
         """Return a live registration, if its address can send and take mail.
 
-        Raise RefusedError when its conversation is on a review.
+        The human has none, and is given by address. Raise RefusedError when the
+        conversation of a session is on a review.
         """
+        if presence_id == HUMAN.address:
+            return {"address": HUMAN.address, "harness": HUMAN.harness}
         with self._transaction(deadline) as run:
             found = run(_SESSION, presence=presence_id)
             if found and found[0]["address"] in _reviewing(run):
@@ -451,7 +454,8 @@ class MailStore:
     def read(self, address: str, message_id: str | None = None) -> Inbox:
         """Return unread mail in full, oldest first, or one message sent or received.
 
-        One read holds under 32 KiB. This marks nothing: see `confirm_read`.
+        The human may read any message by its id. One read holds under 32 KiB. This
+        marks nothing: see `confirm_read`.
         """
         with self._transaction() as run:
             if message_id is None:
@@ -580,7 +584,14 @@ def _closings(run: Run, address: str, message_id: str) -> dict[str, str | None]:
     owners = {row["sender_address"] for row in stored} | {HUMAN.address}
     if not stored or address not in owners:
         raise RefusedError(Refusal.UNKNOWN_MESSAGE)
-    return {row["recipient_address"]: row["close_reason"] for row in stored}
+    return {row["recipient_address"]: _closing(row) for row in stored}
+
+
+def _closing(row: dict[str, Any]) -> str | None:
+    """Say `read` of a withdrawn question that was read: it may be acted on."""
+    if row["close_reason"] == "withdrawn" and row["read_at"] is not None:
+        return "read"
+    return row["close_reason"]
 
 
 def _answer(run: Run, message: NewMessage) -> bool:

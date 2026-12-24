@@ -9,7 +9,6 @@ Part of [the plan](plan.md). It continues phase 2's
 
 | Statement | Piece | What it does | Index |
 |---|---|---|---|
-| `_ONE_MESSAGE` | 11 | Also returns any message when `me` is `human` | As now |
 | `_OVERVIEW` | 12 | Messages with their deliveries, without the body; for `human` all, for a session its own; open ones, or closed ones too. For a recipient its own delivery says whether it is open, for the sender and `human` any | None: it reads both tables |
 | `_DELIVERIES` | 12 | The deliveries of one message, and the ids of its answers | `mail_deliveries_pkey`, `idx_mail_messages_reply_to` |
 | `_WAITING`, `_ENDED_QUESTIONS` | 12 | Unchanged, now also run for `human`: the replies not yet read, and the questions that will get no answer and of which they were not told | As now |

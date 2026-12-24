@@ -220,7 +220,9 @@ def _words(name: str, given: dict[str, Any]) -> list[str]:
     words = ["mail", name]
     for key, value in given.items():
         flag = key.replace("_", "-")
-        if isinstance(value, bool):
+        if key == "message_id":
+            words.append(value)
+        elif isinstance(value, bool):
             words.append(f"--{flag}" if value else f"--no-{flag}")
         else:
             words += [f"--{flag}", value]
@@ -374,6 +376,25 @@ def test_a_send_that_is_never_answered_says_how_to_find_out(
     )
     [stored] = use(asker, "read", message_id=message_id)["messages"]
     assert stored["message_id"] == message_id
+
+
+@live
+@pytest.mark.usefixtures("hub")
+def test_the_human_too_reads_how_to_find_out(
+    line: Line, asker: Session, other: Session, capsys: pytest.CaptureFixture[str]
+) -> None:
+    line.speaker = asker
+    failed = (
+        b'{"version":1,"request_id":"r","ok":false,"error":{"code":"internal_error",'
+        b'"message":"lost the database","details":{"reader":"human"}}}\n'
+    )
+    line.lose = [("send_mail", failed)] * 2
+    given = {"to": other.address, "subject": "s", "body": "b"}
+    assert cli.main(_words("send", given)) == 1
+    printed = capsys.readouterr()
+    [message_id] = other.unread()
+    assert printed.out == ""
+    assert " ".join(printed.err.split()) == mail_text.may_be_stored(message_id)
 
 
 @live

@@ -188,7 +188,7 @@ def test_another_program_in_the_pane_has_no_address(
 
 
 @pytest.mark.parametrize(
-    "case", ["no session", "session ended", "in the shell", "no connection", "gone"]
+    "case", ["no session", "session ended", "no connection", "gone"]
 )
 def test_a_caller_without_a_session_has_no_address(
     service: SupervisionService, processes: dict[int, Process], case: str
@@ -199,12 +199,56 @@ def test_a_caller_without_a_session_has_no_address(
         assert _ask(service).ok
         if case == "session ended":
             service.store.end_review_presence(session, "2026-12-24T00:00:00Z")
-    if case == "in the shell":
-        processes[CALLER] = replace(processes[CALLER], parent=SHELL)
     if case == "no connection":
         pid = None
     with calling_process.set(pid), caller_gone.set(lambda: case == "gone"):
         _assert_no_address(_ask(service))
+
+
+@pytest.fixture
+def in_the_shell(processes: dict[int, Process]) -> None:
+    """The human's command, in a pane whose program was quit or suspended."""
+    processes[CALLER] = replace(processes[CALLER], parent=SHELL)
+
+
+@pytest.mark.usefixtures("in_the_shell")
+def test_the_human_has_an_address_and_no_registration(
+    service: SupervisionService, tmp_path: Path
+) -> None:
+    _register(service, "claude")
+    before = service.store.list_active_presences()
+    params = {
+        "caller_harness": "agy",
+        "caller_tmux_pane": "%0",
+        "caller_vendor_session_id": "claude-conversation",
+        "caller_endpoint_addr": "127.0.0.1:4000",
+        "antigravity_csrf_token": "the-token",
+    }
+    request = Request(method=WHO, params=params)
+    daemon = SupervisionDaemon(tmp_path / "hub.sock", service)
+    answer = daemon.process_raw_line(encode_message(request).encode())
+    assert answer.result == {"session": "human", "reader": "human"}
+    assert service.store.list_active_presences() == before
+    assert service.handle_request_with_context(request)[1] is None
+
+
+@pytest.mark.usefixtures("in_the_shell")
+def test_a_caller_that_has_gone_is_not_the_human(service: SupervisionService) -> None:
+    """Its number may by now be that of a command in the human's shell."""
+    assert _ask(service).ok
+    with caller_gone.set(lambda: True):
+        _assert_no_address(_ask(service))
+
+
+def test_no_request_can_claim_to_be_the_humans(
+    service: SupervisionService, processes: dict[int, Process]
+) -> None:
+    _run(processes, "claude")
+    claims = {"reader": "human", "caller_harness": "human", "human": True}
+    request = Request(method=WHO, params=claims, caller_presence_id="human")
+    _assert_no_address(service.handle_request(request))
+    other = service.handle_request(Request(method="doctor", caller_presence_id="human"))
+    assert "reader" not in (other.result or {})
 
 
 def test_a_pane_that_closed_does_not_lend_its_number(

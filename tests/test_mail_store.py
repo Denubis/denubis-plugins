@@ -591,6 +591,14 @@ def test_open_mail_is_told_again_and_stays_read(mail):
 # ---- withdraw, end, forget ----
 
 
+def test_the_withdrawal_of_a_question_says_who_had_read_it(record, mail):
+    mail.send(message())
+    mail.confirm_read(B, [QUESTION])
+    for _ in range(2):
+        assert mail.withdraw(A, QUESTION, "r") == {B: "read"}
+    assert record.delivery(QUESTION)["close_reason"] == "withdrawn"
+
+
 def test_a_withdrawal_closes_what_is_open(record, mail):
     mail.send(message())
     mail.send(

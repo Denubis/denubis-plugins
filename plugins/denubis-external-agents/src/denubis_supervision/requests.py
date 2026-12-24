@@ -14,6 +14,9 @@ APPROVAL_INPUT = "Supply either event_id or request_id, tool_name and request_su
 # What `--help` says of a word that begins several commands.
 COMMAND_GROUPS = {"mail": "Write to other agent sessions, and read your mail"}
 
+# The human gets text, and a session JSON in any case.
+_JSON = option("--json", action="store_true", help="Print JSON in a terminal too")
+
 # Unknown verbs still undergo caller resolution and permission checks before refusal.
 UNKNOWN = Operation("")
 OPERATIONS = {
@@ -722,6 +725,8 @@ OPERATIONS = {
         command=Command(
             "mail sessions",
             "List the running sessions and your own address",
+            (_JSON,),
+            local=("json",),
             as_tool=True,
         ),
         tool={
@@ -758,7 +763,7 @@ OPERATIONS = {
                     "--wants-answer",
                     action="store_true",
                     default=False,
-                    help="For a question: its answer wakes you",
+                    help="For a question: it stays open until it is answered",
                 ),
                 option(
                     "--wake",
@@ -774,7 +779,9 @@ OPERATIONS = {
                     default=None,
                     help="Leave an idle recipient alone",
                 ),
+                _JSON,
             ),
+            local=("json",),
             one_of=(("--to", "--reply-to"), ("--body", "--body-file")),
             as_tool=True,
         ),
@@ -821,7 +828,16 @@ OPERATIONS = {
         command=Command(
             "mail read",
             "Read your unread mail, or one message",
-            (option("--message-id", help="Read this one, sent or received"),),
+            (
+                option(
+                    "message_id",
+                    metavar="MESSAGE_ID",
+                    nargs="?",
+                    help="Read this one, sent or received",
+                ),
+                _JSON,
+            ),
+            local=("json",),
             as_tool=True,
         ),
         tool={
@@ -844,9 +860,11 @@ OPERATIONS = {
             "mail withdraw",
             "Withdraw a message you sent",
             (
-                option("--message-id", required=True),
+                option("message_id", metavar="MESSAGE_ID"),
                 option("--reason", required=True),
+                _JSON,
             ),
+            local=("json",),
             as_tool=True,
         ),
         tool={

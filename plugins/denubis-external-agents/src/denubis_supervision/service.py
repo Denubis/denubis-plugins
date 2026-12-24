@@ -67,6 +67,23 @@ _CALLER_METADATA_KEYS = _AUTO_CALLER_KEYS | {
     "tmux_pane",
     "caller_harness",
 }
+# The command then prints text, and never a sender's words as if they were its own.
+_FOR_THE_HUMAN = {"reader": mail_text.HUMAN.address}
+
+
+def _failure(request: Request, exc: Exception, context: CallerContext) -> Response:
+    """Say why a request failed, to the human in a sentence without its name."""
+    code, message, details = ErrorCode.INVALID_REQUEST, str(exc), {}
+    if isinstance(exc, ProtocolError):
+        code, message, details = exc.code, exc.message, exc.details
+    elif not isinstance(exc, (KeyError, ValueError, TypeError)):
+        code = ErrorCode.INTERNAL_ERROR
+        message = f"internal error handling {request.method}: {exc}"
+    elif not context.is_human:
+        message = f"invalid parameters for {request.method}: {exc}"
+    if context.is_human:
+        details = {**details, **_FOR_THE_HUMAN}
+    return Response.failure(request.request_id, code, message, details=details)
 
 
 def _open_mail(
@@ -381,7 +398,7 @@ class SupervisionService:
             caller_id = self.callers.resolve(
                 request.caller_presence_id, request.params, row, context
             )
-            self.check_mcp_permission(caller_id, request.method)
+            self.check_mcp_permission(context.presence_id, request.method)
             excluded = (
                 _AUTO_CALLER_KEYS if row.forward_identity else _CALLER_METADATA_KEYS
             )
@@ -401,34 +418,13 @@ class SupervisionService:
                 if row.caller is not Caller.EXISTING_TARGET
                 and isinstance(result, Mapping)
                 and isinstance(result.get("presence_id"), str)
-                else caller_id
+                else context.presence_id
             )
+            if context.is_human:
+                result = {**result, **_FOR_THE_HUMAN}
             return Response.success(request.request_id, result), resolved_out
-        except ProtocolError as exc:
-            return (
-                Response.failure(
-                    request.request_id, exc.code, exc.message, details=exc.details
-                ),
-                context.presence_id,
-            )
-        except (KeyError, ValueError, TypeError) as exc:
-            return (
-                Response.failure(
-                    request.request_id,
-                    ErrorCode.INVALID_REQUEST,
-                    f"invalid parameters for {request.method}: {exc}",
-                ),
-                context.presence_id,
-            )
         except Exception as exc:
-            return (
-                Response.failure(
-                    request.request_id,
-                    ErrorCode.INTERNAL_ERROR,
-                    f"internal error handling {request.method}: {exc}",
-                ),
-                context.presence_id,
-            )
+            return _failure(request, exc, context), context.presence_id
         finally:
             pane_timeout.reset(budget)
             hook_deadline.reset(token)

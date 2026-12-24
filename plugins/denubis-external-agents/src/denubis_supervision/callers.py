@@ -12,6 +12,7 @@ from denubis_supervision import mail_text, schema
 from denubis_supervision.delivery import caller_gone, stop_deadline
 from denubis_supervision.events import hook_deadline
 from denubis_supervision.mail_caller import (
+    HUMAN,
     calling_process,
     find_caller,
     shares_codex_server,
@@ -41,9 +42,13 @@ INSIDE_A_SESSION = (
 
 @dataclass
 class CallerContext:
-    """One request's identity, including the last candidate on a failed check."""
+    """One request's identity, including the last candidate on a failed check.
+
+    The human has no registration, so for them `presence_id` stays None.
+    """
 
     presence_id: str | None = None
+    is_human: bool = False
 
     def remember(self, presence_id: str | None) -> str | None:
         self.presence_id = presence_id
@@ -111,6 +116,9 @@ class Callers:
     def _calling(self, params: Mapping[str, Any], context: CallerContext) -> str:
         presence = self.calling_session()
         if presence is None:
+            context.is_human = _in_the_humans_terminal()
+            if context.is_human:
+                return HUMAN
             raise ProtocolError(ErrorCode.REFUSED, mail_text.NO_ADDRESS)
         presence_id = str(presence["presence_id"])
         context.remember(presence_id)
@@ -530,6 +538,16 @@ class Callers:
                 endpoint_kind=HARNESS_ENDPOINT_KIND.get(harness, "none"),
             )
         )
+
+
+def _in_the_humans_terminal() -> bool:
+    """Whether the calling process has a terminal and no agent program above it."""
+    pid = calling_process.get()
+    caller = None if pid is None else find_caller(pid)
+    if caller is None or caller.writer != HUMAN:
+        return False
+    # The number of a caller that has gone may by now be another process's.
+    return not caller_gone.get()()
 
 
 def _reports_its_conversation(

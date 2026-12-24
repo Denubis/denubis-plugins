@@ -15,7 +15,8 @@ from dataclasses import dataclass
 SUBJECT_CHARACTERS = 120
 BODY_BYTES = 16 * 1024
 NO_ADDRESS = (
-    "This program has no mail address: the service knows no open conversation for it."
+    "This program has no mail address: above it the service finds neither an open "
+    "agent session nor the human's terminal."
 )
 PLAIN_CODEX = (
     "Windows opened with plain codex share one server, so this one cannot be told "
@@ -45,6 +46,8 @@ class Sender:
 
 
 HUMAN = Sender("human", "human", None)
+# These readers have no tools, and use the commands.
+_WITH_COMMANDS = frozenset({"agy", HUMAN.harness})
 
 
 @dataclass(frozen=True)
@@ -91,7 +94,7 @@ def no_answer(message_id: str) -> str:
 
 def how_to_answer(message_id: str, *, reader: str) -> str:
     """Say, beside an open question that is read, how to answer it."""
-    if reader == "agy":
+    if reader in _WITH_COMMANDS:
         return (
             f"Answer with supervision-ctl mail send --reply-to {message_id} "
             '--subject "..." --body-file FILE (- reads standard input).'
@@ -101,13 +104,13 @@ def how_to_answer(message_id: str, *, reader: str) -> str:
 
 def withdrawn(message_id: str, reason: str) -> str:
     """Refuse an answer to a withdrawn question, with its sender's reason."""
-    return f"{_harmless(message_id)} was withdrawn: {_harmless(reason)}"
+    return f'{_harmless(message_id)} was withdrawn: "{_harmless(reason)}"'
 
 
 def unknown_address(address: str) -> str:
     return (
         f"No session has the address {_harmless(address)}. "
-        "mail_sessions lists the addresses."
+        "Look it up in the list of sessions."
     )
 
 
@@ -160,7 +163,7 @@ def _how_to_read(reader: str) -> str:
 
 
 def _reading(reader: str) -> str:
-    return "supervision-ctl mail read" if reader == "agy" else "mail_read"
+    return "supervision-ctl mail read" if reader in _WITH_COMMANDS else "mail_read"
 
 
 def _name(sender: Sender) -> str:

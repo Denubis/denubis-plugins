@@ -67,7 +67,7 @@ Only Brian can judge whether the screen tells a tired reader what they need. Tha
 | Where Brian runs the command | The writer |
 |---|---|
 | A shell in a pane, the first command of a pane, a pipe such as `mail \| less`, tmux's `display-popup` | `human` (seen) |
-| A pane in which an agent was quit or suspended | `human`: the shell stands above the command, the agent does not (inferred from `find_caller`) |
+| A pane in which an agent was quit or suspended | `human`: the shell stands above the command, the agent does not (seen with stand-ins for the agent) |
 | ssh with a terminal | `human` (inferred: the login shell opened the terminal and stands above the command) |
 | `!` in Claude Code, or a program that Brian starts in a session's shell | That session, as the design says |
 | tmux's `run-shell` and the `#(...)` of a status line, `setsid`, ssh without a terminal, a systemd unit, cron | Refused: no terminal (the first three seen, the others inferred) |
@@ -187,7 +187,11 @@ Reply with:
 
 With nothing unread it prints `No replies for you.` For a question whose recipient has ended it prints
 `No answer will come to m-h5t2n6vz: that conversation has ended.`, once, and that line alone when there is no reply.
-When not all fits, `2 more unread. Read them with supervision-ctl mail read.` stands last.
+When not all fits, `2 more unread. Read them with: supervision-ctl mail read` stands last. Several replies share one
+`Reply with:`, which then says `--reply-to MESSAGE_ID`.
+
+`supervision-ctl mail read m-p5d3r7ka` shows that message alone, without the first line and without `Reply with:`, since
+it may be one between two others. A withdrawn one has `, withdrawn` behind its time and a line `Reason`.
 
 The other commands answer the human in a line or two:
 
@@ -195,8 +199,8 @@ The other commands answer the human in a line or two:
 |---|---|---|
 | `mail send` | 11 | `Sent m-w4b2k7sd. ag-q5m2xw7rta is being told now.`, or `… is told when it next stops or starts.` With `--wants-answer` also `See its answer with: supervision-ctl mail read` |
 | `mail send`, to a group | 13 | `Sent m-w2c6t4zd to 3 sessions. Each is told when it next stops or starts.` |
-| `mail withdraw` | 11 | `Withdrawn: m-w2c6t4zd. Closed before it: read by 2.` For another's message also `Its sender is not told: ag-7h2kd53mzx.` |
-| `mail sessions` | 11 | One line for each: address, program, folder name, what it is doing, tmux window, and `cannot be woken` where that is so. Piece 13 puts the lists with their members below |
+| `mail withdraw` | 11 | `Withdrawn: m-w2c6t4zd. Already read by 2.` For one recipient its address stands in place of the number. A question that was read and not answered counts as read, because somebody may be acting on it. Also `Already answered by ag-q5m2xw7rta.` and `The conversation of ag-q5m2xw7rta had ended.` For another's message also `Its sender is not told: ag-7h2kd53mzx.` |
+| `mail sessions` | 11 | One line for each: address, program, folder name, what it is doing, tmux window, and `cannot be woken` where that is so. Then `Write with:` and the command. With nobody to list, `No session that takes mail is running.` Piece 13 puts the lists with their members below |
 | `mail list NAME` | 13 | `reviewers: 2 members`, then one line for each. After the last one is taken out, `reviewers: no members, so the list is gone.` |
 | Any refusal | 11 | The sentence alone, on standard error, with status 1 |
 
@@ -207,18 +211,20 @@ When the service does not answer, nobody can say who reads, so the command print
 
 **Three rules of the text**
 
-- Only the renderer makes lines: a control character, a line separator or a character that turns the direction of
-  writing is shown as `\u001b`, so a message cannot move the cursor or hide text.
-- Every line of a body begins with `| `, also one that the renderer had to break. No line of the service begins so,
-  so no line of a body can look like the service's.
+- Only the renderer makes lines: a control character, a line separator or an unseen format character, such as one that
+  turns the direction of writing, is shown as `\u001b`, so a message cannot move the cursor or hide text. A tab becomes
+  spaces. The two joiners stay, because letters and pictures need them.
+- Every line of a body begins with `|`, also an empty one and one that the renderer had to break. No line of the
+  service begins so, so no line of a body can look like the service's.
 - The renderer never breaks a command, also below 80 columns, so that it can be copied. Where a command does not fit
-  behind its words, it stands on the next line, indented by two spaces.
+  behind its words, it stands on the next line, indented by two spaces. Nothing stands behind a command, no full
+  stop either.
 
 ## Piece 11: the human reads and writes
 
 **For:** AC9.
-**Files:** new `operation.py`, `mail_view.py`; `requests.py`, `callers.py`, `service.py`, `cli.py`, `mail_store.py`,
-`mail_text.py`; the importers of what moves; the skill, `README.md`, the wire contract; new `tests/test_mail_human.py`;
+**Files:** new `operation.py`, `mail_view.py`; `requests.py`, `callers.py`, `service.py`, `cli.py`, `client.py`,
+`mail_store.py`, `mail_text.py`; the importers of what moves; the skill, `README.md`, the wire contract; new `tests/test_mail_human.py`;
 `tests/test_mail_clients.py`, `tests/test_mail_calling_session.py`, `tests/test_supervision_requests.py`.
 
 1. A commit of its own, without a change of behaviour: `Caller`, `Option`, `option`, `Command`, `Operation` and
@@ -235,7 +241,8 @@ When the service does not answer, nobody can say who reads, so the command print
 4. `MailStore.session("human")` returns `{"address": "human", "harness": "human"}`. `_ONE_MESSAGE` opens every
    message to `human`; `_closings` does already. `how_to_answer` and `_reading` give the human the commands.
 5. The service adds `reader` to the result, or to the details of the error. The three `Response.failure` calls of
-   `handle_request_with_context` become one function, which does it.
+   `handle_request_with_context` become one function, which does it. A refusal that only the client words would come as
+   JSON, so the service refuses a body that is too long, and the client only one that the service could not read.
 6. Each mail command gets `--json`. `cli._shown` prints `mail_view`'s text when the reply names the human and `--json`
    is not given. `mail_view.py` holds pure functions from a reply, a width and a moment to text.
 7. `mail read` and `mail withdraw` take the message id as a plain word, as `mail show` will:
