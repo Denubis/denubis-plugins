@@ -2501,13 +2501,13 @@ def test_daemon_wait_wakes_on_codex_open_and_native_resolution(
     thread.start()
     client = SupervisionClient(socket_path)
     waiting = threading.Event()
-    original_wait = service._event_cond.wait
+    original_wait = service.events.condition.wait
 
     def observed_wait(timeout: float | None = None) -> bool:
         waiting.set()
         return original_wait(timeout)
 
-    monkeypatch.setattr(service._event_cond, "wait", observed_wait)
+    monkeypatch.setattr(service.events.condition, "wait", observed_wait)
 
     try:
         assert daemon.wait_until_ready()

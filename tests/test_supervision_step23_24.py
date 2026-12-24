@@ -272,7 +272,7 @@ def test_unified_exclusive_claim_wake_and_endpoint_retry() -> None:
         kind="stop",
     )
     assert len(wakes) == 1
-    [failure] = svc._wakes.failures()
+    [failure] = svc.events.delivery.failures()
     assert failure["presence_id"] == sup["presence_id"]
     disp2 = svc.create_dispatch(
         edge["edge_id"], mandate="execute", subject="s2", prompt_text="p2"

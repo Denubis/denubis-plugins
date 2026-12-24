@@ -21,19 +21,8 @@ ALLOWED = {
         "watcher._stop": 3,
         "watcher._unseen": 2,
     },
-    "daemon.py": {
-        "self.service._notify_change": 1,
-        "self.service._on_adapter_event": 1,
-        "self.service._wakes": 1,
-        "self.service._wire_adapter_callbacks": 1,
-    },
-    "delivery.py": {
-        "self.service._event_wake": 1,
-        "self.service._has_push_wake_endpoint": 1,
-        "self.service._live_presence": 1,
-        "self.service._offer_state": 2,
-        "self.service._request_waiting": 1,
-        "self.service._wake_relevant": 1,
+    "events.py": {
+        "getattr(adapter, '_secret_store', None)": 1,
     },
     "service.py": {
         "from denubis_supervision.adapters.claude import "
@@ -43,7 +32,6 @@ ALLOWED = {
         "from denubis_supervision.adapters.codex import _parse_vendor_request_id": 1,
         "from denubis_supervision.review_pass import _default_execute_review": 1,
         "from denubis_supervision.review_pass import _evaluate_review_output": 1,
-        "getattr(adapter, '_secret_store', None)": 1,
     },
 }
 

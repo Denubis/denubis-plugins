@@ -2731,8 +2731,8 @@ def _observe_turn(service, supervisor, edges):
                     first.append(pointer.split(" request=", 1)[0])
                 if not pointer.startswith(first[0]):
                     return AdapterResult(ok=False, status="refused", busy=True)
-                with service._event_cond:
-                    assert service._event_cond.wait_for(
+                with service.events.condition:
+                    assert service.events.condition.wait_for(
                         lambda: (
                             set(edges)
                             <= {
@@ -2997,8 +2997,8 @@ def _exchange_diagnostics(hub, turn, edges):
                 report["supervisor_tool_calls"] = _supervisor_tool_calls(hub, presence)
             except Exception as exc:  # a report must not mask the failure
                 report["supervisor_tool_calls"] = repr(exc)
-            report["delivery"] = _delivery_state(service._wakes, turn.owner)
-            report["push_endpoint"] = service._has_push_wake_endpoint(presence)
+            report["delivery"] = _delivery_state(service.events.delivery, turn.owner)
+            report["push_endpoint"] = service.events.has_push_wake_endpoint(presence)
             report["presence_status"] = _presence_status(presence, service._tmux)
             secrets = getattr(service.adapters.get("agy"), "_secret_store", None)
             if presence["harness"] == "agy" and secrets is not None:

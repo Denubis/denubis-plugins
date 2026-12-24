@@ -128,11 +128,11 @@ def test_first_turn_request_on_a_fresh_bound_thread_reaches_the_daemon(
             assert server.push_to_subscribers("rpc-thread", request) == 0
             if case == "status":
                 status("other")
-                with service._event_cond:
-                    assert not service._event_cond.wait_for(rows, timeout=0.15)
+                with service.events.condition:
+                    assert not service.events.condition.wait_for(rows, timeout=0.15)
                 status("rpc-thread")
-        with service._event_cond:
-            assert service._event_cond.wait_for(
+        with service.events.condition:
+            assert service.events.condition.wait_for(
                 rows, timeout=0.6 if case == "status" else 1.6
             ), server.received
         assert adapter.has_live_subscription(worker)

@@ -17,8 +17,8 @@ from denubis_supervision.protocol import Request
 from denubis_supervision.service import (
     InMemoryStore,
     SupervisionService,
-    format_wake_pointer,
 )
+from denubis_supervision.wake import format_wake_pointer
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator

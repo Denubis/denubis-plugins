@@ -499,7 +499,7 @@ def _sessionless_worker(store, edge, fake_server):
         endpoint_kind="codex_rpc",
         endpoint_addr=endpoint,
     )
-    adapter = svc.adapters["codex"] = CodexAdapter(on_event=svc._on_adapter_event)
+    adapter = svc.adapters["codex"] = CodexAdapter(on_event=svc.events.on_adapter_event)
     fake_server.threads["first"] = {"id": "first", "hasRollout": True}
     assert adapter._ensure_watcher(endpoint, "first")
     return svc, sent, adapter
@@ -520,7 +520,7 @@ def test_stop_the_lineage_cannot_place_is_kept_and_wakes(
     request.addfinalizer(adapter.close_watchers)
     if unplaced == "no_thread_id":
         # An adapter event that names no thread is placed by its socket alone.
-        svc._on_adapter_event(
+        svc.events.on_adapter_event(
             {
                 "socket_path": str(fake_server.socket_path),
                 "kind": "stop",
@@ -612,7 +612,7 @@ def test_helper_approved_from_push_alone(
     def unavailable(_edge):
         raise OSError("route read failed")
 
-    monkeypatch.setattr(case.svc, "_supervisor_wake_delivery", unavailable)
+    monkeypatch.setattr(case.svc.events, "supervisor_wake_delivery", unavailable)
     result = case.rpc(
         "record_approval",
         edge_id=header.split(" edge=")[1].split()[0],

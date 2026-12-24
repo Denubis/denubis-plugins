@@ -1050,7 +1050,7 @@ def test_workers_listing(store: SupervisionStore, state: str) -> None:
             if probe.waiting:
                 presence = store.get_presence(worker)
                 assert presence
-                svc._offer_pending(presence)
+                svc.events.offer_pending(presence)
             svc.bind_edge(other_instance, worker, mandate="execute")
         if probe.waiting and state != "no mandate":
             _grant_for_listing(store, edge, state)
@@ -2001,7 +2001,7 @@ class _Offers:
             endpoint_kind="none" if self.detached else "codex_rpc",
             endpoint_addr=None if self.detached else self.endpoint,
         )
-        self.adapter = CodexAdapter(on_event=self.svc._on_adapter_event)
+        self.adapter = CodexAdapter(on_event=self.svc.events.on_adapter_event)
         self.svc.adapters["codex"] = self.adapter
         self.worker = self.store.get_presence(self.pid)
         self.thread = self.fake_server.threads["first"] = {
@@ -2275,8 +2275,8 @@ class _Offers:
                 self.rpc("wait_event", edge_id=eid, timeout=0)["wake_pointer"]
                 == self.sent[0]
             )
-            assert self.svc._pop_pending_wake_pointer(self.sup) == self.sent[0]
-            assert self.svc._pop_pending_wake_pointer(self.sup) is None
+            assert self.svc.events.delivery.collect(self.sup) == self.sent[0]
+            assert self.svc.events.delivery.collect(self.sup) is None
 
 
 @pytest.mark.parametrize(
@@ -2430,7 +2430,7 @@ def test_transport_and_pull(offer_case, monkeypatch):
             assert entered.wait(2)
             assert (
                 pool.submit(
-                    offer_case.svc._pop_pending_wake_pointer, offer_case.sup
+                    offer_case.svc.events.delivery.collect, offer_case.sup
                 ).result(1)
                 is None
             )
@@ -2438,7 +2438,7 @@ def test_transport_and_pull(offer_case, monkeypatch):
             release.set()
         offer_case.edge = job.result(1)
     offer_case.check(offer_case.edge, 1)
-    assert offer_case.svc._pop_pending_wake_pointer(offer_case.sup) is None
+    assert offer_case.svc.events.delivery.collect(offer_case.sup) is None
 
 
 def test_resolved_while_binding(offer_case, monkeypatch):
@@ -2672,7 +2672,7 @@ def test_permission_push_survives_unavailable_details(
             raise ValueError("unavailable")
         return {"worker": {"command": object()}}
 
-    monkeypatch.setattr(service, "_permission_details", broken)
+    monkeypatch.setattr(service.events, "permission_details", broken)
     event = service.record_event(
         producer_key="missing-details",
         kind="permission_request",
@@ -2769,7 +2769,7 @@ def test_claude_timeout_reminds_once(service, claude_hold):
     assert body["pane"] == "%2"
     assert not approve(result["request_id"]).ok
     assert not service.permission_coordinator.expire(result["request_id"])
-    assert service._pop_pending_wake_pointer(sup) is None
+    assert service.events.delivery.collect(sup) is None
     assert not service.list_workers(sup)["workers"][0]["requests"]
     assert not service._handle_inspect_edge({"edge_id": edge})["pending_approvals"]
     assert len(sent) == 2
@@ -2795,7 +2795,7 @@ def test_claude_busy_supervisor_gets_reminder(service, store, claude_hold):
         producer_key=str(uuid.uuid7()), presence_id=sup, kind="stop"
     )
     assert stop["pending_wake"] == reminder["wake_pointer"]
-    assert service._pop_pending_wake_pointer(sup) is None
+    assert service.events.delivery.collect(sup) is None
 
 
 @pytest.mark.parametrize("end", ["approve", "native", "retire", "race"])
@@ -2862,7 +2862,7 @@ def test_claude_reminder_not_sent_if_retired_during_render(
     service, claude_hold, monkeypatch
 ):
     hold, _, sent, edge, _ = claude_hold
-    render = service._event_wake
+    render = service.events.event_wake
 
     def retire_before_push(event, **kwargs):
         message = render(event, **kwargs)
@@ -2870,7 +2870,7 @@ def test_claude_reminder_not_sent_if_retired_during_render(
             service.retire_edge(edge, kill_pane=False)
         return message
 
-    monkeypatch.setattr(service, "_event_wake", retire_before_push)
+    monkeypatch.setattr(service.events, "event_wake", retire_before_push)
     hold()
     assert len(sent) == 1 and "kind=permission_request" in sent[0]
 
@@ -2952,7 +2952,7 @@ def test_approval_returns_remaining_requests(store, scenario, monkeypatch):
 
 def _break_read(svc, adapter, scenario, first, monkeypatch):
     if scenario == "lost":
-        svc._outages[first["supervisee_presence_id"]] = "offline"
+        svc.events.outages[first["supervisee_presence_id"]] = "offline"
     if scenario == "partial":
         read = adapter.recorded_requests
 
@@ -3116,7 +3116,7 @@ def _bad_path_offer(svc, store, other):
         store.get_edge(other["edge_id"])["supervisee_presence_id"]
     )
     [pending] = Pending().recorded_requests(worker)
-    svc._record_resolved_event(
+    svc.events.record_resolved_event(
         producer_key=offer_key(worker, pending, other["edge_id"]),
         kind="permission_request",
         resolved_presence=worker["presence_id"],
@@ -3164,7 +3164,7 @@ def _check_late_event(svc, sup, other, *, racing):
     else:
         svc.record_approval_decision(**other)
         svc.record_event(**publish)
-    assert svc._pop_pending_wake_pointer(sup) is None
+    assert svc.events.delivery.collect(sup) is None
     assert svc.wait_event(edge_id=edge, timeout=0, after_event_id="0")["timed_out"]
 
 
@@ -3302,7 +3302,7 @@ def _check_answered_wakes(svc, sup, first, other):
     assert svc.wait_event(edge_id=edge, timeout=0, after_event_id=first["event_id"])[
         "timed_out"
     ]
-    assert svc._pop_pending_wake_pointer(sup) is None
+    assert svc.events.delivery.collect(sup) is None
 
 
 @pytest.mark.parametrize(
@@ -3551,7 +3551,7 @@ def test_agy_dialog_timeout(service, agy_grant, monkeypatch, finish):
         )
     [watcher] = watchers
     watcher.run()
-    wake = service._pop_pending_wake_pointer(
+    wake = service.events.delivery.collect(
         service.store.get_edge(eid)["supervisor_presence_id"]
     )
     if finish in {"waiting", "capture_error"}:
@@ -3571,7 +3571,7 @@ def test_agy_dialog_timeout(service, agy_grant, monkeypatch, finish):
             one_line_reason="approved",
         )
         assert sent == [("%2", "accept")]
-        assert not service._pop_pending_wake_pointer(
+        assert not service.events.delivery.collect(
             service.store.get_edge(eid)["supervisor_presence_id"]
         )
     else:
@@ -3593,7 +3593,7 @@ def test_agy_reused_id(service, agy_grant):
             approver_output={"decision": "force_ask"},
             wait_for_dialog=False,
         )
-        wake = service._pop_pending_wake_pointer(owner)
+        wake = service.events.delivery.collect(owner)
         assert wake and path in wake
         event = wake.split("event=")[1].split()[0]
         if path == "/repo/x":
@@ -3669,11 +3669,11 @@ def test_agy_answer_claims_only_original(service, agy_grant, monkeypatch):
         decision="escalate",
         one_line_reason="human",
     )
-    wake = service._pop_pending_wake_pointer(owner)
+    wake = service.events.delivery.collect(owner)
     assert wake and "/repo/y" in wake
     [pending] = result["remaining_requests"]
     assert pending["event_id"] in wake
-    assert service._pop_pending_wake_pointer(owner) is None
+    assert service.events.delivery.collect(owner) is None
 
 
 @pytest.mark.parametrize(
@@ -3750,8 +3750,8 @@ def test_agy_prompt_evidence(service, agy_grant, monkeypatch, finish):
     if finish in {"late_dialog", "capture_error"}:
         assert elapsed >= (5 if finish == "late_dialog" else 3)
         assert len(events) == 1 and len(coord.list_open()) == 1
-        assert "/repo/slow" in service._pop_pending_wake_pointer(owner)
-        assert service._pop_pending_wake_pointer(owner) is None
+        assert "/repo/slow" in service.events.delivery.collect(owner)
+        assert service.events.delivery.collect(owner) is None
     else:
         assert not events and not coord.list_open()
         assert call.state == "cleared"
@@ -3852,9 +3852,9 @@ def test_agy_poll_failure_is_local(service, agy_grant, monkeypatch, caplog):
         )
     service._poll_agy_dialogs()
     assert [rid for rid, _ in attempts] == ["first", "second", "first", "first"]
-    batch = service._pop_pending_wake_pointer(owner)
+    batch = service.events.delivery.collect(owner)
     assert batch.index("/repo/second") < batch.index("/repo/first")
-    assert service._pop_pending_wake_pointer(owner) is None
+    assert service.events.delivery.collect(owner) is None
     [logged] = [r for r in caplog.records if r.exc_info]
     assert logged.exc_info[0] is RuntimeError
     assert (
@@ -3912,11 +3912,11 @@ def test_disconnected_offer_is_not_an_answer(offer_case, monkeypatch):
         case.receive()
         _eventually(lambda: case.store.pending_wakes(case.sup))
         case.adapter.close_watchers()
-        assert case.svc._pop_pending_wake_pointer(case.sup) is None
+        assert case.svc.events.delivery.collect(case.sup) is None
         assert case.store.pending_wakes(case.sup)
     case.fake_server.pending_on_resume["first"] = [case.msg]
     case.adapter._ensure_watcher(case.endpoint, "first")
     _eventually(case.pending)
-    case.svc._wakes.drain(case.sup)
+    case.svc.events.delivery.drain(case.sup)
     case.wait_for_permission_push()
     assert len(case.sent) == 1

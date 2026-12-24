@@ -250,8 +250,8 @@ class SupervisionDaemon:
             self.service.adapters = build_default_adapters(
                 self.secret_store,
                 permission_coordinator=self.permission_coordinator,
-                on_event=self.service._on_adapter_event,
-                on_approval_change=self.service._notify_change,
+                on_event=self.service.events.on_adapter_event,
+                on_approval_change=self.service.events.notify_change,
                 process_owner=self.process_owner,
                 claude_state_checker=self.service.claude_state_checker,
             )
@@ -260,7 +260,7 @@ class SupervisionDaemon:
             codex.set_process_owner(self.process_owner)
         if self.service.permission_coordinator is None:
             self.service.permission_coordinator = self.permission_coordinator
-        self.service._wire_adapter_callbacks()
+        self.service.events.wire_adapter_callbacks()
         self._ready = threading.Event()
         self._server: _UnixNDJSONServer | None = None
 
@@ -340,7 +340,7 @@ class SupervisionDaemon:
             finally:
                 self._server.server_close()
                 self.pruner.close()
-                self.service._wakes.close()
+                self.service.events.delivery.close()
                 for error in self.process_owner.shutdown():
                     print(
                         f"supervision-daemon shutdown cleanup: {error}", file=sys.stderr

@@ -191,8 +191,8 @@ def _wait_for_offer(svc, store, owner):
             for row in store.list_events_for_edge(owner["edge_id"])
         )
 
-    with svc._event_cond:
-        assert svc._event_cond.wait_for(offered, timeout=2)
+    with svc.events.condition:
+        assert svc.events.condition.wait_for(offered, timeout=2)
 
 
 def _submit(pool, rpc, h, worker, root, *, tool, content, server, covered):

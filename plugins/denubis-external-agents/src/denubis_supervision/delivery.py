@@ -17,7 +17,7 @@ from denubis_supervision.wake import MAX_STOP_BLOCK_BYTES
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-    from denubis_supervision.service import SupervisionService
+    from denubis_supervision.events import Events
 
 _LOG = logging.getLogger(__name__)
 
@@ -63,9 +63,9 @@ class _Receiver:
 class WakeDelivery:
     """One serial consumer per supervisor, shared by push and Stop."""
 
-    def __init__(self, service: SupervisionService, synchronous: bool) -> None:
-        self.service = service
-        self.store = service.store
+    def __init__(self, events: Events, synchronous: bool) -> None:
+        self.events = events
+        self.store = events.store
         self.synchronous = synchronous
         self._lock = threading.Lock()
         self._receivers: dict[str | None, _Receiver] = {}
@@ -84,7 +84,7 @@ class WakeDelivery:
             pending = {
                 row["event_id"]
                 for row in self.store.pending_wakes(owner)
-                if self.service._request_waiting(row) is not False
+                if self.events.request_waiting(row) is not False
             }
             blocked.extend(
                 report
@@ -146,7 +146,7 @@ class WakeDelivery:
             for presence in self.store.list_active_presences():
                 if self.closed.is_set():
                     break
-                self.service.resume_wakes(presence["presence_id"])
+                self.events.resume_wakes(presence["presence_id"])
         except Exception:
             if receiver.backoff == 1:
                 _LOG.exception("Cannot recover queued wake destinations")
@@ -204,7 +204,7 @@ class WakeDelivery:
     def _confirmed(self, presence: dict[str, Any], eid: str) -> bool:
         """Look for positive evidence before replaying a lost turn/start."""
         self._uncertain[eid]["checks"] += 1
-        history = self.service.adapters[presence["harness"]].tail(presence)
+        history = self.events.adapters[presence["harness"]].tail(presence)
         return history.ok and any(
             item["type"] == "userMessage"
             and item["text"].startswith(f"[supervision] event={eid} ")
@@ -216,10 +216,10 @@ class WakeDelivery:
     ) -> tuple[str, bool | None]:
         # Replay or disconnect during rendering can invalidate the answer instructions.
         offer = Key.OFFER.matches(event["producer_key"])
-        before = self.service._offer_state(event) if offer else None
-        pointer = self.service._event_wake(event, siblings=siblings)
-        relevant = self.service._wake_relevant(owner, event)
-        if relevant and offer and before != self.service._offer_state(event):
+        before = self.events.offer_state(event) if offer else None
+        pointer = self.events.event_wake(event, siblings=siblings)
+        relevant = self.events.wake_relevant(owner, event)
+        if relevant and offer and before != self.events.offer_state(event):
             return pointer, None
         return pointer, relevant
 
@@ -235,7 +235,7 @@ class WakeDelivery:
             return "defer" if relevant is None else "skip"
         if eid in self._uncertain:
             return "sent" if self._confirmed(presence, eid) else "uncertain"
-        result = self.service.adapters[presence["harness"]].wake(
+        result = self.events.adapters[presence["harness"]].wake(
             presence, pointer=pointer
         )
         if getattr(result, "busy", False):
@@ -257,8 +257,8 @@ class WakeDelivery:
         return "sent"
 
     def _attempt(self, owner: str, receiver: _Receiver, event: dict[str, Any]) -> str:
-        presence = self.service._live_presence(owner)
-        if not presence or not self.service._has_push_wake_endpoint(presence):
+        presence = self.events.live_presence(owner)
+        if not presence or not self.events.has_push_wake_endpoint(presence):
             return "park"
         try:
             result = self._push(owner, event, presence)

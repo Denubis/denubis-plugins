@@ -145,7 +145,7 @@ def _retry_endpoint(reason, attempts, *, sent, blocked, release, other):
 
 def _pause_retry(svc, owner, monkeypatch, *, reason, delays, retry, tick):
     clock = [0.0]
-    ready = svc._wakes._receiver(owner).ready
+    ready = svc.events.delivery._receiver(owner).ready
     real_wait = ready.wait
     monkeypatch.setattr("denubis_supervision.delivery.monotonic", lambda: clock[0])
 
@@ -155,7 +155,7 @@ def _pause_retry(svc, owner, monkeypatch, *, reason, delays, retry, tick):
         delays.append(seconds)
         retry.set()
         if reason == "shutdown":
-            return svc._wakes.closed.wait(3)
+            return svc.events.delivery.closed.wait(3)
         assert tick.wait(3)
         clock[0] += seconds
 
@@ -215,7 +215,7 @@ def test_retry_without_new_event(reason, panes, tmp_path, monkeypatch):
             svc.retire_edge(eid, kill_pane=False)
         assert delays == ([1] if reason in {"failure", "exception"} else [0.5])
         if reason == "shutdown":
-            svc._wakes.close()
+            svc.events.delivery.close()
             assert len(attempts) == 1
             assert len(svc.store.pending_wakes(owner)) == 1
             return
@@ -232,11 +232,11 @@ def test_retry_without_new_event(reason, panes, tmp_path, monkeypatch):
         if reason not in {"answered", "retired"}:
             assert sent.wait(1)
         else:
-            svc._wakes.drain(owner)
+            svc.events.delivery.drain(owner)
     finally:
         release.set()
         tick.set()
-        svc._wakes.close()
+        svc.events.delivery.close()
     assert len(attempts) == (1 if reason in {"answered", "retired"} else 2)
     assert not svc.doctor()["wake_failures"]
     assert stop(svc, owner, 2) is None
@@ -254,13 +254,21 @@ def test_each_waiting_event_backs_off_until_recovery(panes, tmp_path, caplog):
         )["wake_pointer"]
         for k in ("error", "completion")
     ]
-    assert [svc._wakes.drain(owner) for _ in range(7)] == [1, 2, 4, 8, 16, 30, 30]
+    assert [svc.events.delivery.drain(owner) for _ in range(7)] == [
+        1,
+        2,
+        4,
+        8,
+        16,
+        30,
+        30,
+    ]
     assert inbox.calls == [(owner, first), (owner, second)] * 7
     assert caplog.text.count("Wake delivery failed") == 1
     inbox.accept = True
-    assert svc._wakes.drain(owner) is None
+    assert svc.events.delivery.drain(owner) is None
     assert inbox.calls[14:] == [(owner, first), (owner, second)]
-    assert not svc._wakes.failures()
+    assert not svc.events.delivery.failures()
 
 
 def test_receipt_retry_does_not_repeat_push(panes, tmp_path, monkeypatch):
@@ -276,11 +284,11 @@ def test_receipt_retry_does_not_repeat_push(panes, tmp_path, monkeypatch):
 
         patch.setattr(svc.store, "claim_event_for_supervisor", unavailable)
         stop(svc, worker, 1)
-        assert svc._wakes.failures()
+        assert svc.events.delivery.failures()
     assert stop(svc, owner, 2) is None
     assert len(inbox.calls) == 1
     assert not svc.store.pending_wakes(owner)
-    assert not svc._wakes.failures()
+    assert not svc.events.delivery.failures()
 
 
 def test_registration_supplies_missing_route(store, panes, tmp_path):
@@ -328,12 +336,12 @@ def test_uncertain_start_checks_history_before_repeating(panes, tmp_path):
     assert stop(svc, owner, 1) is None
     [pointer] = calls
     items.append({"type": "agentMessage", "text": pointer})
-    assert svc._wakes.drain(owner)
-    assert svc._wakes.failures()
+    assert svc.events.delivery.drain(owner)
+    assert svc.events.delivery.failures()
     items.append({"type": "userMessage", "text": pointer})
-    assert svc._wakes.drain(owner) is None
+    assert svc.events.delivery.drain(owner) is None
     assert not svc.store.pending_wakes(owner)
-    assert not svc._wakes.failures()
+    assert not svc.events.delivery.failures()
     assert calls == [pointer]
 
 
@@ -343,7 +351,7 @@ def test_stop_keeps_successful_prefix(panes, tmp_path, monkeypatch):
     for i in range(2):
         stop(svc, worker, i)
     first, second = svc.store.pending_wakes(owner)
-    render = svc._event_wake
+    render = svc.events.event_wake
 
     def fail_second(event, **kwargs):
         if event["event_id"] == second["event_id"]:
@@ -351,7 +359,7 @@ def test_stop_keeps_successful_prefix(panes, tmp_path, monkeypatch):
         return render(event, **kwargs)
 
     with monkeypatch.context() as patch:
-        patch.setattr(svc, "_event_wake", fail_second)
+        patch.setattr(svc.events, "event_wake", fail_second)
         assert stop(svc, owner, 2) == render(first)
     assert stop(svc, owner, 3) == render(second)
 
@@ -384,7 +392,7 @@ def test_delivery_recovers_when_routing_read_fails_after_insert(
         assert failed.is_set()
         assert sent.wait(2)
     finally:
-        svc._wakes.close()
+        svc.events.delivery.close()
     assert not store.pending_wakes(owner)
 
 
@@ -400,7 +408,7 @@ def test_unexpected_failure_is_local_to_one_wake(panes, tmp_path, monkeypatch):
         )
         for k in ("error", "completion")
     ]
-    render = svc._event_wake
+    render = svc.events.event_wake
 
     def fail_first(event, **kwargs):
         if event["event_id"] == first["event_id"]:
@@ -408,10 +416,10 @@ def test_unexpected_failure_is_local_to_one_wake(panes, tmp_path, monkeypatch):
         return render(event, **kwargs)
 
     with monkeypatch.context() as patch:
-        patch.setattr(svc, "_event_wake", fail_first)
-        assert svc._wakes.drain(owner) == 1
+        patch.setattr(svc.events, "event_wake", fail_first)
+        assert svc.events.delivery.drain(owner) == 1
         assert inbox.calls == [(owner, second["wake_pointer"])]
-    assert svc._wakes.drain(owner) is None
+    assert svc.events.delivery.drain(owner) is None
     assert inbox.calls[1:] == [(owner, first["wake_pointer"])]
 
 
@@ -440,11 +448,11 @@ def test_lost_reply_replays_after_bounded_checks(history, panes, tmp_path):
         producer_key="lost", kind="stop", presence_id=worker, schedule_wake=False
     )
     elapsed = 0
-    while elapsed < 12 and (delay := svc._wakes.drain(owner)):
+    while elapsed < 12 and (delay := svc.events.delivery.drain(owner)):
         elapsed += delay
     assert len(calls) == 2 and calls[0] == calls[1]
     assert 7 <= elapsed <= 11 and 2 <= len(checks) <= 5
-    assert not svc._wakes.failures()
+    assert not svc.events.delivery.failures()
 
 
 @pytest.mark.parametrize("trigger", ["event", "route"])
@@ -486,7 +494,7 @@ def test_publication_interrupts_retry_wait(trigger, panes, tmp_path):
         assert sent.wait(0.35)
         assert (calls[1] == calls[0]) == (trigger == "route")
     finally:
-        svc._wakes.close()
+        svc.events.delivery.close()
 
 
 def test_busy_slows_until_supervisor_stop(panes, tmp_path):
@@ -498,9 +506,9 @@ def test_busy_slows_until_supervisor_stop(panes, tmp_path):
     svc.record_event(
         producer_key="busy", kind="stop", presence_id=worker, schedule_wake=False
     )
-    assert [svc._wakes.drain(owner) for _ in range(5)] == [0.5, 1, 2, 4, 4]
+    assert [svc.events.delivery.drain(owner) for _ in range(5)] == [0.5, 1, 2, 4, 4]
     svc.record_event(producer_key="adapter:idle", kind="stop", presence_id=owner)
-    assert svc._wakes.drain(owner) == 0.5
+    assert svc.events.delivery.drain(owner) == 0.5
 
 
 @pytest.mark.parametrize("end", ["worker", "supervisor", "uncertain"])
@@ -545,9 +553,9 @@ def test_prior_busy_does_not_block_next_ready_item(panes, tmp_path, monkeypatch)
         svc.record_event(
             producer_key=kind, kind=kind, presence_id=worker, schedule_wake=False
         )
-    assert svc._wakes.drain(owner) == 0.5
+    assert svc.events.delivery.drain(owner) == 0.5
     clock[0] = 0.5
-    assert svc._wakes.drain(owner) == 0.5
+    assert svc.events.delivery.drain(owner) == 0.5
     assert calls[2:] == [calls[1]]
 
 
@@ -560,7 +568,7 @@ def test_first_start_replays_retired_edge_notices(store, panes, tmp_path):
         ("bound-review:end", "completion"),
         ("daemon_restart", "error"),
     ):
-        row = svc._record_resolved_event(
+        row = svc.events.record_resolved_event(
             producer_key=f"{prefix}:{edge}",
             kind=kind,
             resolved_presence=worker,

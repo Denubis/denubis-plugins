@@ -621,8 +621,8 @@ def test_unbound_review_retries_completion_when_supervisor_was_busy(
     [event] = store.pending_wakes(caller)
     assert event["event_id"] == pass_id
     assert store.wake_pending(event["event_id"])
-    service._wakes.drain(caller)
-    service._wakes.drain(caller)
+    service.events.delivery.drain(caller)
+    service.events.delivery.drain(caller)
     assert attempts == [pointer, pointer]
     assert not store.wake_pending(event["event_id"])
 

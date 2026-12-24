@@ -917,13 +917,13 @@ def test_agy_approval_changes_wake_blocked_socket_wait(
     before = agy_voice.rpc("list_human_approvals", **params)
     assert len(before["pending"]) == int(transition != "open")
     blocked = threading.Event()
-    wait = agy_voice.service._event_cond.wait
+    wait = agy_voice.service.events.condition.wait
 
     def signal_blocked(timeout: float | None = None) -> bool:
         blocked.set()
         return wait(timeout)
 
-    monkeypatch.setattr(agy_voice.service._event_cond, "wait", signal_blocked)
+    monkeypatch.setattr(agy_voice.service.events.condition, "wait", signal_blocked)
     with ThreadPoolExecutor(max_workers=1) as executor:
         waiting = executor.submit(
             agy_voice.client.call,
@@ -1010,13 +1010,13 @@ def voice_hub(tmp_path, monkeypatch):
         tmux=FakeTmux(100, {f"%{n}": ("@1", 200 + n) for n in range(1, 7)}),
     )
     blocked = threading.Event()
-    original = service._event_cond.wait
+    original = service.events.condition.wait
 
     def signal_wait(timeout=None):
         blocked.set()
         return original(timeout)
 
-    monkeypatch.setattr(service._event_cond, "wait", signal_wait)
+    monkeypatch.setattr(service.events.condition, "wait", signal_wait)
     path = tmp_path / "run" / "hub.sock"
     daemon = SupervisionDaemon(path, service)
     thread = threading.Thread(target=daemon.serve_forever, daemon=True)
@@ -1252,7 +1252,7 @@ def test_edge_wait_does_not_hold_condition_over_store_reads(voice_hub, monkeypat
         future = pool.submit(client.call, "wait_event", {"edge_id": edge, "timeout": 0})
         try:
             assert reading.wait(1)
-            pool.submit(service._notify_change).result(timeout=0.5)
+            pool.submit(service.events.notify_change).result(timeout=0.5)
         finally:
             release.set()
         assert future.result().ok
@@ -1261,7 +1261,7 @@ def test_edge_wait_does_not_hold_condition_over_store_reads(voice_hub, monkeypat
 @pytest.mark.parametrize("ending", ["expire", "finish", "answer"])
 def test_voice_hook_completion_without_reminder(voice_hub, monkeypatch, ending):
     client, _, worker, _, _, _, blocked, service = voice_hub
-    monkeypatch.setattr(service, "_reminder_edge_active", lambda edge_id: False)
+    monkeypatch.setattr(service.events, "reminder_edge_active", lambda edge_id: False)
     held = threading.Event()
     wait = service._await_held_permission
 
@@ -1335,13 +1335,13 @@ def test_voice_review_caller_pane_is_distinct_from_target(voice_hub):
 
 def test_unbound_stop_wait_ignores_silent_and_spurious_wakes(agy_voice, monkeypatch):
     waiting = threading.Event()
-    original = agy_voice.service._event_cond.wait
+    original = agy_voice.service.events.condition.wait
 
     def reached_wait(timeout=None):
         waiting.set()
         return original(timeout)
 
-    monkeypatch.setattr(agy_voice.service._event_cond, "wait", reached_wait)
+    monkeypatch.setattr(agy_voice.service.events.condition, "wait", reached_wait)
     target = {"presence_id": agy_voice.presence_id}
     with ThreadPoolExecutor() as pool:
         future = pool.submit(
@@ -1358,9 +1358,9 @@ def test_unbound_stop_wait_ignores_silent_and_spurious_wakes(agy_voice, monkeypa
             producer_key="agy:stop:intermediate",
             payload_json={"continuationActive": True},
         )
-        with agy_voice.service._event_cond:
+        with agy_voice.service.events.condition:
             waiting.clear()
-            agy_voice.service._event_cond.notify_all()
+            agy_voice.service.events.condition.notify_all()
         assert waiting.wait(1) and not future.done()
         start = time.monotonic()
         event = agy_voice.rpc(

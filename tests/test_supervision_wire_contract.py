@@ -2,8 +2,7 @@
 
 import json
 
-from denubis_supervision.service import format_wake_pointer
-from denubis_supervision.wake import MAX_STOP_BLOCK_BYTES
+from denubis_supervision.wake import MAX_STOP_BLOCK_BYTES, format_wake_pointer
 from supervision_wire_contract import SNAPSHOT, render_contract
 
 

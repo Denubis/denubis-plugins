@@ -42,7 +42,7 @@ def test_cold_stop_batches_before_claim_and_next_stop_finishes(queue, monkeypatc
     rows = pending(owner)
     start = monotonic()
     elapsed = 0.0
-    render = svc._event_wake
+    render = svc.events.event_wake
     still_pending = []
 
     def cold_scan(pid):
@@ -59,7 +59,7 @@ def test_cold_stop_batches_before_claim_and_next_stop_finishes(queue, monkeypatc
     with monkeypatch.context() as patch:
         patch.setattr(delivery, "monotonic", lambda: start + elapsed)
         patch.setattr(svc.store, "pending_wakes", cold_scan)
-        patch.setattr(svc, "_event_wake", slow_pointer)
+        patch.setattr(svc.events, "event_wake", slow_pointer)
         batch = stop(svc, owner, 1)
     assert elapsed < 0.3
     assert still_pending and all(still_pending)
@@ -88,23 +88,27 @@ def test_incoming_stop_time_counts_but_oldest_can_still_fit(
     monkeypatch.setattr(delivery, "monotonic", lambda: now)
     monkeypatch.setattr(svc, "_resolve_presence_id", slow_resolution)
     batch = stop(svc, owner, 1)
-    assert (batch or "").splitlines() == [svc._event_wake(r) for r in rows[:expected]]
+    assert (batch or "").splitlines() == [
+        svc.events.event_wake(r) for r in rows[:expected]
+    ]
     assert svc.store.pending_wakes(owner) == rows[expected:]
 
 
 def test_stop_avoids_slow_sibling_probe(queue, monkeypatch):
     svc, owner = queue
     rows = svc.store.pending_wakes(owner)
-    monkeypatch.setattr(svc, "_siblings_waiting", lambda edge: pytest.fail("probe"))
+    monkeypatch.setattr(
+        svc.events, "siblings_waiting", lambda edge: pytest.fail("probe")
+    )
     assert stop(svc, owner, 1).splitlines() == [
-        svc._event_wake(r, siblings=False) for r in rows
+        svc.events.event_wake(r, siblings=False) for r in rows
     ]
 
 
 def test_render_running_past_deadline_leaves_entire_batch_unclaimed(queue, monkeypatch):
     svc, owner = queue
     rows = svc.store.pending_wakes(owner)
-    render = svc._event_wake
+    render = svc.events.event_wake
     now = monotonic()
 
     def stall_second(event, **kwargs):
@@ -114,7 +118,7 @@ def test_render_running_past_deadline_leaves_entire_batch_unclaimed(queue, monke
         return render(event, **kwargs)
 
     monkeypatch.setattr(delivery, "monotonic", lambda: now)
-    monkeypatch.setattr(svc, "_event_wake", stall_second)
+    monkeypatch.setattr(svc.events, "event_wake", stall_second)
     assert stop(svc, owner, 1) is None
     assert svc.store.pending_wakes(owner) == rows
 

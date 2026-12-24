@@ -293,7 +293,7 @@ def test_a_finished_call_is_no_longer_put_to_the_supervisor(hub: Hub) -> None:
     assert listed() == (0, 0)
     [row] = hub.rows()
     assert row["kind"] == "permission_request"
-    wake = hub.service._event_wake(row)
+    wake = hub.service.events.event_wake(row)
     assert json.loads(wake.split(" request=", 1)[1])["can_answer"] is False
 
 
@@ -447,7 +447,7 @@ def test_an_unsupervised_event_no_wait_returns_adds_no_row(
 def test_an_unstored_event_still_wakes_a_waiting_caller(
     hub: Hub, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    changed = hub.service._event_cond
+    changed = hub.service.events.condition
     sleeps = threading.Semaphore(0)
     sleep = changed.wait
 

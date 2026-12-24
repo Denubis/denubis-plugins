@@ -89,7 +89,7 @@ def test_missing_agy_call_is_not_a_receipt(service, agy_grant):
         payload_json={"request_id": "missing"},
     )
     owner = service.store.get_edge(edge_id)["supervisor_presence_id"]
-    assert service._pop_pending_wake_pointer(owner) is None
+    assert service.events.delivery.collect(owner) is None
     assert service.store.wake_pending(event["event_id"])
 
 
@@ -129,7 +129,7 @@ def test_offer_changes_during_stop(
     watcher = case.adapter._get_live_watcher(case.endpoint)
     assert watcher is not None
     _reconnect(watcher)
-    check = case.svc._wake_relevant
+    check = case.svc.events.wake_relevant
 
     def during_check(owner, event):
         watcher._process_message_locked(
@@ -143,12 +143,12 @@ def test_offer_changes_during_stop(
         return check(owner, event)
 
     with monkeypatch.context() as patch:
-        patch.setattr(case.svc, "_wake_relevant", during_check)
-        wake = case.svc._pop_pending_wake_pointer(case.sup) or ""
+        patch.setattr(case.svc.events, "wake_relevant", during_check)
+        wake = case.svc.events.delivery.collect(case.sup) or ""
         assert "no longer waiting" not in wake
         if change == "foreign":
             assert store.wake_pending(eid)
     if not watcher.get_pending(5):
         watcher._process_message_locked(msg)
-    next_wake = case.svc._pop_pending_wake_pointer(case.sup) or ""
+    next_wake = case.svc.events.delivery.collect(case.sup) or ""
     assert (wake + next_wake).count(eid) == 1
